@@ -1,13 +1,10 @@
 //! The tool-serialization seam.
 //!
 //! Every protocol adapter turns a `ToolDefinition` into wire JSON through
-//! [`adapt_tools`] with its dialect, instead of serializing `input_schema`
-//! verbatim: tool names are sanitized to `^[a-zA-Z0-9_-]{1,64}$` (collisions
-//! deduplicated) and `$ref`/`$schema`/`definitions` are inlined or stripped.
-//!
-//! `OpenAiStrict` has no wire site yet: no adapter sends `strict: true`. It
-//! exists (and is tested) because the strict transform is the prerequisite for
-//! ever doing so.
+//! [`adapt_tools`] or [`adapt_tools_with_strict`], instead of serializing
+//! `input_schema` verbatim: tool names are sanitized to `^[a-zA-Z0-9_-]{1,64}$`
+//! (collisions deduplicated) and `$ref`/`$schema`/`definitions` are inlined or
+//! stripped.
 
 use bricks_types::ToolDefinition;
 use serde_json::{Map, Value, json};
@@ -19,9 +16,14 @@ pub enum SchemaDialect {
     /// `{name, description, input_schema}`. Permissive; only the common
     /// cleanup (inline `$ref`, strip `$schema`/`definitions`) applies.
     AnthropicNative,
+    /// `{name, description, input_schema, strict: true}`. Strict mode sets
+    /// `additionalProperties: false` on every object, strips unsupported grammar
+    /// constraints (preserving hints in `description`), and keeps optional
+    /// properties omitted from `required`.
+    AnthropicStrict,
     /// OpenAI `{type:"function", function:{..., strict:true}}`. Strict mode
-    /// requires `additionalProperties:false` and a full `required` list on
-    /// every object node.
+    /// sets `additionalProperties: false`, converts optional properties to
+    /// nullable, and lists every property in `required`.
     OpenAiStrict,
     /// OpenAI `{type:"function", function:{...}}` without `strict`. The
     /// schema passes through apart from the common cleanup — in particular
@@ -29,20 +31,36 @@ pub enum SchemaDialect {
     OpenAiLoose,
 }
 
-/// Normalize once, at the only three places schemas cross the provider
-/// boundary. Returns the full provider-shaped tool JSON for `dialect`.
-///
-/// For every dialect: tool names are sanitized to `^[a-zA-Z0-9_-]{1,64}$`
-/// and collisions deduplicated with a numeric suffix. All 34 shipped tools
-/// already have valid names, so today this is the identity on names; it
-/// guards the MCP/custom-tool path (F-A11). If a rename ever fires for a
-/// dispatchable tool, dispatch needs a reverse map — that wiring lands with
-/// MCP itself, which is currently dead code (§9).
+impl SchemaDialect {
+    fn is_strict(self) -> bool {
+        matches!(self, Self::AnthropicStrict | Self::OpenAiStrict)
+    }
+}
+
 pub fn adapt_tools(tools: &[ToolDefinition], dialect: SchemaDialect) -> Vec<Value> {
+    adapt_tools_with(tools, |_| dialect)
+}
+
+/// Adapt `tools`, picking `strict` for tools with `t.strict && enable_strict`
+/// and `loose` for all others.
+pub fn adapt_tools_with_strict(
+    tools: &[ToolDefinition],
+    loose: SchemaDialect,
+    strict: SchemaDialect,
+    enable_strict: bool,
+) -> Vec<Value> {
+    adapt_tools_with(tools, |t| if enable_strict && t.strict { strict } else { loose })
+}
+
+fn adapt_tools_with(
+    tools: &[ToolDefinition],
+    mut dialect_for: impl FnMut(&ToolDefinition) -> SchemaDialect,
+) -> Vec<Value> {
     let mut used_names: HashSet<String> = HashSet::new();
     tools
         .iter()
         .map(|t| {
+            let dialect = dialect_for(t);
             let name = unique_name(sanitize_name(&t.name), &mut used_names);
             let schema = adapt_schema(&t.input_schema, dialect);
             match dialect {
@@ -50,6 +68,12 @@ pub fn adapt_tools(tools: &[ToolDefinition], dialect: SchemaDialect) -> Vec<Valu
                     "name": name,
                     "description": t.description,
                     "input_schema": schema,
+                }),
+                SchemaDialect::AnthropicStrict => json!({
+                    "name": name,
+                    "description": t.description,
+                    "input_schema": schema,
+                    "strict": true,
                 }),
                 SchemaDialect::OpenAiLoose => json!({
                     "type": "function",
@@ -134,6 +158,89 @@ fn collect_definitions(schema: &Value) -> Map<String, Value> {
     defs
 }
 
+const SUPPORTED_STRICT_FORMATS: &[&str] = &[
+    "date-time",
+    "date",
+    "time",
+    "email",
+    "uri",
+    "uuid",
+    "ipv4",
+    "ipv6",
+];
+
+fn is_stripped_strict_keyword(key: &str, val: &Value) -> bool {
+    match key {
+        "minimum" | "maximum" | "exclusiveMinimum" | "exclusiveMaximum" | "multipleOf"
+        | "minLength" | "maxLength" | "minItems" | "maxItems" | "uniqueItems" | "default" => true,
+        "format" => val
+            .as_str()
+            .is_none_or(|fmt| !SUPPORTED_STRICT_FORMATS.contains(&fmt)),
+        _ => false,
+    }
+}
+
+fn append_constraint_notes(out: &mut Map<String, Value>, notes: &[String]) {
+    if notes.is_empty() {
+        return;
+    }
+    let suffix = format!("Constraints: {}.", notes.join(", "));
+    let updated = match out.get("description").and_then(Value::as_str) {
+        Some(existing) if !existing.trim().is_empty() => format!("{existing} ({suffix})"),
+        _ => suffix,
+    };
+    out.insert("description".to_string(), Value::String(updated));
+}
+
+fn make_nullable(schema: &mut Value) {
+    let Some(obj) = schema.as_object_mut() else {
+        return;
+    };
+
+    if let Some(enum_vals) = obj.get_mut("enum").and_then(Value::as_array_mut) {
+        if !enum_vals.iter().any(Value::is_null) {
+            enum_vals.push(Value::Null);
+        }
+        if !obj.contains_key("type") {
+            return;
+        }
+    }
+
+    if let Some(ty) = obj.get_mut("type") {
+        match ty {
+            Value::String(s) if s != "null" => {
+                let first = std::mem::take(s);
+                *ty = Value::Array(vec![Value::String(first), Value::String("null".into())]);
+                return;
+            }
+            Value::String(_) => return,
+            Value::Array(arr) => {
+                if !arr.iter().any(|v| v.as_str() == Some("null")) {
+                    arr.push(Value::String("null".into()));
+                }
+                return;
+            }
+            _ => {}
+        }
+    }
+
+    for branch_key in ["anyOf", "oneOf"] {
+        if let Some(branches) = obj.get_mut(branch_key).and_then(Value::as_array_mut) {
+            let already_nullable = branches
+                .iter()
+                .any(|b| b.get("type").and_then(Value::as_str) == Some("null"));
+            if !already_nullable {
+                branches.push(json!({ "type": "null" }));
+            }
+            return;
+        }
+    }
+
+    let original = Value::Object(obj.clone());
+    obj.clear();
+    obj.insert("anyOf".to_string(), json!([original, { "type": "null" }]));
+}
+
 fn rewrite(
     node: &Value,
     dialect: SchemaDialect,
@@ -148,11 +255,6 @@ fn rewrite(
                 .collect(),
         ),
         Value::Object(map) => {
-            // `$ref` first: draft-07 semantics replace the whole node with the
-            // resolved target (siblings are ignored). A cyclic or unresolvable
-            // ref degrades to the node minus its `$ref` key — the key itself
-            // must go, and an empty `{}` is a permissive schema, which the
-            // tool's own deserializer still backstops.
             if let Some(Value::String(r)) = map.get("$ref")
                 && let Some(def_name) = local_def_name(r)
                 && !stack.iter().any(|s| s == def_name)
@@ -164,27 +266,52 @@ fn rewrite(
                 return resolved;
             }
 
+            let strict = dialect.is_strict();
             let mut out = Map::new();
+            let mut stripped_notes = Vec::new();
             for (k, v) in map {
-                // Stripped in every dialect: `$ref` survives only via the
-                // resolution above; `$schema` is noise everywhere;
-                // `definitions`/`$defs` are dead once refs are inlined.
                 if k == "$ref" || k == "$schema" || k == "definitions" || k == "$defs" {
+                    continue;
+                }
+                if strict && is_stripped_strict_keyword(k, v) {
+                    if !matches!(k.as_str(), "default" | "format") {
+                        stripped_notes.push(format!("{k}: {v}"));
+                    }
                     continue;
                 }
                 out.insert(k.clone(), rewrite(v, dialect, defs, stack));
             }
+            if strict {
+                append_constraint_notes(&mut out, &stripped_notes);
+            }
 
-            if dialect == SchemaDialect::OpenAiStrict {
-                let is_object_node = out.contains_key("properties")
-                    || out.get("type").and_then(Value::as_str) == Some("object");
-                if is_object_node {
-                    out.insert("additionalProperties".to_string(), Value::Bool(false));
-                    let all_props: Vec<Value> = out
-                        .get("properties")
-                        .and_then(Value::as_object)
-                        .map(|p| p.keys().cloned().map(Value::String).collect())
+            let is_object_node = out.contains_key("properties")
+                || out.get("type").and_then(Value::as_str) == Some("object");
+            if is_object_node && strict {
+                out.insert("additionalProperties".to_string(), Value::Bool(false));
+                if dialect == SchemaDialect::OpenAiStrict {
+                    let orig_required: HashSet<String> = out
+                        .get("required")
+                        .and_then(Value::as_array)
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_string)
+                                .collect()
+                        })
                         .unwrap_or_default();
+                    let all_props: Vec<Value> = if let Some(props) =
+                        out.get_mut("properties").and_then(Value::as_object_mut)
+                    {
+                        for (prop_name, prop_schema) in props.iter_mut() {
+                            if !orig_required.contains(prop_name) {
+                                make_nullable(prop_schema);
+                            }
+                        }
+                        props.keys().cloned().map(Value::String).collect()
+                    } else {
+                        Vec::new()
+                    };
                     out.insert("required".to_string(), Value::Array(all_props));
                 }
             }
@@ -237,6 +364,7 @@ mod tests {
                     }
                 }
             }),
+            strict: true,
         }
     }
 
@@ -248,7 +376,9 @@ mod tests {
 
     fn schema_of(tool: &Value, dialect: SchemaDialect) -> &Value {
         match dialect {
-            SchemaDialect::AnthropicNative => &tool["input_schema"],
+            SchemaDialect::AnthropicNative | SchemaDialect::AnthropicStrict => {
+                &tool["input_schema"]
+            }
             SchemaDialect::OpenAiLoose | SchemaDialect::OpenAiStrict => {
                 &tool["function"]["parameters"]
             }
@@ -290,7 +420,58 @@ mod tests {
             .collect();
         nested_req.sort_unstable();
         assert_eq!(nested_req, ["end", "start"]);
+        assert_eq!(nested["properties"]["start"]["type"], json!("integer"));
+        assert_eq!(nested["properties"]["end"]["type"], json!(["integer", "null"]));
+        assert!(nested["properties"]["start"].get("minimum").is_none());
+        assert_eq!(schema["properties"]["file_path"]["type"], json!("string"));
+        assert!(schema["properties"]["file_path"].get("format").is_none());
+        assert!(schema["properties"]["file_path"].get("default").is_none());
+        assert_eq!(schema["properties"]["mode"]["enum"], json!(["full", "head", null]));
         assert_eq!(tool["function"]["strict"], json!(true));
+    }
+
+    #[test]
+    fn anthropic_strict_keeps_optional_fields_and_strips_unsupported_keywords() {
+        let tool = adapt_one(SchemaDialect::AnthropicStrict);
+        assert_eq!(tool["strict"], json!(true));
+        let schema = schema_of(&tool, SchemaDialect::AnthropicStrict);
+        assert_eq!(schema["additionalProperties"], json!(false));
+        assert_eq!(schema["required"], json!(["file_path"]));
+        let nested = &schema["properties"]["range"];
+        assert_eq!(nested["additionalProperties"], json!(false));
+        assert_eq!(nested["required"], json!(["start"]));
+        assert!(nested["properties"]["start"].get("minimum").is_none());
+        assert!(
+            nested["properties"]["start"]["description"]
+                .as_str()
+                .is_some_and(|d| d.contains("minimum: 0"))
+        );
+        assert!(schema["properties"]["file_path"].get("format").is_none());
+    }
+
+    #[test]
+    fn adapt_tools_with_strict_only_enables_strict_for_opt_in_tools() {
+        let mut non_strict = schemars_like_tool();
+        non_strict.name = "McpThing".to_string();
+        non_strict.strict = false;
+        let strict_tool = schemars_like_tool();
+
+        let out = adapt_tools_with_strict(
+            &[strict_tool, non_strict],
+            SchemaDialect::AnthropicNative,
+            SchemaDialect::AnthropicStrict,
+            true,
+        );
+        assert_eq!(out[0]["strict"], json!(true));
+        assert!(out[1].get("strict").is_none());
+
+        let disabled = adapt_tools_with_strict(
+            &[schemars_like_tool()],
+            SchemaDialect::OpenAiLoose,
+            SchemaDialect::OpenAiStrict,
+            false,
+        );
+        assert!(disabled[0]["function"].get("strict").is_none());
     }
 
     // ─── OpenAiLoose / AnthropicNative: common cleanup only ──────────────────
@@ -337,6 +518,7 @@ mod tests {
             name: name.to_string(),
             description: String::new(),
             input_schema: json!({"type": "object"}),
+            strict: false,
         };
         let tools = [tool("my.tool"), tool("my tool"), tool("my_tool"), tool("")];
         let out = adapt_tools(&tools, SchemaDialect::AnthropicNative);
@@ -376,6 +558,7 @@ mod tests {
                     }
                 }
             }),
+            strict: false,
         };
         let out = adapt_tools(&[tool], SchemaDialect::AnthropicNative);
         let schema = &out[0]["input_schema"];
@@ -397,6 +580,7 @@ mod tests {
                     "x": { "$ref": "https://example.com/schema.json", "description": "kept" }
                 }
             }),
+            strict: false,
         };
         let out = adapt_tools(&[tool], SchemaDialect::AnthropicNative);
         let schema = &out[0]["input_schema"];
@@ -410,6 +594,7 @@ mod tests {
             name: "odd".to_string(),
             description: String::new(),
             input_schema: json!(true),
+            strict: false,
         };
         let out = adapt_tools(&[tool], SchemaDialect::AnthropicNative);
         assert_eq!(out[0]["input_schema"], json!(true));

@@ -63,19 +63,28 @@ pub(crate) fn build_body(ctx: &BuildCtx, req: &CompletionRequest) -> Result<Valu
         body["temperature"] = json!(t);
     }
     if !req.tools.is_empty() {
-        // Responses tools are flat: `{type, name, description, parameters}`.
-        let tools = crate::adapt::adapt_tools(&req.tools, crate::adapt::SchemaDialect::OpenAiLoose)
-            .into_iter()
-            .map(|t| {
-                let f = &t["function"];
-                json!({
-                    "type": "function",
-                    "name": f["name"],
-                    "description": f["description"],
-                    "parameters": f["parameters"],
-                })
-            })
-            .collect::<Vec<_>>();
+        // Responses tools are flat: `{type, name, description, parameters, strict?}`.
+        let tools = crate::adapt::adapt_tools_with_strict(
+            &req.tools,
+            crate::adapt::SchemaDialect::OpenAiLoose,
+            crate::adapt::SchemaDialect::OpenAiStrict,
+            ctx.compat.strict_tools,
+        )
+        .into_iter()
+        .map(|t| {
+            let f = &t["function"];
+            let mut obj = json!({
+                "type": "function",
+                "name": f["name"],
+                "description": f["description"],
+                "parameters": f["parameters"],
+            });
+            if let Some(strict) = f.get("strict") {
+                obj["strict"] = strict.clone();
+            }
+            obj
+        })
+        .collect::<Vec<_>>();
         body["tools"] = Value::Array(tools);
         if req.options.get::<String>("tool_choice").as_deref() == Some("required") {
             body["tool_choice"] = json!("required");
@@ -663,6 +672,7 @@ mod tests {
             name: "read".into(),
             description: "d".into(),
             input_schema: json!({"type":"object"}),
+            strict: false,
         });
         r.options.set("tool_choice", "required");
         let b = body(&r, true).unwrap();

@@ -66,6 +66,10 @@ impl Tool for FileEditTool {
         ToolCategory::FileSystem
     }
 
+    fn strict_schema(&self) -> bool {
+        true
+    }
+
     fn input_schema(&self) -> Value {
         serde_json::json!({
             "type": "object",
@@ -335,10 +339,12 @@ const KNOWN_EDIT_PARAMS: &[&str] = &["old_string", "new_string", "replace_all"];
 /// not parameter *names*: a name that is not declared is refused, never
 /// guessed. Both forms are read here; they cannot be mixed.
 pub fn parse_call(input: &Value) -> std::result::Result<EditCall, CallError> {
-    let obj = input
+    let normalized = crate::tool_feedback::strip_null_fields(input);
+    let obj = normalized
         .as_object()
         .ok_or_else(|| CallError::Shape("the arguments must be a JSON object".to_string()))?;
-    crate::tool_feedback::reject_unknown_keys(input, KNOWN_PARAMS).map_err(CallError::Shape)?;
+    crate::tool_feedback::reject_unknown_keys(&normalized, KNOWN_PARAMS)
+        .map_err(CallError::Shape)?;
 
     let file_path = get_str(obj, "file_path").ok_or_else(|| {
         CallError::Shape("missing 'file_path' (the path of the file to edit)".to_string())

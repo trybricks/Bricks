@@ -111,6 +111,7 @@ fn tools() -> Vec<ToolDefinition> {
         name: "read_file".into(),
         description: "Read a file".into(),
         input_schema: json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}),
+        strict: false,
     }]
 }
 

@@ -158,6 +158,7 @@ pub struct CellEdit {
     /// A1 coordinate (e.g. `"B4"`).
     pub cell: String,
     /// Value (string, number, boolean, or formula starting with `"="`).
+    #[serde(default)]
     pub value: serde_json::Value,
 }
 

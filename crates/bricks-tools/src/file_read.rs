@@ -27,6 +27,10 @@ impl Tool for FileReadTool {
         ToolCategory::FileSystem
     }
 
+    fn strict_schema(&self) -> bool {
+        true
+    }
+
     fn input_schema(&self) -> Value {
         serde_json::json!({
             "type": "object",

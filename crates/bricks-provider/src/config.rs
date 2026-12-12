@@ -210,6 +210,10 @@ pub struct Compat {
     /// `anthropic_messages`: place `cache_control` breakpoints on the stable
     /// prefix (tools, system prompt). Default true.
     pub prompt_cache_markers: Option<bool>,
+    /// Opt-in strict tool schema enforcement (`strict: true`) for tools that
+    /// request it. Defaults to `true` for official `api.openai.com` and
+    /// `api.anthropic.com` endpoints, and `false` elsewhere.
+    pub strict_tools: Option<bool>,
 }
 
 /// Compat after provider/model overlay, with defaults applied.
@@ -219,6 +223,7 @@ pub struct ResolvedCompat {
     pub reasoning_field: Option<String>,
     pub stream_usage: bool,
     pub prompt_cache_markers: bool,
+    pub strict_tools: bool,
 }
 
 impl Compat {
@@ -238,6 +243,7 @@ impl Compat {
                 .prompt_cache_markers
                 .or(provider.prompt_cache_markers)
                 .unwrap_or(true),
+            strict_tools: model.strict_tools.or(provider.strict_tools).unwrap_or(false),
         }
     }
 }

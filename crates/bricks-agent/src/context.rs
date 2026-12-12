@@ -1204,6 +1204,7 @@ mod tests {
             name: "Read".into(),
             description: "read".into(),
             input_schema: json!({}),
+            strict: false,
         }];
         assert_eq!(
             mgr.context_used(&m, &view(&msgs, &tools)).provenance,
@@ -1357,6 +1358,7 @@ mod tests {
                 name: "Read".into(),
                 description: "Lit un fichier".into(),
                 input_schema: json!({"type": "object"}),
+                strict: false,
             }],
             vec![
                 Message::user("café 你好 👋🏽"),

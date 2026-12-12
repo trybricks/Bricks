@@ -51,8 +51,12 @@ pub(crate) fn build_body(ctx: &BuildCtx, req: &CompletionRequest) -> Result<Valu
         .options
         .get::<crate::NativeWebSearchTool>(crate::NATIVE_WEB_SEARCH_OPTION);
     if !req.tools.is_empty() || native_search.is_some() {
-        let mut tools =
-            crate::adapt::adapt_tools(&req.tools, crate::adapt::SchemaDialect::AnthropicNative);
+        let mut tools = crate::adapt::adapt_tools_with_strict(
+            &req.tools,
+            crate::adapt::SchemaDialect::AnthropicNative,
+            crate::adapt::SchemaDialect::AnthropicStrict,
+            ctx.compat.strict_tools,
+        );
         if ctx.compat.prompt_cache_markers
             && let Some(last) = tools.last_mut()
         {
@@ -578,11 +582,13 @@ mod tests {
             name: "a".into(),
             description: "d".into(),
             input_schema: json!({"type":"object"}),
+            strict: false,
         });
         r.tools.push(ToolDefinition {
             name: "b".into(),
             description: "d".into(),
             input_schema: json!({"type":"object"}),
+            strict: false,
         });
         let b = body(&r).unwrap();
         assert_eq!(b["system"][0]["cache_control"]["type"], "ephemeral");
@@ -609,6 +615,7 @@ mod tests {
             name: "a".into(),
             description: "d".into(),
             input_schema: json!({"type":"object"}),
+            strict: false,
         });
         r.messages.push(Message::user("first"));
         r.messages.push(Message::assistant("second"));
@@ -729,6 +736,7 @@ mod tests {
             name: "a".into(),
             description: "d".into(),
             input_schema: json!({"type":"object"}),
+            strict: false,
         });
         r.messages.push(Message::user("first"));
         r.messages.push(Message::system("mid-turn update"));
@@ -772,6 +780,7 @@ mod tests {
             name: "a".into(),
             description: "d".into(),
             input_schema: json!({"type":"object"}),
+            strict: false,
         });
         r_last_sys.messages.push(Message::user("first"));
         r_last_sys.messages.push(Message::system("final system"));
@@ -913,6 +922,7 @@ mod tests {
             name: "a".into(),
             description: "d".into(),
             input_schema: json!({"type":"object"}),
+            strict: false,
         });
         r.options.set("tool_choice", "required");
         r.stop_sequences = vec!["X".into()];

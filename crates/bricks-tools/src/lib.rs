@@ -122,12 +122,19 @@ pub trait Tool: Send + Sync {
         None
     }
 
+    /// Whether providers that support strict tool schemas should enforce this
+    /// tool's `input_schema` natively (`strict: true`). Defaults to `false`.
+    fn strict_schema(&self) -> bool {
+        false
+    }
+
     /// Convert to a ToolDefinition for the provider.
     fn to_definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: self.name().to_string(),
             description: self.description().to_string(),
             input_schema: self.input_schema(),
+            strict: self.strict_schema(),
         }
     }
 }

@@ -37,7 +37,7 @@ use std::collections::HashMap;
 use tokio::sync::mpsc;
 
 // Re-exports
-pub use adapt::{SchemaDialect, adapt_tools};
+pub use adapt::{SchemaDialect, adapt_tools, adapt_tools_with_strict};
 pub use config::{
     AuthMode, ConfigError, ModelConfig, Protocol, ProviderConfig, ProvidersConfig, SCHEMA_VERSION,
     Secret, default_config_path,

@@ -60,9 +60,11 @@ pub(crate) fn build_body(ctx: &BuildCtx, req: &CompletionRequest) -> Result<Valu
         body["stop"] = json!(req.stop_sequences);
     }
     if !req.tools.is_empty() {
-        body["tools"] = Value::Array(crate::adapt::adapt_tools(
+        body["tools"] = Value::Array(crate::adapt::adapt_tools_with_strict(
             &req.tools,
             crate::adapt::SchemaDialect::OpenAiLoose,
+            crate::adapt::SchemaDialect::OpenAiStrict,
+            ctx.compat.strict_tools,
         ));
         if req.options.get::<String>("tool_choice").as_deref() == Some("required") {
             body["tool_choice"] = json!("required");
@@ -759,6 +761,7 @@ mod tests {
             name: "read".into(),
             description: "d".into(),
             input_schema: json!({"type":"object"}),
+            strict: false,
         });
         r.options.set("tool_choice", "required");
         let body = build_body(&ctx(&compat(), true), &r).unwrap();

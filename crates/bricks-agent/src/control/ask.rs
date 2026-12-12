@@ -365,7 +365,12 @@ impl Tool for AskTool {
             name: "Ask".to_string(),
             description: Self::description_for(timer),
             input_schema: Self::schema_for(timer),
+            strict: self.strict_schema(),
         }
+    }
+
+    fn strict_schema(&self) -> bool {
+        true
     }
 
     fn permission_level(&self) -> PermissionLevel {

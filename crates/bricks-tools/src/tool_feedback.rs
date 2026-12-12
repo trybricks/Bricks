@@ -80,6 +80,22 @@ pub fn is_wire_parse_failure(input: &Value) -> bool {
 ///     Err(e) => return e,
 /// };
 /// ```
+pub fn strip_null_fields(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut out = serde_json::Map::with_capacity(map.len());
+            for (k, v) in map {
+                if !v.is_null() {
+                    out.insert(k.clone(), strip_null_fields(v));
+                }
+            }
+            Value::Object(out)
+        }
+        Value::Array(items) => Value::Array(items.iter().map(strip_null_fields).collect()),
+        other => other.clone(),
+    }
+}
+
 pub fn parse_input<T, S>(tool: &S, input: &Value) -> Result<T, ToolResult>
 where
     T: serde::de::DeserializeOwned,
@@ -87,7 +103,15 @@ where
 {
     match T::deserialize(input) {
         Ok(v) => Ok(v),
-        Err(e) => Err(invalid_input(tool, input, e)),
+        Err(first_err) => {
+            let stripped = strip_null_fields(input);
+            if stripped != *input
+                && let Ok(v) = T::deserialize(&stripped)
+            {
+                return Ok(v);
+            }
+            Err(invalid_input(tool, input, first_err))
+        }
     }
 }
 
@@ -119,6 +143,11 @@ pub fn invalid_input_message(
 
     let mut head = String::new();
     let wire_failure = is_wire_parse_failure(sent);
+    tracing::debug!(
+        tool = name,
+        kind = if wire_failure { "wire_parse" } else { "invalid_shape" },
+        "tool input rejected"
+    );
     let mut renames: Vec<(String, String)> = Vec::new();
 
     if wire_failure {

@@ -70,6 +70,10 @@ impl Tool for DocBuildTool {
         ToolCategory::FileSystem
     }
 
+    fn strict_schema(&self) -> bool {
+        true
+    }
+
     fn input_schema(&self) -> Value {
         serde_json::json!({
             "type": "object",
@@ -127,7 +131,20 @@ impl Tool for DocBuildTool {
                         "properties": {
                             "name": { "type": "string" },
                             "headers": { "type": "array", "items": { "type": "string" } },
-                            "rows": { "type": "array", "items": { "type": "array" } },
+                            "rows": {
+                                "type": "array",
+                                "items": {
+                                    "type": "array",
+                                    "items": {
+                                        "anyOf": [
+                                            { "type": "string" },
+                                            { "type": "number" },
+                                            { "type": "boolean" },
+                                            { "type": "null" }
+                                        ]
+                                    }
+                                }
+                            },
                             "column_widths": { "type": "array", "items": { "type": "number" } }
                         },
                         "required": ["name"]
@@ -141,7 +158,14 @@ impl Tool for DocBuildTool {
                         "properties": {
                             "sheet": { "type": "string" },
                             "cell": { "type": "string" },
-                            "value": {}
+                            "value": {
+                                "anyOf": [
+                                    { "type": "string" },
+                                    { "type": "number" },
+                                    { "type": "boolean" },
+                                    { "type": "null" }
+                                ]
+                            }
                         },
                         "required": ["sheet", "cell", "value"]
                     }

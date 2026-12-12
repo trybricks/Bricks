@@ -102,6 +102,7 @@ impl From<&McpToolDef> for bricks_types::ToolDefinition {
             name: t.name.clone(),
             description: t.description.clone().unwrap_or_default(),
             input_schema: t.input_schema.clone(),
+            strict: false,
         }
     }
 }

@@ -144,6 +144,10 @@ impl Tool for NativeAgentTool {
         ToolCategory::Orchestration
     }
 
+    fn strict_schema(&self) -> bool {
+        true
+    }
+
     fn input_schema(&self) -> Value {
         let mut properties = item_schema();
         properties["missions"] = json!({
@@ -162,11 +166,13 @@ impl Tool for NativeAgentTool {
             name: self.name().to_string(),
             description: format!("{AGENT_DESCRIPTION}\n\n{profiles}"),
             input_schema: self.input_schema(),
+            strict: self.strict_schema(),
         }
     }
 
     async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
-        let requests = match missions(input.clone()) {
+        let normalized = bricks_tools::tool_feedback::strip_null_fields(&input);
+        let requests = match missions(normalized) {
             Ok(r) => r,
             Err(e) => {
                 return bricks_tools::tool_feedback::invalid_input(
@@ -517,6 +523,10 @@ impl Tool for ManagentTool {
 
     fn category(&self) -> ToolCategory {
         ToolCategory::Orchestration
+    }
+
+    fn strict_schema(&self) -> bool {
+        true
     }
 
     fn input_schema(&self) -> Value {

@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Commit 268 (2026/12/12)
+
+- Add per-tool `strict: true` schema opt-in (`ToolDefinition.strict`, `Tool::strict_schema`) enabled on `DocBuild`, `Edit`, `Read`, `TodoWrite`, `Ask`, `Agent`, `Managent`, and `Messagent` (keeping `McpTool` and other tools non-strict), gated by `Compat.strict_tools` (`true` by default on official `openai.com` and `anthropic.com` endpoints, `false` elsewhere).
+- Add `SchemaDialect::AnthropicStrict` and `adapt_tools_with_strict` in `bricks-provider`, make optional properties nullable in `OpenAiStrict`, strip unsupported grammar constraints with description notes, add `strip_null_fields` and structured `tool_feedback` error logging, and add `crates/bricks-agent/tests/strict_tools_bench.rs`.
+
 ### Commit 267 (2026/12/12)
 
 - Breaking change: remove the 5 dedicated `memory_*` tools (`memory_search`, `memory_list`, `memory_write`, `memory_update`, `memory_delete`) and the 280-char per-note store (`FileNoteStore`, `ScopedFileMemory`, `NOTE_MAX_CHARS`), replacing them with `MarkdownMemoryStore` and `ScopedMarkdownMemory` (`MEMORY.md` per scope with legacy `note_*.md` read-migration).

@@ -193,6 +193,18 @@ pub struct ResolvedModel {
 /// Strict native `web_search` gate (aligned with ZCode):
 /// requires `anthropic_messages` wire protocol, and unless overridden by config,
 /// an HTTPS endpoint on `bigmodel.cn`, `z.ai`, `deepseek.com`, or a subdomain.
+fn host_matches(url: &Url, allowed_domains: &[&str]) -> bool {
+    if url.scheme() != "https" {
+        return false;
+    }
+    let Some(host) = url.host_str().map(|h| h.to_ascii_lowercase()) else {
+        return false;
+    };
+    allowed_domains
+        .iter()
+        .any(|d| host == *d || host.ends_with(&format!(".{d}")))
+}
+
 fn resolve_native_web_search(protocol: Protocol, url: &Url, explicit: Option<bool>) -> bool {
     if protocol != Protocol::AnthropicMessages {
         return false;
@@ -200,16 +212,18 @@ fn resolve_native_web_search(protocol: Protocol, url: &Url, explicit: Option<boo
     if let Some(enabled) = explicit {
         return enabled;
     }
-    if url.scheme() != "https" {
-        return false;
-    }
-    let Some(host) = url.host_str().map(|h| h.to_ascii_lowercase()) else {
-        return false;
-    };
     const ALLOWED_DOMAINS: &[&str] = &["bigmodel.cn", "z.ai", "deepseek.com"];
-    ALLOWED_DOMAINS
-        .iter()
-        .any(|d| host == *d || host.ends_with(&format!(".{d}")))
+    host_matches(url, ALLOWED_DOMAINS)
+}
+
+fn resolve_strict_tools(protocol: Protocol, url: &Url, explicit: Option<bool>) -> bool {
+    if let Some(enabled) = explicit {
+        return enabled;
+    }
+    match protocol {
+        Protocol::AnthropicMessages => host_matches(url, &["anthropic.com"]),
+        Protocol::ChatCompletions | Protocol::Responses => host_matches(url, &["openai.com"]),
+    }
 }
 
 impl std::fmt::Debug for ResolvedModel {
@@ -296,6 +310,12 @@ impl ResolvedModel {
             &url,
             model.native_web_search.or(provider.native_web_search),
         );
+        let mut compat = Compat::resolve(&provider.compat, &model.compat);
+        compat.strict_tools = resolve_strict_tools(
+            protocol,
+            &url,
+            model.compat.strict_tools.or(provider.compat.strict_tools),
+        );
 
         Ok(ResolvedModel {
             provider_id: provider.id.clone(),
@@ -310,7 +330,7 @@ impl ResolvedModel {
             auth_header,
             api_key: provider.key().map(Secret::new),
             headers,
-            compat: Compat::resolve(&provider.compat, &model.compat),
+            compat,
             limits: model.limits,
             declared: Capabilities::declared(model),
             parameters: model.parameters.clone(),

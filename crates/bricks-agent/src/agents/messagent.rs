@@ -432,6 +432,10 @@ impl Tool for MessagentTool {
         ToolCategory::Orchestration
     }
 
+    fn strict_schema(&self) -> bool {
+        true
+    }
+
     fn input_schema(&self) -> Value {
         json!({
             "type": "object",
