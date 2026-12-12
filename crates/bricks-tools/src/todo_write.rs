@@ -22,6 +22,8 @@ use std::sync::Weak;
 pub const PLAN_FORMAT_VERSION: u32 = 1;
 /// The plan's file in a session's folder.
 pub const PLAN_FILE: &str = "plan.json";
+/// Maximum steps allowed in a plan.
+pub const MAX_STEPS: usize = 12;
 
 /// Services of contexts that carry no [`PlanHandle`] (a tool run on its own),
 /// keyed by session id, and the services seen through a handle (for
@@ -32,12 +34,9 @@ static SEEN: once_cell::sync::Lazy<dashmap::DashMap<String, Weak<PlanService>>> 
     once_cell::sync::Lazy::new(dashmap::DashMap::new);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct TodoItem {
     pub content: String,
     pub status: TodoStatus,
-    #[serde(rename = "activeForm")]
-    pub active_form: String,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -46,20 +45,25 @@ pub enum TodoStatus {
     Pending,
     InProgress,
     Completed,
+    Skipped,
+    Failed,
+}
+
+impl TodoStatus {
+    /// True when the step has reached a final state (`completed`, `skipped`, or `failed`).
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::Completed | Self::Skipped | Self::Failed)
+    }
 }
 
 /// A plan as stored and published.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct PlanState {
     /// [`PLAN_FORMAT_VERSION`].
     pub version: u32,
     /// 0 before the first update, then one more with each update.
     pub revision: u64,
     pub todos: Vec<TodoItem>,
-    /// What the last update said about itself.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub explanation: Option<String>,
     /// Unix milliseconds of the last update (0: never updated).
     pub updated_at: i64,
 }
@@ -70,7 +74,6 @@ impl Default for PlanState {
             version: PLAN_FORMAT_VERSION,
             revision: 0,
             todos: Vec::new(),
-            explanation: None,
             updated_at: 0,
         }
     }
@@ -174,25 +177,17 @@ impl PlanService {
 
     /// Replace the plan with `todos` (the complete list; empty clears it).
     /// Returns the adopted state once it is written and published.
-    pub fn update(
-        &self,
-        todos: Vec<TodoItem>,
-        explanation: Option<String>,
-    ) -> std::result::Result<PlanState, String> {
-        self.update_by(todos, explanation, None)
+    pub fn update(&self, todos: Vec<TodoItem>) -> std::result::Result<PlanState, String> {
+        self.update_by(todos, None)
     }
 
     /// [`Self::update`], made by a tool call of the run `root_run_id`.
     pub fn update_by(
         &self,
         todos: Vec<TodoItem>,
-        explanation: Option<String>,
         root_run_id: Option<&str>,
     ) -> std::result::Result<PlanState, String> {
         validate(&todos)?;
-        let explanation = explanation
-            .map(|e| e.trim().to_string())
-            .filter(|e| !e.is_empty());
         let mut inner = self.inner.lock();
         if inner.closed {
             return Err("this conversation was deleted; its plan is no longer kept".into());
@@ -207,7 +202,6 @@ impl PlanService {
             version: PLAN_FORMAT_VERSION,
             revision: inner.state.revision + 1,
             todos,
-            explanation,
             updated_at: chrono::Utc::now().timestamp_millis(),
         };
         if let Some(path) = &inner.path {
@@ -222,8 +216,14 @@ impl PlanService {
     }
 }
 
-/// At most one step in progress; every step says what it is.
+/// Up to `MAX_STEPS` steps, each with non-empty `content`. Multiple `in_progress` steps are allowed.
 fn validate(todos: &[TodoItem]) -> std::result::Result<(), String> {
+    if todos.len() > MAX_STEPS {
+        return Err(format!(
+            "plan has {} steps; keep at most {MAX_STEPS} steps",
+            todos.len()
+        ));
+    }
     for (i, t) in todos.iter().enumerate() {
         if t.content.trim().is_empty() {
             return Err(format!(
@@ -231,30 +231,6 @@ fn validate(todos: &[TodoItem]) -> std::result::Result<(), String> {
                 i + 1
             ));
         }
-        if t.active_form.trim().is_empty() {
-            return Err(format!(
-                "step {} has an empty `activeForm`; give its present continuous form (e.g. \
-                 \"Running tests\")",
-                i + 1
-            ));
-        }
-    }
-    let active: Vec<usize> = todos
-        .iter()
-        .enumerate()
-        .filter(|(_, t)| t.status == TodoStatus::InProgress)
-        .map(|(i, _)| i + 1)
-        .collect();
-    if active.len() > 1 {
-        return Err(format!(
-            "steps {} are all `in_progress`; keep at most one step in progress and mark the \
-             others `pending` or `completed`",
-            active
-                .iter()
-                .map(|n| n.to_string())
-                .collect::<Vec<_>>()
-                .join(", ")
-        ));
     }
     Ok(())
 }
@@ -326,14 +302,13 @@ pub fn clear_todos(session_id: &str) {
     if let Some(s) = known_service(session_id)
         && !s.current().todos.is_empty()
     {
-        let _ = s.update(Vec::new(), None);
+        let _ = s.update(Vec::new());
     }
 }
 
-/// The plan as shown to the model: one line per step, then the explanation.
+/// The plan as shown to the model: one line per step.
 pub fn render_plan(plan: &PlanState) -> String {
-    let mut lines: Vec<String> = plan
-        .todos
+    plan.todos
         .iter()
         .enumerate()
         .map(|(i, t)| {
@@ -341,14 +316,13 @@ pub fn render_plan(plan: &PlanState) -> String {
                 TodoStatus::Completed => "[x]",
                 TodoStatus::InProgress => "[>]",
                 TodoStatus::Pending => "[ ]",
+                TodoStatus::Skipped => "[-]",
+                TodoStatus::Failed => "[!]",
             };
             format!("{}. {mark} {}", i + 1, t.content)
         })
-        .collect();
-    if let Some(e) = &plan.explanation {
-        lines.push(format!("Last update: {e}"));
-    }
-    lines.join("\n")
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 pub struct TodoWriteTool;
@@ -359,10 +333,9 @@ impl Tool for TodoWriteTool {
         "TodoWrite"
     }
     fn description(&self) -> &str {
-        "Create and update the plan of the conversation: the complete list of its steps, each \
-         pending, in_progress or completed. Send the whole updated list each time; at most one \
-         step is in_progress; an empty list clears the plan. The plan is kept with the \
-         conversation and shown to the user."
+        "Show the user a live checklist of 3-12 ordered steps for multi-step work. Always send the \
+         full ordered list; multiple steps may be `in_progress` at once (for parallel work), and \
+         empty clears the plan. Call in parallel with the first tool call of a step."
     }
     fn permission_level(&self) -> PermissionLevel {
         PermissionLevel::None
@@ -378,20 +351,16 @@ impl Tool for TodoWriteTool {
             "properties": {
                 "todos": {
                     "type": "array",
-                    "description": "The complete updated list of steps (an empty list clears the plan)",
+                    "maxItems": MAX_STEPS,
+                    "description": "The full ordered list of steps (at most 12; an empty list clears the plan)",
                     "items": {
                         "type": "object",
                         "properties": {
-                            "content": { "type": "string", "description": "Task description (imperative form)" },
-                            "status": { "type": "string", "enum": ["pending", "in_progress", "completed"] },
-                            "activeForm": { "type": "string", "description": "Present continuous form (e.g., 'Running tests')" }
+                            "content": { "type": "string", "description": "Short imperative step title (2-6 words)" },
+                            "status": { "type": "string", "enum": ["pending", "in_progress", "completed", "skipped", "failed"] }
                         },
-                        "required": ["content", "status", "activeForm"]
+                        "required": ["content", "status"]
                     }
-                },
-                "explanation": {
-                    "type": "string",
-                    "description": "Optional: why the plan changed (a step added, dropped or blocked)"
                 }
             },
             "required": ["todos"]
@@ -403,8 +372,6 @@ impl Tool for TodoWriteTool {
         #[serde(deny_unknown_fields)]
         struct Input {
             todos: Vec<TodoItem>,
-            #[serde(default)]
-            explanation: Option<String>,
         }
 
         let input: Input = match crate::tool_feedback::parse_input(self, &input) {
@@ -416,7 +383,7 @@ impl Tool for TodoWriteTool {
             .extensions
             .get::<crate::jobs::JobOwner>()
             .map(|o| o.root_run_id.clone());
-        match service_of(ctx).update_by(input.todos, input.explanation, run.as_deref()) {
+        match service_of(ctx).update_by(input.todos, run.as_deref()) {
             Ok(plan) if plan.todos.is_empty() => {
                 ToolResult::success(format!("Plan cleared (revision {}).", plan.revision))
             }
@@ -459,7 +426,7 @@ mod tests {
     }
 
     fn step(content: &str, status: &str) -> Value {
-        serde_json::json!({"content": content, "status": status, "activeForm": format!("Doing {content}")})
+        serde_json::json!({"content": content, "status": status})
     }
 
     struct Seen(Mutex<Vec<u64>>);
@@ -477,8 +444,8 @@ mod tests {
             .execute(
                 serde_json::json!({
                     "todos": [
-                        {"content": "Build feature", "status": "in_progress", "activeForm": "Building feature"},
-                        {"content": "Write tests", "status": "pending", "activeForm": "Writing tests"}
+                        {"content": "Build feature", "status": "in_progress"},
+                        {"content": "Write tests", "status": "pending"}
                     ]
                 }),
                 &test_ctx(),
@@ -509,7 +476,7 @@ mod tests {
         // Create
         tool.execute(
             serde_json::json!({
-                "todos": [{"content": "Task A", "status": "pending", "activeForm": "Doing A"}]
+                "todos": [{"content": "Task A", "status": "pending"}]
             }),
             &ctx,
         )
@@ -518,7 +485,7 @@ mod tests {
         // Update to completed
         tool.execute(
             serde_json::json!({
-                "todos": [{"content": "Task A", "status": "completed", "activeForm": "Doing A"}]
+                "todos": [{"content": "Task A", "status": "completed"}]
             }),
             &ctx,
         )
@@ -529,40 +496,46 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn two_steps_in_progress_are_refused_and_the_plan_is_kept() {
+    async fn multiple_in_progress_and_all_five_statuses_are_allowed() {
         let svc = PlanService::in_memory();
-        let ctx = ctx_with(&svc, "todo-two-active");
+        let ctx = ctx_with(&svc, "todo-multi-active");
         let ok = TodoWriteTool
             .execute(
-                serde_json::json!({"todos": [step("A", "in_progress")]}),
+                serde_json::json!({
+                    "todos": [
+                        step("Subagent A", "in_progress"),
+                        step("Subagent B", "in_progress"),
+                        step("Optional cleanup", "skipped"),
+                        step("Broken lint", "failed"),
+                        step("Final check", "completed")
+                    ]
+                }),
                 &ctx,
             )
             .await;
-        assert!(!ok.is_error);
-        let bad = TodoWriteTool
-            .execute(
-                serde_json::json!({"todos": [step("A", "in_progress"), step("B", "in_progress")]}),
-                &ctx,
-            )
-            .await;
-        assert!(bad.is_error);
-        assert!(bad.content.contains("at most one step"), "{}", bad.content);
-        assert!(bad.content.contains("unchanged"));
+        assert!(!ok.is_error, "{}", ok.content);
         let plan = svc.current();
         assert_eq!(plan.revision, 1);
-        assert_eq!(plan.todos.len(), 1);
+        assert_eq!(plan.todos.len(), 5);
+        assert_eq!(plan.todos[2].status, TodoStatus::Skipped);
+        assert_eq!(plan.todos[3].status, TodoStatus::Failed);
+        assert!(plan.todos[2].status.is_terminal());
+        assert!(plan.todos[3].status.is_terminal());
     }
 
     #[tokio::test]
-    async fn invalid_steps_change_nothing() {
+    async fn invalid_steps_and_over_max_steps_change_nothing() {
         let svc = PlanService::in_memory();
         let ctx = ctx_with(&svc, "todo-invalid");
+        let too_many: Vec<Value> = (0..=MAX_STEPS)
+            .map(|i| step(&format!("Step {i}"), "pending"))
+            .collect();
         for input in [
             serde_json::json!({"todos": [step("", "pending")]}),
-            serde_json::json!({"todos": [{"content": "A", "status": "pending", "activeForm": " "}]}),
-            serde_json::json!({"todos": [{"content": "A", "status": "done", "activeForm": "a"}]}),
-            serde_json::json!({"todos": [{"content": 3, "status": "pending", "activeForm": "a"}]}),
+            serde_json::json!({"todos": [{"content": "A", "status": "done"}]}),
+            serde_json::json!({"todos": [{"content": 3, "status": "pending"}]}),
             serde_json::json!({"todos": "A"}),
+            serde_json::json!({"todos": too_many}),
         ] {
             let r = TodoWriteTool.execute(input.clone(), &ctx).await;
             assert!(r.is_error, "{input}");
@@ -579,29 +552,38 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn clearing_keeps_the_revision_and_the_explanation_is_kept() {
+    async fn clearing_keeps_the_revision_and_legacy_plan_files_still_load() {
         let dir = tempfile::tempdir().unwrap();
-        let svc = PlanService::in_dir(dir.path());
+        let legacy_path = dir.path().join(PLAN_FILE);
+        std::fs::write(
+            &legacy_path,
+            r#"{"version":1,"revision":4,"todos":[{"content":"Legacy","status":"pending","activeForm":"Doing Legacy"}],"explanation":"old","updated_at":123}"#,
+        )
+        .unwrap();
+        let legacy_svc = PlanService::in_dir(dir.path());
+        assert_eq!(legacy_svc.current().revision, 4);
+        assert_eq!(legacy_svc.current().todos[0].content, "Legacy");
+
+        let dir2 = tempfile::tempdir().unwrap();
+        let svc = PlanService::in_dir(dir2.path());
         let ctx = ctx_with(&svc, "todo-clear");
         TodoWriteTool
             .execute(
-                serde_json::json!({"todos": [step("A", "pending")], "explanation": "first plan"}),
+                serde_json::json!({"todos": [step("A", "pending")]}),
                 &ctx,
             )
             .await;
-        assert_eq!(svc.current().explanation.as_deref(), Some("first plan"));
         let r = TodoWriteTool
             .execute(serde_json::json!({"todos": []}), &ctx)
             .await;
         assert!(r.content.contains("cleared"), "{}", r.content);
-        let stored = read_plan(&dir.path().join(PLAN_FILE)).unwrap().unwrap();
+        let stored = read_plan(&dir2.path().join(PLAN_FILE)).unwrap().unwrap();
         assert_eq!(stored.revision, 2);
         assert!(stored.todos.is_empty());
-        assert_eq!(stored.explanation, None);
         // Reopened: same plan, same revision; the next update follows it.
-        let again = PlanService::in_dir(dir.path());
+        let again = PlanService::in_dir(dir2.path());
         assert_eq!(again.current(), stored);
-        assert_eq!(again.update(vec![], None).unwrap().revision, 3);
+        assert_eq!(again.update(vec![]).unwrap().revision, 3);
     }
 
     #[test]
@@ -613,19 +595,15 @@ mod tests {
         let seen = Arc::new(Seen(Mutex::new(Vec::new())));
         svc.set_observer(Some(seen.clone()));
         let first = svc
-            .update(
-                vec![TodoItem {
-                    content: "A".into(),
-                    status: TodoStatus::Pending,
-                    active_form: "Doing A".into(),
-                }],
-                None,
-            )
+            .update(vec![TodoItem {
+                content: "A".into(),
+                status: TodoStatus::Pending,
+            }])
             .unwrap();
         std::fs::remove_file(&path).unwrap();
         std::fs::create_dir(&path).unwrap();
         std::fs::write(path.join("keep"), "x").unwrap();
-        let err = svc.update(vec![], None).unwrap_err();
+        let err = svc.update(vec![]).unwrap_err();
         assert!(err.contains("could not be saved"), "{err}");
         assert_eq!(svc.current(), first);
         assert_eq!(*seen.0.lock().unwrap(), vec![1]);
@@ -644,7 +622,7 @@ mod tests {
             let svc = PlanService::open(path.clone());
             assert!(svc.problem().is_some(), "{text}");
             assert_eq!(svc.current(), PlanState::default());
-            let err = svc.update(vec![], None).unwrap_err();
+            let err = svc.update(vec![]).unwrap_err();
             assert!(err.contains("cannot be read"), "{err}");
             assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
         }
@@ -666,14 +644,10 @@ mod tests {
                 let svc = Arc::clone(&svc);
                 s.spawn(move || {
                     for j in 0..5 {
-                        svc.update(
-                            vec![TodoItem {
-                                content: format!("{i}-{j}"),
-                                status: TodoStatus::Pending,
-                                active_form: "Doing".into(),
-                            }],
-                            None,
-                        )
+                        svc.update(vec![TodoItem {
+                            content: format!("{i}-{j}"),
+                            status: TodoStatus::Pending,
+                        }])
                         .unwrap();
                     }
                 });
@@ -692,7 +666,7 @@ mod tests {
         let files = dir.path().join("s.files");
         let svc = PlanService::in_dir(&files);
         svc.close();
-        assert!(svc.update(vec![], None).is_err());
+        assert!(svc.update(vec![]).is_err());
         assert!(!files.exists());
     }
 

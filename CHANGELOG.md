@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Commit 269 (2026/12/12)
+
+- Breaking change: simplify `TodoWrite` (`TodoItem`, `PlanState`, `PlanService`) to 2-field steps (`content`, `status`), removing `activeForm` and top-level `explanation` (while keeping legacy `plan.json` deserialization), expanding `TodoStatus` to 5 statuses (`pending`, `in_progress`, `completed`, `skipped`, `failed`), allowing multiple concurrent `in_progress` steps, and capping plans at `MAX_STEPS = 12`.
+- Remove `<plan>` from top-level `system` prompts (`RequestContext`, `request_system`, `join_system`) to preserve KV prompt caching across `TodoWrite` updates, injecting `<plan>` as a mid-conversation `Message::system` (`sync_plan_reinject`) only on cold session resume, compaction (including mid-turn `ensure_budget` and `ContextOverflow` retries), or context reset, and excluding stale `<plan>` blocks in `compact.rs`.
+- Update `apps/bricks-desktop` (`engine.ts`, `WorkPlanPopover.tsx`, `en.ts`, `fr.ts`, unit tests) and documentation (`docs/cli.md`, `docs/content/docs/{built-in-tools,system-prompts,api-tools}.mdx`) to match the simplified 5-status plan contract.
+
 ### Commit 268 (2026/12/12)
 
 - Add per-tool `strict: true` schema opt-in (`ToolDefinition.strict`, `Tool::strict_schema`) enabled on `DocBuild`, `Edit`, `Read`, `TodoWrite`, `Ask`, `Agent`, `Managent`, and `Messagent` (keeping `McpTool` and other tools non-strict), gated by `Compat.strict_tools` (`true` by default on official `openai.com` and `anthropic.com` endpoints, `false` elsewhere).

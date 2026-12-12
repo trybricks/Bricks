@@ -418,33 +418,25 @@ Create and update the plan of the conversation: the complete list of its steps, 
   type={{
     todos: {
       type: 'array',
-      description: 'The complete updated list of steps. An empty list clears the plan.',
+      description: 'The full ordered list of steps (at most 12). An empty list clears the plan.',
       required: true,
     },
     'todos[].content': {
       type: 'string',
-      description: 'Task description in imperative form ("Fix the tests").',
+      description: 'Short imperative step title (2-6 words, for example "Fix the tests").',
       required: true,
     },
     'todos[].status': {
-      type: '"pending" | "in_progress" | "completed"',
-      description: 'Current task state.',
+      type: '"pending" | "in_progress" | "completed" | "skipped" | "failed"',
+      description: 'Current step state (`completed`, `skipped`, and `failed` are terminal states).',
       required: true,
-    },
-    'todos[].activeForm': {
-      type: 'string',
-      description: 'Present continuous form ("Fixing the tests").',
-      required: true,
-    },
-    explanation: {
-      type: 'string',
-      description: 'Optional: why the plan changed (a step added, dropped or blocked).',
     },
   }}
 />
 
-- At most one step may be `in_progress`. An invalid update is refused with an error, and the previous plan stays.
+- Up to 12 steps are allowed (`MAX_STEPS = 12`), each with non-empty `content`. Multiple steps may be `in_progress` at the same time (for parallel work). An invalid update or unknown field is refused with an error, and the previous plan stays unchanged.
 - Each accepted update takes the next revision, clearing included.
+- Legacy `plan.json` files that contain `activeForm` or `explanation` fields still deserialize cleanly for backward compatibility (unknown fields are ignored when reading stored plans).
 - A conversation has its own plan. A sub-agent never shares its parent's; a sub-agent that has TodoWrite keeps its own plan in memory.
 
 ---

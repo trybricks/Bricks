@@ -1,6 +1,6 @@
 // Compact plan trigger placed beside the WorkBlock duration bar, opening the
 // full plan checklist in a shadcn/ui Popover using Trace primitives.
-import { CircleCheckIcon, CircleDotIcon, CircleIcon } from 'lucide-react'
+import { CircleCheckIcon, CircleDotIcon, CircleIcon, CircleSlashIcon, CircleXIcon } from 'lucide-react'
 import { t, useLanguage } from '$lib/i18n/i18n'
 import { Popover, PopoverContent, PopoverTrigger } from '$lib/components/ui/popover'
 import { Trace, TraceIcon, TraceLine, TraceTitle } from '$lib/components/ui/trace'
@@ -20,11 +20,19 @@ const STATUS_LABEL: Record<PlanStatus, string> = {
   get completed() {
     return t('conversation.planCompleted')
   },
+  get skipped() {
+    return t('conversation.planSkipped')
+  },
+  get failed() {
+    return t('conversation.planFailed')
+  },
 }
 
 function StepIcon({ status }: { status: PlanStatus }) {
   if (status === 'completed') return <CircleCheckIcon aria-hidden="true" />
   if (status === 'in_progress') return <CircleDotIcon aria-hidden="true" />
+  if (status === 'skipped') return <CircleSlashIcon aria-hidden="true" />
+  if (status === 'failed') return <CircleXIcon aria-hidden="true" />
   return <CircleIcon aria-hidden="true" />
 }
 
@@ -71,7 +79,10 @@ export function WorkPlanPopover({ plan, running = false }: WorkPlanPopoverProps)
   if (total === 0) return null
 
   const done = plan.todos.filter((step) => step.status === 'completed').length
-  const working = running && done < total
+  const finished = plan.todos.filter(
+    (step) => step.status === 'completed' || step.status === 'skipped' || step.status === 'failed',
+  ).length
+  const working = running && finished < total
 
   return (
     <Popover>
@@ -111,28 +122,30 @@ export function WorkPlanPopover({ plan, running = false }: WorkPlanPopoverProps)
             <TraceLine
               key={index}
               status={
-                step.status === 'pending'
-                  ? 'pending'
-                  : working && step.status === 'in_progress'
-                    ? 'running'
-                    : undefined
+                step.status === 'failed'
+                  ? 'error'
+                  : step.status === 'pending'
+                    ? 'pending'
+                    : working && step.status === 'in_progress'
+                      ? 'running'
+                      : undefined
               }
             >
               <TraceIcon>
                 <StepIcon status={step.status} />
               </TraceIcon>
-              <TraceTitle className="whitespace-normal break-words">
+              <TraceTitle
+                className={cn(
+                  'whitespace-normal break-words',
+                  step.status === 'skipped' && 'line-through opacity-60',
+                )}
+              >
                 <span className="sr-only">{`${STATUS_LABEL[step.status]}: `}</span>
-                {step.status === 'in_progress' ? (step.activeForm || step.content) : step.content}
+                {step.content}
               </TraceTitle>
             </TraceLine>
           ))}
         </Trace>
-        {plan.explanation && (
-          <p className="mt-2 border-t border-border pt-2 text-xs break-words text-muted-foreground">
-            {plan.explanation}
-          </p>
-        )}
       </PopoverContent>
     </Popover>
   )

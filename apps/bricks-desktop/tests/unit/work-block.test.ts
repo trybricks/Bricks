@@ -204,11 +204,11 @@ describe('WorkBlock with showPlan', () => {
 					version: 1,
 					revision: 1,
 					updated_at: T0 + 1,
-					explanation: 'Étape par étape.',
 					todos: [
-						{ content: 'Installer @base-ui/react', activeForm: 'Installation en cours', status: 'completed' },
-						{ content: 'Remplacer Radix', activeForm: 'Remplacement des imports Radix', status: 'in_progress' },
-						{ content: 'Vérifier les types', activeForm: 'Vérification des types', status: 'pending' },
+						{ content: 'Installer @base-ui/react', status: 'completed' },
+						{ content: 'Remplacer Radix', status: 'in_progress' },
+						{ content: 'Ignorer les vieux styles', status: 'skipped' },
+						{ content: 'Vérifier les types', status: 'failed' },
 					],
 				},
 			}),
@@ -217,7 +217,7 @@ describe('WorkBlock with showPlan', () => {
 
 		show(conv, true);
 		expect(text()).toContain('A travaillé 21s');
-		expect(text()).toContain('1/3 étapes');
+		expect(text()).toContain('1/4 étapes');
 
 		const planTrigger = target.querySelector<HTMLButtonElement>('[data-slot="work-plan-trigger"]');
 		expect(planTrigger).not.toBeNull();
@@ -229,10 +229,13 @@ describe('WorkBlock with showPlan', () => {
 
 		const popover = document.querySelector<HTMLElement>('[data-slot="work-plan-popover"]');
 		expect(popover).not.toBeNull();
-		expect(popover!.textContent).toContain('1 sur 3 faites');
+		expect(popover!.textContent).toContain('1 sur 4 faites');
 		expect(popover!.textContent).toContain('Installer @base-ui/react');
-		expect(popover!.textContent).toContain('Remplacement des imports Radix');
+		expect(popover!.textContent).toContain('Remplacer Radix');
+		expect(popover!.textContent).toContain('Ignorer les vieux styles');
 		expect(popover!.textContent).toContain('Vérifier les types');
-		expect(popover!.textContent).toContain('Étape par étape.');
+		expect(popover!.textContent).toContain('ignorée');
+		expect(popover!.textContent).toContain('échouée');
+		expect(popover!.querySelector('[data-status="error"]')).not.toBeNull();
 	});
 });

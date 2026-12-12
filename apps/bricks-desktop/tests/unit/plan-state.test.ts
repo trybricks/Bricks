@@ -9,13 +9,14 @@ import { EnvelopeFeed, PROJECT_ID, SESSION_ID, T0, openedSession, snapshot } fro
 const OTHER_SESSION_ID = 'sess-other';
 
 const STEPS: PlanStep[] = [
-	{ content: 'Lire le code', status: 'completed', activeForm: 'Lecture du code' },
-	{ content: 'Écrire les tests', status: 'in_progress', activeForm: 'Écriture des tests' }
+	{ content: 'Lire le code', status: 'completed' },
+	{ content: 'Écrire les tests', status: 'in_progress' },
+	{ content: 'Ignorer optionnel', status: 'skipped' }
 ];
 
 /** A plan at `revision`, with the steps given (none: a cleared plan). */
 function plan(revision: number, todos: PlanStep[] = STEPS): PlanState {
-	return { version: 1, revision, todos, updated_at: T0 + revision, explanation: `révision ${revision}` };
+	return { version: 1, revision, todos, updated_at: T0 + revision };
 }
 
 /** A conversation opened on a snapshot holding `held` (none when omitted), with nothing replayed. */
@@ -130,6 +131,6 @@ describe('Conversation.apply: envelopes of plan_updated', () => {
 		const recent = [feed.next({ type: 'plan_updated', plan: plan(2, []) })];
 		const conv = openWith(plan(3), { recent, lastSeq: 0 });
 		expect(conv.plan?.revision).toBe(3);
-		expect(conv.plan?.todos).toHaveLength(2);
+		expect(conv.plan?.todos).toHaveLength(3);
 	});
 });

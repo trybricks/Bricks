@@ -225,8 +225,8 @@ async fn run() {
             .execute(
                 serde_json::json!({
                     "todos": [
-                        {"content": "Task A", "status": "in_progress", "activeForm": "Doing A"},
-                        {"content": "Task B", "status": "pending", "activeForm": "Doing B"},
+                        {"content": "Task A", "status": "in_progress"},
+                        {"content": "Task B", "status": "pending"},
                     ]
                 }),
                 &ctx,

@@ -488,12 +488,11 @@ async fn strict_tools_compliance_null_roundtrip_and_benchmark() {
         .await;
     assert!(!edit_res.is_error, "{}", edit_res.content);
 
-    // TodoWrite with null explanation
+    // TodoWrite with simplified 2-field step
     let todo_res = TodoWriteTool
         .execute(
             json!({
-                "todos": [{ "content": "Run bench", "status": "completed", "activeForm": "Running bench" }],
-                "explanation": null
+                "todos": [{ "content": "Run bench", "status": "completed" }]
             }),
             &ctx,
         )

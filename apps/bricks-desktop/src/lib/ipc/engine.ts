@@ -5,12 +5,11 @@
 
 export const SCHEMA_VERSION = 10
 
-export type PlanStatus = 'pending' | 'in_progress' | 'completed'
+export type PlanStatus = 'pending' | 'in_progress' | 'completed' | 'skipped' | 'failed'
 
 export interface PlanStep {
   content: string
   status: PlanStatus
-  activeForm: string
 }
 
 /** The session's plan (TodoWrite), `bricks_tools::todo_write::PlanState`.
@@ -20,7 +19,6 @@ export interface PlanState {
   version: number
   revision: number
   todos: PlanStep[]
-  explanation?: string
   /** Unix milliseconds of the last update (0: never updated). */
   updated_at: number
 }

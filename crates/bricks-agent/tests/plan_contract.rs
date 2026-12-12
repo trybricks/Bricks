@@ -241,12 +241,15 @@ fn plan_call(id: &str) -> Reply {
         "TodoWrite",
         json!({
             "todos": [
-                {"content": "Lire le code", "status": "completed", "activeForm": "Lecture du code"},
-                {"content": "Écrire les tests", "status": "in_progress", "activeForm": "Écriture des tests"}
-            ],
-            "explanation": "Plan initial"
+                {"content": "Lire le code", "status": "completed"},
+                {"content": "Écrire les tests", "status": "in_progress"}
+            ]
         }),
     )
+}
+
+fn messages_json(r: &CompletionRequest) -> String {
+    serde_json::to_string(&r.messages).unwrap()
 }
 
 fn stored(path: &Path) -> Value {
@@ -291,7 +294,6 @@ async fn a_plan_update_is_published_once_with_its_run_and_kept_on_disk() {
     assert_eq!(updates.len(), 1, "exactly one plan_updated");
     let plan = plan_of(updates[0]);
     assert_eq!(plan.revision, 1);
-    assert_eq!(plan.explanation.as_deref(), Some("Plan initial"));
     assert_eq!(
         steps(plan),
         vec![
@@ -312,7 +314,6 @@ async fn a_plan_update_is_published_once_with_its_run_and_kept_on_disk() {
 
     let file = stored(&w.plan_file(&ctl.session_id()));
     assert_eq!(file["revision"], 1);
-    assert_eq!(file["explanation"], "Plan initial");
     assert_eq!(file["todos"].as_array().unwrap().len(), 2);
     ctl.close().await;
 }
@@ -372,8 +373,7 @@ async fn a_new_message_resets_the_plan_and_a_refused_update_keeps_it_empty() {
         "t2",
         "TodoWrite",
         json!({"todos": [
-            {"content": "Premier", "status": "in_progress", "activeForm": "Premier"},
-            {"content": "Second", "status": "in_progress", "activeForm": "Second"}
+            {"content": "   ", "status": "in_progress"}
         ]}),
     );
     let script = Script::new(vec![
@@ -389,31 +389,23 @@ async fn a_new_message_resets_the_plan_and_a_refused_update_keeps_it_empty() {
 
     let reqs = script.requests();
     assert_eq!(reqs.len(), 4, "two runs: two requests each");
-    let same_run = system(&reqs[1].1);
-    assert!(same_run.contains("<plan revision=\"1\""));
-    assert!(same_run.contains("Écrire les tests"));
-    for (i, (_, req)) in reqs.iter().enumerate().skip(2) {
+    for (i, (_, req)) in reqs.iter().enumerate() {
         let s = system(req);
         assert!(
-            s.contains("<plan revision=\"2\">\n(empty plan)"),
-            "request {i} carries the cleared plan: {s}"
-        );
-        assert!(
-            !s.contains("Écrire les tests") && !s.contains("Plan initial"),
-            "request {i} no longer carries the previous steps or explanation"
+            !s.contains("<plan"),
+            "request {i} must not inject <plan into top-level system: {s}"
         );
     }
 
     let (is_error, output) = tool_result(&second, "t2");
-    assert!(is_error, "two steps in progress are refused");
-    assert!(output.contains("at most one step"), "{output}");
+    assert!(is_error, "empty step content is refused");
+    assert!(output.contains("empty `content`"), "{output}");
     assert!(output.contains("unchanged"), "{output}");
     let updates = plan_events(&second);
     assert_eq!(updates.len(), 1, "only the submission clears the plan");
     let cleared = plan_of(updates[0]);
     assert_eq!(cleared.revision, 2);
     assert!(cleared.todos.is_empty());
-    assert_eq!(cleared.explanation, None);
     assert_eq!(updates[0].run_id.as_deref(), Some(run_id(&second).as_str()));
     assert!(
         updates[0].seq
@@ -507,7 +499,8 @@ async fn a_failed_reset_still_sends_the_message_and_keeps_the_previous_plan() {
     );
     assert_eq!(ctl.snapshot().plan, before);
     assert_eq!(script.requests().len(), 3);
-    assert!(system(&script.requests()[2].1).contains("Écrire les tests"));
+    assert!(!system(&script.requests()[2].1).contains("<plan"));
+    assert!(messages_json(&script.requests()[2].1).contains("Écrire les tests"));
     ctl.close().await;
 }
 
@@ -546,9 +539,10 @@ async fn an_interrupted_run_keeps_its_plan_for_the_next_message() {
     let evs = submit(&ctl, &mut events, "Continue.").await;
     assert!(plan_events(&evs).is_empty(), "the plan is not cleared");
     assert_eq!(ctl.snapshot().plan, before);
+    assert!(!system(&script.requests()[2].1).contains("<plan"));
     assert!(
-        system(&script.requests()[2].1).contains("Écrire les tests"),
-        "the next request still carries the unfinished steps"
+        messages_json(&script.requests()[2].1).contains("Écrire les tests"),
+        "the next request still carries the unfinished steps in conversation history"
     );
     ctl.close().await;
 }
@@ -576,7 +570,6 @@ async fn clearing_the_plan_publishes_an_empty_revision_and_keeps_the_file() {
     let plan = plan_of(updates[1]);
     assert_eq!(plan.revision, 3);
     assert!(plan.todos.is_empty());
-    assert_eq!(plan.explanation, None);
     assert_eq!(ctl.snapshot().plan, *plan);
 
     let file_path = w.plan_file(&ctl.session_id());
@@ -599,7 +592,7 @@ async fn a_plan_survives_a_resume_and_a_new_session_has_its_own() {
         Reply::tool(
             "t2",
             "TodoWrite",
-            json!({"todos": [{"content": "Relire", "status": "pending", "activeForm": "Relecture"}]}),
+            json!({"todos": [{"content": "Relire", "status": "pending"}]}),
         ),
         Reply::text("Relu."),
     ]);
@@ -610,7 +603,7 @@ async fn a_plan_survives_a_resume_and_a_new_session_has_its_own() {
     ctl.close().await;
 
     // Same folder, same sessions: the plan is read back, whole, and the
-    // first message after the reopening keeps its unfinished steps.
+    // first message after the reopening keeps its unfinished steps via MCS.
     let (ctl, mut events) = open(w.config(&script, false), SessionChoice::Resume(id.clone())).await;
     assert_eq!(ctl.snapshot().plan, before, "durable across a resume");
     let evs = submit(&ctl, &mut events, "Suite.").await;
@@ -620,8 +613,17 @@ async fn a_plan_survives_a_resume_and_a_new_session_has_its_own() {
     assert_eq!(plan_of(updates[0]).todos[0].content, "Relire");
     assert_eq!(ctl.snapshot().plan, *plan_of(updates[0]));
     let reqs = script.requests();
-    assert!(system(&reqs[2].1).contains("Écrire les tests"));
-    assert!(system(&reqs[3].1).contains("Relire"));
+    assert!(!system(&reqs[2].1).contains("<plan"));
+    assert!(
+        reqs[2].1.messages.iter().any(|m| {
+            m.role == bricks_types::Role::System
+                && m.get_text()
+                    .is_some_and(|t| t.starts_with("<plan revision=\"1\"") && t.contains("Écrire les tests"))
+        }),
+        "cold resume re-injects <plan> as a mid-conversation system message"
+    );
+    assert!(!system(&reqs[3].1).contains("<plan"));
+    assert!(messages_json(&reqs[3].1).contains("Relire"));
     ctl.close().await;
 
     // A different new session of the same project: its own plan, none yet.
@@ -754,7 +756,7 @@ async fn an_unreadable_plan_file_is_kept_and_refuses_updates() {
     let refused_update = Reply::tool(
         "t2",
         "TodoWrite",
-        json!({"todos": [{"content": "Nouvelle étape", "status": "pending", "activeForm": "Nouvelle"}]}),
+        json!({"todos": [{"content": "Nouvelle étape", "status": "pending"}]}),
     );
     let script = Script::new(vec![
         plan_call("t1"),
@@ -856,12 +858,12 @@ async fn a_child_with_todowrite_keeps_its_own_plan() {
     let parent_step = Reply::tool(
         "t1",
         "TodoWrite",
-        json!({"todos": [{"content": "Étape du parent", "status": "pending", "activeForm": "Étape parent"}]}),
+        json!({"todos": [{"content": "Étape du parent", "status": "pending"}]}),
     );
     let child_step = Reply::tool(
         "c1",
         "TodoWrite",
-        json!({"todos": [{"content": "Étape enfant", "status": "in_progress", "activeForm": "Étape enfant"}]}),
+        json!({"todos": [{"content": "Étape enfant", "status": "in_progress"}]}),
     );
     let script = Script::new(vec![
         parent_step,
@@ -901,15 +903,17 @@ async fn a_child_with_todowrite_keeps_its_own_plan() {
     assert!(children.len() >= 2, "the child asked twice");
     // Before its own update, the child sees no parent's step.
     assert!(!system(children[0]).contains("Étape du parent"));
-    // After it, its own plan, and never the parent's.
-    let after = system(children[children.len() - 1]);
-    assert!(after.contains("Étape enfant"), "{after}");
-    assert!(!after.contains("Étape du parent"), "{after}");
+    assert!(!messages_json(children[0]).contains("Étape du parent"));
+    // After it, its own plan in messages, never in system and never the parent's.
+    let after = children[children.len() - 1];
+    assert!(!system(after).contains("<plan"));
+    assert!(messages_json(after).contains("Étape enfant"));
+    assert!(!messages_json(after).contains("Étape du parent"));
 
     // The parent's last request: its own step, never the child's.
     let last_parent = reqs.iter().map(|(_, r)| r).rfind(|r| is_parent(r)).unwrap();
-    let p = system(last_parent);
-    assert!(p.contains("Étape du parent"), "{p}");
-    assert!(!p.contains("Étape enfant"), "{p}");
+    assert!(!system(last_parent).contains("<plan"));
+    assert!(messages_json(last_parent).contains("Étape du parent"));
+    assert!(!messages_json(last_parent).contains("Étape enfant"));
     ctl.close().await;
 }

@@ -132,7 +132,6 @@ pub(crate) fn context(
     shell: Option<(Option<std::path::PathBuf>, bool)>,
     shell_dir: Option<std::path::PathBuf>,
     model: ModelIdentity,
-    plan: Option<bricks_tools::todo_write::PlanState>,
 ) -> RequestContext {
     RequestContext {
         now: Some(env.started_at),
@@ -152,7 +151,6 @@ pub(crate) fn context(
             .filter(|d| d != tools_dir)
             .map(|d| d.display().to_string()),
         model: Some(model),
-        plan,
     }
 }
 
@@ -369,9 +367,9 @@ mod tests {
     fn request_context_timestamp_stays_fixed_within_an_instance() {
         let dir = tempfile::tempdir().unwrap();
         let env = RequestEnv::default();
-        let first = context(&env, dir.path(), None, None, ModelIdentity::default(), None);
+        let first = context(&env, dir.path(), None, None, ModelIdentity::default());
         std::thread::sleep(Duration::from_millis(10));
-        let second = context(&env, dir.path(), None, None, ModelIdentity::default(), None);
+        let second = context(&env, dir.path(), None, None, ModelIdentity::default());
         assert_eq!(first.now, second.now);
     }
 

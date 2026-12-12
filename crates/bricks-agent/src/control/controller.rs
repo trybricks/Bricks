@@ -1916,14 +1916,11 @@ impl Controller {
                 if let Some(plan) = self.agent().plan() {
                     let current = plan.current();
                     let done = !current.todos.is_empty()
-                        && current
-                            .todos
-                            .iter()
-                            .all(|t| t.status == bricks_tools::todo_write::TodoStatus::Completed);
+                        && current.todos.iter().all(|t| t.status.is_terminal());
                     let succeeded = self.inner.last_run_succeeded.load(Ordering::SeqCst);
-                    if (!current.todos.is_empty() || current.explanation.is_some())
+                    if !current.todos.is_empty()
                         && (succeeded || done)
-                        && let Err(e) = plan.update_by(Vec::new(), None, Some(&run_id))
+                        && let Err(e) = plan.update_by(Vec::new(), Some(&run_id))
                     {
                         self.inner.queue.push_now(
                             Some(&run_id),

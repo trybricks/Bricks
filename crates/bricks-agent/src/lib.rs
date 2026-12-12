@@ -356,6 +356,9 @@ pub struct Agent {
     pub(crate) raw_refs:
         Arc<parking_lot::Mutex<std::collections::HashMap<String, bricks_compression::RawRef>>>,
     pub(crate) compaction_state: Arc<parking_lot::Mutex<runner::CompactionState>>,
+    /// Set on cold resume or compaction so the next turn re-injects `<plan>` as a
+    /// mid-conversation system message instead of mutating the top-level prompt.
+    pub(crate) plan_needs_reinject: std::sync::atomic::AtomicBool,
     /// Configuration diagnostics, reported once at the first run.
     pub(crate) config_notes: parking_lot::Mutex<Vec<String>>,
     /// Messages of the stored history loaded when the session opened
@@ -997,18 +1000,17 @@ impl Agent {
             }
             None => self.system_prompt.clone(),
         };
-        self.join_system(base, None)
+        self.join_system(base)
     }
 
     /// The configured or assembled prompt, the catalog of skills (names and
-    /// descriptions only), the plan block (raw prompts only), the recalled
-    /// long-term memory block, then the appended instructions.
-    fn join_system(&self, base: Option<String>, plan: Option<String>) -> Option<String> {
+    /// descriptions only), the recalled long-term memory block, then the
+    /// appended instructions.
+    fn join_system(&self, base: Option<String>) -> Option<String> {
         let parts: Vec<String> = [
             // A preloaded skill withdrawn since leaves the prompt.
             base.map(|b| self.without_withdrawn_skills(b)),
             self.skills_catalog(),
-            plan,
             self.recalled.lock().clone(),
             self.append_system_prompt.clone(),
         ]
@@ -1021,7 +1023,7 @@ impl Agent {
     /// The system prompt of one request announcing `tools`, sent with
     /// `selection` and `options`: the conditional guidance follows those
     /// tools, the dynamic part describes this request (date, environment,
-    /// git, model, plan). Kept as the last system built.
+    /// git, model). Kept as the last system built.
     pub(crate) async fn request_system(
         &self,
         tools: &[String],
@@ -1029,12 +1031,7 @@ impl Agent {
         options: &bricks_provider::ProviderOptions,
     ) -> Option<String> {
         let has = |n: &str| tools.iter().any(|t| t == n);
-        let plan = self
-            .plan()
-            .filter(|_| has("TodoWrite"))
-            .map(|p| p.current())
-            .filter(|p| p.revision > 0);
-        let (base, raw_plan) = match &self.prompt_options {
+        let base = match &self.prompt_options {
             Some(o) => {
                 let mut o = o.clone();
                 o.tools_available = tools.to_vec();
@@ -1086,18 +1083,13 @@ impl Agent {
                         shell,
                         shell_dir,
                         model,
-                        plan,
                     ));
                 }
-                (Some(system_prompt::build_system_prompt(&o)), None)
+                Some(system_prompt::build_system_prompt(&o))
             }
-            None => (
-                self.system_prompt.clone(),
-                plan.as_ref()
-                    .map(|p| system_prompt::render_plan_block(p).trim_start().to_string()),
-            ),
+            None => self.system_prompt.clone(),
         };
-        let system = self.join_system(base, raw_plan);
+        let system = self.join_system(base);
         *self.last_system.lock() = system.clone();
         system
     }
@@ -1124,6 +1116,16 @@ impl Agent {
         self.extensions
             .get::<bricks_tools::todo_write::PlanHandle>()
             .map(|h| Arc::clone(&h.0))
+    }
+
+    pub(crate) fn mark_plan_needs_reinject(&self) {
+        self.plan_needs_reinject
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+
+    pub(crate) fn take_plan_needs_reinject(&self) -> bool {
+        self.plan_needs_reinject
+            .swap(false, std::sync::atomic::Ordering::AcqRel)
     }
 
     /// Built-in tools, then MCP tools, then the tools the host lends this
@@ -1975,6 +1977,7 @@ impl AgentBuilder {
             snapshots,
             raw_refs: Arc::new(parking_lot::Mutex::new(std::collections::HashMap::new())),
             compaction_state: Arc::new(parking_lot::Mutex::new(runner::CompactionState::default())),
+            plan_needs_reinject: std::sync::atomic::AtomicBool::new(false),
             config_notes: parking_lot::Mutex::new(bricks.diagnostics),
             restored_unannounced: parking_lot::Mutex::new(None),
             turns_elapsed_cadence: if self.turns_elapsed_cadence == 0 {

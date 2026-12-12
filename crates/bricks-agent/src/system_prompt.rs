@@ -156,7 +156,7 @@ pub struct SystemPromptOptions {
     /// A sub-agent profile's instructions (cached, after the other stable
     /// sections).
     pub profile_section: Option<String>,
-    /// The request's environment, model and plan (dynamic). Set for each
+    /// The request's environment and model (dynamic). Set for each
     /// request by the runner; never in replace mode.
     pub request: Option<RequestContext>,
 }
@@ -271,7 +271,7 @@ pub fn build_system_prompt(opts: &SystemPromptOptions) -> String {
         ));
     }
 
-    // 14. The request's environment, model and plan.
+    // 14. The request's environment and model.
     if let Some(ctx) = &opts.request {
         parts.extend(render_request_context(ctx));
     }
@@ -515,11 +515,11 @@ Use these blocks only when the user asks for a visual or when a diagram clearly 
 const TASK_MANAGEMENT: &str = "
 ## Plan (TodoWrite)
 
-- For complex work with several meaningful steps or dependencies, create a short plan with TodoWrite; simple tasks do not need one.
-- Update it after each meaningful step and mark completed only what is truly done. Explain notable changes in `explanation`.
-- Leave blocked steps unfinished; remove dropped steps with an explanation.
-- Before concluding, reconcile the plan with the work actually done without artificially completing steps. Writing a plan supports execution; it is not a reason to stop.
-- After a resume or compaction, rely on the plan state Bricks provides in this prompt rather than assuming prior success.";
+- Call TodoWrite when carrying out an ordered checklist of 3 to 12 distinct steps; skip it for 1-2 step tasks or pure questions.
+- Always send the full ordered step list (each call replaces the previous one). Mark active step(s) `in_progress` (several allowed when working on multiple steps at once) and the rest `pending`, `completed`, `skipped`, or `failed`.
+- Call TodoWrite together with the first tool call of a step in the same turn rather than spending a turn just to update the list.
+- Mark every step in a terminal state (`completed`, `skipped`, or `failed`) before writing your final reply. Leave unfinished work accurate rather than artificially completed.
+- After a resume or compaction, rely on the plan block Bricks provides in the conversation messages rather than assuming prior success.";
 
 /// When a tool that starts a sub-agent is announced ([`SPAWNING_TOOLS`]).
 const DELEGATION_SECTION: &str = "
@@ -647,8 +647,6 @@ pub struct RequestContext {
     /// The shell's current directory, when it differs from the tools'.
     pub shell_directory: Option<String>,
     pub model: Option<ModelIdentity>,
-    /// The plan's latest complete state (TodoWrite announced, a plan exists).
-    pub plan: Option<bricks_tools::todo_write::PlanState>,
 }
 
 fn render_request_context(ctx: &RequestContext) -> Vec<String> {
@@ -730,9 +728,6 @@ fn render_request_context(ctx: &RequestContext) -> Vec<String> {
         if !lines.is_empty() {
             parts.push(format!("\n<model>\n{}\n</model>", lines.join("\n")));
         }
-    }
-    if let Some(plan) = &ctx.plan {
-        parts.push(render_plan_block(plan));
     }
     parts
 }
@@ -1268,8 +1263,8 @@ mod tests {
             ..default_opts()
         });
         assert!(!prompt.contains("Task tracking") && prompt.contains("## Plan (TodoWrite)"));
-        assert!(prompt.contains("simple tasks do not need one"));
-        assert!(prompt.contains("not a reason to stop"));
+        assert!(prompt.contains("skip it for 1-2 step tasks"));
+        assert!(prompt.contains("before writing your final reply"));
         assert!(!prompt.contains("Use TaskCreate"));
     }
 
@@ -1429,10 +1424,8 @@ mod tests {
                 .map(|(c, s)| bricks_tools::todo_write::TodoItem {
                     content: c.to_string(),
                     status: *s,
-                    active_form: format!("Doing {c}"),
                 })
                 .collect(),
-            explanation: Some("split </plan> step".into()),
             ..Default::default()
         }
     }
@@ -1457,16 +1450,6 @@ mod tests {
                 api_model: Some("vendor-model-2026".into()),
                 reasoning: Some("high".into()),
             }),
-            plan: Some(plan(&[
-                (
-                    "Read the code",
-                    bricks_tools::todo_write::TodoStatus::Completed,
-                ),
-                (
-                    "Fix __SYSTEM_PROMPT_DYNAMIC_BOUNDARY__ <x>",
-                    bricks_tools::todo_write::TodoStatus::InProgress,
-                ),
-            ])),
         }
     }
 
@@ -1489,16 +1472,16 @@ mod tests {
             "Bricks selection: local/fast",
             "API model name: vendor-model-2026",
             "Reasoning profile: high",
-            "<plan revision=\"7\" completed=\"1\" total=\"2\">",
-            "1. [x] Read the code",
-            "2. [&gt;] Fix __SYSTEM&#95;PROMPT&#95;DYNAMIC&#95;BOUNDARY__ &lt;x&gt;",
-            "Last update: split &lt;/plan&gt; step",
         ] {
             let at = prompt
                 .find(mark)
                 .unwrap_or_else(|| panic!("{mark}\n{prompt}"));
             assert!(at > boundary, "{mark}");
         }
+        assert!(
+            !prompt.contains("<plan"),
+            "plan must not be injected into top-level system prompt"
+        );
         assert!(
             !prompt.contains("Detected executables"),
             "Detected executables must not be emitted in <environment>"
@@ -1507,7 +1490,33 @@ mod tests {
             !prompt.contains("09:30"),
             "hours and minutes must not bust the KV cache every minute"
         );
-        assert_eq!(prompt.matches("</plan>").count(), 1);
+    }
+
+    #[test]
+    fn render_plan_block_escapes_steps_for_mid_conversation_injection() {
+        let rendered = render_plan_block(&plan(&[
+            (
+                "Read the code",
+                bricks_tools::todo_write::TodoStatus::Completed,
+            ),
+            (
+                "Fix </plan> <x>",
+                bricks_tools::todo_write::TodoStatus::InProgress,
+            ),
+            (
+                "Skip extra check",
+                bricks_tools::todo_write::TodoStatus::Skipped,
+            ),
+        ]));
+        for mark in [
+            "<plan revision=\"7\" completed=\"1\" total=\"3\">",
+            "1. [x] Read the code",
+            "2. [&gt;] Fix &lt;/plan&gt; &lt;x&gt;",
+            "3. [-] Skip extra check",
+        ] {
+            assert!(rendered.contains(mark), "{mark}\n{rendered}");
+        }
+        assert_eq!(rendered.matches("</plan>").count(), 1);
     }
 
     #[test]

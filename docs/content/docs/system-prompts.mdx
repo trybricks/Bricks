@@ -8,7 +8,7 @@ import { Callout } from 'fumadocs-ui/components/callout';
 
 # System Prompts
 
-The system prompt is the instruction set sent to the model with every request. Bricks builds it from a fixed foundation, always first, and components included according to the agent's configuration and announced tools. The Bricks prompt of a session is assembled again for each request, from the tools that request announces; its dynamic part describes that request (date, environment, git state, model and plan).
+The system prompt is the instruction set sent to the model with every request. Bricks builds it from a fixed foundation, always first, and components included according to the agent's configuration and announced tools. The Bricks prompt of a session is assembled again for each request, from the tools that request announces; its dynamic part describes that request (date, environment, git state, and model).
 
 <Callout>
 The system prompt is split at a cache boundary. Everything before the boundary is static and eligible for provider-level prompt caching (saves tokens on multi-turn conversations). Everything after is recomputed each turn.
@@ -83,12 +83,7 @@ follow, then its preloaded skills.
 
 #### Plan (TodoWrite)
 
-**Included when:** `TodoWrite` is announced. It says how to keep the plan of a
-multi-step piece of work: a short list for significant steps (a simple request
-needs none), updated after each significant step, a step marked done only when
-it is, changes explained in `explanation`, and the plan reconciled before the
-answer. After a resume or a compaction, the plan block of the prompt is the
-reference, not an assumption.
+**Included when:** `TodoWrite` is announced (`TASK_MANAGEMENT`). It tells the model to call `TodoWrite` when carrying out an ordered checklist of 3 to 12 distinct steps (skipping it for 1-2 step tasks or pure questions), to send the full ordered list on each call, to allow multiple `in_progress` steps when working on several steps at once (marking the rest `pending`, `completed`, `skipped`, or `failed`), to call `TodoWrite` together with the first tool call of a step in the same turn instead of spending a turn just to update the list, and to mark every step in a terminal state (`completed`, `skipped`, or `failed`) before writing the final reply without faking completion for unfinished work. After a resume or compaction, it instructs the model to rely on the `<plan>` block provided in the conversation messages rather than assuming prior success.
 
 #### Delegation
 
@@ -190,23 +185,6 @@ Profil de raisonnement : high
 </model>
 ```
 
-#### Plan
-
-**Included when:** TodoWrite is announced and the session has a plan (a revision above 0).
-It is the plan's complete state, with each step marked `[x]` (completed), `[>]` (in
-progress) or `[ ]` (pending), and its last explanation:
-
-```xml
-<plan revision="3" completed="1" total="3">
-1. [x] Read the parser
-2. [>] Fix the offset bug
-3. [ ] Update the tests
-Last update: the offset bug is in the lexer
-</plan>
-```
-
-An empty plan is shown as `(plan vide)`.
-
 #### Git Status Snapshot
 
 **Included when:** `git_status` is provided (the working directory is a git repo). The
@@ -246,6 +224,20 @@ Search before creating new documents.
 </mcp_instructions>
 ```
 
+### Mid-Conversation Plan Injection
+
+`<plan>` is not part of the top-level dynamic system prompt sections, so top-level provider prompt caching stays intact as the plan changes. Instead, when `TodoWrite` is announced and the session has a non-empty plan (`revision > 0`), Bricks injects `<plan>` as a mid-conversation `Message::system` message only on cold session resume, compaction, or context reset (unless the latest plan block message already matches):
+
+```xml
+<plan revision="3" completed="1" total="3">
+1. [x] Read the parser
+2. [>] Fix the offset bug
+3. [ ] Update the tests
+</plan>
+```
+
+Each step uses `[x]` (`completed`), `[>]` (`in_progress`), `[ ]` (`pending`), `[-]` (`skipped`), or `[!]` (`failed`).
+
 ---
 
 ## Controlling the Prompt from Code
@@ -259,13 +251,14 @@ Agent::builder()
 
 With `system_prompt_options`, the prompt is built for each request: `tools_available`
 is set to the tools that request announces, and the request's environment, git state,
-model and plan are added after the boundary. This is what Bricks Desktop
+and model are added after the boundary. This is what Bricks Desktop
 uses. The options are kept as given; a prompt built once with
 `build_system_prompt` has no request context.
 
-With a raw `system_prompt(String)`, the string is sent as it is. The plan block is
-appended after it when TodoWrite is announced and the session has a plan; no environment,
-git or model block is added.
+With a raw `system_prompt(String)`, the string is sent as it is; no environment,
+git, model, or plan block is added to the top-level system prompt. When `TodoWrite`
+is announced and a non-empty plan exists, `<plan>` is injected as a mid-conversation
+`Message::system` only on cold session resume, compaction, or context reset.
 
 ### Replace entirely
 
@@ -310,18 +303,18 @@ Bricks Desktop gives each project's session the prompt options (the working
 directory, `has_memory` when long-term memory is configured,
 `has_auto_compact`). The tools each request announces decide the conditional guidance:
 the engine's tools, the native sub-agent tools when `[agents] enabled`, and `TodoWrite`.
-The environment, git state, model and plan are added for each request. The agent then
+The environment, git state, and model are added for each request. The agent then
 adds the skills catalog and recalled memory after the built prompt.
 
 ### Replace mode
 
 `replace_system_prompt: true` with a `custom_system_prompt` returns that text
 alone, followed by the dynamic boundary: no foundation, no other section, and
-none of the request blocks (environment, model, plan) or the git state.
+none of the request blocks (environment, model) or the git state.
 
 ### Escaped data
 
 Data inserted in the blocks described on this page (the working directory, the git
-state, the environment, the model, the plan and the skill catalog) is XML-escaped,
+state, the environment, the model, the skill catalog, and mid-conversation plan blocks) is XML-escaped,
 so a value cannot open or close a block. Skill activations escape their own data too. The reserved boundary marker inside data is
 neutralised. Bricks' own instructions are not escaped.

@@ -1157,6 +1157,7 @@ pub(super) async fn run_compaction(
             }
             agent.instruction_files.lock().mark_compacted();
             agent.memory_files.lock().mark_compacted();
+            agent.mark_plan_needs_reinject();
             agent.request_env.mark_full_git();
             agent
                 .context
@@ -1177,6 +1178,7 @@ pub(super) async fn run_compaction(
             )
             .await;
             super::refresh_memory_after_compaction(agent, tx).await;
+            super::sync_plan_reinject(agent);
         }
         // A cancellation is not an attempt on this history: the next
         // compaction may try it again, and it never counts as a failure.

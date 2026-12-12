@@ -1,7 +1,7 @@
 //! The plan of an agent built directly with the SDK builder (no controller):
 //! TodoWrite's plan is the agent's own, its updates are events of the agent,
-//! a raw prompt gets the plan block once a plan exists, and a provider that
-//! does not say its request identity still gets a working request.
+//! a raw prompt keeps a cache-stable system prompt across plan updates, and a
+//! provider that does not say its request identity still gets a working request.
 
 use bricks_agent::Agent;
 use bricks_agent::control::scripted::{Reply, Script, ScriptedProvider};
@@ -20,10 +20,9 @@ fn plan_call(id: &str) -> Reply {
         "TodoWrite",
         json!({
             "todos": [
-                {"content": "Lire le code", "status": "completed", "activeForm": "Lecture du code"},
-                {"content": "Écrire les tests", "status": "in_progress", "activeForm": "Écriture des tests"}
-            ],
-            "explanation": "Plan initial"
+                {"content": "Lire le code", "status": "completed"},
+                {"content": "Écrire les tests", "status": "in_progress"}
+            ]
         }),
     )
 }
@@ -77,7 +76,6 @@ async fn the_agents_own_plan_is_updated_and_published_as_its_event() {
     let plan = agent.plan().unwrap().current();
     assert_eq!(plan.revision, 1);
     assert_eq!(plan.todos.len(), 2);
-    assert_eq!(plan.explanation.as_deref(), Some("Plan initial"));
 
     let seen = seen.lock().unwrap();
     assert_eq!(seen.len(), 1, "one event for one update");
@@ -85,7 +83,7 @@ async fn the_agents_own_plan_is_updated_and_published_as_its_event() {
 }
 
 #[tokio::test]
-async fn a_raw_prompt_gets_the_plan_block_once_a_plan_exists() {
+async fn a_raw_prompt_keeps_a_stable_system_prompt_across_plan_updates() {
     let script = Script::new(vec![
         plan_call("t1"),
         Reply::text("ok"),
@@ -98,17 +96,12 @@ async fn a_raw_prompt_gets_the_plan_block_once_a_plan_exists() {
     agent.run("Suite.").await.unwrap();
 
     let reqs = script.requests();
-    // Before any update: the raw prompt, alone.
-    assert_eq!(system(&reqs[0].1), RAW);
-    // After the update, in the same run and in the next one: the raw prompt,
-    // then the plan's complete state.
-    for (i, (_, req)) in reqs.iter().enumerate().skip(1) {
-        let s = system(req);
-        assert!(
-            s.starts_with("RAW\n\n<plan revision=\"1\""),
-            "request {i}: {s}"
+    for (i, (_, req)) in reqs.iter().enumerate() {
+        assert_eq!(
+            system(req),
+            RAW,
+            "request {i} must keep top-level system prompt cache-stable"
         );
-        assert!(s.contains("Écrire les tests"), "request {i}: {s}");
     }
 }
 

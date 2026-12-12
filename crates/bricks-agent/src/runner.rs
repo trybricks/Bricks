@@ -507,6 +507,45 @@ pub(crate) async fn refresh_memory_after_compaction(
     }
 }
 
+pub(crate) fn sync_plan_reinject(agent: &Agent) {
+    if !agent.take_plan_needs_reinject() {
+        return;
+    }
+    let Some(plan_svc) = agent.plan() else {
+        return;
+    };
+    let has_todowrite = agent
+        .tool_list()
+        .iter()
+        .any(|t| t.name() == "TodoWrite");
+    if !has_todowrite {
+        return;
+    }
+    let plan = plan_svc.current();
+    if plan.revision == 0 || plan.todos.is_empty() {
+        return;
+    }
+    let text = crate::system_prompt::render_plan_block(&plan)
+        .trim_start()
+        .to_string();
+    {
+        let mut msgs = agent.messages.lock();
+        if msgs
+            .iter()
+            .rev()
+            .find(|m| crate::compact::is_plan_block_message(m))
+            .is_some_and(|m| m.get_text() == Some(text.as_str()))
+        {
+            return;
+        }
+        msgs.push(Message::system(text));
+    }
+    agent
+        .context
+        .lock()
+        .invalidate("plan state restored after resume or compaction");
+}
+
 async fn sync_memory_updates(agent: &Agent, event_tx: &mpsc::Sender<AgentEvent>) {
     if agent.memory_access == crate::agents::MemoryAccess::Off {
         return;
@@ -992,6 +1031,7 @@ async fn run_loop(
             }
         }
         sync_memory_updates(agent, &event_tx).await;
+        sync_plan_reinject(agent);
 
         // Build completion request
         let messages = agent.messages.lock().clone();
@@ -1015,9 +1055,8 @@ async fn run_loop(
         }
 
         // The system of this request: guidance for the tools it announces,
-        // its own date, environment, git state, model and plan (the plan's
-        // complete state replaces any reminder), built before the budget
-        // measures it.
+        // its own date, environment, git state, and model, built before
+        // the budget measures it.
         let announced: Vec<String> = tool_defs.iter().map(|d| d.name.clone()).collect();
         let system_with_nudge = agent.request_system(&announced, &selection, &options).await;
 

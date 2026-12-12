@@ -515,12 +515,19 @@ fn shorten(text: &str, head: usize, tail: usize) -> String {
     format!("{h} … [{} characters omitted] … {t}", n - head - tail)
 }
 
+pub(crate) fn is_plan_block_message(m: &Message) -> bool {
+    m.role == Role::System
+        && m.get_text()
+            .is_some_and(|t| t.trim_start().starts_with("<plan "))
+}
+
 fn is_engine_nudge(m: &Message) -> bool {
     (m.role == Role::User
         && m.get_text().is_some_and(|t| {
             t.starts_with("[system]") || t.starts_with("Continue from exactly where you stopped")
         }))
         || crate::memory_files::is_memory_update_message(m)
+        || is_plan_block_message(m)
 }
 
 /// Text of one message for the summary transcript, at a detail `level`
@@ -899,7 +906,7 @@ pub async fn compact_history_configured(
 
     let kept_recent: Vec<Message> = recent
         .iter()
-        .filter(|m| !crate::memory_files::is_memory_update_message(m))
+        .filter(|m| !crate::memory_files::is_memory_update_message(m) && !is_plan_block_message(m))
         .cloned()
         .collect();
     let mut new_messages = Vec::with_capacity(kept_recent.len() + 1);
@@ -1417,6 +1424,42 @@ mod tests {
                 .iter()
                 .any(crate::memory_files::is_memory_update_message),
             "stale <memory_update> should not remain after compaction"
+        );
+    }
+
+    #[tokio::test]
+    async fn plan_system_messages_are_excluded_from_summary_and_post_compaction_tail() {
+        let mut msgs = session();
+        msgs.insert(
+            2,
+            Message::system("<plan revision=\"1\" completed=\"0\" total=\"1\">\n1. [>] OLD_PLAN_MARKER\n</plan>"),
+        );
+        let tail_pos = msgs.len() - 1;
+        msgs.insert(
+            tail_pos,
+            Message::system("<plan revision=\"2\" completed=\"1\" total=\"1\">\n1. [x] RECENT_PLAN_MARKER\n</plan>"),
+        );
+
+        let summary_input = render_for_summary(&msgs, 50_000, &est());
+        assert!(!summary_input.contains("OLD_PLAN_MARKER"));
+        assert!(!summary_input.contains("RECENT_PLAN_MARKER"));
+        assert!(!summary_input.contains("<plan "));
+
+        let verbatim = user_messages_section(&msgs, 50_000, &est());
+        assert!(!verbatim.contains("OLD_PLAN_MARKER"));
+        assert!(!verbatim.contains("<plan "));
+
+        let (p, seen) = scripted(Ok("<summary>- Compacted ok</summary>"));
+        let run = compact_history(&p, &msgs, &est(), &plan()).await;
+        assert!(run.outcome.is_compacted(), "{:?}", run.outcome);
+
+        let prompt_sent = seen.lock().unwrap()[0].messages[0].get_all_text();
+        assert!(!prompt_sent.contains("OLD_PLAN_MARKER"));
+
+        let new_msgs = run.messages.unwrap();
+        assert!(
+            !new_msgs.iter().any(is_plan_block_message),
+            "stale <plan> blocks should not remain after compaction"
         );
     }
 }

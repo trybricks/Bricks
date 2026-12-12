@@ -131,6 +131,7 @@ pub(crate) async fn clear_context(agent: &Agent) -> Result<usize> {
     agent.read_file_state.clear();
     agent.instruction_files.lock().mark_compacted();
     agent.memory_files.lock().mark_compacted();
+    agent.mark_plan_needs_reinject();
     agent.request_env.mark_full_git();
     agent
         .context
@@ -164,6 +165,9 @@ pub(crate) async fn revise_context(agent: &Agent, position: usize) -> Result<usi
     let dropped_memory_update = before[position..]
         .iter()
         .any(crate::memory_files::is_memory_update_message);
+    let dropped_plan_block = before[position..]
+        .iter()
+        .any(crate::compact::is_plan_block_message);
     agent.snapshots.lock().push(crate::CompactionSnapshot {
         number,
         messages: before,
@@ -180,9 +184,15 @@ pub(crate) async fn revise_context(agent: &Agent, position: usize) -> Result<usi
     if position == 0 {
         agent.instruction_files.lock().mark_compacted();
         agent.memory_files.lock().mark_compacted();
+        agent.mark_plan_needs_reinject();
         agent.request_env.mark_full_git();
-    } else if dropped_memory_update {
-        agent.memory_files.lock().restore_initial_hashes();
+    } else {
+        if dropped_memory_update {
+            agent.memory_files.lock().restore_initial_hashes();
+        }
+        if dropped_plan_block {
+            agent.mark_plan_needs_reinject();
+        }
     }
     agent
         .context
@@ -236,6 +246,7 @@ pub(crate) async fn load_session_history(agent: &Agent) -> Result<Option<usize>>
     agent.compaction_state.lock().applied = snapshots.len();
     *agent.snapshots.lock() = snapshots;
     agent.messages.lock().extend(history);
+    agent.mark_plan_needs_reinject();
     agent
         .context
         .lock()
