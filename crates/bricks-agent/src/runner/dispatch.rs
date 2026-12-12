@@ -19,6 +19,29 @@ pub(super) struct CallSite<'a> {
     pub(super) turn: u32,
     pub(super) cumulative_cost: f64,
     pub(super) message_count: usize,
+    pub(super) repair_tool_call: Option<&'a crate::ToolCallRepairFn>,
+    pub(super) repair_agent: Option<&'a crate::Agent>,
+}
+
+impl CallSite<'_> {
+    fn has_repairer(&self) -> bool {
+        self.repair_tool_call.is_some()
+            || self
+                .repair_agent
+                .is_some_and(|agent| agent.auto_repair_tool_calls)
+    }
+
+    async fn try_repair(&self, req: crate::ToolCallRepairRequest) -> Option<serde_json::Value> {
+        if let Some(repair_fn) = self.repair_tool_call {
+            return repair_fn(req).await;
+        }
+        if let Some(agent) = self.repair_agent
+            && agent.auto_repair_tool_calls
+        {
+            return agent.repair_tool_call_via_model(&req).await;
+        }
+        None
+    }
 }
 
 /// What a call came to.
@@ -28,16 +51,84 @@ pub(super) struct CallRun {
     pub(super) executed: bool,
     /// The change the call was approved for, and executed.
     pub(super) change: Option<ChangePreview>,
+    /// The effective/repaired input used for this call.
+    pub(super) final_input: serde_json::Value,
+    /// Messages injected by `PostToolUse` hooks after execution completed.
+    pub(super) post_hook_messages: Vec<bricks_types::Message>,
 }
 
 impl CallRun {
-    pub(super) fn not_run(result: ToolResult) -> Self {
+    pub(super) fn not_run(result: ToolResult, final_input: serde_json::Value) -> Self {
         Self {
             result,
             executed: false,
             change: None,
+            final_input,
+            post_hook_messages: Vec::new(),
         }
     }
+}
+
+fn is_argument_validation_error(tool_name: &str, message: &str) -> bool {
+    let rejected_prefix = format!("Tool '{tool_name}' rejected your arguments:");
+    let wire_prefix =
+        format!("Tool '{tool_name}' did not run: the arguments you sent were not valid JSON");
+    message.starts_with(&rejected_prefix) || message.starts_with(&wire_prefix)
+}
+
+async fn run_post_tool_use_hooks(
+    site: &CallSite<'_>,
+    tool_name: &str,
+    tool_input: &serde_json::Value,
+    result: &ToolResult,
+) -> Vec<bricks_types::Message> {
+    let has_post = site
+        .hooks
+        .iter()
+        .any(|h| h.events().contains(&HookEvent::PostToolUse));
+    if !has_post {
+        return Vec::new();
+    }
+    let ctx = HookContext {
+        event: HookEvent::PostToolUse,
+        tool_name: Some(tool_name.to_string()),
+        tool_input: Some(tool_input.clone()),
+        tool_result: Some(result.content.clone()),
+        tool_is_error: Some(result.is_error),
+        turn: site.turn,
+        cumulative_cost_usd: site.cumulative_cost,
+        message_count: site.message_count,
+    };
+    let mut injected = Vec::new();
+    for hook in site.hooks {
+        if !hook.events().contains(&HookEvent::PostToolUse) {
+            continue;
+        }
+        match hook.on_event(&ctx).await {
+            HookAction::Continue => {}
+            HookAction::InjectMessage(msg) => injected.push(*msg),
+            HookAction::Block(reason) => {
+                tracing::warn!(
+                    hook = hook.name(),
+                    reason = %reason,
+                    "Ignoring Block action returned during PostToolUse"
+                );
+            }
+            HookAction::ModifyInput(_) => {
+                tracing::warn!(
+                    hook = hook.name(),
+                    "Ignoring ModifyInput action returned during PostToolUse"
+                );
+            }
+            HookAction::AdjustTurn(_) => {
+                tracing::warn!(
+                    hook = hook.name(),
+                    "Ignoring AdjustTurn action returned during PostToolUse"
+                );
+            }
+        }
+    }
+    injected
 }
 
 /// Decides a call and runs it.
@@ -55,69 +146,114 @@ pub(super) async fn decide_and_run(
     tool_name: &str,
     input: serde_json::Value,
 ) -> CallRun {
-    let mut input = input;
+    let schema = tool.input_schema();
+    let mut input =
+        bricks_tools::tool_feedback::repair_tool_input(&schema, &input).unwrap_or(input);
+    let mut used_repair_callback = false;
+
+    if bricks_tools::tool_feedback::is_wire_parse_failure(&input) && site.has_repairer() {
+        let err = input
+            .get(bricks_tools::tool_feedback::PARSE_ERROR_KEY)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("malformed JSON arguments")
+            .to_string();
+        used_repair_callback = true;
+        if let Some(candidate) = site
+            .try_repair(crate::ToolCallRepairRequest {
+                tool_name: tool_name.to_string(),
+                tool_description: tool.description().to_string(),
+                input_schema: schema.clone(),
+                input: input.clone(),
+                error: err,
+            })
+            .await
+            && !bricks_tools::tool_feedback::is_wire_parse_failure(&candidate)
+        {
+            input = bricks_tools::tool_feedback::repair_tool_input(&schema, &candidate)
+                .unwrap_or(candidate);
+        }
+    }
+
     // Set once a hook changed the input: that input was decided again and
     // is what runs (the hook is not run a second time on its own output).
     let mut hooked = false;
     let mut reapproved_after_stale = false;
-    for _ in 0..MAX_DECISION_ROUNDS {
+    let mut stale_rounds = 0u32;
+    while stale_rounds < MAX_DECISION_ROUNDS {
         let (approved, decide_reapproved) = match decide(site, tool, tool_name, &input).await {
             Decided::Run {
                 preview,
                 reapproved,
             } => (preview, reapproved),
             Decided::Denied(reason) => {
-                return CallRun::not_run(ToolResult::error(format!("Permission denied: {reason}")));
+                return CallRun::not_run(
+                    ToolResult::error(format!("Permission denied: {reason}")),
+                    input,
+                );
             }
-            Decided::NotRun(reason) => return CallRun::not_run(ToolResult::error(reason)),
+            Decided::NotRun(reason) => {
+                if !used_repair_callback
+                    && site.has_repairer()
+                    && is_argument_validation_error(tool_name, &reason)
+                {
+                    used_repair_callback = true;
+                    if let Some(candidate) = site
+                        .try_repair(crate::ToolCallRepairRequest {
+                            tool_name: tool_name.to_string(),
+                            tool_description: tool.description().to_string(),
+                            input_schema: schema.clone(),
+                            input: input.clone(),
+                            error: reason.clone(),
+                        })
+                        .await
+                        && candidate != input
+                        && !bricks_tools::tool_feedback::is_wire_parse_failure(&candidate)
+                    {
+                        input =
+                            bricks_tools::tool_feedback::repair_tool_input(&schema, &candidate)
+                                .unwrap_or(candidate);
+                        hooked = false;
+                        reapproved_after_stale = false;
+                        continue;
+                    }
+                }
+                return CallRun::not_run(ToolResult::error(reason), input);
+            }
         };
         let is_reapproved = reapproved_after_stale || decide_reapproved;
-        if hooked {
-            let mut exec_ctx = site.tool_ctx.clone();
-            if let Some(change) = &approved {
-                let state = ApprovedState::of(change);
-                exec_ctx.extensions = exec_ctx.extensions.with_local(if is_reapproved {
-                    state.into_reapproved()
-                } else {
-                    state
-                });
-            }
-            let result = execute_admitted(tool, input.clone(), &exec_ctx).await;
-            if is_stale_approval(&result) {
-                reapproved_after_stale = true;
+        let effective = if hooked {
+            input.clone()
+        } else {
+            let hook_ctx = HookContext {
+                event: HookEvent::PreToolUse,
+                tool_name: Some(tool_name.to_string()),
+                tool_input: Some(input.clone()),
+                tool_result: None,
+                tool_is_error: None,
+                turn: site.turn,
+                cumulative_cost_usd: site.cumulative_cost,
+                message_count: site.message_count,
+            };
+            let (effective, modified) = match bricks_hooks::run_hooks(site.hooks, &hook_ctx).await
+            {
+                HookAction::Block(reason) => {
+                    return CallRun::not_run(
+                        ToolResult::error(format!("Blocked by hook: {}", reason)),
+                        input,
+                    );
+                }
+                HookAction::ModifyInput(new_input) => (new_input, true),
+                _ => (input.clone(), false),
+            };
+            if modified {
+                // Other input, other call: decided again, even when its file
+                // changes look the same.
+                input = effective;
+                hooked = true;
                 continue;
             }
-            return CallRun {
-                result,
-                executed: true,
-                change: approved,
-            };
-        }
-
-        let hook_ctx = HookContext {
-            event: HookEvent::PreToolUse,
-            tool_name: Some(tool_name.to_string()),
-            tool_input: Some(input.clone()),
-            tool_result: None,
-            tool_is_error: None,
-            turn: site.turn,
-            cumulative_cost_usd: site.cumulative_cost,
-            message_count: site.message_count,
+            effective
         };
-        let (effective, modified) = match bricks_hooks::run_hooks(site.hooks, &hook_ctx).await {
-            HookAction::Block(reason) => {
-                return CallRun::not_run(ToolResult::error(format!("Blocked by hook: {}", reason)));
-            }
-            HookAction::ModifyInput(new_input) => (new_input, true),
-            _ => (input.clone(), false),
-        };
-        if modified {
-            // Other input, other call: decided again, even when its file
-            // changes look the same.
-            input = effective;
-            hooked = true;
-            continue;
-        }
 
         let mut exec_ctx = site.tool_ctx.clone();
         if let Some(change) = &approved {
@@ -132,18 +268,51 @@ pub(super) async fn decide_and_run(
         if is_stale_approval(&result) {
             input = effective;
             reapproved_after_stale = true;
+            stale_rounds += 1;
             continue;
         }
+        if result.is_error
+            && !used_repair_callback
+            && site.has_repairer()
+            && is_argument_validation_error(tool_name, &result.content)
+        {
+            used_repair_callback = true;
+            if let Some(candidate) = site
+                .try_repair(crate::ToolCallRepairRequest {
+                    tool_name: tool_name.to_string(),
+                    tool_description: tool.description().to_string(),
+                    input_schema: schema.clone(),
+                    input: effective.clone(),
+                    error: result.content.clone(),
+                })
+                .await
+                && candidate != effective
+                && !bricks_tools::tool_feedback::is_wire_parse_failure(&candidate)
+            {
+                input = bricks_tools::tool_feedback::repair_tool_input(&schema, &candidate)
+                    .unwrap_or(candidate);
+                hooked = false;
+                reapproved_after_stale = false;
+                continue;
+            }
+        }
+        let post_hook_messages =
+            run_post_tool_use_hooks(site, tool_name, &effective, &result).await;
         return CallRun {
             result,
             executed: true,
             change: approved,
+            final_input: effective,
+            post_hook_messages,
         };
     }
-    CallRun::not_run(ToolResult::error(
-        "The file changed on disk while the change was awaiting approval, so nothing was \
-         written. Read the file again and retry.",
-    ))
+    CallRun::not_run(
+        ToolResult::error(
+            "The file changed on disk while the change was awaiting approval, so nothing was \
+             written. Read the file again and retry.",
+        ),
+        input,
+    )
 }
 
 /// What deciding a call came to.
@@ -642,6 +811,8 @@ mod tests {
             turn: 1,
             cumulative_cost: 0.0,
             message_count: 0,
+            repair_tool_call: None,
+            repair_agent: None,
         };
         let input = serde_json::json!({
             "file_path": path.display().to_string(),
@@ -706,6 +877,8 @@ mod tests {
             turn: 1,
             cumulative_cost: 0.0,
             message_count: 0,
+            repair_tool_call: None,
+            repair_agent: None,
         };
         let patch = decide_and_run(
             &site,
@@ -779,6 +952,8 @@ mod tests {
             turn: 1,
             cumulative_cost: 0.0,
             message_count: 0,
+            repair_tool_call: None,
+            repair_agent: None,
         };
         let run = decide_and_run(
             &site,

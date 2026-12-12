@@ -38,6 +38,8 @@ import type {
 } from '$lib/ipc/engine'
 import { TERMINAL_AGENT_STATES } from '$lib/ipc/engine'
 import { commandKey, fileKey, isShellCommand, operationKey } from '$lib/features/conversation/operations'
+import { isRecord } from '$lib/features/conversation/format'
+import { extractPartialFilePath } from '$lib/features/conversation/timeline/toolLine'
 import { responseByAnchor, responseGroups, type ResponseGroup } from '$lib/features/conversation/responses'
 import { ObservableStore } from './observable'
 
@@ -98,6 +100,17 @@ export interface ToolItem {
   output?: string
   durationMs?: number
   progress?: string
+  inputStreaming?: boolean
+  streamingInput?: string
+  streamingBytes?: number
+  streamingLines?: number
+}
+
+const STREAMING_PATH_TOOLS = new Set(['Write', 'Edit', 'DocBuild'])
+
+function hasFilePathField(input: unknown): boolean {
+  if (!isRecord(input)) return false
+  return typeof input.file_path === 'string' && input.file_path.trim() !== ''
 }
 
 /** A question of `Ask` and, once closed, how it ended. */
@@ -884,6 +897,18 @@ export class Conversation extends ObservableStore {
     if (this.runningRunId === null) {
       this.queuedMessages = []
       this.consumedQueueIds.clear()
+      for (let idx = 0; idx < this.items.length; idx += 1) {
+        const item = this.items[idx]
+        if (item.kind === 'tool' && item.inputStreaming) {
+          this.items[idx] = {
+            ...item,
+            inputStreaming: false,
+            streamingInput: undefined,
+            streamingBytes: undefined,
+            streamingLines: undefined,
+          }
+        }
+      }
     }
     this.busy = s.activity.state === 'busy' ? s.activity.what : null
     this.approvals.clear()
@@ -1247,6 +1272,8 @@ export class Conversation extends ObservableStore {
         case 'text_delta':
         case 'thinking_delta':
         case 'stream_retry':
+        case 'tool_input_start':
+        case 'tool_input_delta':
         case 'tool_started':
         case 'tool_progress':
         case 'tool_finished':
@@ -1327,19 +1354,84 @@ export class Conversation extends ObservableStore {
         itemsMutated = true
         break
       }
-      case 'tool_started':
-        this.closeAssistant()
-        this.items.push({
-          kind: 'tool',
-          id: localId('t'),
-          toolCallId: env.tool_call_id,
-          runId,
-          name: env.name,
-          input: env.input,
-          status: 'running',
-        })
+      case 'tool_input_start': {
+        const existingIdx = this.findToolIndexForCall(env.tool_call_id, runId)
+        if (existingIdx < 0) {
+          this.closeAssistant()
+          this.items.push({
+            kind: 'tool',
+            id: localId('t'),
+            toolCallId: env.tool_call_id,
+            runId,
+            name: env.name,
+            input: {},
+            status: 'running',
+            inputStreaming: true,
+            streamingInput: '',
+            streamingBytes: 0,
+            streamingLines: 0,
+          })
+          itemsMutated = true
+        }
+        break
+      }
+      case 'tool_input_delta': {
+        const idx = this.findRunningToolIndexForCall(env.tool_call_id, runId)
+        if (idx >= 0) {
+          const current = this.items[idx] as ToolItem
+          const buffer = (current.streamingInput ?? '') + env.delta
+          const streamingLines = buffer === '' ? 0 : buffer.split('\n').length
+          let nextInput = current.input
+          if (
+            current.inputStreaming !== false &&
+            STREAMING_PATH_TOOLS.has(current.name) &&
+            !hasFilePathField(current.input)
+          ) {
+            const extracted = extractPartialFilePath(buffer)
+            if (extracted) {
+              nextInput = { ...(isRecord(current.input) ? current.input : {}), file_path: extracted }
+            }
+          }
+          this.items[idx] = {
+            ...current,
+            input: nextInput,
+            inputStreaming: true,
+            streamingInput: buffer,
+            streamingBytes: env.bytes,
+            streamingLines,
+          }
+          itemsMutated = true
+        }
+        break
+      }
+      case 'tool_started': {
+        const existingIdx = this.findToolIndexForCall(env.tool_call_id, runId)
+        if (existingIdx >= 0) {
+          const current = this.items[existingIdx] as ToolItem
+          this.items[existingIdx] = {
+            ...current,
+            name: env.name,
+            input: env.input,
+            inputStreaming: false,
+            streamingInput: undefined,
+            streamingBytes: undefined,
+            streamingLines: undefined,
+          }
+        } else {
+          this.closeAssistant()
+          this.items.push({
+            kind: 'tool',
+            id: localId('t'),
+            toolCallId: env.tool_call_id,
+            runId,
+            name: env.name,
+            input: env.input,
+            status: 'running',
+          })
+        }
         itemsMutated = true
         break
+      }
       case 'tool_progress': {
         const idx = this.findToolIndex(env.tool_call_id, env.name)
         if (idx >= 0) {
@@ -1359,6 +1451,10 @@ export class Conversation extends ObservableStore {
             output: env.output,
             durationMs: env.duration_ms,
             progress: undefined,
+            inputStreaming: false,
+            streamingInput: undefined,
+            streamingBytes: undefined,
+            streamingLines: undefined,
           }
           itemsMutated = true
         }
@@ -1573,7 +1669,19 @@ export class Conversation extends ObservableStore {
         if (this.runningRunId === id) this.runningRunId = null
         for (let idx = 0; idx < this.items.length; idx += 1) {
           const item = this.items[idx]
-          if (item.kind !== 'tool' || item.status !== 'running' || item.runId !== id) continue
+          if (item.kind !== 'tool' || item.runId !== id) continue
+          if (item.status !== 'running') {
+            if (item.inputStreaming) {
+              this.items[idx] = {
+                ...item,
+                inputStreaming: false,
+                streamingInput: undefined,
+                streamingBytes: undefined,
+                streamingLines: undefined,
+              }
+            }
+            continue
+          }
           // A shell call that never reported an end is a command of unknown outcome.
           const live = this.liveRun(id)
           if (live && isShellCommand(item.name, item.input)) {
@@ -1590,7 +1698,18 @@ export class Conversation extends ObservableStore {
               output: null,
             })
           }
-          this.items[idx] = { ...item, status: 'error' }
+          this.items[idx] = {
+            ...item,
+            status: 'error',
+            ...(item.inputStreaming
+              ? {
+                  inputStreaming: false,
+                  streamingInput: undefined,
+                  streamingBytes: undefined,
+                  streamingLines: undefined,
+                }
+              : {}),
+          }
         }
         itemsMutated = true
         break
@@ -2166,6 +2285,25 @@ export class Conversation extends ObservableStore {
       endThinking(next)
       this.items[this.items.length - 1] = next
     }
+  }
+
+  private findToolIndexForCall(toolCallId: string, runId: string | undefined): number {
+    return this.items.findLastIndex(
+      (i): i is ToolItem =>
+        i.kind === 'tool' &&
+        i.toolCallId === toolCallId &&
+        (runId === undefined || i.runId === runId),
+    )
+  }
+
+  private findRunningToolIndexForCall(toolCallId: string, runId: string | undefined): number {
+    return this.items.findLastIndex(
+      (i): i is ToolItem =>
+        i.kind === 'tool' &&
+        i.toolCallId === toolCallId &&
+        i.status === 'running' &&
+        (runId === undefined || i.runId === runId),
+    )
   }
 
   private findToolIndex(toolCallId: string | undefined, name: string): number {

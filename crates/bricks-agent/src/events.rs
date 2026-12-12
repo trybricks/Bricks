@@ -25,6 +25,16 @@ pub enum AgentEvent {
     },
 
     // Tool lifecycle
+    ToolInputStart {
+        id: String,
+        name: String,
+    },
+    ToolInputDelta {
+        id: String,
+        name: String,
+        delta: String,
+        bytes: usize,
+    },
     ToolStart {
         name: String,
         id: String,

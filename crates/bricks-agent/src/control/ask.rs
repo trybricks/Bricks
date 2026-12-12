@@ -366,6 +366,7 @@ impl Tool for AskTool {
             description: Self::description_for(timer),
             input_schema: Self::schema_for(timer),
             strict: self.strict_schema(),
+            input_examples: Vec::new(),
         }
     }
 

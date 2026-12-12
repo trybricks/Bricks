@@ -128,6 +128,12 @@ pub trait Tool: Send + Sync {
         false
     }
 
+    /// Optional concrete input examples showing valid parameter shapes for this
+    /// tool. Forwarded to protocols that support tool-use examples (Anthropic).
+    fn input_examples(&self) -> Vec<Value> {
+        Vec::new()
+    }
+
     /// Convert to a ToolDefinition for the provider.
     fn to_definition(&self) -> ToolDefinition {
         ToolDefinition {
@@ -135,6 +141,7 @@ pub trait Tool: Send + Sync {
             description: self.description().to_string(),
             input_schema: self.input_schema(),
             strict: self.strict_schema(),
+            input_examples: self.input_examples(),
         }
     }
 }

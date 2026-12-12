@@ -75,12 +75,38 @@ pub(crate) fn build_body(ctx: &BuildCtx, req: &CompletionRequest) -> Result<Valu
             }
             tools.push(spec);
         }
-        body["tools"] = Value::Array(tools);
         if !req.tools.is_empty()
-            && req.options.get::<String>("tool_choice").as_deref() == Some("required")
+            && let Some(choice) = req.effective_tool_choice()
         {
-            body["tool_choice"] = json!({ "type": "any" });
+            body["tool_choice"] = match choice {
+                bricks_types::ToolChoice::Auto => json!({ "type": "auto" }),
+                bricks_types::ToolChoice::Required => json!({ "type": "any" }),
+                bricks_types::ToolChoice::None => json!({ "type": "none" }),
+                bricks_types::ToolChoice::Tool(name) => {
+                    let wire_name = req
+                        .tools
+                        .iter()
+                        .position(|t| t.name == name)
+                        .and_then(|idx| tools.get(idx))
+                        .and_then(|t| t["name"].as_str())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| crate::adapt::sanitize_name(&name));
+                    json!({ "type": "tool", "name": wire_name })
+                }
+            };
         }
+        body["tools"] = Value::Array(tools);
+    }
+    if let Some(os) = &req.output_schema {
+        body["output_config"] = json!({
+            "format": {
+                "type": "json_schema",
+                "schema": crate::adapt::adapt_output_schema(
+                    &os.schema,
+                    crate::adapt::SchemaDialect::AnthropicStrict,
+                ),
+            }
+        });
     }
     if !req.stop_sequences.is_empty() {
         body["stop_sequences"] = json!(req.stop_sequences);
@@ -583,12 +609,14 @@ mod tests {
             description: "d".into(),
             input_schema: json!({"type":"object"}),
             strict: false,
+            input_examples: Vec::new(),
         });
         r.tools.push(ToolDefinition {
             name: "b".into(),
             description: "d".into(),
             input_schema: json!({"type":"object"}),
             strict: false,
+            input_examples: Vec::new(),
         });
         let b = body(&r).unwrap();
         assert_eq!(b["system"][0]["cache_control"]["type"], "ephemeral");
@@ -616,6 +644,7 @@ mod tests {
             description: "d".into(),
             input_schema: json!({"type":"object"}),
             strict: false,
+            input_examples: Vec::new(),
         });
         r.messages.push(Message::user("first"));
         r.messages.push(Message::assistant("second"));
@@ -737,6 +766,7 @@ mod tests {
             description: "d".into(),
             input_schema: json!({"type":"object"}),
             strict: false,
+            input_examples: Vec::new(),
         });
         r.messages.push(Message::user("first"));
         r.messages.push(Message::system("mid-turn update"));
@@ -781,6 +811,7 @@ mod tests {
             description: "d".into(),
             input_schema: json!({"type":"object"}),
             strict: false,
+            input_examples: Vec::new(),
         });
         r_last_sys.messages.push(Message::user("first"));
         r_last_sys.messages.push(Message::system("final system"));
@@ -923,6 +954,7 @@ mod tests {
             description: "d".into(),
             input_schema: json!({"type":"object"}),
             strict: false,
+            input_examples: Vec::new(),
         });
         r.options.set("tool_choice", "required");
         r.stop_sequences = vec!["X".into()];
@@ -1129,6 +1161,67 @@ mod tests {
         assert_eq!(
             resp.message.get_all_text(),
             "Found [Tokio](https://docs.rs/tokio)"
+        );
+    }
+
+    #[test]
+    fn typed_tool_choice_and_output_schema_wire_mapping() {
+        use bricks_types::{OutputSchema, ToolChoice};
+
+        let mut r = CompletionRequest::new("m");
+        r.tools.push(ToolDefinition {
+            name: "read".into(),
+            description: "d".into(),
+            input_schema: json!({"type":"object"}),
+            strict: false,
+            input_examples: Vec::new(),
+        });
+
+        for (choice, expected) in [
+            (ToolChoice::Auto, json!({"type": "auto"})),
+            (ToolChoice::Required, json!({"type": "any"})),
+            (ToolChoice::None, json!({"type": "none"})),
+            (
+                ToolChoice::Tool("read".into()),
+                json!({"type": "tool", "name": "read"}),
+            ),
+        ] {
+            r.tool_choice = Some(choice);
+            let b = body(&r).unwrap();
+            assert_eq!(b["tool_choice"], expected);
+        }
+
+        // No tools -> no tool_choice even when requested.
+        let mut no_tools = CompletionRequest::new("m");
+        no_tools.tool_choice = Some(ToolChoice::None);
+        assert!(body(&no_tools).unwrap().get("tool_choice").is_none());
+
+        r.output_schema = Some(OutputSchema {
+            name: "result".into(),
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "ok": { "type": "boolean" },
+                    "note": { "type": "string", "minLength": 1 }
+                },
+                "required": ["ok"]
+            }),
+            strict: true,
+        });
+        let b = body(&r).unwrap();
+        assert_eq!(b["output_config"]["format"]["type"], "json_schema");
+        assert_eq!(
+            b["output_config"]["format"]["schema"]["additionalProperties"],
+            false
+        );
+        assert_eq!(
+            b["output_config"]["format"]["schema"]["required"],
+            json!(["ok"])
+        );
+        assert!(
+            b["output_config"]["format"]["schema"]["properties"]["note"]
+                .get("minLength")
+                .is_none()
         );
     }
 }

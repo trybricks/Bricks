@@ -115,6 +115,7 @@ async fn collect_real_toolset() -> Vec<ToolDefinition> {
             "required": ["endpoint"]
         }),
         strict: false,
+        input_examples: Vec::new(),
     });
     tools
 }

@@ -697,4 +697,76 @@ mod tests {
         );
         assert!(hub.unsubscribe(&id));
     }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn forwards_tool_input_start_and_delta_faithfully_after_flushing_pending_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Hub::new(Arc::new(ChangeJournal::at(dir.path().to_path_buf())));
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<serde_json::Value>();
+        let channel: Channel<DesktopEvent> = Channel::new(move |body| {
+            if let InvokeResponseBody::Json(text) = body
+                && let Ok(val) = serde_json::from_str::<serde_json::Value>(&text)
+            {
+                let _ = tx.send(val);
+            }
+            Ok(())
+        });
+        let id = hub.subscribe(channel);
+
+        hub.publish(delta_event("s1", "r1", 1, 100, "text_delta", "A"));
+        let _ = tokio::time::timeout(Duration::from_millis(50), rx.recv())
+            .await
+            .unwrap();
+
+        hub.publish(delta_event("s1", "r1", 2, 101, "text_delta", "B"));
+        let start = DesktopEvent::Engine {
+            project_id: Some("p1".into()),
+            envelope: serde_json::json!({
+                "schema": 10,
+                "session_id": "s1",
+                "run_id": "r1",
+                "seq": 3,
+                "at": 102,
+                "type": "tool_input_start",
+                "tool_call_id": "tc1",
+                "name": "Read",
+            }),
+        };
+        let delta = DesktopEvent::Engine {
+            project_id: Some("p1".into()),
+            envelope: serde_json::json!({
+                "schema": 10,
+                "session_id": "s1",
+                "run_id": "r1",
+                "seq": 4,
+                "at": 103,
+                "type": "tool_input_delta",
+                "tool_call_id": "tc1",
+                "name": "Read",
+                "delta": r#"{"file_path":"a.txt"}"#,
+                "bytes": 21,
+            }),
+        };
+        hub.publish(start.clone());
+        hub.publish(delta.clone());
+
+        let mut received = Vec::new();
+        for _ in 0..3 {
+            received.push(
+                tokio::time::timeout(Duration::from_millis(50), rx.recv())
+                    .await
+                    .expect("forwarded without coalescing delay")
+                    .unwrap(),
+            );
+        }
+        assert_eq!(
+            received,
+            vec![
+                serde_json::to_value(delta_event("s1", "r1", 2, 101, "text_delta", "B")).unwrap(),
+                serde_json::to_value(start).unwrap(),
+                serde_json::to_value(delta).unwrap(),
+            ]
+        );
+        assert!(hub.unsubscribe(&id));
+    }
 }

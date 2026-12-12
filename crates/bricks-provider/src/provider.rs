@@ -590,6 +590,12 @@ impl Provider for ConfiguredProvider {
     async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream> {
         let m = &self.model;
         let stream = m.declared.streaming;
+        let trace = request.trace.clone();
+        let start = std::time::Instant::now();
+        let timestamp_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
         let body = self.request_body(&request, stream)?;
 
         let http = self
@@ -603,20 +609,51 @@ impl Provider for ConfiguredProvider {
         // F-02: the status is checked before anything is spawned, so a non-2xx
         // is a typed `Err` from `complete()` — the only place the runner's
         // retry loop can see it.
-        let response = self
-            .client
-            .execute(http)
-            .await
-            .map_err(|e| BricksError::Http(e.without_url()))?;
+        let response = match self.client.execute(http).await {
+            Ok(resp) => resp,
+            Err(e) => {
+                let err_no_url = e.without_url();
+                if let Some(capture) = trace {
+                    capture.buffer.push(crate::trace::WireTraceRecord {
+                        turn: capture.turn,
+                        timestamp_ms,
+                        model: m.api_model.clone(),
+                        protocol: m.protocol.as_str().to_string(),
+                        http_status: err_no_url.status().map(|s| s.as_u16()),
+                        latency_ms: start.elapsed().as_millis() as u64,
+                        request_body: body,
+                        response_blocks: Vec::new(),
+                        stop_reason: None,
+                        usage: None,
+                        error: Some(self.redact(&err_no_url.to_string())),
+                        sse_chunks: Vec::new(),
+                    });
+                }
+                return Err(BricksError::Http(err_no_url));
+            }
+        };
+        let status = response.status().as_u16();
         if !response.status().is_success() {
-            let status = response.status().as_u16();
             let retry_after = crate::parse_retry_after(response.headers());
             let text = response.text().await.unwrap_or_default();
-            return Err(BricksError::from_http_status(
-                status,
-                retry_after,
-                self.redact(&text),
-            ));
+            let redacted = self.redact(&text);
+            if let Some(capture) = trace {
+                capture.buffer.push(crate::trace::WireTraceRecord {
+                    turn: capture.turn,
+                    timestamp_ms,
+                    model: m.api_model.clone(),
+                    protocol: m.protocol.as_str().to_string(),
+                    http_status: Some(status),
+                    latency_ms: start.elapsed().as_millis() as u64,
+                    request_body: body,
+                    response_blocks: Vec::new(),
+                    stop_reason: None,
+                    usage: None,
+                    error: Some(redacted.clone()),
+                    sse_chunks: Vec::new(),
+                });
+            }
+            return Err(BricksError::from_http_status(status, retry_after, redacted));
         }
 
         let mut unmetered: Vec<Modality> = request
@@ -636,6 +673,21 @@ impl Provider for ConfiguredProvider {
             unmetered,
         };
 
+        let mut recorder = trace.map(|capture| TraceRecorder {
+            capture,
+            start,
+            timestamp_ms,
+            model: m.api_model.clone(),
+            protocol: m.protocol.as_str(),
+            http_status: status,
+            request_body: body,
+            acc: crate::StreamAccumulator::new(),
+            sse_chunks: Vec::new(),
+            sse_bytes: 0,
+            error: None,
+            flushed: false,
+        });
+
         let (tx, rx) = mpsc::channel(256);
         let this = self.clone();
         let protocol = m.protocol;
@@ -644,7 +696,13 @@ impl Provider for ConfiguredProvider {
             tokio::spawn(async move {
                 let json: serde_json::Value = tokio::select! {
                     biased;
-                    _ = tx.closed() => return,
+                    _ = tx.closed() => {
+                        if let Some(rec) = recorder.as_mut() {
+                            rec.set_error("stream receiver closed before response read".into());
+                            rec.finish();
+                        }
+                        return;
+                    }
                     res = response.json() => match res {
                         Ok(j) => j,
                         Err(e) => {
@@ -657,6 +715,10 @@ impl Provider for ConfiguredProvider {
                                 "response is not valid JSON: {}",
                                 this.redact(&e.without_url().to_string())
                             );
+                            if let Some(rec) = recorder.as_mut() {
+                                rec.set_error(message.clone());
+                                rec.finish();
+                            }
                             let _ = tx.send(StreamEvent::Error { message, kind }).await;
                             return;
                         }
@@ -676,16 +738,18 @@ impl Provider for ConfiguredProvider {
                 match events {
                     Ok(events) => {
                         for ev in events {
-                            if tx.send(relay.map(ev)).await.is_err() {
+                            if !emit_traced_event(ev, &mut relay, &this, &mut recorder, &tx).await {
                                 return;
                             }
                         }
                     }
                     Err(e) => {
                         let (kind, message) = match e {
-                            BricksError::StreamInterrupted { kind, message } => (kind, message),
+                            BricksError::StreamInterrupted { kind, message } => {
+                                (kind, this.redact(&message))
+                            }
                             other => {
-                                let msg = other.to_string();
+                                let msg = this.redact(&other.to_string());
                                 let kind = protocol::classify_stream_error(
                                     None,
                                     None,
@@ -695,8 +759,15 @@ impl Provider for ConfiguredProvider {
                                 (kind, msg)
                             }
                         };
+                        if let Some(rec) = recorder.as_mut() {
+                            rec.set_error(message.clone());
+                            rec.finish();
+                        }
                         let _ = tx.send(StreamEvent::Error { message, kind }).await;
                     }
+                }
+                if let Some(rec) = recorder.as_mut() {
+                    rec.finish();
                 }
             });
             return Ok(CompletionStream::non_streaming(rx));
@@ -713,7 +784,12 @@ impl Provider for ConfiguredProvider {
             'read: loop {
                 let chunk = tokio::select! {
                     biased;
-                    _ = tx.closed() => return,
+                    _ = tx.closed() => {
+                        if let Some(rec) = recorder.as_mut() {
+                            rec.finish();
+                        }
+                        return;
+                    }
                     chunk = bytes.next() => match chunk {
                         Some(chunk) => chunk,
                         None => break 'read,
@@ -727,6 +803,10 @@ impl Provider for ConfiguredProvider {
                             Ok(events) => events,
                             Err(overflow) => {
                                 let message = overflow.to_string();
+                                if let Some(rec) = recorder.as_mut() {
+                                    rec.set_error(message.clone());
+                                    rec.finish();
+                                }
                                 let _ = tx
                                     .send(StreamEvent::Error {
                                         message,
@@ -737,9 +817,14 @@ impl Provider for ConfiguredProvider {
                             }
                         };
                         for sse in decoded {
+                            if let Some(rec) = recorder.as_mut() {
+                                rec.push_sse_chunk(&sse.data);
+                            }
                             let (events, done) = state.on_event(sse);
                             for ev in events {
-                                if tx.send(relay.map(ev)).await.is_err() {
+                                if !emit_traced_event(ev, &mut relay, &this, &mut recorder, &tx)
+                                    .await
+                                {
                                     return;
                                 }
                             }
@@ -750,6 +835,10 @@ impl Provider for ConfiguredProvider {
                     }
                     Err(e) => {
                         let message = this.redact(&e.without_url().to_string());
+                        if let Some(rec) = recorder.as_mut() {
+                            rec.set_error(message.clone());
+                            rec.finish();
+                        }
                         let _ = tx
                             .send(StreamEvent::Error {
                                 message,
@@ -761,21 +850,121 @@ impl Provider for ConfiguredProvider {
                 }
             }
             for sse in decoder.finish() {
+                if let Some(rec) = recorder.as_mut() {
+                    rec.push_sse_chunk(&sse.data);
+                }
                 let (events, _) = state.on_event(sse);
                 for ev in events {
-                    if tx.send(relay.map(ev)).await.is_err() {
+                    if !emit_traced_event(ev, &mut relay, &this, &mut recorder, &tx).await {
                         return;
                     }
                 }
             }
             for ev in state.finish() {
-                if tx.send(relay.map(ev)).await.is_err() {
+                if !emit_traced_event(ev, &mut relay, &this, &mut recorder, &tx).await {
                     return;
                 }
+            }
+            if let Some(rec) = recorder.as_mut() {
+                rec.finish();
             }
         });
         Ok(CompletionStream::new(rx))
     }
+}
+
+struct TraceRecorder {
+    capture: crate::trace::WireTraceCapture,
+    start: std::time::Instant,
+    timestamp_ms: u64,
+    model: String,
+    protocol: &'static str,
+    http_status: u16,
+    request_body: serde_json::Value,
+    acc: crate::StreamAccumulator,
+    sse_chunks: Vec<String>,
+    sse_bytes: usize,
+    error: Option<String>,
+    flushed: bool,
+}
+
+impl TraceRecorder {
+    fn push_sse_chunk(&mut self, chunk: &str) {
+        if self.sse_chunks.len() >= crate::trace::MAX_SSE_CHUNKS {
+            return;
+        }
+        if self.sse_bytes + chunk.len() > crate::trace::MAX_SSE_BYTES {
+            return;
+        }
+        self.sse_bytes += chunk.len();
+        self.sse_chunks.push(chunk.to_string());
+    }
+
+    fn set_error(&mut self, message: String) {
+        if self.error.is_none() {
+            self.error = Some(message);
+        }
+    }
+
+    fn record_event(&mut self, event: &StreamEvent) {
+        if let StreamEvent::Error { message, .. } = event {
+            self.set_error(message.clone());
+        }
+        self.acc.process_event(event.clone());
+    }
+
+    fn finish(&mut self) {
+        if self.flushed {
+            return;
+        }
+        self.flushed = true;
+        let (response_blocks, stop_reason, usage, acc_error) = self.acc.trace_snapshot();
+        let error = self.error.take().or(acc_error);
+        self.capture.buffer.push(crate::trace::WireTraceRecord {
+            turn: self.capture.turn,
+            timestamp_ms: self.timestamp_ms,
+            model: std::mem::take(&mut self.model),
+            protocol: self.protocol.to_string(),
+            http_status: Some(self.http_status),
+            latency_ms: self.start.elapsed().as_millis() as u64,
+            request_body: std::mem::take(&mut self.request_body),
+            response_blocks,
+            stop_reason,
+            usage,
+            error,
+            sse_chunks: std::mem::take(&mut self.sse_chunks),
+        });
+    }
+}
+
+impl Drop for TraceRecorder {
+    fn drop(&mut self) {
+        self.finish();
+    }
+}
+
+async fn emit_traced_event(
+    ev: StreamEvent,
+    relay: &mut CostRelay,
+    provider: &ConfiguredProvider,
+    recorder: &mut Option<TraceRecorder>,
+    tx: &mpsc::Sender<StreamEvent>,
+) -> bool {
+    let mut mapped = relay.map(ev);
+    if let StreamEvent::Error { message, kind } = mapped {
+        mapped = StreamEvent::Error {
+            message: provider.redact(&message),
+            kind,
+        };
+    }
+    let should_flush = matches!(mapped, StreamEvent::MessageStop | StreamEvent::Error { .. });
+    if let Some(rec) = recorder.as_mut() {
+        rec.record_event(&mapped);
+        if should_flush {
+            rec.finish();
+        }
+    }
+    tx.send(mapped).await.is_ok()
 }
 
 #[cfg(test)]

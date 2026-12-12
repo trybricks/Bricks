@@ -21,6 +21,7 @@ base64 = { workspace = true }
 url = { workspace = true }
 httpdate = { workspace = true }
 dirs = { workspace = true }
+parking_lot = { workspace = true }
 serde_path_to_error = "0.1"
 
 

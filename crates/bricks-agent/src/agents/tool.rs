@@ -167,6 +167,7 @@ impl Tool for NativeAgentTool {
             description: format!("{AGENT_DESCRIPTION}\n\n{profiles}"),
             input_schema: self.input_schema(),
             strict: self.strict_schema(),
+            input_examples: Vec::new(),
         }
     }
 

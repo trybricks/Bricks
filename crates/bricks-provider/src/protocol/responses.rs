@@ -85,10 +85,40 @@ pub(crate) fn build_body(ctx: &BuildCtx, req: &CompletionRequest) -> Result<Valu
             obj
         })
         .collect::<Vec<_>>();
-        body["tools"] = Value::Array(tools);
-        if req.options.get::<String>("tool_choice").as_deref() == Some("required") {
-            body["tool_choice"] = json!("required");
+        if let Some(choice) = req.effective_tool_choice() {
+            body["tool_choice"] = match choice {
+                bricks_types::ToolChoice::Auto => json!("auto"),
+                bricks_types::ToolChoice::Required => json!("required"),
+                bricks_types::ToolChoice::None => json!("none"),
+                bricks_types::ToolChoice::Tool(name) => {
+                    let wire_name = req
+                        .tools
+                        .iter()
+                        .position(|t| t.name == name)
+                        .and_then(|idx| tools.get(idx))
+                        .and_then(|t| t["name"].as_str())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| crate::adapt::sanitize_name(&name));
+                    json!({ "type": "function", "name": wire_name })
+                }
+            };
         }
+        body["tools"] = Value::Array(tools);
+    }
+    if let Some(os) = &req.output_schema {
+        let dialect = if os.strict {
+            crate::adapt::SchemaDialect::OpenAiStrict
+        } else {
+            crate::adapt::SchemaDialect::OpenAiLoose
+        };
+        body["text"] = json!({
+            "format": {
+                "type": "json_schema",
+                "name": os.name,
+                "strict": os.strict,
+                "schema": crate::adapt::adapt_output_schema(&os.schema, dialect),
+            }
+        });
     }
     Ok(body)
 }
@@ -673,6 +703,7 @@ mod tests {
             description: "d".into(),
             input_schema: json!({"type":"object"}),
             strict: false,
+            input_examples: Vec::new(),
         });
         r.options.set("tool_choice", "required");
         let b = body(&r, true).unwrap();
@@ -1017,5 +1048,60 @@ mod tests {
         );
         assert!(response_to_events(&json!({"error":{"message":"bad"}})).is_err());
         assert!(response_to_events(&json!({"status":"failed"})).is_err());
+    }
+
+    #[test]
+    fn typed_tool_choice_and_output_schema_wire_mapping() {
+        use bricks_types::{OutputSchema, ToolChoice};
+
+        let mut r = CompletionRequest::new("expert");
+        r.tools.push(ToolDefinition {
+            name: "read".into(),
+            description: "d".into(),
+            input_schema: json!({"type":"object"}),
+            strict: false,
+            input_examples: Vec::new(),
+        });
+
+        for (choice, expected) in [
+            (ToolChoice::Auto, json!("auto")),
+            (ToolChoice::Required, json!("required")),
+            (ToolChoice::None, json!("none")),
+            (
+                ToolChoice::Tool("read".into()),
+                json!({"type": "function", "name": "read"}),
+            ),
+        ] {
+            r.tool_choice = Some(choice);
+            let b = body(&r, true).unwrap();
+            assert_eq!(b["tool_choice"], expected);
+        }
+
+        // No tools -> no tool_choice even when requested.
+        let mut no_tools = CompletionRequest::new("expert");
+        no_tools.tool_choice = Some(ToolChoice::Required);
+        assert!(body(&no_tools, true).unwrap().get("tool_choice").is_none());
+
+        r.output_schema = Some(OutputSchema {
+            name: "summary".into(),
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "ok": { "type": "boolean" },
+                    "extra": { "type": "string" }
+                },
+                "required": ["ok"]
+            }),
+            strict: true,
+        });
+        let b = body(&r, false).unwrap();
+        assert_eq!(b["text"]["format"]["type"], "json_schema");
+        assert_eq!(b["text"]["format"]["name"], "summary");
+        assert_eq!(b["text"]["format"]["strict"], true);
+        assert_eq!(b["text"]["format"]["schema"]["additionalProperties"], false);
+        assert_eq!(
+            b["text"]["format"]["schema"]["properties"]["extra"]["type"],
+            json!(["string", "null"])
+        );
     }
 }

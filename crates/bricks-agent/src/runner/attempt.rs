@@ -134,6 +134,7 @@ pub(super) async fn run_turn_attempt<'a>(
             .await;
 
         let streaming = stream.is_streaming();
+        let tool_choice_none = request.effective_tool_choice() == Some(ToolChoice::None);
         let mut rx = stream.into_receiver();
         let mut accumulator = StreamAccumulator::new();
         let ((early, early_done, early_ids), received) = stream::receive(
@@ -144,6 +145,7 @@ pub(super) async fn run_turn_attempt<'a>(
             cancel,
             turn,
             provider.async_tool_calls(),
+            tool_choice_none,
             streaming,
             &mut rx,
             &mut accumulator,

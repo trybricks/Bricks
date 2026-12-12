@@ -41,6 +41,12 @@ pub fn adapt_tools(tools: &[ToolDefinition], dialect: SchemaDialect) -> Vec<Valu
     adapt_tools_with(tools, |_| dialect)
 }
 
+/// Adapt a structured-output JSON schema to `dialect` (`OpenAiStrict`,
+/// `OpenAiLoose`, `AnthropicStrict`, or `AnthropicNative`).
+pub fn adapt_output_schema(schema: &Value, dialect: SchemaDialect) -> Value {
+    adapt_schema(schema, dialect)
+}
+
 /// Adapt `tools`, picking `strict` for tools with `t.strict && enable_strict`
 /// and `loose` for all others.
 pub fn adapt_tools_with_strict(
@@ -63,7 +69,7 @@ fn adapt_tools_with(
             let dialect = dialect_for(t);
             let name = unique_name(sanitize_name(&t.name), &mut used_names);
             let schema = adapt_schema(&t.input_schema, dialect);
-            match dialect {
+            let mut adapted = match dialect {
                 SchemaDialect::AnthropicNative => json!({
                     "name": name,
                     "description": t.description,
@@ -92,14 +98,23 @@ fn adapt_tools_with(
                         "strict": true,
                     }
                 }),
+            };
+            if !t.input_examples.is_empty()
+                && matches!(
+                    dialect,
+                    SchemaDialect::AnthropicNative | SchemaDialect::AnthropicStrict
+                )
+            {
+                adapted["input_examples"] = Value::Array(t.input_examples.clone());
             }
+            adapted
         })
         .collect()
 }
 
 /// Map every character outside `[a-zA-Z0-9_-]` to `_`, cap at 64, and never
 /// return the empty string (an empty name is rejected by every provider).
-fn sanitize_name(raw: &str) -> String {
+pub(crate) fn sanitize_name(raw: &str) -> String {
     let mut s: String = raw
         .chars()
         .map(|c| {
@@ -365,6 +380,7 @@ mod tests {
                 }
             }),
             strict: true,
+            input_examples: Vec::new(),
         }
     }
 
@@ -519,6 +535,7 @@ mod tests {
             description: String::new(),
             input_schema: json!({"type": "object"}),
             strict: false,
+            input_examples: Vec::new(),
         };
         let tools = [tool("my.tool"), tool("my tool"), tool("my_tool"), tool("")];
         let out = adapt_tools(&tools, SchemaDialect::AnthropicNative);
@@ -559,6 +576,7 @@ mod tests {
                 }
             }),
             strict: false,
+            input_examples: Vec::new(),
         };
         let out = adapt_tools(&[tool], SchemaDialect::AnthropicNative);
         let schema = &out[0]["input_schema"];
@@ -581,6 +599,7 @@ mod tests {
                 }
             }),
             strict: false,
+            input_examples: Vec::new(),
         };
         let out = adapt_tools(&[tool], SchemaDialect::AnthropicNative);
         let schema = &out[0]["input_schema"];
@@ -595,8 +614,69 @@ mod tests {
             description: String::new(),
             input_schema: json!(true),
             strict: false,
+            input_examples: Vec::new(),
         };
         let out = adapt_tools(&[tool], SchemaDialect::AnthropicNative);
         assert_eq!(out[0]["input_schema"], json!(true));
+    }
+
+    #[test]
+    fn input_examples_are_emitted_only_for_anthropic_dialects() {
+        let tool = ToolDefinition {
+            name: "Read".into(),
+            description: "Read file".into(),
+            input_schema: json!({"type": "object", "properties": {"file_path": {"type": "string"}}}),
+            strict: true,
+            input_examples: vec![json!({"file_path": "src/lib.rs"})],
+        };
+
+        for dialect in [SchemaDialect::AnthropicNative, SchemaDialect::AnthropicStrict] {
+            let out = adapt_tools(std::slice::from_ref(&tool), dialect);
+            assert_eq!(
+                out[0]["input_examples"],
+                json!([{"file_path": "src/lib.rs"}]),
+                "{dialect:?}"
+            );
+        }
+
+        for dialect in [SchemaDialect::OpenAiLoose, SchemaDialect::OpenAiStrict] {
+            let out = adapt_tools(std::slice::from_ref(&tool), dialect);
+            assert!(out[0].get("input_examples").is_none(), "{dialect:?}");
+            assert!(
+                out[0]["function"].get("input_examples").is_none(),
+                "{dialect:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn adapt_output_schema_applies_dialect_rules() {
+        let raw = json!({
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "object",
+            "properties": {
+                "status": { "type": "string" },
+                "note": { "type": "string", "minLength": 1 }
+            },
+            "required": ["status"]
+        });
+
+        let openai_strict = adapt_output_schema(&raw, SchemaDialect::OpenAiStrict);
+        assert!(openai_strict.get("$schema").is_none());
+        assert_eq!(openai_strict["additionalProperties"], json!(false));
+        assert_eq!(
+            openai_strict["properties"]["note"]["type"],
+            json!(["string", "null"])
+        );
+
+        let openai_loose = adapt_output_schema(&raw, SchemaDialect::OpenAiLoose);
+        assert!(openai_loose.get("$schema").is_none());
+        assert!(openai_loose.get("additionalProperties").is_none());
+        assert_eq!(openai_loose["required"], json!(["status"]));
+
+        let anth_strict = adapt_output_schema(&raw, SchemaDialect::AnthropicStrict);
+        assert_eq!(anth_strict["additionalProperties"], json!(false));
+        assert_eq!(anth_strict["required"], json!(["status"]));
+        assert!(anth_strict["properties"]["note"].get("minLength").is_none());
     }
 }

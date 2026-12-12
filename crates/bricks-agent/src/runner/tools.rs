@@ -12,6 +12,11 @@ use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::mpsc;
 
+/// Error returned when the model calls a tool during a turn whose `tool_choice`
+/// is set to `none`.
+pub(super) const TOOL_CHOICE_NONE_REFUSAL: &str =
+    "Tool execution refused: tool_choice is set to 'none' for this turn.";
+
 /// Consecutive failures of one tool after which the advice stops being gentle.
 pub(super) const MAX_TOOL_ERRORS_PER_TOOL: u32 = 3;
 
@@ -222,6 +227,8 @@ pub(super) struct FinishedCall {
     pub(super) change: Option<bricks_tools::preview::ChangePreview>,
     /// The tool itself ran (refusals and denials did not).
     pub(super) executed: bool,
+    /// Messages injected by `PostToolUse` hooks for this call.
+    pub(super) post_hook_messages: Vec<Message>,
 }
 
 /// Position of a call started while its answer still streams, until the
@@ -242,13 +249,30 @@ pub(super) fn call_future<'a>(
     turn: u32,
     cumulative_cost: f64,
     message_count: usize,
+    tool_choice_none: bool,
 ) -> futures::future::BoxFuture<'a, FinishedCall> {
+    if tool_choice_none {
+        return Box::pin(async move {
+            FinishedCall {
+                index,
+                id: tool_id,
+                name: tool_name,
+                input: tool_input,
+                result: ToolResult::error(TOOL_CHOICE_NONE_REFUSAL),
+                duration: std::time::Duration::ZERO,
+                change: None,
+                executed: false,
+                post_hook_messages: Vec::new(),
+            }
+        });
+    }
     // Its own view: the call id never leaks to a sibling.
     let tool_ctx = tool_ctx.for_call(&tool_id);
     let permission_policy = Arc::clone(permissions);
     let hooks = agent.hooks.clone();
     let registered_tool_names = registered_tool_names.to_vec();
     let tool_ref = agent.tool_by_name(&tool_name);
+    let repair_tool_call = agent.repair_tool_call.as_ref();
     Box::pin(async move {
         let start = Instant::now();
         let run = match tool_ref {
@@ -261,17 +285,22 @@ pub(super) fn call_future<'a>(
                     turn,
                     cumulative_cost,
                     message_count,
+                    repair_tool_call,
+                    repair_agent: Some(agent),
                 };
                 decide_and_run(&site, &*tool, &tool_name, tool_input.clone()).await
             }
             // F-A15: weak models hallucinate tool names constantly, and
             // "Unknown tool: X" gave them nothing to correct toward.
-            None => CallRun::not_run(bricks_tools::tool_feedback::not_found(
-                "tool",
-                &tool_name,
-                &registered_tool_names,
-                "Use one of the available tools above, with its exact name.",
-            )),
+            None => CallRun::not_run(
+                bricks_tools::tool_feedback::not_found(
+                    "tool",
+                    &tool_name,
+                    &registered_tool_names,
+                    "Use one of the available tools above, with its exact name.",
+                ),
+                tool_input,
+            ),
         };
         // Measured when the call ends, not when it is published.
         let duration = start.elapsed();
@@ -279,11 +308,12 @@ pub(super) fn call_future<'a>(
             index,
             id: tool_id,
             name: tool_name,
-            input: tool_input,
+            input: run.final_input,
             result: run.result,
             duration,
             change: run.change,
             executed: run.executed,
+            post_hook_messages: run.post_hook_messages,
         }
     })
 }
@@ -300,6 +330,8 @@ pub(super) struct PublishedCall {
     pub(super) report: bricks_tools::tool_report::ToolReport,
     /// The output as the active context shows it (possibly reduced).
     pub(super) context_text: String,
+    /// Messages injected by `PostToolUse` hooks for this call.
+    pub(super) post_hook_messages: Vec<Message>,
 }
 
 impl PublishedCall {
@@ -338,6 +370,7 @@ pub(super) async fn publish_call(
         duration,
         change,
         executed,
+        post_hook_messages,
         ..
     } = call;
     // Mark the git state stale for the next request when a mutative tool ran
@@ -441,5 +474,6 @@ pub(super) async fn publish_call(
         own_output,
         report,
         context_text,
+        post_hook_messages,
     }
 }

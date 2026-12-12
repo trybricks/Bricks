@@ -633,6 +633,7 @@ export const en = {
 	'conversation.toolSearching': 'Searching {target}',
 	'conversation.toolStopped': 'Stopped {target}',
 	'conversation.toolStopping': 'Stopping {target}',
+	'conversation.toolStreamingStats': { one: '{count} line · {size}', other: '{count} lines · {size}' },
 	'conversation.unknownAgent': 'unknown agent ({value})',
 	'conversation.unknownError': 'unknown error',
 	'conversation.untitled': 'untitled',

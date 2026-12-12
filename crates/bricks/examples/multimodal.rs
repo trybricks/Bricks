@@ -57,6 +57,9 @@ async fn main() -> anyhow::Result<()> {
         stop_sequences: Vec::new(),
         options: ProviderOptions::default(),
         output_modalities: Vec::new(),
+        tool_choice: None,
+        output_schema: None,
+        trace: None,
     };
 
     println!("─── Sending {} file(s) to {model} ───", paths.len());

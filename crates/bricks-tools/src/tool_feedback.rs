@@ -66,6 +66,90 @@ pub fn is_wire_parse_failure(input: &Value) -> bool {
         && input.get(RAW_KEY).and_then(Value::as_str).is_some()
 }
 
+/// Deterministically repair a malformed JSON object string (strips surrounding
+/// Markdown fences, removes trailing commas before `}` or `]` outside string
+/// literals, and balances unclosed quotes and missing closing brackets/braces).
+///
+/// Returns `Some(Value::Object(_))` when repair succeeds, or `None` when the
+/// text still cannot be parsed or is not a JSON object.
+pub fn repair_raw_json(raw: &str) -> Option<Value> {
+    let stripped = strip_markdown_fences(raw);
+    if stripped.is_empty() {
+        return None;
+    }
+    if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(stripped) {
+        return Some(Value::Object(obj));
+    }
+
+    let mut balanced = String::with_capacity(stripped.len() + 8);
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut stack: Vec<char> = Vec::new();
+
+    for ch in stripped.chars() {
+        balanced.push(ch);
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_string = true,
+            '{' => stack.push('}'),
+            '[' => stack.push(']'),
+            '}' if stack.last() == Some(&'}') => {
+                stack.pop();
+            }
+            ']' if stack.last() == Some(&']') => {
+                stack.pop();
+            }
+            _ => {}
+        }
+    }
+
+    if in_string {
+        if escaped {
+            // Drop dangling trailing backslash so the closing quote closes the string.
+            balanced.pop();
+        }
+        balanced.push('"');
+    }
+    while let Some(close) = stack.pop() {
+        balanced.push(close);
+    }
+
+    let cleaned = remove_trailing_commas(&balanced);
+    match serde_json::from_str::<Value>(&cleaned) {
+        Ok(Value::Object(obj)) => Some(Value::Object(obj)),
+        _ => None,
+    }
+}
+
+/// Attempt deterministic, lossless repair on a tool input before rejection:
+///
+/// 1. If `input` is a wire parse-failure marker (`__parse_error` + `__raw`),
+///    try [`repair_raw_json`] on `__raw` and then apply top-level key repair to
+///    the recovered object.
+/// 2. If `input` is a JSON object, rename misspelled top-level keys to match
+///    `schema` parameters only when the match is unambiguous, the target key
+///    does not already exist, and no two unknown keys collide on the same target.
+///
+/// Returns `Some(repaired)` only when at least one repair or key rename
+/// changed the input cleanly; otherwise returns `None`.
+pub fn repair_tool_input(schema: &Value, input: &Value) -> Option<Value> {
+    if is_wire_parse_failure(input) {
+        let raw = input.get(RAW_KEY).and_then(Value::as_str)?;
+        let recovered = repair_raw_json(raw)?;
+        return Some(repair_object_keys(schema, &recovered).unwrap_or(recovered));
+    }
+    repair_object_keys(schema, input)
+}
+
 // ─── Public API ──────────────────────────────────────────────────────────────
 
 /// Deserialize a tool's `Input` struct, or produce a model-actionable failure.
@@ -508,6 +592,14 @@ fn param_list(params: &[(String, String)]) -> String {
 /// Keys the model sent that are not parameters of this tool, each paired with
 /// the closest unused real parameter (if any).
 fn near_misses(sent: &Value, known: &[String]) -> Vec<(String, Option<String>)> {
+    near_misses_with_limit(sent, known, 3)
+}
+
+fn near_misses_with_limit(
+    sent: &Value,
+    known: &[String],
+    limit: usize,
+) -> Vec<(String, Option<String>)> {
     let Some(obj) = sent.as_object() else {
         return Vec::new();
     };
@@ -523,11 +615,193 @@ fn near_misses(sent: &Value, known: &[String]) -> Vec<(String, Option<String>)> 
             .map(String::as_str)
             .collect();
         out.push((key.clone(), closest(key, &unused).map(str::to_string)));
-        if out.len() >= 3 {
+        if out.len() >= limit {
             break;
         }
     }
     out
+}
+
+fn strip_markdown_fences(raw: &str) -> &str {
+    let mut s = raw.trim();
+    if let Some(after_open) = s.strip_prefix("```") {
+        if let Some(nl) = after_open.find('\n') {
+            let tag = after_open[..nl].trim();
+            if tag.is_empty()
+                || tag
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+            {
+                s = after_open[nl + 1..].trim();
+            } else {
+                s = after_open.trim();
+            }
+        } else if after_open
+            .get(..4)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("json"))
+            && (after_open[4..].starts_with(char::is_whitespace)
+                || after_open[4..].trim_start().starts_with('{'))
+        {
+            s = after_open[4..].trim();
+        } else {
+            s = after_open.trim();
+        }
+        if let Some(before_close) = s.strip_suffix("```") {
+            s = before_close.trim();
+        }
+    }
+    s
+}
+
+fn remove_trailing_commas(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut in_string = false;
+    let mut escaped = false;
+
+    for (idx, ch) in input.char_indices() {
+        if in_string {
+            out.push(ch);
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        if ch == '"' {
+            in_string = true;
+            out.push(ch);
+            continue;
+        }
+        if ch == ',' {
+            let rest = &input[idx + ch.len_utf8()..];
+            if let Some(next_non_ws) = rest.chars().find(|c| !c.is_ascii_whitespace())
+                && matches!(next_non_ws, '}' | ']')
+            {
+                continue;
+            }
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn unique_closest<'a>(target: &str, candidates: &[&'a str]) -> Option<&'a str> {
+    if target.is_empty() || candidates.is_empty() {
+        return None;
+    }
+    let t = target.to_lowercase();
+
+    let exact_ci: Vec<&'a str> = candidates
+        .iter()
+        .copied()
+        .filter(|c| c.to_lowercase() == t)
+        .collect();
+    if !exact_ci.is_empty() {
+        return (exact_ci.len() == 1).then_some(exact_ci[0]);
+    }
+
+    let tn = normalize(target);
+    if !tn.is_empty() {
+        let norm: Vec<&'a str> = candidates
+            .iter()
+            .copied()
+            .filter(|c| normalize(c) == tn)
+            .collect();
+        if !norm.is_empty() {
+            return (norm.len() == 1).then_some(norm[0]);
+        }
+    }
+
+    let contained: Vec<&'a str> = candidates
+        .iter()
+        .copied()
+        .filter(|c| {
+            let cl = c.to_lowercase();
+            !cl.is_empty() && (cl.contains(&t) || t.contains(&cl))
+        })
+        .collect();
+    if !contained.is_empty() {
+        return (contained.len() == 1).then_some(contained[0]);
+    }
+
+    let mut best_dist = usize::MAX;
+    let mut best_matches: Vec<&'a str> = Vec::new();
+    for &c in candidates {
+        let d = levenshtein(&t, &c.to_lowercase());
+        if d <= 2 {
+            if d < best_dist {
+                best_dist = d;
+                best_matches.clear();
+                best_matches.push(c);
+            } else if d == best_dist {
+                best_matches.push(c);
+            }
+        }
+    }
+    (best_matches.len() == 1).then_some(best_matches[0])
+}
+
+fn repair_object_keys(schema: &Value, input: &Value) -> Option<Value> {
+    let obj = input.as_object()?;
+    let (req, opt) = schema_params(schema);
+    let known: Vec<String> = req
+        .iter()
+        .chain(opt.iter())
+        .map(|(n, _)| n.clone())
+        .collect();
+    if known.is_empty() {
+        return None;
+    }
+
+    let misses = near_misses_with_limit(input, &known, usize::MAX);
+    if misses.is_empty() {
+        return None;
+    }
+
+    let unused: Vec<&str> = known
+        .iter()
+        .filter(|k| !obj.contains_key(k.as_str()))
+        .map(String::as_str)
+        .collect();
+
+    let mut proposals: Vec<(String, String)> = Vec::new();
+    let mut target_counts: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
+
+    for (sent_key, matched) in misses {
+        let Some(matched_key) = matched else {
+            continue;
+        };
+        let Some(unique_target) = unique_closest(&sent_key, &unused) else {
+            continue;
+        };
+        if unique_target != matched_key || obj.contains_key(unique_target) {
+            continue;
+        }
+        let target_key = unique_target.to_string();
+        *target_counts.entry(target_key.clone()).or_insert(0) += 1;
+        proposals.push((sent_key, target_key));
+    }
+
+    let renames: std::collections::HashMap<String, String> = proposals
+        .into_iter()
+        .filter(|(_, target)| target_counts.get(target).copied().unwrap_or(0) == 1)
+        .collect();
+
+    if renames.is_empty() {
+        return None;
+    }
+
+    let mut repaired = serde_json::Map::with_capacity(obj.len());
+    for (k, v) in obj {
+        let new_key = renames.get(k).cloned().unwrap_or_else(|| k.clone());
+        repaired.insert(new_key, v.clone());
+    }
+    let out = Value::Object(repaired);
+    (out != *input).then_some(out)
 }
 
 /// The corrected call to show the model: the arguments it actually sent, with
@@ -926,5 +1200,106 @@ mod tests {
         assert!(err.is_error);
         assert!(err.content.contains("file_path"), "{}", err.content);
         assert!(err.content.contains("'Read'"), "{}", err.content);
+    }
+
+    #[test]
+    fn repair_raw_json_handles_fences_trailing_commas_and_truncation() {
+        let fenced = "```json\n{\"file_path\": \"/a.rs\", \"limit\": 10}\n```";
+        assert_eq!(
+            repair_raw_json(fenced),
+            Some(json!({"file_path": "/a.rs", "limit": 10}))
+        );
+
+        let trailing = r#"{"file_path": "/a.rs", "tags": ["x", "y",],}"#;
+        assert_eq!(
+            repair_raw_json(trailing),
+            Some(json!({"file_path": "/a.rs", "tags": ["x", "y"]}))
+        );
+
+        // Commas inside string literals must be preserved untouched.
+        let in_string = r#"{"file_path": "a, }", "note": "x,]",}"#;
+        assert_eq!(
+            repair_raw_json(in_string),
+            Some(json!({"file_path": "a, }", "note": "x,]"}))
+        );
+
+        // Unclosed quote and missing closing braces/brackets.
+        let truncated = r#"{"items": [{"name": "hel"#;
+        assert_eq!(
+            repair_raw_json(truncated),
+            Some(json!({"items": [{"name": "hel"}]}))
+        );
+
+        // Trailing escape inside an unclosed string must not escape the closing quote.
+        let dangling_escape = r#"{"file_path": "/tmp/foo\"#;
+        assert_eq!(
+            repair_raw_json(dangling_escape),
+            Some(json!({"file_path": "/tmp/foo"}))
+        );
+
+        // Non-object JSON, multi-byte fence header, and unparseable text return None.
+        assert_eq!(repair_raw_json("[1, 2, 3]"), None);
+        assert_eq!(repair_raw_json("```a😀```"), None);
+        assert_eq!(repair_raw_json("not json at all"), None);
+        assert_eq!(repair_raw_json(""), None);
+    }
+
+    #[test]
+    fn repair_tool_input_renames_unambiguous_keys_and_recovers_wire_failures() {
+        let repaired = repair_tool_input(&read_schema(), &json!({"filePath": "/x.rs", "ofset": 5}))
+            .expect("should repair unambiguous typos");
+        assert_eq!(repaired, json!({"file_path": "/x.rs", "offset": 5}));
+
+        // Wire parse failure recovers raw JSON AND renames top-level keys.
+        let wire_fail = json!({
+            PARSE_ERROR_KEY: "EOF while parsing",
+            RAW_KEY: "```json\n{\"filePath\": \"/y.rs\",}\n```",
+        });
+        assert_eq!(
+            repair_tool_input(&read_schema(), &wire_fail),
+            Some(json!({"file_path": "/y.rs"}))
+        );
+
+        // Valid raw JSON without key renames still recovers from wire failure.
+        let wire_valid_keys = json!({
+            PARSE_ERROR_KEY: "EOF",
+            RAW_KEY: "{\"file_path\": \"/z.rs\"",
+        });
+        assert_eq!(
+            repair_tool_input(&read_schema(), &wire_valid_keys),
+            Some(json!({"file_path": "/z.rs"}))
+        );
+
+        // Already valid input returns None (no repair needed).
+        assert_eq!(
+            repair_tool_input(&read_schema(), &json!({"file_path": "/x.rs"})),
+            None
+        );
+    }
+
+    #[test]
+    fn repair_tool_input_refuses_collisions_and_existing_targets() {
+        // Two distinct unknown keys mapping to the same schema key -> refuse.
+        let collision = json!({"filePath": "/a.rs", "path": "/b.rs"});
+        assert_eq!(repair_tool_input(&read_schema(), &collision), None);
+
+        // Target key already exists in the object -> refuse.
+        let existing = json!({"file_path": "/real.rs", "filePath": "/other.rs"});
+        assert_eq!(repair_tool_input(&read_schema(), &existing), None);
+
+        // Ambiguous containment match across two schema keys -> refuse.
+        let edit_schema = json!({
+            "type": "object",
+            "properties": {
+                "file_path": {"type": "string"},
+                "old_string": {"type": "string"},
+                "new_string": {"type": "string"}
+            },
+            "required": ["file_path", "old_string", "new_string"]
+        });
+        assert_eq!(
+            repair_tool_input(&edit_schema, &json!({"file_path": "a.rs", "string": "abc"})),
+            None
+        );
     }
 }

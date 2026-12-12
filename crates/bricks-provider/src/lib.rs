@@ -29,6 +29,7 @@ pub mod provider;
 pub mod reasoning;
 pub mod registry;
 mod stream;
+pub mod trace;
 
 use async_trait::async_trait;
 use bricks_types::*;
@@ -37,7 +38,7 @@ use std::collections::HashMap;
 use tokio::sync::mpsc;
 
 // Re-exports
-pub use adapt::{SchemaDialect, adapt_tools, adapt_tools_with_strict};
+pub use adapt::{SchemaDialect, adapt_output_schema, adapt_tools, adapt_tools_with_strict};
 pub use config::{
     AuthMode, ConfigError, ModelConfig, Protocol, ProviderConfig, ProvidersConfig, SCHEMA_VERSION,
     Secret, default_config_path,
@@ -52,6 +53,7 @@ pub use provider::{
 };
 pub use registry::{ModelRef, ProviderRegistry, ResolvedModel};
 pub use stream::StreamAccumulator;
+pub use trace::{WireTraceBuffer, WireTraceCapture, WireTraceRecord};
 
 /// Load the configuration (`explicit` path, else `~/.bricks/providers.toml`),
 /// resolve `selection` (`provider_id/model_id`) and build its provider.
@@ -162,6 +164,30 @@ mod retry_after_tests {
             d > Duration::from_secs(3590) && d <= Duration::from_secs(3600),
             "{d:?}"
         );
+    }
+
+    #[test]
+    fn effective_tool_choice_prefers_typed_field_and_maps_string_options() {
+        let mut r = CompletionRequest::new("m");
+        assert_eq!(r.effective_tool_choice(), None);
+
+        r.options.set("tool_choice", "required");
+        assert_eq!(r.effective_tool_choice(), Some(ToolChoice::Required));
+
+        r.options.set("tool_choice", "auto");
+        assert_eq!(r.effective_tool_choice(), Some(ToolChoice::Auto));
+
+        r.options.set("tool_choice", "none");
+        assert_eq!(r.effective_tool_choice(), Some(ToolChoice::None));
+
+        r.options.set("tool_choice", "Read");
+        assert_eq!(
+            r.effective_tool_choice(),
+            Some(ToolChoice::Tool("Read".into()))
+        );
+
+        r.tool_choice = Some(ToolChoice::None);
+        assert_eq!(r.effective_tool_choice(), Some(ToolChoice::None));
     }
 }
 
@@ -335,6 +361,12 @@ pub struct CompletionRequest {
     pub max_tokens: u32,
     pub temperature: Option<f32>,
     pub stop_sequences: Vec<String>,
+    /// Typed tool-selection policy for this request (overrides `options["tool_choice"]`).
+    pub tool_choice: Option<ToolChoice>,
+    /// Optional structured JSON output schema enforced on the response.
+    pub output_schema: Option<OutputSchema>,
+    /// Optional wire trace capture target for recording the raw exchange.
+    pub trace: Option<WireTraceCapture>,
     /// Engine-level options an adapter understands: `tool_choice = "required"`
     /// (forced tool call), `reasoning_profile` (profile id for this call), and
     /// `skip_cache_write` (boolean to skip message prompt-cache write markers).
@@ -355,9 +387,30 @@ impl CompletionRequest {
             max_tokens: 16384,
             temperature: None,
             stop_sequences: Vec::new(),
+            tool_choice: None,
+            output_schema: None,
+            trace: None,
             options: ProviderOptions::default(),
             output_modalities: Vec::new(),
         }
+    }
+
+    /// Resolve the effective tool-choice policy for this request, preferring the
+    /// typed `tool_choice` field and falling back to `options["tool_choice"]`.
+    pub fn effective_tool_choice(&self) -> Option<ToolChoice> {
+        if let Some(choice) = &self.tool_choice {
+            return Some(choice.clone());
+        }
+        if let Some(raw) = self.options.get::<String>("tool_choice") {
+            return match raw.as_str() {
+                "auto" => Some(ToolChoice::Auto),
+                "required" => Some(ToolChoice::Required),
+                "none" => Some(ToolChoice::None),
+                "" => None,
+                name => Some(ToolChoice::Tool(name.to_string())),
+            };
+        }
+        self.options.get::<ToolChoice>("tool_choice")
     }
 
     /// Whether prompt-cache write markers on messages should be skipped (e.g.

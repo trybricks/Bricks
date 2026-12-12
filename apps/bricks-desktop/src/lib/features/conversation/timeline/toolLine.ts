@@ -69,6 +69,27 @@ function field(input: unknown, keys: string[]): string | null {
 	return null;
 }
 
+const PARTIAL_FILE_PATH_RE =
+	/(?:^|[{,])\s*"(?:file_path|path|notebook_path)"\s*:\s*"((?:[^"\\]|\\.)*)"/;
+
+/**
+ * Safely extracts `"file_path"`, `"path"`, or `"notebook_path"` from a partial/incomplete
+ * JSON tool-input buffer without invoking `JSON.parse` on the incomplete object.
+ */
+export function extractPartialFilePath(rawJson: string): string | null {
+	if (!rawJson) return null;
+	const match = PARTIAL_FILE_PATH_RE.exec(rawJson);
+	if (!match) return null;
+	let value = match[1];
+	try {
+		value = JSON.parse(`"${match[1]}"`) as string;
+	} catch {
+		// Keep raw capture if unescaping fails.
+	}
+	const normalized = value.trim().replace(/\s+/g, ' ');
+	return normalized === '' ? null : normalized;
+}
+
 function verbFor(name: string, input: unknown): Verb | null {
 	const base = VERB_OF[name] ?? null;
 	if (base !== 'run') return base;
@@ -108,9 +129,20 @@ function target(verb: Verb, input: unknown): string | null {
  * cargo test » once it ended. A tool without a known verb, or a call without a
  * target, is named by the tool.
  */
-export function toolTitle(name: string, input: unknown, state: ToolLineState): string {
+export function toolTitle(
+	name: string,
+	input: unknown,
+	state: ToolLineState,
+	streamingInput?: string,
+): string {
 	const verb = verbFor(name, input);
-	const what = verb ? target(verb, input) : null;
+	let what = verb ? target(verb, input) : null;
+	if (!what && (verb === 'read' || verb === 'edit') && streamingInput) {
+		const extracted = extractPartialFilePath(streamingInput);
+		if (extracted) {
+			what = extracted.split(/[\\/]/).filter(Boolean).pop() ?? extracted;
+		}
+	}
 	if (!verb || !what) return formatToolName(name);
 	const key = VERB_KEY[verb][state === 'running' ? 'now' : 'past'];
 	return t(key, { target: what });

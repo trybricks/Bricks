@@ -5,7 +5,7 @@ import { useState } from 'react'
 import * as CodeBlock from '$lib/components/ui/code-block'
 import { Dotm3x3_20 } from '$lib/components/ui/dotm-3x3-20'
 import * as Trace from '$lib/components/ui/trace'
-import { useLanguage } from '$lib/i18n/i18n'
+import { t, useLanguage } from '$lib/i18n/i18n'
 import {
   useConversation,
   type Conversation,
@@ -13,7 +13,7 @@ import {
   type QuestionItem,
   type ToolItem,
 } from '$lib/state/conversation'
-import { formatToolName, summarizeInput } from '../format'
+import { formatBytes, formatToolName, summarizeInput } from '../format'
 import EditRow from './EditRow'
 import ToolImage from './ToolImage'
 import { TOOL_LINE_LABEL, toolLineState, toolTitle } from './toolLine'
@@ -121,7 +121,9 @@ export function ToolRow({ item, conversation }: ToolRowProps) {
   const status =
     lineState === 'running' ? 'running' : lineState === 'failed' ? 'error' : undefined
   const Icon = toolIcon(currentItem.name)
-  const title = toolTitle(currentItem.name, currentItem.input, lineState)
+  const title = toolTitle(currentItem.name, currentItem.input, lineState, currentItem.streamingInput)
+  const streamingBytes = currentItem.streamingBytes ?? 0
+  const streamingSize = streamingBytes > 0 ? formatBytes(streamingBytes) : t('catalog.b', { n: 0 })
   const showsImage =
     currentItem.status === 'ok' &&
     (currentItem.name === 'ViewImage' ||
@@ -148,6 +150,14 @@ export function ToolRow({ item, conversation }: ToolRowProps) {
         {title}
       </Trace.Title>
       {computerUseHint && <span className="min-w-0 truncate">{computerUseHint}</span>}
+      {currentItem.inputStreaming && lineState === 'running' && (
+        <Trace.Description>
+          {t('conversation.toolStreamingStats', {
+            count: currentItem.streamingLines ?? 0,
+            size: streamingSize,
+          })}
+        </Trace.Description>
+      )}
       {lineState === 'running' && (
         <Dotm3x3_20 dotSize={2.5} cellPadding={1} ariaLabel="" className="shrink-0 text-info" />
       )}

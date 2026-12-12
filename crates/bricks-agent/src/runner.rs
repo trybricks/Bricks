@@ -26,10 +26,10 @@ pub(super) const MAX_CONCURRENT_TOOL_CALLS: usize = 8;
 use context::{MIN_TOOL_RESULT_BUDGET, tool_result_budget};
 use context::{
     MediaWeights, apply_tool_result_budget_protected, ensure_budget, microcompact_messages,
-    model_view, raw_tool_result, run_compaction, tool_definitions,
+    model_view, raw_tool_result, run_compaction,
 };
 pub use context::{apply_tool_result_budget, apply_tool_result_budget_with};
-pub(crate) use context::{compact_now, context_status, offered_tool_names};
+pub(crate) use context::{compact_now, context_status, offered_tool_names, tool_definitions};
 pub(crate) use history::{clear_context, load_session_history, revise_context, save_session};
 use history::{inject_pending, push_message, repair_interrupted};
 use skills::{activate_user_skills, commit_skill_activation, is_skill_proposal};
@@ -1033,9 +1033,35 @@ async fn run_loop(
         sync_memory_updates(agent, &event_tx).await;
         sync_plan_reinject(agent);
 
+        // Fire PreModelTurn hooks before assembling the request
+        let pre_hook_ctx = HookContext {
+            event: HookEvent::PreModelTurn,
+            tool_name: None,
+            tool_input: None,
+            tool_result: None,
+            tool_is_error: None,
+            turn,
+            cumulative_cost_usd: agent.cumulative_usage.lock().cost_usd.unwrap_or(0.0),
+            message_count: agent.messages.lock().len(),
+        };
+        let (pre_injected_msgs, turn_adjustment) =
+            bricks_hooks::run_pre_model_turn_hooks(&agent.hooks, &pre_hook_ctx).await;
+        if !pre_injected_msgs.is_empty() {
+            for msg in pre_injected_msgs {
+                push_message(agent, msg);
+            }
+            agent
+                .context
+                .lock()
+                .invalidate("pre-model-turn hook injected message(s)");
+        }
+
         // Build completion request
         let messages = agent.messages.lock().clone();
-        let tool_defs = tool_definitions(agent);
+        let mut tool_defs = tool_definitions(agent);
+        if let Some(active) = &turn_adjustment.active_tools {
+            tool_defs.retain(|d| active.iter().any(|name| name == &d.name));
+        }
 
         // The provider is bound to one configured model and ignores this
         // string; it is only a label for events and metadata.
@@ -1058,7 +1084,18 @@ async fn run_loop(
         // its own date, environment, git state, and model, built before
         // the budget measures it.
         let announced: Vec<String> = tool_defs.iter().map(|d| d.name.clone()).collect();
-        let system_with_nudge = agent.request_system(&announced, &selection, &options).await;
+        let mut system_with_nudge = agent.request_system(&announced, &selection, &options).await;
+        if let Some(extra) = turn_adjustment
+            .extra_instructions
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+        {
+            let sanitized = extra.replace(SYSTEM_PROMPT_DYNAMIC_BOUNDARY, "");
+            system_with_nudge = Some(match system_with_nudge {
+                Some(existing) if !existing.is_empty() => format!("{existing}\n\n{sanitized}"),
+                _ => sanitized,
+            });
+        }
 
         // F-04: last line of defence. Compaction is the known way to sever a
         // tool_use/tool_result pair, but anything that rewrites history can do
@@ -1097,11 +1134,18 @@ async fn run_loop(
             max_tokens: agent.output_limit_for(&*provider),
             temperature: agent.temperature,
             stop_sequences: Vec::new(),
+            tool_choice: turn_adjustment.tool_choice.clone(),
+            output_schema: None,
+            trace: Some(bricks_provider::trace::WireTraceCapture {
+                turn,
+                buffer: Arc::clone(&agent.wire_traces),
+            }),
             options,
             output_modalities: Vec::new(),
         };
 
         let status = ensure_budget(agent, &mut request, &event_tx, cancel).await?;
+        let tool_choice_none = request.effective_tool_choice() == Some(ToolChoice::None);
         record_breakdown(agent, &request, turn);
         // The context this request describes: its usage measures it only if
         // nothing (a switch, a rewrite) changed it before the response.
@@ -1279,20 +1323,26 @@ async fn run_loop(
                 started.push(call);
             }
             let mut blocks: Vec<ContentBlock> = Vec::new();
+            let mut post_hook_messages: Vec<Message> = Vec::new();
             for (id, name, _) in &tool_use_blocks {
                 let block = match started.iter().position(|c| &c.id == id) {
                     Some(at) => {
                         let call = started.swap_remove(at);
-                        let p = publish_call(agent, &event_tx, &tool_ctx, call, false).await;
+                        let mut p = publish_call(agent, &event_tx, &tool_ctx, call, false).await;
+                        post_hook_messages.extend(std::mem::take(&mut p.post_hook_messages));
                         let (capped, _) = p.render();
                         tool_result_block(&p.id, capped, p.result.is_error)
                     }
                     None => ContentBlock::ToolResult {
                         tool_use_id: id.clone(),
-                        content: ToolResultContent::Text(format!(
-                            "{name} was not run: your answer was cut by the output-token limit, \
-                             possibly inside this call. Send it again if you still need it."
-                        )),
+                        content: ToolResultContent::Text(if tool_choice_none {
+                            tools::TOOL_CHOICE_NONE_REFUSAL.to_string()
+                        } else {
+                            format!(
+                                "{name} was not run: your answer was cut by the output-token limit, \
+                                 possibly inside this call. Send it again if you still need it."
+                            )
+                        }),
                         is_error: Some(true),
                     },
                 };
@@ -1301,6 +1351,15 @@ async fn run_loop(
             if max_tokens_retries > MAX_TOKENS_RETRY_LIMIT {
                 if !blocks.is_empty() {
                     push_message(agent, Message::user_blocks(blocks));
+                }
+                if !post_hook_messages.is_empty() {
+                    for msg in post_hook_messages {
+                        push_message(agent, msg);
+                    }
+                    agent
+                        .context
+                        .lock()
+                        .invalidate("post-tool-use hook injected message(s)");
                 }
                 termination = crate::Termination::OutputTruncated {
                     continuations: MAX_TOKENS_RETRY_LIMIT,
@@ -1313,6 +1372,15 @@ async fn run_loop(
                     .into(),
             });
             push_message(agent, Message::user_blocks(blocks));
+            if !post_hook_messages.is_empty() {
+                for msg in post_hook_messages {
+                    push_message(agent, msg);
+                }
+                agent
+                    .context
+                    .lock()
+                    .invalidate("post-tool-use hook injected message(s)");
+            }
             send(
                 agent,
                 Some(&event_tx),
@@ -1412,6 +1480,9 @@ async fn run_loop(
             }
 
             let is_safe = |idx: usize| -> bool {
+                if tool_choice_none {
+                    return true;
+                }
                 let (_, ref tool_name, ref tool_input) = tool_use_blocks[idx];
                 agent
                     .tool_by_name(tool_name)
@@ -1447,6 +1518,7 @@ async fn run_loop(
                                 turn,
                                 cumulative_cost,
                                 msg_count,
+                                tool_choice_none,
                             ));
                         }
                         if pending.is_empty() {
@@ -1533,6 +1605,7 @@ async fn run_loop(
                         turn,
                         cumulative_cost,
                         msg_count,
+                        tool_choice_none,
                     );
                     tokio::pin!(fut);
                     tokio::select! {
@@ -1618,6 +1691,7 @@ async fn run_loop(
             // Images/videos the calls showed, when they travel after the results.
             let mut media_blocks: Vec<ContentBlock> = Vec::new();
             let mut raw_media_blocks: Vec<ContentBlock> = Vec::new();
+            let mut post_hook_messages: Vec<Message> = Vec::new();
             let img_transport = agent.provider().image_transport();
             let vid_transport = agent.provider().video_transport();
 
@@ -1633,6 +1707,7 @@ async fn run_loop(
                         publish_call(agent, &event_tx, &tool_ctx, call, verified).await
                     }
                 };
+                post_hook_messages.extend(std::mem::take(&mut p.post_hook_messages));
 
                 // ── Guard: Per-tool error counter with reflection (F-06) ──
                 if p.result.is_error {
@@ -1723,6 +1798,15 @@ async fn run_loop(
                 .messages
                 .lock()
                 .push(Message::user_blocks(result_blocks));
+            if !post_hook_messages.is_empty() {
+                for msg in post_hook_messages {
+                    push_message(agent, msg);
+                }
+                agent
+                    .context
+                    .lock()
+                    .invalidate("post-tool-use hook injected message(s)");
+            }
             if agent.memory_access != crate::agents::MemoryAccess::Off
                 && agent.long_term_memory().is_some()
             {

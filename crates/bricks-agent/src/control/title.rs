@@ -65,6 +65,9 @@ pub async fn generate(
         max_tokens: TITLE_MAX_TOKENS,
         temperature: None,
         stop_sequences: Vec::new(),
+        tool_choice: None,
+        output_schema: None,
+        trace: None,
         options,
         output_modalities: Vec::new(),
     }

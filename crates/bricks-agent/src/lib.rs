@@ -245,6 +245,28 @@ type EventHandler = Arc<dyn Fn(&AgentEvent) + Send + Sync>;
 /// Predicate deciding which events are emitted.
 type EventFilter = Arc<dyn Fn(&AgentEvent) -> bool + Send + Sync>;
 
+/// Context passed to a [`ToolCallRepairFn`] callback when deterministic
+/// repair could not recover a malformed or invalid tool call.
+#[derive(Debug, Clone)]
+pub struct ToolCallRepairRequest {
+    pub tool_name: String,
+    pub tool_description: String,
+    pub input_schema: serde_json::Value,
+    pub input: serde_json::Value,
+    pub error: String,
+}
+
+/// Optional async callback invoked once to repair a malformed or invalid
+/// tool-call input without mutating conversation history.
+pub type ToolCallRepairFn = Arc<
+    dyn Fn(
+            ToolCallRepairRequest,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Option<serde_json::Value>> + Send>,
+        > + Send
+        + Sync,
+>;
+
 // ─── Agent ───────────────────────────────────────────────────────────────────
 
 /// Output limit of a request when neither the agent nor the provider gives
@@ -393,6 +415,13 @@ pub struct Agent {
     /// The withdrawn activations and snapshots the summaries of the active
     /// history were last checked against (a fingerprint).
     pub(crate) skills_checked: parking_lot::Mutex<Option<String>>,
+    /// Bounded ring buffer of provider wire request/response traces.
+    pub(crate) wire_traces: Arc<bricks_provider::trace::WireTraceBuffer>,
+    /// Optional async callback for repairing malformed/invalid tool-call inputs.
+    pub(crate) repair_tool_call: Option<ToolCallRepairFn>,
+    /// Whether to fall back to `run_structured` for tool-call repair when no
+    /// explicit `repair_tool_call` callback is configured.
+    pub(crate) auto_repair_tool_calls: bool,
 }
 
 impl Agent {
@@ -481,6 +510,168 @@ impl Agent {
     /// Multi-turn: send a follow-up message in the same conversation.
     pub async fn reply(&self, message: &str) -> bricks_types::Result<AgentOutput> {
         runner::run_agent(self, &UserInput::text(message)).await
+    }
+
+    /// Snapshot of the most recent provider wire exchanges captured for this agent.
+    pub fn wire_traces(&self) -> Vec<bricks_provider::trace::WireTraceRecord> {
+        self.wire_traces.snapshot()
+    }
+
+    /// Clear all buffered wire trace records for this agent.
+    pub fn clear_wire_traces(&self) {
+        self.wire_traces.clear();
+    }
+
+    /// Run a single-shot isolated structured-output prompt against the active
+    /// provider without mutating conversation history.
+    pub async fn run_structured<T: serde::de::DeserializeOwned>(
+        &self,
+        prompt: impl Into<String>,
+        schema_name: impl Into<String>,
+        schema: serde_json::Value,
+    ) -> bricks_types::Result<T> {
+        let selection = self.selection();
+        let provider = Arc::clone(&selection.provider);
+        let model = selection.model_label();
+
+        let mut options = bricks_provider::ProviderOptions::default();
+        if let Some(profile) = selection.reasoning.clone() {
+            options.set(bricks_provider::REASONING_PROFILE_OPTION, &profile);
+        }
+        if let Some(conversation) = runner::conversation_id(self) {
+            options.set(bricks_provider::SESSION_ID_OPTION, &conversation);
+        }
+        options.set(bricks_provider::SKIP_CACHE_WRITE_OPTION, true);
+
+        let request = bricks_provider::CompletionRequest {
+            model,
+            messages: vec![Message::user(prompt.into())],
+            system: None,
+            tools: Vec::new(),
+            max_tokens: self.output_limit_for(&*provider),
+            temperature: self.temperature,
+            stop_sequences: Vec::new(),
+            tool_choice: Some(ToolChoice::None),
+            output_schema: Some(OutputSchema {
+                name: schema_name.into(),
+                schema,
+                strict: true,
+            }),
+            trace: Some(bricks_provider::trace::WireTraceCapture {
+                turn: 0,
+                buffer: Arc::clone(&self.wire_traces),
+            }),
+            options,
+            output_modalities: Vec::new(),
+        };
+
+        let cancel = &self.cancel_token;
+        let stream = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(BricksError::Cancelled),
+            result = provider.complete(request) => result?,
+            _ = tokio::time::sleep(self.response_timeout) => {
+                return Err(BricksError::Provider(format!(
+                    "structured output provider did not respond within {} secs",
+                    self.response_timeout.as_secs()
+                )));
+            }
+        };
+
+        let streaming = stream.is_streaming();
+        let mut rx = stream.into_receiver();
+        let mut accumulator = bricks_provider::StreamAccumulator::new();
+        let idle_sleep = tokio::time::sleep(self.stream_idle_timeout);
+        tokio::pin!(idle_sleep);
+
+        loop {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => return Err(BricksError::Cancelled),
+                _ = &mut idle_sleep, if streaming => {
+                    return Err(BricksError::Provider(format!(
+                        "structured output stream idle for {} secs with no events",
+                        self.stream_idle_timeout.as_secs()
+                    )));
+                }
+                event = rx.recv() => match event {
+                    Some(StreamEvent::Error { message, .. }) => {
+                        return Err(BricksError::Provider(format!(
+                            "structured output stream failed: {message}"
+                        )));
+                    }
+                    Some(ev) => {
+                        if streaming {
+                            idle_sleep
+                                .as_mut()
+                                .reset(tokio::time::Instant::now() + self.stream_idle_timeout);
+                        }
+                        accumulator.process_event(ev);
+                    }
+                    None => break,
+                }
+            }
+        }
+        drop(rx);
+
+        let response = accumulator
+            .into_response()
+            .map_err(|e| BricksError::Provider(format!("structured output stream failed: {e}")))?;
+        let raw_text = response.message.get_all_text();
+        let cleaned = strip_json_markdown_fences(&raw_text);
+        serde_json::from_str::<T>(cleaned).map_err(|err| {
+            let preview: String = cleaned.chars().take(240).collect();
+            BricksError::Provider(format!(
+                "failed to parse structured output as JSON: {err} (response: {preview})"
+            ))
+        })
+    }
+
+    /// Best-effort isolated structured-output repair for a malformed tool call.
+    pub(crate) async fn repair_tool_call_via_model(
+        &self,
+        req: &ToolCallRepairRequest,
+    ) -> Option<serde_json::Value> {
+        let sanitized: String = req
+            .tool_name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .take(56)
+            .collect();
+        let schema_name = if sanitized.is_empty() {
+            "repair_tool_call".to_string()
+        } else {
+            format!("repair_{sanitized}")
+        };
+        let prompt = format!(
+            "The tool call '{}' failed argument validation.\n\n\
+             Tool description:\n{}\n\n\
+             Validation error:\n{}\n\n\
+             Original arguments:\n{}\n\n\
+             Produce ONLY a corrected JSON object matching the schema.",
+            req.tool_name, req.tool_description, req.error, req.input
+        );
+        match self
+            .run_structured::<serde_json::Value>(prompt, schema_name, req.input_schema.clone())
+            .await
+        {
+            Ok(val) if val.is_object() => Some(val),
+            Ok(_) => None,
+            Err(err) => {
+                tracing::debug!(
+                    tool = %req.tool_name,
+                    error = %err,
+                    "model-assisted tool call repair failed"
+                );
+                None
+            }
+        }
     }
 
     /// Access the conversation history.
@@ -1128,31 +1319,44 @@ impl Agent {
             .swap(false, std::sync::atomic::Ordering::AcqRel)
     }
 
-    /// Built-in tools, then MCP tools, then the tools the host lends this
-    /// run ([`ToolLender`]): `LoadTools` and the deferred tools loaded.
+    /// Built-in tools (in registration order), then sorted MCP tools, then
+    /// sorted lent tools, then `LoadTools`, followed by deferred tools strictly
+    /// in their activation order.
     pub fn tool_list(&self) -> Vec<ToolRef<'_>> {
-        let lent = Arc::clone(&self.lent.read());
+        let mut mcp = self
+            .mcp
+            .get()
+            .map(|s| s.tools.read().clone())
+            .unwrap_or_default();
+        mcp.sort_by(|a, b| a.name().cmp(b.name()));
+
+        let mut lent: Vec<Arc<dyn Tool>> = self.lent.read().as_ref().clone();
+        lent.sort_by(|a, b| {
+            (a.name() == deferred::LOAD_TOOLS)
+                .cmp(&(b.name() == deferred::LOAD_TOOLS))
+                .then_with(|| a.name().cmp(b.name()))
+        });
+
         let load_tools = self.load_tools.read().clone();
         let deferred = Arc::clone(&self.deferred.read());
-        let loaded = self.loaded.lock().clone();
+        let loaded_order = self.loaded.lock().as_slice().to_vec();
+        let deferred_loaded: Vec<ToolRef<'_>> = loaded_order
+            .iter()
+            .filter_map(|name| {
+                deferred
+                    .iter()
+                    .find(|t| t.name() == name.as_str())
+                    .map(|t| ToolRef::Lent(Arc::clone(t)))
+            })
+            .collect();
+
         self.tools
             .iter()
             .map(|t| ToolRef::Own(t.as_ref()))
-            .chain(
-                self.mcp
-                    .get()
-                    .into_iter()
-                    .flat_map(|s| s.tools.read().clone())
-                    .map(ToolRef::Lent),
-            )
-            .chain(lent.iter().map(|t| ToolRef::Lent(Arc::clone(t))))
+            .chain(mcp.into_iter().map(ToolRef::Lent))
+            .chain(lent.into_iter().map(ToolRef::Lent))
             .chain(load_tools.map(ToolRef::Lent))
-            .chain(
-                deferred
-                    .iter()
-                    .filter(|t| loaded.contains(t.name()))
-                    .map(|t| ToolRef::Lent(Arc::clone(t))),
-            )
+            .chain(deferred_loaded)
             .collect()
     }
 
@@ -1193,6 +1397,11 @@ impl Agent {
             }))
             .collect();
         lent.retain(|t| taken.insert(t.name().to_string()));
+        lent.sort_by(|a, b| {
+            (a.name() == deferred::LOAD_TOOLS)
+                .cmp(&(b.name() == deferred::LOAD_TOOLS))
+                .then_with(|| a.name().cmp(b.name()))
+        });
         *self.lent.write() = Arc::new(lent);
 
         let mut deferred = lender.deferred_tools();
@@ -1297,13 +1506,15 @@ impl std::ops::Deref for ToolRef<'_> {
     }
 }
 
-/// The tools of the connected MCP servers, as the agent offers them.
+/// The tools of the connected MCP servers, sorted deterministically by name.
 async fn mcp_tools(manager: &Arc<bricks_mcp::McpManager>) -> Vec<Arc<dyn Tool>> {
-    bricks_tools::mcp_tool::tools_of(manager)
+    let mut tools: Vec<Arc<dyn Tool>> = bricks_tools::mcp_tool::tools_of(manager)
         .await
         .into_iter()
         .map(Arc::from)
-        .collect()
+        .collect();
+    tools.sort_by(|a, b| a.name().cmp(b.name()));
+    tools
 }
 
 /// Connected MCP servers and their tools.
@@ -1377,6 +1588,8 @@ pub struct AgentBuilder {
     skills: Option<bricks_skills::SkillAccess>,
     preloaded_skills: Vec<(String, bricks_skills::Activation)>,
     extensions: bricks_tools::Extensions,
+    repair_tool_call: Option<ToolCallRepairFn>,
+    auto_repair_tool_calls: bool,
 }
 
 impl Default for AgentBuilder {
@@ -1429,6 +1642,8 @@ impl Default for AgentBuilder {
             skills: None,
             preloaded_skills: Vec::new(),
             extensions: bricks_tools::Extensions::default(),
+            repair_tool_call: None,
+            auto_repair_tool_calls: false,
         }
     }
 }
@@ -1758,6 +1973,32 @@ impl AgentBuilder {
         self
     }
 
+    /// Register an optional async callback to repair malformed or invalid
+    /// tool-call inputs once after deterministic repair has been tried.
+    pub fn repair_tool_call<F, Fut>(mut self, f: F) -> Self
+    where
+        F: Fn(ToolCallRepairRequest) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Option<serde_json::Value>> + Send + 'static,
+    {
+        self.repair_tool_call = Some(Arc::new(move |req| Box::pin(f(req))));
+        self
+    }
+
+    /// Register a pre-boxed [`ToolCallRepairFn`].
+    pub fn repair_tool_call_fn(mut self, f: ToolCallRepairFn) -> Self {
+        self.repair_tool_call = Some(f);
+        self
+    }
+
+    /// When enabled (default `false`), fall back to an isolated
+    /// [`Agent::run_structured`] call to repair malformed or invalid tool-call
+    /// inputs when deterministic repair cannot recover them and no custom
+    /// [`Self::repair_tool_call`] callback is set.
+    pub fn auto_repair_tool_calls(mut self, enabled: bool) -> Self {
+        self.auto_repair_tool_calls = enabled;
+        self
+    }
+
     pub fn build(self) -> bricks_types::Result<Agent> {
         let provider = self
             .provider
@@ -1999,6 +2240,9 @@ impl AgentBuilder {
             extensions: self.extensions,
             skills,
             skills_checked: parking_lot::Mutex::new(None),
+            wire_traces: Arc::default(),
+            repair_tool_call: self.repair_tool_call,
+            auto_repair_tool_calls: self.auto_repair_tool_calls,
         };
         // A plan made here reports to this agent's events (one given by the
         // caller reports wherever the caller decided).
@@ -2012,6 +2256,40 @@ impl AgentBuilder {
     pub async fn run_with(self, prompt: &str) -> bricks_types::Result<AgentOutput> {
         self.build()?.run(prompt).await
     }
+}
+
+/// Strip surrounding Markdown code fences (e.g. ````json ... ````) if a
+/// fallback provider wrapped structured JSON output in fences.
+fn strip_json_markdown_fences(raw: &str) -> &str {
+    let mut s = raw.trim();
+    if let Some(after_open) = s.strip_prefix("```") {
+        if let Some(nl) = after_open.find('\n') {
+            let tag = after_open[..nl].trim();
+            if tag.is_empty()
+                || tag
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+            {
+                s = after_open[nl + 1..].trim();
+            } else {
+                s = after_open.trim();
+            }
+        } else if after_open
+            .get(..4)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("json"))
+            && (after_open[4..].starts_with(char::is_whitespace)
+                || after_open[4..].trim_start().starts_with('{')
+                || after_open[4..].trim_start().starts_with('['))
+        {
+            s = after_open[4..].trim();
+        } else {
+            s = after_open.trim();
+        }
+        if let Some(before_close) = s.strip_suffix("```") {
+            s = before_close.trim();
+        }
+    }
+    s
 }
 
 /// The tools of an agent on one job registry: the one in `extensions`
@@ -2197,6 +2475,114 @@ mod tests {
             .build()
             .unwrap();
         assert_eq!(explicit_wins.compression_level(), CompressionLevel::Off);
+    }
+
+    #[test]
+    fn canonical_tool_order_keeps_tiers_and_activation_order() {
+        struct NamedTool(&'static str);
+        #[async_trait::async_trait]
+        impl Tool for NamedTool {
+            fn name(&self) -> &str {
+                self.0
+            }
+            fn description(&self) -> &str {
+                "named"
+            }
+            fn input_schema(&self) -> serde_json::Value {
+                serde_json::json!({"type": "object", "properties": {}})
+            }
+            async fn execute(
+                &self,
+                _input: serde_json::Value,
+                _ctx: &bricks_tools::ToolContext,
+            ) -> bricks_tools::ToolResult {
+                bricks_tools::ToolResult::success("ok")
+            }
+        }
+
+        struct MockLender;
+        impl ToolLender for MockLender {
+            fn tools(&self) -> Vec<Arc<dyn Tool>> {
+                vec![Arc::new(NamedTool("LentZ")), Arc::new(NamedTool("LentA"))]
+            }
+            fn deferred_tools(&self) -> Vec<Arc<dyn Tool>> {
+                vec![
+                    Arc::new(NamedTool("DefA")),
+                    Arc::new(NamedTool("DefC")),
+                    Arc::new(NamedTool("DefB")),
+                ]
+            }
+        }
+
+        let agent = Agent::builder()
+            .provider(StubProvider)
+            .tool(NamedTool("ZebraOwn"))
+            .tool(NamedTool("AlphaOwn"))
+            .tool_lender(Arc::new(MockLender))
+            .build()
+            .unwrap();
+
+        let _ = agent.mcp.set(McpState {
+            manager: None,
+            tools: parking_lot::RwLock::new(vec![
+                Arc::new(NamedTool("mcp__srv__z")),
+                Arc::new(NamedTool("mcp__srv__a")),
+            ]),
+            instructions: Vec::new(),
+            seen: std::sync::atomic::AtomicU64::new(0),
+            shared: true,
+        });
+        agent.refresh_lent_tools();
+
+        let names = |a: &Agent| -> Vec<String> {
+            a.tool_list()
+                .into_iter()
+                .map(|t| t.name().to_string())
+                .collect()
+        };
+        assert_eq!(
+            names(&agent),
+            vec![
+                "ZebraOwn",
+                "AlphaOwn",
+                "ReadSessionHistory",
+                "mcp__srv__a",
+                "mcp__srv__z",
+                "LentA",
+                "LentZ",
+                "LoadTools",
+            ]
+        );
+
+        // Activate deferred tools in order DefC then DefA — must stay [DefC, DefA], never sorted ahead.
+        assert!(agent.tool_by_name("DefC").is_some());
+        assert!(agent.tool_by_name("DefA").is_some());
+        assert_eq!(
+            names(&agent),
+            vec![
+                "ZebraOwn",
+                "AlphaOwn",
+                "ReadSessionHistory",
+                "mcp__srv__a",
+                "mcp__srv__z",
+                "LentA",
+                "LentZ",
+                "LoadTools",
+                "DefC",
+                "DefA",
+            ]
+        );
+        // Simulate compaction snapshot so ReadSessionHistory is offered too, and verify tool_definitions preserves exact order.
+        agent.snapshots.lock().push(CompactionSnapshot {
+            number: 1,
+            messages: Vec::new(),
+            memory_key: None,
+        });
+        let defs: Vec<String> = runner::tool_definitions(&agent)
+            .into_iter()
+            .map(|d| d.name)
+            .collect();
+        assert_eq!(defs, names(&agent));
     }
 }
 

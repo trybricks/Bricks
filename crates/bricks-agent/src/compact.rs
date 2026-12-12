@@ -830,6 +830,9 @@ pub async fn compact_history_configured(
         max_tokens: plan.summary_max_tokens,
         temperature: None,
         stop_sequences: Vec::new(),
+        tool_choice: None,
+        output_schema: None,
+        trace: None,
         options: provider_options,
         output_modalities: Vec::new(),
     }

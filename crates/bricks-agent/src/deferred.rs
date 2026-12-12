@@ -4,7 +4,6 @@
 //! session, and one already called in the conversation is loaded again at
 //! the start of a run.
 
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -17,8 +16,41 @@ pub const LOAD_TOOLS: &str = "LoadTools";
 /// Matches loaded by a search without `max_results`.
 const DEFAULT_RESULTS: usize = 5;
 
-/// The names of the deferred tools loaded in a session.
-pub(crate) type Loaded = Arc<parking_lot::Mutex<HashSet<String>>>;
+/// Insertion-ordered set of loaded deferred tool names, preserving
+/// activation order so previously announced tool definitions keep a stable
+/// prompt-cache prefix.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct LoadedSet {
+    order: Vec<String>,
+}
+
+impl LoadedSet {
+    pub(crate) fn insert(&mut self, name: String) -> bool {
+        if self.order.iter().any(|existing| existing == &name) {
+            return false;
+        }
+        self.order.push(name);
+        true
+    }
+
+    pub(crate) fn extend(&mut self, names: impl IntoIterator<Item = String>) {
+        for name in names {
+            self.insert(name);
+        }
+    }
+
+    pub(crate) fn as_slice(&self) -> &[String] {
+        &self.order
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.order.is_empty()
+    }
+}
+
+/// The names of the deferred tools loaded in a session, in activation order.
+pub(crate) type Loaded = Arc<parking_lot::Mutex<LoadedSet>>;
 
 /// Loads deferred tools by name (`select:a,b`) or by search.
 pub(crate) struct LoadTools {

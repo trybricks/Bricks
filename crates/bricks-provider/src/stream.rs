@@ -17,6 +17,7 @@ pub struct StreamAccumulator {
     tool_use_names: HashMap<usize, String>,
     stop_reason: Option<StopReason>,
     usage: Usage,
+    saw_usage: bool,
     model: Option<String>,
     message_id: Option<String>,
     /// First mid-stream provider error, if any. Recorded rather than discarded so
@@ -41,6 +42,7 @@ impl StreamAccumulator {
             tool_use_names: HashMap::new(),
             stop_reason: None,
             usage: Usage::default(),
+            saw_usage: false,
             model: None,
             message_id: None,
             stream_error: None,
@@ -109,6 +111,7 @@ impl StreamAccumulator {
                 // merge_cumulative (not additive merge) because the final
                 // message_delta repeats output_tokens as a cumulative total.
                 if let Some(u) = usage {
+                    self.saw_usage = true;
                     self.usage.merge_cumulative(&u);
                 }
             }
@@ -238,6 +241,7 @@ impl StreamAccumulator {
                     // Cumulative-snapshot semantics: all three providers emit
                     // their end-of-stream usage as totals, and Anthropic's
                     // message_start already contributed the input/cache side.
+                    self.saw_usage = true;
                     self.usage.merge_cumulative(&u);
                 }
             }
@@ -305,6 +309,26 @@ impl StreamAccumulator {
     /// Get accumulated text so far (for streaming display).
     pub fn current_text(&self) -> String {
         self.partial_text.values().cloned().collect()
+    }
+
+    /// Snapshot accumulated response parts for wire tracing without consuming
+    /// or failing on mid-stream errors.
+    pub(crate) fn trace_snapshot(
+        &self,
+    ) -> (
+        Vec<ContentBlock>,
+        Option<StopReason>,
+        Option<Usage>,
+        Option<String>,
+    ) {
+        let blocks = self.partial_blocks();
+        let stop_reason = self
+            .stop_reason
+            .clone()
+            .or_else(|| self.saw_terminal.then_some(StopReason::EndTurn));
+        let usage = self.saw_usage.then(|| self.usage.clone());
+        let error = self.stream_error.as_ref().map(|(_, msg)| msg.clone());
+        (blocks, stop_reason, usage, error)
     }
 }
 

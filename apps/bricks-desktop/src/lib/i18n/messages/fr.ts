@@ -632,6 +632,7 @@ export const fr: Record<MessageKey, Message> = {
 	'conversation.toolSearching': 'Cherche {target}',
 	'conversation.toolStopped': 'A arrêté {target}',
 	'conversation.toolStopping': 'Arrête {target}',
+	'conversation.toolStreamingStats': { one: '{count} ligne · {size}', other: '{count} lignes · {size}' },
 	'conversation.unknownAgent': 'agent inconnu ({value})',
 	'conversation.unknownError': 'erreur inconnue',
 	'conversation.untitled': 'sans titre',

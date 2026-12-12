@@ -217,6 +217,16 @@ pub enum Event {
         reason: String,
         delay_ms: u64,
     },
+    ToolInputStart {
+        tool_call_id: String,
+        name: String,
+    },
+    ToolInputDelta {
+        tool_call_id: String,
+        name: String,
+        delta: String,
+        bytes: usize,
+    },
     ToolStarted {
         tool_call_id: String,
         name: String,
@@ -608,6 +618,8 @@ impl Event {
             Event::TextDelta { .. } => "text_delta",
             Event::ThinkingDelta { .. } => "thinking_delta",
             Event::StreamRetry { .. } => "stream_retry",
+            Event::ToolInputStart { .. } => "tool_input_start",
+            Event::ToolInputDelta { .. } => "tool_input_delta",
             Event::ToolStarted { .. } => "tool_started",
             Event::ToolProgress { .. } => "tool_progress",
             Event::ToolFinished { .. } => "tool_finished",
@@ -1134,5 +1146,43 @@ mod tests {
             names,
             ["success", "failure", "timed_out", "cancelled", "running"]
         );
+    }
+
+    #[test]
+    fn tool_input_streaming_events_serialize_with_expected_tags() {
+        let start = Event::ToolInputStart {
+            tool_call_id: "call_1".into(),
+            name: "Read".into(),
+        };
+        assert_eq!(start.kind(), "tool_input_start");
+        assert_eq!(
+            serde_json::to_value(&start).unwrap(),
+            serde_json::json!({
+                "type": "tool_input_start",
+                "tool_call_id": "call_1",
+                "name": "Read"
+            })
+        );
+
+        let delta = Event::ToolInputDelta {
+            tool_call_id: "call_1".into(),
+            name: "Read".into(),
+            delta: "{\"file_path\":\"a.rs\"".into(),
+            bytes: 19,
+        };
+        assert_eq!(delta.kind(), "tool_input_delta");
+        let v = serde_json::to_value(&delta).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({
+                "type": "tool_input_delta",
+                "tool_call_id": "call_1",
+                "name": "Read",
+                "delta": "{\"file_path\":\"a.rs\"",
+                "bytes": 19
+            })
+        );
+        let back: Event = serde_json::from_value(v).unwrap();
+        assert_eq!(back, delta);
     }
 }

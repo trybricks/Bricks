@@ -966,6 +966,16 @@ impl Controller {
         self.inner.agent.read().clone()
     }
 
+    /// Snapshot of the most recent provider wire exchanges captured for the session agent.
+    pub fn wire_traces(&self) -> Vec<bricks_provider::trace::WireTraceRecord> {
+        self.agent().wire_traces()
+    }
+
+    /// Clear all buffered wire trace records for the session agent.
+    pub fn clear_wire_traces(&self) {
+        self.agent().clear_wire_traces();
+    }
+
     /// Active run id and stream controls of the currently executing run, if any.
     pub(crate) fn active_stream_controls(
         &self,
@@ -2525,6 +2535,21 @@ async fn translate(
                     delay_ms,
                 }
             }
+            AgentEvent::ToolInputStart { id, name } => Event::ToolInputStart {
+                tool_call_id: id,
+                name,
+            },
+            AgentEvent::ToolInputDelta {
+                id,
+                name,
+                delta,
+                bytes,
+            } => Event::ToolInputDelta {
+                tool_call_id: id,
+                name,
+                delta,
+                bytes,
+            },
             AgentEvent::ToolStart { name, id, input } => {
                 // A new answer follows the tools: the partial text is the
                 // text after the last tool call.

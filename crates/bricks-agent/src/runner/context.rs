@@ -672,7 +672,7 @@ pub(super) fn raw_tool_result(raw: &[Message], id: &str) -> Option<String> {
 }
 
 /// The definitions of the tools offered to the model now.
-pub(super) fn tool_definitions(agent: &Agent) -> Vec<ToolDefinition> {
+pub(crate) fn tool_definitions(agent: &Agent) -> Vec<ToolDefinition> {
     agent
         .tool_list()
         .iter()

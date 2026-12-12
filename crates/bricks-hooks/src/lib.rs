@@ -4,10 +4,11 @@
 //! and can block, modify, or inject messages.
 
 use async_trait::async_trait;
-use bricks_types::Message;
 use bricks_types::process::NoWindowExt;
+use bricks_types::{Message, ToolChoice};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::sync::Arc;
 
 // ─── Hook trait ──────────────────────────────────────────────────────────────
 
@@ -65,6 +66,14 @@ impl HookContext {
 
 // ─── Hook actions ────────────────────────────────────────────────────────────
 
+/// Dynamic per-turn adjustments returned by `PreModelTurn` hooks.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TurnAdjustment {
+    pub active_tools: Option<Vec<String>>,
+    pub tool_choice: Option<ToolChoice>,
+    pub extra_instructions: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub enum HookAction {
     /// Continue normally.
@@ -75,6 +84,8 @@ pub enum HookAction {
     ModifyInput(Value),
     /// Inject a message into the conversation.
     InjectMessage(Box<Message>),
+    /// Adjust active tools, tool choice, or instructions for the upcoming model turn.
+    AdjustTurn(TurnAdjustment),
 }
 
 // ─── Shell hook (compat with cc-core HookEntry) ──────────────────────────────
@@ -160,15 +171,190 @@ impl Hook for ShellHook {
 // ─── Hook runner ─────────────────────────────────────────────────────────────
 
 /// Execute all matching hooks for a given event, returning the first non-Continue action.
-pub async fn run_hooks(hooks: &[std::sync::Arc<dyn Hook>], ctx: &HookContext) -> HookAction {
+pub async fn run_hooks(hooks: &[Arc<dyn Hook>], ctx: &HookContext) -> HookAction {
     for hook in hooks {
         if hook.events().contains(&ctx.event) {
             let action = hook.on_event(ctx).await;
             match &action {
                 HookAction::Continue => continue,
+                HookAction::AdjustTurn(_) if ctx.event != HookEvent::PreModelTurn => continue,
                 _ => return action,
             }
         }
     }
     HookAction::Continue
+}
+
+fn merge_adjustment(target: &mut TurnAdjustment, incoming: TurnAdjustment) {
+    if let Some(tools) = incoming.active_tools {
+        match &mut target.active_tools {
+            Some(existing) => existing.retain(|t| tools.contains(t)),
+            None => target.active_tools = Some(tools),
+        }
+    }
+    if let Some(choice) = incoming.tool_choice {
+        target.tool_choice = Some(choice);
+    }
+    if let Some(extra) = incoming.extra_instructions
+        && !extra.is_empty()
+    {
+        match &mut target.extra_instructions {
+            Some(existing) => {
+                if !existing.ends_with('\n') {
+                    existing.push_str("\n\n");
+                } else if !existing.ends_with("\n\n") {
+                    existing.push('\n');
+                }
+                existing.push_str(&extra);
+            }
+            None => target.extra_instructions = Some(extra),
+        }
+    }
+}
+
+/// Run all hooks subscribed to [`HookEvent::PreModelTurn`], collecting any
+/// injected messages and merging all [`TurnAdjustment`] actions in hook order.
+pub async fn run_pre_model_turn_hooks(
+    hooks: &[Arc<dyn Hook>],
+    ctx: &HookContext,
+) -> (Vec<Message>, TurnAdjustment) {
+    let mut injected = Vec::new();
+    let mut adjustment = TurnAdjustment::default();
+
+    for hook in hooks {
+        if !hook.events().contains(&HookEvent::PreModelTurn) {
+            continue;
+        }
+        match hook.on_event(ctx).await {
+            HookAction::Continue => {}
+            HookAction::InjectMessage(msg) => injected.push(*msg),
+            HookAction::AdjustTurn(adj) => merge_adjustment(&mut adjustment, adj),
+            HookAction::Block(reason) => {
+                tracing::warn!(
+                    hook = hook.name(),
+                    reason = %reason,
+                    "Ignoring Block action returned during PreModelTurn"
+                );
+            }
+            HookAction::ModifyInput(_) => {
+                tracing::warn!(
+                    hook = hook.name(),
+                    "Ignoring ModifyInput action returned during PreModelTurn"
+                );
+            }
+        }
+    }
+
+    (injected, adjustment)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct FnHook {
+        events: Vec<HookEvent>,
+        action: HookAction,
+    }
+
+    #[async_trait]
+    impl Hook for FnHook {
+        fn events(&self) -> &[HookEvent] {
+            &self.events
+        }
+
+        async fn on_event(&self, _ctx: &HookContext) -> HookAction {
+            self.action.clone()
+        }
+    }
+
+    fn ctx(event: HookEvent) -> HookContext {
+        HookContext {
+            event,
+            tool_name: None,
+            tool_input: None,
+            tool_result: None,
+            tool_is_error: None,
+            turn: 1,
+            cumulative_cost_usd: 0.0,
+            message_count: 2,
+        }
+    }
+
+    #[tokio::test]
+    async fn pre_model_turn_hooks_collect_messages_and_merge_adjustments() {
+        let hooks: Vec<Arc<dyn Hook>> = vec![
+            Arc::new(FnHook {
+                events: vec![HookEvent::PreToolUse],
+                action: HookAction::AdjustTurn(TurnAdjustment {
+                    active_tools: Some(vec!["Bash".into()]),
+                    ..Default::default()
+                }),
+            }),
+            Arc::new(FnHook {
+                events: vec![HookEvent::PreModelTurn],
+                action: HookAction::InjectMessage(Box::new(Message::system("step 1"))),
+            }),
+            Arc::new(FnHook {
+                events: vec![HookEvent::PreModelTurn],
+                action: HookAction::AdjustTurn(TurnAdjustment {
+                    active_tools: Some(vec!["Read".into(), "Grep".into()]),
+                    tool_choice: Some(ToolChoice::Required),
+                    extra_instructions: Some("Read before editing.".into()),
+                }),
+            }),
+            Arc::new(FnHook {
+                events: vec![HookEvent::PreModelTurn],
+                action: HookAction::AdjustTurn(TurnAdjustment {
+                    active_tools: Some(vec!["Read".into(), "Bash".into()]),
+                    tool_choice: Some(ToolChoice::Tool("Read".into())),
+                    extra_instructions: Some("Prefer minimal diffs.".into()),
+                }),
+            }),
+        ];
+
+        let (messages, adj) =
+            run_pre_model_turn_hooks(&hooks, &ctx(HookEvent::PreModelTurn)).await;
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].get_all_text(), "step 1");
+        assert_eq!(adj.active_tools, Some(vec!["Read".to_string()]));
+        assert_eq!(adj.tool_choice, Some(ToolChoice::Tool("Read".into())));
+        assert_eq!(
+            adj.extra_instructions.as_deref(),
+            Some("Read before editing.\n\nPrefer minimal diffs.")
+        );
+    }
+
+    #[tokio::test]
+    async fn run_hooks_treats_adjust_turn_as_non_blocking_outside_pre_model_turn() {
+        let hooks: Vec<Arc<dyn Hook>> = vec![
+            Arc::new(FnHook {
+                events: vec![HookEvent::PreToolUse],
+                action: HookAction::AdjustTurn(TurnAdjustment::default()),
+            }),
+            Arc::new(FnHook {
+                events: vec![HookEvent::PreToolUse],
+                action: HookAction::Block("denied".into()),
+            }),
+        ];
+
+        let action = run_hooks(&hooks, &ctx(HookEvent::PreToolUse)).await;
+        assert!(matches!(action, HookAction::Block(r) if r == "denied"));
+
+        let pre_model_hooks: Vec<Arc<dyn Hook>> = vec![Arc::new(FnHook {
+            events: vec![HookEvent::PreModelTurn],
+            action: HookAction::AdjustTurn(TurnAdjustment {
+                tool_choice: Some(ToolChoice::Auto),
+                ..Default::default()
+            }),
+        })];
+        let action = run_hooks(&pre_model_hooks, &ctx(HookEvent::PreModelTurn)).await;
+        assert!(matches!(
+            action,
+            HookAction::AdjustTurn(TurnAdjustment {
+                tool_choice: Some(ToolChoice::Auto),
+                ..
+            })
+        ));
+    }
 }

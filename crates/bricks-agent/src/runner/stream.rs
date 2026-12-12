@@ -8,8 +8,74 @@ use bricks_provider::StreamAccumulator;
 use bricks_tools::ToolContext;
 use bricks_tools::permissions::PermissionPolicy;
 use bricks_types::*;
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
+
+const TOOL_INPUT_DELTA_BATCH_BYTES: usize = 512;
+const TOOL_INPUT_DELTA_FLUSH_INTERVAL: Duration = Duration::from_millis(100);
+
+struct ToolInputStreamState {
+    id: String,
+    name: String,
+    pending_delta: String,
+    bytes: usize,
+    last_flush: Instant,
+}
+
+async fn emit_tool_input_start(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<AgentEvent>,
+    id: String,
+    name: String,
+) {
+    let ev = AgentEvent::ToolInputStart { id, name };
+    let _ = event_tx.send(ev.clone()).await;
+    agent.emit(ev);
+}
+
+async fn emit_tool_input_delta(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<AgentEvent>,
+    id: String,
+    name: String,
+    delta: String,
+    bytes: usize,
+) {
+    let ev = AgentEvent::ToolInputDelta {
+        id,
+        name,
+        delta,
+        bytes,
+    };
+    let _ = event_tx.send(ev.clone()).await;
+    agent.emit(ev);
+}
+
+async fn flush_remaining_tool_inputs(
+    agent: &Agent,
+    event_tx: &mpsc::Sender<AgentEvent>,
+    active: &mut HashMap<usize, ToolInputStreamState>,
+) {
+    let mut indices: Vec<usize> = active.keys().copied().collect();
+    indices.sort_unstable();
+    for index in indices {
+        if let Some(state) = active.remove(&index)
+            && !state.pending_delta.is_empty()
+        {
+            emit_tool_input_delta(
+                agent,
+                event_tx,
+                state.id,
+                state.name,
+                state.pending_delta,
+                state.bytes,
+            )
+            .await;
+        }
+    }
+}
 
 /// How the reception of an answer ended.
 pub(super) enum Received {
@@ -45,6 +111,7 @@ pub(super) async fn receive<'a>(
     cancel: &tokio_util::sync::CancellationToken,
     turn: u32,
     early_start: bool,
+    tool_choice_none: bool,
     streaming: bool,
     rx: &mut mpsc::Receiver<StreamEvent>,
     accumulator: &mut StreamAccumulator,
@@ -53,6 +120,7 @@ pub(super) async fn receive<'a>(
         futures::stream::FuturesUnordered::new();
     let mut early_done: Vec<FinishedCall> = Vec::new();
     let mut early_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut active_tool_inputs: HashMap<usize, ToolInputStreamState> = HashMap::new();
     // Stop early-starting further calls once a non-concurrent-safe call arrives
     // in the stream so wave ordering is preserved; `Skill` (deferred) and
     // concurrency-cap skips do not block subsequent concurrent-safe tools.
@@ -93,10 +161,80 @@ pub(super) async fn receive<'a>(
                                 .reset(tokio::time::Instant::now() + agent.stream_idle_timeout);
                         }
                         let closed = match &event {
-                            StreamEvent::ContentBlockStop { index } if early_start => Some(*index),
+                            StreamEvent::ContentBlockStop { index }
+                                if early_start && !tool_choice_none =>
+                            {
+                                Some(*index)
+                            }
                             _ => None,
                         };
                         match &event {
+                            StreamEvent::ContentBlockStart {
+                                index,
+                                block_type,
+                                id,
+                                name,
+                            } if block_type == "tool_use" => {
+                                if let (Some(id), Some(name)) = (id.as_ref(), name.as_ref()) {
+                                    active_tool_inputs.insert(
+                                        *index,
+                                        ToolInputStreamState {
+                                            id: id.clone(),
+                                            name: name.clone(),
+                                            pending_delta: String::new(),
+                                            bytes: 0,
+                                            last_flush: Instant::now(),
+                                        },
+                                    );
+                                    emit_tool_input_start(
+                                        agent,
+                                        event_tx,
+                                        id.clone(),
+                                        name.clone(),
+                                    )
+                                    .await;
+                                }
+                            }
+                            StreamEvent::InputJsonDelta {
+                                index,
+                                partial_json,
+                            } => {
+                                if let Some(state) = active_tool_inputs.get_mut(index) {
+                                    state.pending_delta.push_str(partial_json);
+                                    state.bytes += partial_json.len();
+                                    if !state.pending_delta.is_empty()
+                                        && (state.pending_delta.len()
+                                            >= TOOL_INPUT_DELTA_BATCH_BYTES
+                                            || state.last_flush.elapsed()
+                                                >= TOOL_INPUT_DELTA_FLUSH_INTERVAL)
+                                    {
+                                        let delta = std::mem::take(&mut state.pending_delta);
+                                        let id = state.id.clone();
+                                        let name = state.name.clone();
+                                        let bytes = state.bytes;
+                                        state.last_flush = Instant::now();
+                                        emit_tool_input_delta(
+                                            agent, event_tx, id, name, delta, bytes,
+                                        )
+                                        .await;
+                                    }
+                                }
+                            }
+                            StreamEvent::ContentBlockStop { index } => {
+                                if let Some(state) = active_tool_inputs.remove(index)
+                                    && !state.pending_delta.is_empty()
+                                {
+                                    emit_tool_input_delta(
+                                        agent,
+                                        event_tx,
+                                        state.id,
+                                        state.name,
+                                        state.pending_delta,
+                                        state.bytes,
+                                    )
+                                    .await;
+                                }
+                            }
                             StreamEvent::TextDelta { text, .. } => {
                                 let _ = event_tx.send(AgentEvent::TextDelta(text.clone())).await;
                                 agent.emit(AgentEvent::TextDelta(text.clone()));
@@ -117,8 +255,9 @@ pub(super) async fn receive<'a>(
                             _ => {}
                         }
                         accumulator.process_event(event);
-                        if let Some((id, name, input)) =
-                            closed.and_then(|index| accumulator.tool_use(index))
+                        if !tool_choice_none
+                            && let Some((id, name, input)) =
+                                closed.and_then(|index| accumulator.tool_use(index))
                         {
                             let is_safe = agent
                                 .tool_by_name(&name)
@@ -151,11 +290,15 @@ pub(super) async fn receive<'a>(
                                     turn,
                                     cost,
                                     message_count,
+                                    false,
                                 ));
                             }
                         }
                     }
-                    None => break, // Stream ended
+                    None => {
+                        flush_remaining_tool_inputs(agent, event_tx, &mut active_tool_inputs).await;
+                        break; // Stream ended
+                    }
                 }
             }
         }

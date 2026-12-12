@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Commit 270 (2026/12/13)
+
+- Add full `ToolChoice` (`Auto`, `Required`, `None`, `Tool(String)`) and `OutputSchema` (`response_format`, `text.format`, `output_config.format`) across `chat_completions`, `responses`, and `anthropic_messages`, a `ToolChoice::None` execution guard in `bricks-agent`, and `Agent::run_structured::<T>()`.
+- Add throttled streaming tool-input events (`ToolInputStart`, `ToolInputDelta`) from `runner/stream.rs` through `control/protocol.rs` and Tauri IPC to `apps/bricks-desktop` (`conversation.ts`, `toolLine.ts`, `ToolRow.tsx`) with opportunistic `file_path` extraction and live line/byte counters.
+- Add deterministic JSON and key repair (`repair_raw_json`, `repair_tool_input`) and optional `repair_tool_call` hooks on `Agent`, wire `PreModelTurn` (`TurnAdjustment`) and `PostToolUse` hooks, enforce canonical 4-tier `toolOrder` (`LoadedSet`) for KV-cache stability, add Anthropic `input_examples` on `ToolDefinition`, and add bounded in-memory `WireTraceBuffer` capture in `bricks-provider` and `bricks-agent`.
+
 ### Commit 269 (2026/12/12)
 
 - Breaking change: simplify `TodoWrite` (`TodoItem`, `PlanState`, `PlanService`) to 2-field steps (`content`, `status`), removing `activeForm` and top-level `explanation` (while keeping legacy `plan.json` deserialization), expanding `TodoStatus` to 5 statuses (`pending`, `in_progress`, `completed`, `skipped`, `failed`), allowing multiple concurrent `in_progress` steps, and capping plans at `MAX_STEPS = 12`.

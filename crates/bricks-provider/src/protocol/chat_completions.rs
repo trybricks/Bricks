@@ -60,15 +60,46 @@ pub(crate) fn build_body(ctx: &BuildCtx, req: &CompletionRequest) -> Result<Valu
         body["stop"] = json!(req.stop_sequences);
     }
     if !req.tools.is_empty() {
-        body["tools"] = Value::Array(crate::adapt::adapt_tools_with_strict(
+        let adapted = crate::adapt::adapt_tools_with_strict(
             &req.tools,
             crate::adapt::SchemaDialect::OpenAiLoose,
             crate::adapt::SchemaDialect::OpenAiStrict,
             ctx.compat.strict_tools,
-        ));
-        if req.options.get::<String>("tool_choice").as_deref() == Some("required") {
-            body["tool_choice"] = json!("required");
+        );
+        if let Some(choice) = req.effective_tool_choice() {
+            body["tool_choice"] = match choice {
+                bricks_types::ToolChoice::Auto => json!("auto"),
+                bricks_types::ToolChoice::Required => json!("required"),
+                bricks_types::ToolChoice::None => json!("none"),
+                bricks_types::ToolChoice::Tool(name) => {
+                    let wire_name = req
+                        .tools
+                        .iter()
+                        .position(|t| t.name == name)
+                        .and_then(|idx| adapted.get(idx))
+                        .and_then(|t| t["function"]["name"].as_str())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| crate::adapt::sanitize_name(&name));
+                    json!({ "type": "function", "function": { "name": wire_name } })
+                }
+            };
         }
+        body["tools"] = Value::Array(adapted);
+    }
+    if let Some(os) = &req.output_schema {
+        let dialect = if os.strict {
+            crate::adapt::SchemaDialect::OpenAiStrict
+        } else {
+            crate::adapt::SchemaDialect::OpenAiLoose
+        };
+        body["response_format"] = json!({
+            "type": "json_schema",
+            "json_schema": {
+                "name": os.name,
+                "strict": os.strict,
+                "schema": crate::adapt::adapt_output_schema(&os.schema, dialect),
+            }
+        });
     }
     Ok(body)
 }
@@ -762,6 +793,7 @@ mod tests {
             description: "d".into(),
             input_schema: json!({"type":"object"}),
             strict: false,
+            input_examples: Vec::new(),
         });
         r.options.set("tool_choice", "required");
         let body = build_body(&ctx(&compat(), true), &r).unwrap();
@@ -1281,5 +1313,69 @@ mod tests {
         };
         assert!(matches!(&b[0], ContentBlock::Thinking { thinking, .. } if thinking == "why"));
         assert!(response_to_events(&json!({"error": {"message": "nope"}})).is_err());
+    }
+
+    #[test]
+    fn typed_tool_choice_and_output_schema_wire_mapping() {
+        use bricks_types::{OutputSchema, ToolChoice};
+
+        let mut r = req();
+        r.tools.push(ToolDefinition {
+            name: "my.tool".into(),
+            description: "d".into(),
+            input_schema: json!({"type":"object"}),
+            strict: false,
+            input_examples: Vec::new(),
+        });
+
+        for (choice, expected) in [
+            (ToolChoice::Auto, json!("auto")),
+            (ToolChoice::Required, json!("required")),
+            (ToolChoice::None, json!("none")),
+            (
+                ToolChoice::Tool("my.tool".into()),
+                json!({"type": "function", "function": {"name": "my_tool"}}),
+            ),
+        ] {
+            r.tool_choice = Some(choice);
+            let body = build_body(&ctx(&compat(), true), &r).unwrap();
+            assert_eq!(body["tool_choice"], expected);
+        }
+
+        r.output_schema = Some(OutputSchema {
+            name: "report".into(),
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "ok": { "type": "boolean" },
+                    "reason": { "type": "string" }
+                },
+                "required": ["ok"]
+            }),
+            strict: true,
+        });
+        let body = build_body(&ctx(&compat(), false), &r).unwrap();
+        assert_eq!(body["response_format"]["type"], "json_schema");
+        assert_eq!(body["response_format"]["json_schema"]["name"], "report");
+        assert_eq!(body["response_format"]["json_schema"]["strict"], true);
+        assert_eq!(
+            body["response_format"]["json_schema"]["schema"]["additionalProperties"],
+            false
+        );
+        assert_eq!(
+            body["response_format"]["json_schema"]["schema"]["properties"]["reason"]["type"],
+            json!(["string", "null"])
+        );
+
+        r.output_schema.as_mut().unwrap().strict = false;
+        let loose_body = build_body(&ctx(&compat(), false), &r).unwrap();
+        assert_eq!(
+            loose_body["response_format"]["json_schema"]["strict"],
+            false
+        );
+        assert_eq!(
+            loose_body["response_format"]["json_schema"]["schema"]["properties"]["reason"]["type"],
+            "string"
+        );
     }
 }

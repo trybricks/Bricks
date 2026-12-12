@@ -404,6 +404,8 @@ export type Event =
   | { type: 'text_delta'; text: string }
   | { type: 'thinking_delta'; text: string }
   | { type: 'stream_retry'; attempt: number; max: number; reason: string; delay_ms: number }
+  | { type: 'tool_input_start'; tool_call_id: string; name: string }
+  | { type: 'tool_input_delta'; tool_call_id: string; name: string; delta: string; bytes: number }
   | { type: 'tool_started'; tool_call_id: string; name: string; input: unknown }
   | { type: 'tool_progress'; tool_call_id?: string; name: string; message: string }
   | {

@@ -112,6 +112,7 @@ fn tools() -> Vec<ToolDefinition> {
         description: "Read a file".into(),
         input_schema: json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}),
         strict: false,
+        input_examples: Vec::new(),
     }]
 }
 
@@ -1067,4 +1068,135 @@ async fn an_unknown_tariff_is_refused_at_build_time() {
         .build()
         .unwrap_err();
     assert!(e.to_string().contains("no pricing"), "{e}");
+}
+
+// ─── Wire trace capture ──────────────────────────────────────────────────────
+
+#[tokio::test]
+async fn wire_trace_captures_streaming_non_streaming_and_http_errors() {
+    use bricks_provider::{WireTraceBuffer, WireTraceCapture};
+    use std::sync::Arc;
+
+    // 1. Streaming 2xx tool exchange, 2. Non-streaming 2xx JSON, 3. 429 error containing key.
+    let non_stream = json!({
+        "id": "c_ns",
+        "model": "vendor-chat-ns",
+        "choices": [{
+            "finish_reason": "stop",
+            "message": { "role": "assistant", "content": "ok-ns" }
+        }],
+        "usage": { "prompt_tokens": 10, "completion_tokens": 4 }
+    });
+    let (mock, reg) = setup(vec![
+        chat_tool_turn(),
+        Reply::Json {
+            status: "200 OK",
+            headers: vec![],
+            body: non_stream.to_string(),
+        },
+        Reply::Json {
+            status: "429 Too Many Requests",
+            headers: vec![],
+            body: format!("rate limited with leaked key {KEY}"),
+        },
+    ]);
+
+    let buffer = Arc::new(WireTraceBuffer::new(10));
+
+    // 1. Streaming capture
+    let mut r1 = first_request(vec![Message::user("hi")], true);
+    r1.trace = Some(WireTraceCapture {
+        turn: 1,
+        buffer: Arc::clone(&buffer),
+    });
+    let resp1 = run(&provider(&reg, "mock/chat"), r1).await.unwrap();
+    assert_eq!(resp1.stop_reason, StopReason::ToolUse);
+
+    // 2. Non-streaming capture
+    let mut r2 = first_request(vec![Message::user("ns")], false);
+    r2.trace = Some(WireTraceCapture {
+        turn: 2,
+        buffer: Arc::clone(&buffer),
+    });
+    let resp2 = run(&provider(&reg, "mock/chat_ns"), r2).await.unwrap();
+    assert_eq!(resp2.message.get_all_text(), "ok-ns");
+
+    // 3. Non-2xx HTTP error capture (secret must be redacted!)
+    let mut r3 = first_request(vec![Message::user("err")], false);
+    r3.trace = Some(WireTraceCapture {
+        turn: 3,
+        buffer: Arc::clone(&buffer),
+    });
+    let err = run(&provider(&reg, "mock/chat_ns"), r3).await.unwrap_err();
+    assert_eq!(err.http_status(), Some(429));
+
+    let records = buffer.snapshot();
+    assert_eq!(records.len(), 3);
+
+    // Verify streaming record
+    let t1 = &records[0];
+    assert_eq!(t1.turn, 1);
+    assert_eq!(t1.model, "vendor-chat");
+    assert_eq!(t1.protocol, "chat_completions");
+    assert_eq!(t1.http_status, Some(200));
+    assert_eq!(t1.stop_reason, Some(StopReason::ToolUse));
+    assert!(t1.error.is_none());
+    assert!(!t1.sse_chunks.is_empty());
+    assert!(t1.usage.as_ref().is_some_and(|u| u.output_tokens == 500));
+    assert!(t1.response_blocks.iter().any(|b| matches!(b, ContentBlock::ToolUse { name, .. } if name == "read_file")));
+    assert!(!t1.request_body.to_string().contains(KEY));
+
+    // Verify non-streaming record
+    let t2 = &records[1];
+    assert_eq!(t2.turn, 2);
+    assert_eq!(t2.model, "vendor-chat-ns");
+    assert_eq!(t2.http_status, Some(200));
+    assert_eq!(t2.stop_reason, Some(StopReason::EndTurn));
+    assert!(t2.sse_chunks.is_empty());
+    assert!(t2.response_blocks.iter().any(|b| matches!(b, ContentBlock::Text { text } if text == "ok-ns")));
+
+    // Verify error record
+    let t3 = &records[2];
+    assert_eq!(t3.turn, 3);
+    assert_eq!(t3.http_status, Some(429));
+    assert!(t3.response_blocks.is_empty());
+    assert!(t3.error.as_deref().is_some_and(|e| e.contains("***") && !e.contains(KEY)));
+    assert_eq!(mock.requests().len(), 3);
+}
+
+#[tokio::test]
+async fn wire_trace_bounds_sse_chunks_at_200_chunks_and_64kib() {
+    use bricks_provider::{WireTraceBuffer, WireTraceCapture};
+    use std::sync::Arc;
+
+    // 250 small SSE delta events -> capped at 200 chunks.
+    let mut events = Vec::new();
+    for i in 0..248 {
+        events.push((
+            None,
+            json!({"choices":[{"delta":{"content": format!("w{i} ")}}]}),
+        ));
+    }
+    events.push((
+        None,
+        json!({"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}),
+    ));
+    let body = sse_events(&events) + "data: [DONE]\n\n";
+    let (_mock, reg) = setup(vec![Reply::Sse {
+        chunks: fragment(&body, 64),
+    }]);
+
+    let buffer = Arc::new(WireTraceBuffer::default());
+    let mut r = first_request(vec![Message::user("many")], false);
+    r.trace = Some(WireTraceCapture {
+        turn: 1,
+        buffer: Arc::clone(&buffer),
+    });
+    run(&provider(&reg, "mock/chat"), r).await.unwrap();
+
+    let records = buffer.snapshot();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].sse_chunks.len(), 200);
+    let total_bytes: usize = records[0].sse_chunks.iter().map(String::len).sum();
+    assert!(total_bytes <= 64 * 1024);
 }

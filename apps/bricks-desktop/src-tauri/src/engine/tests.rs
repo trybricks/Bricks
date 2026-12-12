@@ -1975,3 +1975,86 @@ async fn busy_session_titles_and_cancel_all_runs_track_and_cancel_active_session
 
     state.shutdown(Duration::from_secs(2)).await;
 }
+
+#[tokio::test]
+async fn streaming_tool_input_events_reach_desktop_channel_and_recent_events() {
+    let home = tempfile::tempdir().unwrap();
+    let wd_dir = tempfile::tempdir().unwrap();
+    let wd = std::fs::canonicalize(wd_dir.path()).unwrap();
+    std::fs::write(wd.join("a.txt"), "hello").unwrap();
+    let (state, project) = state_with_project(home.path(), &wd);
+    let script = Script::new(vec![
+        Reply::tool("tc_stream", "Read", serde_json::json!({"file_path": "a.txt"})),
+        Reply::text("done"),
+    ]);
+    let entry = open_scripted(&state, &project, &wd, script).await;
+    let id = entry.session_id.clone();
+
+    let (seen_tx, seen_rx) = std::sync::mpsc::channel::<serde_json::Value>();
+    let channel: Channel<DesktopEvent> = Channel::new(move |body| {
+        if let InvokeResponseBody::Json(text) = body
+            && let Ok(val) = serde_json::from_str::<serde_json::Value>(&text)
+        {
+            let _ = seen_tx.send(val);
+        }
+        Ok(())
+    });
+    let subscription = state.hub.subscribe(channel);
+
+    state
+        .send_command(&id, submit_json("read a.txt"), None)
+        .await
+        .expect("submit");
+
+    let mut saw_start = false;
+    let mut saw_delta = false;
+    let mut saw_finished = false;
+    for _ in 0..200 {
+        while let Ok(msg) = seen_rx.try_recv() {
+            if msg.get("kind").and_then(|v| v.as_str()) == Some("engine") {
+                let kind = msg["envelope"]["type"].as_str();
+                match kind {
+                    Some("tool_input_start") => {
+                        assert_eq!(msg["envelope"]["tool_call_id"], "tc_stream");
+                        assert_eq!(msg["envelope"]["name"], "Read");
+                        saw_start = true;
+                    }
+                    Some("tool_input_delta") => {
+                        assert_eq!(msg["envelope"]["tool_call_id"], "tc_stream");
+                        assert_eq!(msg["envelope"]["name"], "Read");
+                        assert!(msg["envelope"]["bytes"].as_u64().unwrap_or(0) > 0);
+                        saw_delta = true;
+                    }
+                    Some("run_finished") => saw_finished = true,
+                    _ => {}
+                }
+            }
+        }
+        if saw_start && saw_delta && saw_finished {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    assert!(saw_start, "tool_input_start must reach channel");
+    assert!(saw_delta, "tool_input_delta must reach channel");
+    assert!(saw_finished, "run_finished must reach channel");
+
+    let opened = entry.opened().await;
+    assert!(
+        opened
+            .recent_events
+            .iter()
+            .any(|e| e.get("type").and_then(|v| v.as_str()) == Some("tool_input_start")),
+        "recent_events retains tool_input_start"
+    );
+    assert!(
+        opened
+            .recent_events
+            .iter()
+            .any(|e| e.get("type").and_then(|v| v.as_str()) == Some("tool_input_delta")),
+        "recent_events retains tool_input_delta"
+    );
+
+    assert!(state.hub.unsubscribe(&subscription));
+    let _ = state.close_session(&id, false).await;
+}

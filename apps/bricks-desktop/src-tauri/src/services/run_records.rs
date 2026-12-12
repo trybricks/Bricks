@@ -618,6 +618,8 @@ impl Recorder {
                 run.text(text);
                 false
             }
+            // Streaming tool-input previews are transient UI feedback before `ToolStarted`.
+            Event::ToolInputStart { .. } | Event::ToolInputDelta { .. } => false,
             Event::ToolStarted {
                 tool_call_id,
                 name,
@@ -1531,6 +1533,76 @@ mod tests {
         );
         assert_eq!(listed[1].usage, None);
         assert_eq!(listed[1].assistant_text, "deux");
+    }
+
+    #[test]
+    fn tool_input_streaming_events_are_ignored_without_cutting_text() {
+        let mut rec = Recorder::default();
+        started(&mut rec, "run-1");
+        assert_eq!(
+            rec.observe(&env(
+                1,
+                Some("run-1"),
+                Event::TextDelta {
+                    text: "Hello ".into()
+                }
+            )),
+            None
+        );
+        assert_eq!(
+            rec.observe(&env(
+                2,
+                Some("run-1"),
+                Event::ToolInputStart {
+                    tool_call_id: "tc-1".into(),
+                    name: "Read".into(),
+                }
+            )),
+            None
+        );
+        assert_eq!(
+            rec.observe(&env(
+                3,
+                Some("run-1"),
+                Event::ToolInputDelta {
+                    tool_call_id: "tc-1".into(),
+                    name: "Read".into(),
+                    delta: r#"{"file_path":"a.txt"}"#.into(),
+                    bytes: 21,
+                }
+            )),
+            None
+        );
+        assert_eq!(
+            rec.observe(&env(
+                4,
+                Some("run-1"),
+                Event::TextDelta {
+                    text: "world".into()
+                }
+            )),
+            None
+        );
+        assert_eq!(
+            rec.observe(&env(
+                5,
+                Some("run-1"),
+                Event::RunFinished {
+                    outcome: RunOutcome::Succeeded,
+                    failure: None,
+                    error: None,
+                    termination: None,
+                    text: "Hello world".into(),
+                    turns: 1,
+                    approvals_unsatisfied: vec![],
+                }
+            ))
+            .as_deref(),
+            Some("run-1")
+        );
+        let record = rec.run("run-1").unwrap().to_record(Some(0));
+        assert_eq!(record.assistant_text, "Hello world");
+        assert!(record.commands.is_empty());
     }
 }
 

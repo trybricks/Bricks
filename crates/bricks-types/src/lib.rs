@@ -582,6 +582,26 @@ pub struct ToolDefinition {
     pub input_schema: Value,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub strict: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub input_examples: Vec<Value>,
+}
+
+/// How the model should choose which tool (if any) to call on a turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolChoice {
+    Auto,
+    Required,
+    None,
+    Tool(String),
+}
+
+/// Structured JSON output schema requested from a model response.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OutputSchema {
+    pub name: String,
+    pub schema: Value,
+    pub strict: bool,
 }
 
 // ─── Stream events ───────────────────────────────────────────────────────────
@@ -1328,5 +1348,67 @@ mod modality_tests {
             ..Default::default()
         });
         assert_eq!(snap.reasoning_tokens, 9);
+    }
+}
+
+#[cfg(test)]
+mod tool_and_schema_types_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn tool_definition_skips_empty_examples_and_deserializes_legacy_json() {
+        let legacy: ToolDefinition = serde_json::from_value(json!({
+            "name": "Read",
+            "description": "Reads a file",
+            "input_schema": {"type": "object"}
+        }))
+        .unwrap();
+        assert!(!legacy.strict);
+        assert!(legacy.input_examples.is_empty());
+        let serialized = serde_json::to_value(&legacy).unwrap();
+        assert!(serialized.get("input_examples").is_none());
+
+        let with_examples = ToolDefinition {
+            name: "Read".into(),
+            description: "Reads a file".into(),
+            input_schema: json!({"type": "object"}),
+            strict: true,
+            input_examples: vec![json!({"file_path": "src/main.rs"})],
+        };
+        let encoded = serde_json::to_value(&with_examples).unwrap();
+        assert_eq!(
+            encoded["input_examples"],
+            json!([{"file_path": "src/main.rs"}])
+        );
+        let roundtrip: ToolDefinition = serde_json::from_value(encoded).unwrap();
+        assert_eq!(roundtrip.input_examples, with_examples.input_examples);
+    }
+
+    #[test]
+    fn tool_choice_roundtrips_through_serde() {
+        for (choice, expected) in [
+            (ToolChoice::Auto, json!("auto")),
+            (ToolChoice::Required, json!("required")),
+            (ToolChoice::None, json!("none")),
+            (ToolChoice::Tool("Read".into()), json!({"tool": "Read"})),
+        ] {
+            let encoded = serde_json::to_value(&choice).unwrap();
+            assert_eq!(encoded, expected);
+            let decoded: ToolChoice = serde_json::from_value(encoded).unwrap();
+            assert_eq!(decoded, choice);
+        }
+    }
+
+    #[test]
+    fn output_schema_roundtrips_through_serde() {
+        let schema = OutputSchema {
+            name: "review_summary".into(),
+            schema: json!({"type": "object", "properties": {"ok": {"type": "boolean"}}}),
+            strict: true,
+        };
+        let encoded = serde_json::to_value(&schema).unwrap();
+        let decoded: OutputSchema = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, schema);
     }
 }
