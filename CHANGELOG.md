@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Commit 271 (2026/12/13)
+
+- Breaking change: replace the 13 legacy `browser_*` tools in `apps/bricks-desktop` with a single upfront `browser_use` delegation facade and a unified deferred `Browser` tool (21 actions covering tabs, navigation, AX snapshots, Set-of-Marks annotated screenshots, `zoom`, pointer/keyboard actions, `fill`, JS `dialog`, workspace-confined `upload`, `viewport`, `eval`, response-body `logs`, human `handoff`, and sequential `batch`), dual ref and `0..1000` coordinate targeting, post-action observation, `<untrusted_page_content>` framing, `host_facts` metadata, and origin-based permissions with SSRF redirect protection.
+- Wire `ToolLender`, `ProfileFilteredLender`, and `SpawnerHandle` through `Controller` and `AgentSpawner` (`crates/bricks-agent`), promoting `Browser` upfront in `agents/browser.md` while keeping it deferred via `LoadTools` elsewhere, and update `BROWSER_BULLET` in `system_prompt.rs`.
+- Add JS exception and dialog tracking in `cdp.rs`, `ElementBounds` and flexible ref normalization in `snapshot.rs`, native `handoff_reason` banner and resume notification (`contract.rs`, `BrowserState.ts`, `BrowserPanel.tsx`, `en.ts`, `fr.ts`), default `trust_project = true` for project skills (`engine.rs`, `controller.rs`, `skills_e2e.rs`), and refined desktop UI styling, component polish, and unit tests across `apps/bricks-desktop`.
+
 ### Commit 270 (2026/12/13)
 
 - Add full `ToolChoice` (`Auto`, `Required`, `None`, `Tool(String)`) and `OutputSchema` (`response_format`, `text.format`, `output_config.format`) across `chat_completions`, `responses`, and `anthropic_messages`, a `ToolChoice::None` execution guard in `bricks-agent`, and `Agent::run_structured::<T>()`.

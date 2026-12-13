@@ -64,35 +64,17 @@ function render() {
 }
 
 const section = () => target.querySelector<HTMLElement>('section[aria-label="Tâches de fond"]')!;
-const trigger = () => section().querySelector<HTMLButtonElement>('button')!;
-const summary = () => target.querySelector<HTMLElement>('section[aria-label="Tâches de fond"] button')?.textContent?.trim();
+const summary = () => section().querySelector<HTMLElement>('span')?.textContent?.trim();
 const rows = () => [...section().querySelectorAll<HTMLElement>('ul > li')];
-/** The body of the section: Radix Collapsible keeps it in the DOM and marks it `hidden` while folded. */
-const body = () => section().querySelector<HTMLElement>('[data-slot="collapsible-content"]')!;
 
-function open() {
-	flushReact(() => trigger().click());
-}
-
-describe('folded by default', () => {
-	it('shows the summary of the states, and keeps the jobs hidden until the section opens', () => {
+describe('direct list by default', () => {
+	it('shows the summary of the states and lists every job without an extra fold', () => {
 		current().jobs.set('j1', job('j1', 'running', 'npm run dev'));
 		current().jobs.set('j2', job('j2', 'completed', 'npm test'));
 		current().jobs.set('j3', job('j3', 'completed', 'npm run build'));
 		render();
 		expect(summary()).toBe('1 en cours · 2 terminées');
-		expect(trigger().getAttribute('aria-expanded')).toBe('false');
-		expect(body().hasAttribute('hidden')).toBe(true);
-	});
-
-	it('opens on click, with one row per job', () => {
-		current().jobs.set('j1', job('j1', 'running', 'npm run dev'));
-		current().jobs.set('j2', job('j2', 'completed', 'npm test'));
-		render();
-		open();
-		expect(trigger().getAttribute('aria-expanded')).toBe('true');
-		expect(body().hasAttribute('hidden')).toBe(false);
-		expect(rows().length).toBe(2);
+		expect(rows().length).toBe(3);
 		expect(section().textContent).toContain('npm run dev');
 		expect(section().textContent).toContain('npm test');
 	});
@@ -100,7 +82,6 @@ describe('folded by default', () => {
 	it('shows the details of a job when its row opens: its state, its folder and its PID', () => {
 		current().jobs.set('j1', job('j1', 'completed', 'npm test'));
 		render();
-		open();
 		const details = rows()[0].querySelector<HTMLElement>('[data-slot="collapsible-content"]')!;
 		expect(details.hasAttribute('hidden')).toBe(true);
 		flushReact(() => rows()[0].querySelector<HTMLElement>('button')!.click());
@@ -116,7 +97,6 @@ describe('stop, for a running job only', () => {
 		current().jobs.set('j1', job('j1', 'running', 'npm run dev'));
 		current().jobs.set('j2', job('j2', 'completed', 'npm test'));
 		render();
-		open();
 		const stops = [...section().querySelectorAll<HTMLButtonElement>('button[aria-label^="Arrêter "]')];
 		expect(stops.map((b) => b.getAttribute('aria-label'))).toEqual(['Arrêter npm run dev']);
 	});
@@ -128,14 +108,14 @@ describe('the refresh', () => {
 		expect(summary()).toBe('Actualisation…');
 	});
 
-	it('reads « Aucune tâche » once the engine answered with no job, and the section has nothing to open', () => {
+	it('reads « Aucune tâche » once the engine answered with no job, with no job rows', () => {
 		const feed = new EnvelopeFeed();
 		render();
 		flushReact(() => {
 			current().apply(feed.next({ type: 'agent_control_result', action: 'jobs', ok: true, text: '' }, { at: T0 }));
 		});
 		expect(summary()).toBe('Aucune tâche');
-		expect(trigger().hasAttribute('disabled')).toBe(true);
+		expect(rows().length).toBe(0);
 	});
 
 	it('says why the engine refused the refresh, as an alert', () => {

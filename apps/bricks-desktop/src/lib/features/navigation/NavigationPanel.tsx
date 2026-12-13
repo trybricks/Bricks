@@ -41,6 +41,13 @@ export function NavigationPanel() {
   const showUpdateButton = hasActionableUpdate(updateStatus)
   const updateTooltip = updateTooltipLabel(updateStatus)
 
+  function onUpdateClick() {
+    ui.setUpdateDialogOpen(true)
+    if (updateStatus.phase === 'available') {
+      void app.downloadUpdate().catch((e) => app.fail(e))
+    }
+  }
+
   async function addProject() {
     if (adding) return
     setAdding(true)
@@ -124,11 +131,11 @@ export function NavigationPanel() {
               <Button
                 variant="ghost"
                 size="icon-xs"
-                className="mr-1 shrink-0 text-emerald-600 hover:text-emerald-700 dark:text-emerald-500 dark:hover:text-emerald-400 [&_svg]:size-3.5"
+                className="mr-1 shrink-0 text-muted-foreground hover:text-foreground [&_svg]:size-3.5"
                 aria-label={updateTooltip}
                 onMouseEnter={updateHover.onMouseEnter}
                 onMouseLeave={updateHover.onMouseLeave}
-                onClick={() => ui.setUpdateDialogOpen(true)}
+                onClick={onUpdateClick}
               >
                 {updateStatus.phase === 'downloading' ? (
                   <Spinner aria-hidden="true" />

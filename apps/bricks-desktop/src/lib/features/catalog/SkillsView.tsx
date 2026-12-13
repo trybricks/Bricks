@@ -5,10 +5,9 @@ import { t, useLanguage } from '$lib/i18n/i18n'
 import { SearchIcon } from 'lucide-react'
 import { RefreshCWIcon, useIconHover, type RefreshCWIconHandle } from '$lib/components/icons'
 import FileManagerButton from '$lib/features/file-icons/FileManagerButton'
-import { Badge } from '$lib/components/ui/badge'
 import { Button } from '$lib/components/ui/button'
 import { Input } from '$lib/components/ui/input'
-import { useApp } from '$lib/state/app'
+import { app, useApp } from '$lib/state/app'
 import { useConversation } from '$lib/state/conversation'
 import type { InspectorState } from '$lib/state/ui'
 import Pager from './Pager'
@@ -22,19 +21,27 @@ export function SkillsView({ args: _args }: { args: InspectorState['args'] }) {
   useConversation(conv)
 
   const request = useEngineRequest()
-  const trust = useEngineRequest()
+  const [trusting, setTrusting] = useState(false)
+  const [trustRefusal, setTrustRefusal] = useState<string | null>(null)
   const reloadHover = useIconHover<RefreshCWIconHandle>()
 
   /** Text of the search box, and the query of the last search sent. */
   const [draft, setDraft] = useState('')
   const [query, setQuery] = useState('')
 
-  /** The engine's answer to the last listing request; null while awaited. */
+  /** Keep the previous listing visible while a search/page refresh is in flight to avoid flicker. */
   const answer = request.answered<SkillsAnswer>()
-  const listing = answer ? answer.listing : null
+  const lastListingRef = useRef<{ sessionId: string; listing: SkillsAnswer['listing'] } | null>(null)
+  if (conv && answer) {
+    lastListingRef.current = { sessionId: conv.sessionId, listing: answer.listing }
+  }
+  const listing =
+    answer?.listing ??
+    (conv && lastListingRef.current?.sessionId === conv.sessionId ? lastListingRef.current.listing : null)
 
-  /** Project decision in force: a pending engine request, else the last listing's. */
+  /** Project skills are trusted by default; only show a prompt if pending or explicitly denied. */
   const decision = conv?.skillsTrust ? 'pending' : (conv?.skillsListing?.listing.project_decision ?? null)
+  const showTrustPrompt = decision === 'pending' || decision === 'denied'
   const trustRequest = conv?.skillsTrust ?? null
 
   function list(page: number, text: string) {
@@ -54,117 +61,118 @@ export function SkillsView({ args: _args }: { args: InspectorState['args'] }) {
     void request.send({ type: 'reload_skills' }, skillsSlot)
   }
 
-  /** A person's decision, never automatic. The listing is asked again after it. */
   async function decide(allow: boolean) {
-    await trust.send({ type: 'trust_project_skills', allow }, () => null)
-    list(0, query)
+    if (!conv || trusting) return
+    setTrusting(true)
+    setTrustRefusal(null)
+    const refusal = await app.command(conv.sessionId, { type: 'trust_project_skills', allow })
+    setTrusting(false)
+    if (refusal) {
+      setTrustRefusal(refusal)
+      return
+    }
+    const next = draft.trim()
+    setQuery(next)
+    list(0, next)
   }
 
-  const didInitRef = useRef(false)
+  const sessionId = conv?.sessionId ?? null
   useEffect(() => {
-    if (didInitRef.current) return
-    didInitRef.current = true
+    if (!sessionId) return
     list(0, '')
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [sessionId])
+
+  useEffect(() => {
+    const next = draft.trim()
+    if (request.pending || next === query) return
+    const timer = setTimeout(() => {
+      setQuery(next)
+      list(0, next)
+    }, 200)
+    return () => clearTimeout(timer)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draft, query, request.pending])
 
   return (
-    <div className="flex flex-col gap-4 text-sm">
+    <div className="flex min-h-0 flex-1 flex-col text-ui">
       {!conv ? (
-        <p className="text-muted-foreground">{t('common.noOpenConversation')}</p>
+        <p className="px-5 py-4 text-muted-foreground">{t('common.noOpenConversation')}</p>
       ) : (
         <>
-          {decision !== null && (
+          {showTrustPrompt && (
             <section
               aria-label={t('common.projectSkills')}
-              className="flex flex-col gap-2 rounded-md border border-border p-3"
+              className="flex flex-col gap-2 border-b border-border-subtle bg-surface px-5 py-3"
             >
-              <h3 className="text-xs font-medium text-muted-foreground">{t('common.projectSkills')}</h3>
-              {decision === 'pending' ? (
-                <p className="text-xs text-pretty">{t('catalog.waitingForYourDecisionForThis')}</p>
-              ) : decision === 'granted' ? (
-                <p className="text-xs text-pretty">{t('catalog.allowedForThisSession')}</p>
-              ) : (
-                <p className="text-xs text-pretty">{t('catalog.refusedForThisSession')}</p>
-              )}
-
-              {trustRequest && (
-                <>
-                  <p className="font-mono text-xs break-all text-muted-foreground">{trustRequest.project}</p>
-                  <ul className="flex flex-col gap-0.5 text-xs">
-                    {trustRequest.sources.map((source, i) => (
-                      <li key={i}>
-                        <span className="font-mono">{scopeLabel(source.source)}</span>
-                        {' · '}
-                        {t('common.skillCount', { count: source.skills })}
-                        {' · '}
-                        <span className="font-mono break-all text-muted-foreground">{source.path}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </>
-              )}
-
-              <div className="flex flex-wrap gap-2">
-                {(decision === 'pending' || decision === 'denied') && (
-                  <Button size="sm" disabled={trust.pending} onClick={() => void decide(true)}>
-                    {t('catalog.allowProjectSkillsForThisSession')}
-                  </Button>
-                )}
-                {(decision === 'pending' || decision === 'granted') && (
-                  <Button variant="outline" size="sm" disabled={trust.pending} onClick={() => void decide(false)}>
-                    {t('common.refuse')}
-                  </Button>
-                )}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs text-pretty text-muted-foreground">
+                  {decision === 'pending'
+                    ? t('catalog.waitingForYourDecisionForThis')
+                    : t('catalog.refusedForThisSession')}
+                </p>
+                <Button size="compact" disabled={trusting} onClick={() => void decide(true)}>
+                  {t('catalog.allowProjectSkillsForThisSession')}
+                </Button>
               </div>
-
-              {trust.refusal && (
-                <p role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-pretty text-destructive">
-                  {t('catalog.commandRefused', { refusal: trust.refusal })}
+              {trustRequest && (
+                <ul className="flex flex-col gap-0.5 text-caption text-muted-foreground">
+                  {trustRequest.sources.map((source, i) => (
+                    <li key={i} title={source.path} className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono">{scopeLabel(source.source)}</span>
+                      <span className="h-2.5 w-px bg-border-strong" aria-hidden="true" />
+                      <span>{t('common.skillCount', { count: source.skills })}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {trustRefusal && (
+                <p role="alert" className="text-xs text-pretty text-destructive">
+                  {t('catalog.commandRefused', { refusal: trustRefusal })}
                 </p>
               )}
             </section>
           )}
 
-          <form role="search" className="flex flex-wrap items-end gap-2" onSubmit={onSearch}>
-            <label className="flex min-w-0 flex-1 basis-56 flex-col gap-1 text-xs text-muted-foreground">
-              {t('common.searchForASkill')}
-              <Input
-                type="search"
-                value={draft}
-                onChange={(e) => setDraft(e.currentTarget.value)}
-                placeholder={t('common.nameOrDescription')}
-                className="text-sm text-foreground"
-              />
-            </label>
-            <Button type="submit" variant="outline" size="sm" disabled={request.pending}>
-              <SearchIcon aria-hidden="true" />
-              {t('common.search')}
-            </Button>
+          <form role="search" className="relative flex shrink-0 items-center gap-2 border-b border-border-subtle pr-2 transition-colors has-[input:focus-visible]:bg-muted/20 has-[input:focus-visible]:ring-1 has-[input:focus-visible]:ring-inset has-[input:focus-visible]:ring-ring/40" onSubmit={onSearch}>
+            <SearchIcon
+              className="pointer-events-none absolute top-1/2 left-4 size-3.5 -translate-y-1/2 text-muted-foreground"
+              aria-hidden="true"
+            />
+            <Input
+              type="search"
+              value={draft}
+              onChange={(e) => setDraft(e.currentTarget.value)}
+              placeholder={t('common.searchForASkill')}
+              aria-label={t('common.searchForASkill')}
+              autoComplete="off"
+              spellCheck={false}
+              className="h-10 flex-1 rounded-none border-0 bg-transparent pl-10 pr-2 text-ui shadow-none focus-visible:ring-0 dark:bg-transparent"
+            />
+            <span role="status" aria-live="polite" className="shrink-0 text-caption tabular-nums text-muted-foreground">
+              {request.pending
+                ? t('common.loading')
+                : listing
+                  ? t('common.skillCount', { count: listing.total })
+                  : null}
+            </span>
             <Button
               type="button"
-              variant="outline"
-              size="sm"
+              variant="ghost"
+              size="icon-compact"
               disabled={request.pending}
+              aria-label={t('common.reload')}
+              title={t('common.reload')}
               onMouseEnter={reloadHover.onMouseEnter}
               onMouseLeave={reloadHover.onMouseLeave}
               onClick={reload}
             >
               <RefreshCWIcon ref={reloadHover.ref} aria-hidden="true" />
-              {t('common.reload')}
             </Button>
           </form>
 
-          <div role="status" aria-live="polite" className="text-xs text-muted-foreground">
-            {request.pending
-              ? t('common.loading')
-              : listing
-                ? t('common.skillCount', { count: listing.total })
-                : null}
-          </div>
-
           {request.refusal && (
-            <p role="alert" className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-pretty text-destructive">
+            <p role="alert" className="border-b border-border-subtle px-5 py-2 text-xs text-pretty text-destructive">
               {t('catalog.commandRefused', { refusal: request.refusal })}
             </p>
           )}
@@ -172,10 +180,10 @@ export function SkillsView({ args: _args }: { args: InspectorState['args'] }) {
           {listing && listing.diagnostics && listing.diagnostics.length > 0 && (
             <section
               aria-label={t('catalog.skillDiagnostics')}
-              className="flex flex-col gap-1 rounded-md bg-warning-soft px-3 py-2 text-xs text-pretty"
+              className="flex flex-col gap-1 border-b border-border-subtle bg-surface px-5 py-2.5 text-xs text-pretty"
             >
-              <h3 className="font-medium">{t('catalog.diagnostics')}</h3>
-              <ul className="flex list-disc flex-col gap-0.5 pl-4">
+              <h3 className="font-medium text-foreground">{t('catalog.diagnostics')}</h3>
+              <ul className="flex list-disc flex-col gap-0.5 pl-4 text-muted-foreground">
                 {listing.diagnostics.map((diagnostic, i) => (
                   <li key={i} className="break-all">
                     {diagnostic}
@@ -187,14 +195,8 @@ export function SkillsView({ args: _args }: { args: InspectorState['args'] }) {
 
           {listing && (
             <>
-              {listing.catalog_omitted > 0 && (
-                <p className="text-xs text-pretty text-muted-foreground">
-                  {t('catalog.outsideTheModelsCatalog', { catalogOmitted: listing.catalog_omitted })}
-                </p>
-              )}
-
               {listing.entries.length === 0 ? (
-                <p className="text-muted-foreground">
+                <p className="px-5 py-6 text-ui text-muted-foreground">
                   {query ? t('common.noSkillMatches', { query }) : t('catalog.noSkillsAvailable')}
                 </p>
               ) : (
@@ -202,66 +204,84 @@ export function SkillsView({ args: _args }: { args: InspectorState['args'] }) {
                   {/* A named, focusable scroll container: keyboard users must be able to scroll
                     it (WCAG 2.1.1). */}
                   <ScrollArea
-                    className="rounded-sm"
-                    viewportClass="max-h-[46vh] outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className="min-h-0 flex-1"
+                    viewportClass="max-h-[calc(85vh-9rem)] outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
                     viewportProps={{ role: 'region', 'aria-label': t('common.skills'), tabIndex: 0 }}
                   >
-                    <div className="flex flex-col gap-3">
-                      <ul className="flex flex-col gap-2">
-                        {listing.entries.map((entry, i) => {
-                          const view = skillStateView(entry.state)
-                          const revealPath =
-                            entry.path && !entry.path.startsWith('builtin:') ? entry.path : null
-                          return (
-                            <li
-                              key={i}
-                              className="flex min-w-0 items-center justify-between gap-3 rounded-md border border-border px-2.5 py-2"
-                            >
-                              <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-                                <div className="flex min-w-0 flex-wrap items-center gap-2">
-                                  <span className="min-w-0 truncate font-mono font-medium">{entry.name}</span>
-                                  <Badge variant="outline">{scopeLabel(entry.source)}</Badge>
-                                  <Badge variant={view.variant}>{view.label}</Badge>
-                                  {entry.revision && (
-                                    <span className="font-mono text-xs text-muted-foreground">
-                                      {t('catalog.revision', { revision: entry.revision })}
-                                    </span>
+                    <ul className="divide-y divide-border-subtle">
+                      {listing.entries.map((entry, i) => {
+                        const view = entry.state !== 'available' ? skillStateView(entry.state) : null
+                        const revealPath =
+                          entry.path && !entry.path.startsWith('builtin:') ? entry.path : null
+                        const showDetails =
+                          entry.state !== 'available' &&
+                          entry.state !== 'active' &&
+                          entry.details &&
+                          entry.details.length > 0
+                        const toneClass =
+                          entry.state === 'active'
+                            ? 'font-medium text-foreground'
+                            : entry.state === 'invalid' ||
+                                entry.state === 'incompatible' ||
+                                entry.state === 'refused'
+                              ? 'font-medium text-destructive'
+                              : 'text-muted-foreground'
+                        return (
+                          <li
+                            key={`${entry.source}:${entry.name}:${entry.path ?? i}`}
+                            className="flex min-w-0 items-start justify-between gap-3 px-5 py-3 transition-colors hover:bg-element-hover"
+                          >
+                            <div className="flex min-w-0 flex-1 flex-col gap-1">
+                              <div className="flex min-w-0 items-baseline justify-between gap-3">
+                                <span className="min-w-0 truncate font-mono text-compact font-medium text-foreground">
+                                  {entry.name}
+                                </span>
+                                <span className="flex shrink-0 items-center gap-2 text-caption text-muted-foreground">
+                                  <span>{scopeLabel(entry.source)}</span>
+                                  {view && (
+                                    <>
+                                      <span className="h-2.5 w-px bg-border-strong" aria-hidden="true" />
+                                      <span className={toneClass}>{view.label}</span>
+                                    </>
                                   )}
-                                </div>
-                                {entry.description && <p className="text-xs text-pretty">{entry.description}</p>}
-                                {entry.path && (
-                                  <p className="font-mono text-xs break-all text-muted-foreground">{entry.path}</p>
-                                )}
-                                {entry.details && entry.details.length > 0 && (
-                                  <ul className="flex list-disc flex-col gap-0.5 pl-4 text-xs text-pretty">
-                                    {entry.details.map((detail, j) => (
-                                      <li key={j} className="break-all">
-                                        {detail}
-                                      </li>
-                                    ))}
-                                  </ul>
-                                )}
+                                </span>
                               </div>
-                              {revealPath && (
-                                <FileManagerButton
-                                  className="shrink-0"
-                                  targetName={entry.name}
-                                  onClick={() => void revealItemInDir(revealPath).catch(() => {})}
-                                />
+                              {entry.description && (
+                                <p className="text-xs text-pretty text-muted-foreground">{entry.description}</p>
                               )}
-                            </li>
-                          )
-                        })}
-                      </ul>
-                    </div>
+                              {showDetails && (
+                                <ul className="flex list-disc flex-col gap-0.5 pl-4 text-xs text-pretty text-muted-foreground">
+                                  {entry.details!.map((detail, j) => (
+                                    <li key={j} className="break-all">
+                                      {detail}
+                                    </li>
+                                  ))}
+                                </ul>
+                              )}
+                            </div>
+                            {revealPath && (
+                              <FileManagerButton
+                                className="shrink-0"
+                                targetName={entry.name}
+                                onClick={() => void revealItemInDir(revealPath).catch(() => {})}
+                              />
+                            )}
+                          </li>
+                        )
+                      })}
+                    </ul>
                   </ScrollArea>
 
-                  <Pager
-                    page={listing.page}
-                    pages={pageCount(listing.total, ENGINE_PAGE_SIZE)}
-                    disabled={request.pending}
-                    onchange={(page) => list(page, query)}
-                  />
+                  {pageCount(listing.total, ENGINE_PAGE_SIZE) > 1 && (
+                    <div className="border-t border-border-subtle px-5 py-2.5">
+                      <Pager
+                        page={listing.page}
+                        pages={pageCount(listing.total, ENGINE_PAGE_SIZE)}
+                        disabled={request.pending}
+                        onchange={(page) => list(page, query)}
+                      />
+                    </div>
+                  )}
                 </>
               )}
             </>

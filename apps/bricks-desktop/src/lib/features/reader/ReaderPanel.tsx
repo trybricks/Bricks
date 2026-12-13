@@ -313,7 +313,7 @@ export function ReaderPanel({ conversation: conversationProp, onHome }: ReaderPa
                   <li key={entry.path}>
                     <Button
                       variant="ghost"
-                      className="h-8 w-full justify-start gap-2 rounded-lg px-2.5 text-left font-mono text-xs font-normal"
+                      className="h-8 w-full justify-start gap-2 rounded-lg px-2.5 text-left text-xs font-normal"
                       onClick={() => openPickedFile(entry.path)}
                     >
                       <FileIcon path={entry.path} />
@@ -357,7 +357,7 @@ export function ReaderPanel({ conversation: conversationProp, onHome }: ReaderPa
                       role="tab"
                       aria-selected={tab.id === active?.id}
                       title={tab.fullPath}
-                      className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md py-1 pr-1 pl-2 font-mono text-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                      className="flex min-w-0 flex-1 items-center gap-1.5 rounded-md py-1 pr-1 pl-2 text-xs focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
                       onClick={() => reader.activate(tab.id)}
                     >
                       <FileIcon path={tab.fullPath || tab.title} />
@@ -409,7 +409,7 @@ export function ReaderPanel({ conversation: conversationProp, onHome }: ReaderPa
                     </ToggleGroupItem>
                   ))}
                 </ToggleGroup>
-                <span className="ml-auto min-w-0 truncate font-mono text-caption text-muted-foreground" title={active.fullPath}>
+                <span className="ml-auto min-w-0 truncate text-caption text-muted-foreground" title={active.fullPath}>
                   {active.fullPath}
                 </span>
                 <FileManagerButton

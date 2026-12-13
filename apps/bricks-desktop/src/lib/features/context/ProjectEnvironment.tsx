@@ -1,36 +1,33 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { revealItemInDir } from '@tauri-apps/api/opener'
 import { toast } from 'sonner'
-import { CheckIcon, FolderIcon, FolderKanbanIcon, GitBranchIcon, TriangleAlertIcon } from 'lucide-react'
-import { CopyIcon, useIconHover, type CopyIconHandle } from '$lib/components/icons'
-import FileManagerButton from '$lib/features/file-icons/FileManagerButton'
+import {
+  CheckIcon,
+  ChevronRightIcon,
+  CopyIcon,
+  EllipsisVerticalIcon,
+  FileDiffIcon,
+  FolderOpenIcon,
+  GitBranchIcon,
+  TriangleAlertIcon,
+} from 'lucide-react'
+import { fileManagerRevealTitle } from '$lib/features/file-icons/FileManagerButton'
 import { t, useLanguage } from '$lib/i18n/i18n'
-import { useApp } from '$lib/state/app'
+import { app, useApp } from '$lib/state/app'
 import { errorMessage, gitStatus, type GitStatus, type Project } from '$lib/ipc/client'
 import { FocusGate } from '$lib/state/focus-gate'
 import { Button } from '$lib/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '$lib/components/ui/dropdown-menu'
 import SectionCard from '$lib/layout/SectionCard'
-
-interface GitCounts {
-  staged: number
-  unstaged: number
-  untracked: number
-  conflicted: number
-}
 
 type GitResult =
   | { kind: 'error'; message: string }
-  | { kind: 'ready'; status: GitStatus; counts: GitCounts }
-
-function countEntries(status: GitStatus): GitCounts {
-  const counts: GitCounts = { staged: 0, unstaged: 0, untracked: 0, conflicted: 0 }
-  for (const entry of status.entries) counts[entry.area] += 1
-  return counts
-}
-
-function dirtyCount(c: GitCounts): number {
-  return c.staged + c.unstaged + c.untracked + c.conflicted
-}
+  | { kind: 'ready'; status: GitStatus }
 
 function headLabel(s: GitStatus): string {
   if (s.detached) return s.head ? t('context.detachedHead', { head: s.head }) : t('context.detachedHead2')
@@ -45,10 +42,10 @@ export interface ProjectEnvironmentProps {
 export function ProjectEnvironment({ project }: ProjectEnvironmentProps) {
   useLanguage()
   const conversations = useApp((s) => s.conversations)
+  const platform = useApp((s) => s.info?.platform)
 
   const projectId = project.id
   const projectMissing = project.missing
-  const projectName = project.name
   const projectPath = project.path
 
   /** Last git result, tagged with the project it describes. */
@@ -57,7 +54,6 @@ export function ProjectEnvironment({ project }: ProjectEnvironmentProps) {
   const gitView = git && git.projectId === projectId ? git.result : null
 
   const [copied, setCopied] = useState(false)
-  const copyHover = useIconHover<CopyIconHandle>()
 
   const requestSeqRef = useRef(0)
   const inFlightProjectIdRef = useRef<string | null>(null)
@@ -89,7 +85,7 @@ export function ProjectEnvironment({ project }: ProjectEnvironmentProps) {
     try {
       const status = await gate.track(() => gitStatus(id))
       if (seq === requestSeqRef.current && !destroyedRef.current) {
-        setGit({ projectId: id, result: { kind: 'ready', status, counts: countEntries(status) } })
+        setGit({ projectId: id, result: { kind: 'ready', status } })
       }
     } catch (e) {
       if (seq === requestSeqRef.current && !destroyedRef.current) {
@@ -161,91 +157,78 @@ export function ProjectEnvironment({ project }: ProjectEnvironmentProps) {
     }
   }
 
+  const revealLabel = fileManagerRevealTitle(platform)
+
   return (
-    <SectionCard title={t('context.environment')}>
-      <dl className="grid grid-cols-[1rem_minmax(0,1fr)] items-start gap-x-2.5 gap-y-2 text-xs">
-        <dt className="flex h-4 items-center text-muted-foreground">
-          <FolderKanbanIcon className="size-3.5" aria-hidden="true" />
-          <span className="sr-only">{t('common.project')}</span>
-        </dt>
-        <dd className="min-w-0 truncate font-medium" title={projectName}>
-          {projectName}
-        </dd>
-
-        <dt className="flex h-4 items-center text-muted-foreground">
-          <FolderIcon className="size-3.5" aria-hidden="true" />
-          <span className="sr-only">{t('common.folder')}</span>
-        </dt>
-        <dd className="flex min-w-0 items-center gap-1">
-          <span className="min-w-0 flex-1 truncate font-mono text-xs" title={projectPath}>
-            {projectPath}
+    <SectionCard
+      title={t('context.overview')}
+      actions={
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              className="text-muted-foreground hover:text-foreground"
+              aria-label={t('common.actions')}
+              title={t('common.actions')}
+            >
+              <EllipsisVerticalIcon aria-hidden="true" />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-56">
+            <DropdownMenuItem onSelect={() => void copyPath()}>
+              {copied ? <CheckIcon aria-hidden="true" /> : <CopyIcon aria-hidden="true" />}
+              {copied ? t('common.copied') : t('context.copyTheFolderPath')}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              disabled={projectMissing}
+              onSelect={() => void revealItemInDir(projectPath).catch(() => {})}
+            >
+              <FolderOpenIcon aria-hidden="true" />
+              {revealLabel}
+            </DropdownMenuItem>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      }
+    >
+      <div className="-mx-3.5 -my-2.5 divide-y divide-border-subtle text-xs">
+        <button
+          type="button"
+          onClick={() => app.setRightView('changes')}
+          className="flex w-full items-center justify-between gap-2 px-3.5 py-2 text-left transition-colors hover:bg-element-hover"
+        >
+          <span className="flex items-center gap-2 font-medium text-foreground">
+            <FileDiffIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <span>{t('sidePanel.review')}</span>
           </span>
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            aria-label={t('context.copyTheFolderPath')}
-            onMouseEnter={copyHover.onMouseEnter}
-            onMouseLeave={copyHover.onMouseLeave}
-            onClick={() => void copyPath()}
-          >
-            {copied ? <CheckIcon aria-hidden="true" /> : <CopyIcon ref={copyHover.ref} aria-hidden="true" />}
-          </Button>
-          {!projectMissing && (
-            <FileManagerButton
-              compact
-              targetName={projectName}
-              onClick={() => void revealItemInDir(projectPath).catch(() => {})}
-            />
-          )}
-        </dd>
+          <ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+        </button>
 
-        <dt className="flex h-4 items-center text-muted-foreground">
-          <GitBranchIcon className="size-3.5" aria-hidden="true" />
-          <span className="sr-only">Git</span>
-        </dt>
-        <dd className="min-w-0">
-          {projectMissing ? (
-            <span className="text-muted-foreground">{t('context.folderNotFound')}</span>
-          ) : gitView === null ? (
-            <span className="text-muted-foreground">{t('context.readingTheRepositoryStatus')}</span>
-          ) : gitView.kind === 'error' ? (
-            <span className="flex items-start gap-1.5 text-warning">
-              <TriangleAlertIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-              <span className="min-w-0 text-pretty">{t('context.gitUnavailable', { message: gitView.message })}</span>
-            </span>
-          ) : !gitView.status.is_repo ? (
-            <span className="text-muted-foreground">{t('common.gitIsntInstalledInThisFolder')}</span>
-          ) : (
-            <div className="flex min-w-0 flex-col gap-1">
-              <span className="truncate font-mono">{headLabel(gitView.status)}</span>
-
-              {(gitView.status.ahead > 0 || gitView.status.behind > 0) && (
-                <span className="flex flex-wrap gap-x-3 tabular-nums text-muted-foreground">
-                  {gitView.status.ahead > 0 && <span>{t('context.toPublish', { ahead: gitView.status.ahead })}</span>}
-                  {gitView.status.behind > 0 && <span>{t('context.toPull', { behind: gitView.status.behind })}</span>}
-                </span>
-              )}
-
-              {dirtyCount(gitView.counts) === 0 ? (
-                <span className="text-success">{t('context.cleanWorkspace')}</span>
-              ) : (
-                <ul className="flex flex-wrap gap-x-3 gap-y-0.5 tabular-nums text-muted-foreground">
-                  {gitView.counts.staged > 0 && <li>{t('context.staged', { staged: gitView.counts.staged })}</li>}
-                  {gitView.counts.unstaged > 0 && <li>{t('context.unstaged', { unstaged: gitView.counts.unstaged })}</li>}
-                  {gitView.counts.untracked > 0 && (
-                    <li>{t('context.untracked', { untracked: gitView.counts.untracked })}</li>
-                  )}
-                  {gitView.counts.conflicted > 0 && (
-                    <li className="text-destructive">
-                      {t('context.conflicted', { conflicted: gitView.counts.conflicted })}
-                    </li>
-                  )}
-                </ul>
-              )}
-            </div>
-          )}
-        </dd>
-      </dl>
+        <div className="flex items-center justify-between gap-3 px-3.5 py-2">
+          <span className="flex shrink-0 items-center gap-2 text-muted-foreground">
+            <GitBranchIcon className="size-3.5 shrink-0" aria-hidden="true" />
+            <span>Git</span>
+          </span>
+          <span className="min-w-0 truncate text-right">
+            {projectMissing ? (
+              <span className="text-muted-foreground">{t('context.folderNotFound')}</span>
+            ) : gitView === null ? (
+              <span className="text-muted-foreground">{t('context.readingTheRepositoryStatus')}</span>
+            ) : gitView.kind === 'error' ? (
+              <span className="inline-flex items-center gap-1 text-destructive" title={gitView.message}>
+                <TriangleAlertIcon className="size-3 shrink-0" aria-hidden="true" />
+                <span>{t('context.gitUnavailable', { message: gitView.message })}</span>
+              </span>
+            ) : !gitView.status.is_repo ? (
+              <span className="text-muted-foreground">{t('common.gitIsntInstalledInThisFolder')}</span>
+            ) : (
+              <span className="font-mono font-medium text-foreground" title={headLabel(gitView.status)}>
+                {headLabel(gitView.status)}
+              </span>
+            )}
+          </span>
+        </div>
+      </div>
     </SectionCard>
   )
 }

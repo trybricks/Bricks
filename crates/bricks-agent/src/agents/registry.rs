@@ -595,31 +595,16 @@ mod tests {
         assert_eq!(browser.permissions, ProfilePermissions::Execute);
         assert_eq!(browser.isolation, Isolation::Shared);
         assert_eq!(browser.memory, Some(MemoryAccess::Off));
-        for allowed in [
-            "browser_tabs",
-            "browser_navigate",
-            "browser_read_page",
-            "browser_click",
-            "browser_type",
-            "browser_select",
-            "browser_press_key",
-            "browser_scroll",
-            "browser_hover",
-            "browser_screenshot",
-            "browser_wait",
-            "browser_console_logs",
-            "browser_network_logs",
-            "Read",
-            "Messagent",
-            "Jobs",
-            "mcp__demo__read",
-        ] {
+        for allowed in ["Browser", "Read", "Messagent", "mcp__demo__read"] {
             assert!(
                 browser.allows_tool(allowed),
                 "browser must allow `{allowed}`"
             );
         }
         for denied in [
+            "browser_use",
+            "browser_tabs",
+            "Jobs",
             "Bash",
             "PowerShell",
             "Write",

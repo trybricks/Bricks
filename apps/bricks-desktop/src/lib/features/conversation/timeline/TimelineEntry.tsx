@@ -21,16 +21,25 @@ function TimelineEntryComponent({ item, conversation, answer = false }: Timeline
   const liveConversation =
     conversation && typeof conversation.subscribe === 'function' ? conversation : null
 
-  /** The response this item ends, when it is complete and has text: its copy action follows the item. */
+  /** The response this item ends, when it is complete and has text: its actions follow the item. */
   const subscribedCopyText = useConversation(liveConversation, (c) => {
     const r = c.responseByAnchor(item.id)
     return r && r.complete && r.copyText.trim() ? r.copyText : null
   })
-  const fallbackResponse = !liveConversation ? conversation?.responseByAnchor?.(item.id) : undefined
+  const subscribedFinishedAt = useConversation(liveConversation, (c) => {
+    const r = c.responseByAnchor(item.id)
+    return r && r.complete && r.copyText.trim() ? r.finishedAt : null
+  })
+  const fallbackGroup = !liveConversation ? conversation?.responseByAnchor?.(item.id) : undefined
   const copyText = liveConversation
     ? (subscribedCopyText ?? null)
-    : fallbackResponse && fallbackResponse.complete && fallbackResponse.copyText.trim()
-      ? fallbackResponse.copyText
+    : fallbackGroup && fallbackGroup.complete && fallbackGroup.copyText.trim()
+      ? fallbackGroup.copyText
+      : null
+  const finishedAt = liveConversation
+    ? (subscribedFinishedAt ?? null)
+    : fallbackGroup && fallbackGroup.complete && fallbackGroup.copyText.trim()
+      ? fallbackGroup.finishedAt
       : null
 
   const subscribedShowEdit = useConversation(liveConversation, (c) =>
@@ -98,7 +107,13 @@ function TimelineEntryComponent({ item, conversation, answer = false }: Timeline
         <AgentLine item={item} conversation={conversation} />
       ) : null}
 
-      {copyText && <ResponseActions text={copyText} sessionId={conversation.sessionId} />}
+      {copyText && (
+        <ResponseActions
+          text={copyText}
+          sessionId={conversation.sessionId}
+          finishedAt={finishedAt}
+        />
+      )}
     </>
   )
 }

@@ -8,13 +8,13 @@ import SectionCard from '$lib/layout/SectionCard'
 import { cn } from '$lib/utils'
 import { contextGauge, contextShares, formatPercent, formatShort, type ContextSource } from './contextView'
 
-// The primary colour for the messages, then the theme's chart hues: they follow light and dark.
+// Graduated monochrome steps so every source stays legible in both light and dark modes.
 const COLOR: Record<ContextSource, string> = {
-  conversation: 'bg-primary',
-  tool_results: 'bg-chart-1',
-  tool_definitions: 'bg-chart-3',
-  instructions: 'bg-chart-4',
-  other: 'bg-chart-5',
+  conversation: 'bg-foreground',
+  tool_results: 'bg-foreground/65',
+  tool_definitions: 'bg-foreground/40',
+  instructions: 'bg-foreground/22',
+  other: 'bg-foreground/15',
 }
 
 export interface ContextCardProps {
@@ -52,7 +52,7 @@ export function ContextCard({ conversation }: ContextCardProps) {
         <span className="tabular-nums text-muted-foreground">{figures}</span>
       </div>
       <div
-        className="mt-2 h-1.5 overflow-hidden rounded-full bg-muted"
+        className="mt-2 h-2 overflow-hidden rounded-full bg-muted"
         role="meter"
         aria-label={t('context.contextUsed')}
         aria-valuemin={0}
@@ -97,7 +97,7 @@ export function ContextCard({ conversation }: ContextCardProps) {
           ))}
           {free !== null && (
             <li className="flex min-w-0 items-center gap-1.5">
-              <span aria-hidden="true" className="size-2 shrink-0 rounded-sm border border-border bg-muted" />
+              <span aria-hidden="true" className="size-2 shrink-0 rounded-sm border border-border-strong bg-muted" />
               <span className="min-w-0 flex-1 truncate text-muted-foreground">{t('context.freeSpace')}</span>
               <span className="shrink-0 tabular-nums text-muted-foreground">{formatShort(free)}</span>
               <span className="w-11 shrink-0" aria-hidden="true" />

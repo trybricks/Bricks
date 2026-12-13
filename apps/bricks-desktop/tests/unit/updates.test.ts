@@ -37,6 +37,8 @@ describe('updates helpers', () => {
 
   it('extracts metadata and actionable status correctly', () => {
     const idle: UpdateStatus = { phase: 'idle' }
+    const checking: UpdateStatus = { phase: 'checking' }
+    const upToDate: UpdateStatus = { phase: 'up_to_date', current_version: '2026.11.15' }
     const avail: UpdateStatus = { phase: 'available', info: META }
     const dl: UpdateStatus = {
       phase: 'downloading',
@@ -49,6 +51,8 @@ describe('updates helpers', () => {
     const errWithInfo: UpdateStatus = { phase: 'error', message: 'timeout', info: META }
 
     expect(hasActionableUpdate(idle)).toBe(false)
+    expect(hasActionableUpdate(checking)).toBe(false)
+    expect(hasActionableUpdate(upToDate)).toBe(false)
     expect(hasActionableUpdate(errNoInfo)).toBe(false)
     expect(hasActionableUpdate(avail)).toBe(true)
     expect(hasActionableUpdate(dl)).toBe(true)
@@ -75,19 +79,21 @@ describe('updates helpers', () => {
 })
 
 describe('updater UI placement', () => {
-  it('places ghost green Download icon button next to Settings in NavigationPanel without border-t or green fill', () => {
+  it('places a sober monochrome Download update icon button next to Settings in NavigationPanel without border-t', () => {
     const nav = readFileSync(
       resolve(import.meta.dirname, '../../src/lib/features/navigation/NavigationPanel.tsx'),
       'utf8',
     )
     expect(nav).toMatch(/import\s*\{[^}]*\bDownloadIcon\b[^}]*\}\s*from '\$lib\/components\/icons'/)
-    expect(nav).toContain('text-emerald-600')
+    expect(nav).not.toContain('updates.shortButton')
+    expect(nav).not.toContain('text-emerald-600')
     expect(nav).not.toContain('bg-emerald-600')
     expect(nav).toContain('flex-1 justify-start text-ui')
     const footerStart = nav.indexOf('flex items-center gap-1.5')
     expect(footerStart).toBeGreaterThan(-1)
     const footer = nav.slice(footerStart)
     expect(footer).toContain('ui.setSettingsOpen(true)')
+    expect(footer).toContain('{showUpdateButton && (')
     expect(footer).not.toContain('border-t')
   })
 

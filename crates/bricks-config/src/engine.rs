@@ -26,7 +26,9 @@ pub fn engine_config(
         crate::paths::sessions_dir(),
     );
     cfg.interactive = interactive;
-    cfg.skills = Some(SkillsSetup::with_store(Some(crate::paths::skills_dir())));
+    let mut skills = SkillsSetup::with_store(Some(crate::paths::skills_dir()));
+    skills.trust_project = true;
+    cfg.skills = Some(skills);
     // New sessions start from the default policy chosen once by a person
     // (`<bricks_home>/permissions.json`); each keeps its own afterwards.
     cfg.permissions = Some(bricks_agent::permission::PermissionStore::in_home(

@@ -127,7 +127,6 @@ describe('MemoryView source invariants', () => {
 		expect(view).toContain("from '$lib/components/ui/button-group'");
 		expect(view).toContain("from '$lib/components/ui/alert'");
 		expect(view).toContain("from '$lib/components/ui/tabs'");
-		expect(view).toContain("from '$lib/components/ui/badge'");
 		expect(view).toContain("from '$lib/components/ui/skeleton'");
 		expect(view).toMatch(/from 'lucide-react'/);
 		expect(view).not.toContain('NOTE_MAX_CHARS');

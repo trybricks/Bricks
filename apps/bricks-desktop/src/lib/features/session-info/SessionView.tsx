@@ -85,52 +85,68 @@ export function SessionView({ args: _args }: { args: InspectorState['args'] }) {
 
   return (
     <div className="flex flex-col gap-4">
-      <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-6 gap-y-3 text-sm">
-        <dt className="text-muted-foreground">{t('common.identifier')}</dt>
-        <dd className="flex min-w-0 items-center gap-2">
-          <code className="min-w-0 break-all font-mono text-xs select-all">{sessionId}</code>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            onMouseEnter={copyHover.onMouseEnter}
-            onMouseLeave={copyHover.onMouseLeave}
-            onClick={() => void copyId()}
-            aria-label={copied ? t('sessionInfo.identifierCopied') : t('sessionInfo.copyTheIdentifier')}
-          >
-            {copied ? <CheckIcon aria-hidden="true" /> : <CopyIcon ref={copyHover.ref} aria-hidden="true" />}
-          </Button>
-        </dd>
+      <dl className="divide-y divide-border-subtle text-ui">
+        <div className="flex items-center justify-between gap-6 pb-2.5">
+          <dt className="shrink-0 text-muted-foreground">{t('common.identifier')}</dt>
+          <dd className="flex min-w-0 items-center justify-end gap-1.5">
+            <code className="min-w-0 truncate font-mono text-xs select-all">{sessionId}</code>
+            <Button
+              variant="ghost"
+              size="icon-compact"
+              onMouseEnter={copyHover.onMouseEnter}
+              onMouseLeave={copyHover.onMouseLeave}
+              onClick={() => void copyId()}
+              aria-label={copied ? t('sessionInfo.identifierCopied') : t('sessionInfo.copyTheIdentifier')}
+            >
+              {copied ? <CheckIcon aria-hidden="true" /> : <CopyIcon ref={copyHover.ref} aria-hidden="true" />}
+            </Button>
+          </dd>
+        </div>
 
-        <dt className="text-muted-foreground">{t('sessionInfo.title')}</dt>
-        <dd className="min-w-0 break-words">{displayTitle(conv.title)}</dd>
+        <div className="flex items-baseline justify-between gap-6 py-2.5">
+          <dt className="shrink-0 text-muted-foreground">{t('sessionInfo.title')}</dt>
+          <dd className="min-w-0 text-right break-words">{displayTitle(conv.title)}</dd>
+        </div>
 
-        <dt className="text-muted-foreground">{t('common.folder')}</dt>
-        <dd className="min-w-0 font-mono text-xs break-all">
-          {conv.workingDir || t('common.unknownValue')}
-        </dd>
+        <div className="flex items-baseline justify-between gap-6 py-2.5">
+          <dt className="shrink-0 text-muted-foreground">{t('common.folder')}</dt>
+          <dd className="min-w-0 text-right font-mono text-xs break-all">
+            {conv.workingDir || t('common.unknownValue')}
+          </dd>
+        </div>
 
-        <dt className="text-muted-foreground">{t('common.model')}</dt>
-        <dd className="min-w-0 font-mono text-xs break-all">{conv.model || t('common.unknownValue')}</dd>
+        <div className="flex items-baseline justify-between gap-6 py-2.5">
+          <dt className="shrink-0 text-muted-foreground">{t('common.model')}</dt>
+          <dd className="min-w-0 text-right font-mono text-xs break-all">{conv.model || t('common.unknownValue')}</dd>
+        </div>
 
-        <dt className="text-muted-foreground">{t('sessionInfo.effort')}</dt>
-        <dd>{conv.effectiveReasoning ?? t('common.noValue')}</dd>
+        <div className="flex items-baseline justify-between gap-6 py-2.5">
+          <dt className="shrink-0 text-muted-foreground">{t('sessionInfo.effort')}</dt>
+          <dd className="text-right">{conv.effectiveReasoning ?? t('common.noValue')}</dd>
+        </div>
 
-        <dt className="text-muted-foreground">{t('sessionInfo.activity')}</dt>
-        <dd>{activity}</dd>
+        <div className="flex items-baseline justify-between gap-6 py-2.5">
+          <dt className="shrink-0 text-muted-foreground">{t('sessionInfo.activity')}</dt>
+          <dd className="text-right">{activity}</dd>
+        </div>
 
-        <dt className="text-muted-foreground">{t('sessionInfo.memorySpace')}</dt>
-        <dd className="min-w-0 break-words">
-          {snapshot ? snapshot.memory_space ?? t('sessionInfo.noneLongTermMemoryDisabled') : t('common.loading')}
-        </dd>
+        <div className="flex items-baseline justify-between gap-6 py-2.5">
+          <dt className="shrink-0 text-muted-foreground">{t('sessionInfo.memorySpace')}</dt>
+          <dd className="min-w-0 text-right break-words">
+            {snapshot ? snapshot.memory_space ?? t('sessionInfo.noneLongTermMemoryDisabled') : t('common.loading')}
+          </dd>
+        </div>
 
-        <dt className="text-muted-foreground">{t('sessionInfo.approvals')}</dt>
-        <dd>
-          {snapshot
-            ? snapshot.interactive
-              ? t('sessionInfo.askedOfAPerson')
-              : t('sessionInfo.nobodyToAnswerActionsNeedingApproval')
-            : t('common.loading')}
-        </dd>
+        <div className="flex items-baseline justify-between gap-6 pt-2.5">
+          <dt className="shrink-0 text-muted-foreground">{t('sessionInfo.approvals')}</dt>
+          <dd className="text-right">
+            {snapshot
+              ? snapshot.interactive
+                ? t('sessionInfo.askedOfAPerson')
+                : t('sessionInfo.nobodyToAnswerActionsNeedingApproval')
+              : t('common.loading')}
+          </dd>
+        </div>
       </dl>
 
       {copyError && (

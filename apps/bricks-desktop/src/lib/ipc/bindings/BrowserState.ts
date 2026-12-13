@@ -2,4 +2,4 @@
 import type { BrowserDownload } from "./BrowserDownload";
 import type { BrowserTabInfo } from "./BrowserTabInfo";
 
-export type BrowserState = { tabs: Array<BrowserTabInfo>, active_tab_id: string | null, visible: boolean, agent_paused: boolean, panel_requested: boolean, downloads: Array<BrowserDownload>, state_seq: number, };
+export type BrowserState = { tabs: Array<BrowserTabInfo>, active_tab_id: string | null, visible: boolean, agent_paused: boolean, panel_requested: boolean, handoff_reason: string | null, downloads: Array<BrowserDownload>, state_seq: number, };

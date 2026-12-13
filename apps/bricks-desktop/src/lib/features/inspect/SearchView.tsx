@@ -200,7 +200,7 @@ export function SearchView({ args }: { args: InspectorState['args'] }) {
               {groups.map((group) => (
                 <div key={group.path} className="flex min-w-0 flex-col gap-1">
                   <h4 className="flex min-w-0 items-baseline gap-2 text-xs font-medium">
-                    <span className="min-w-0 truncate font-mono" title={group.path}>
+                    <span className="min-w-0 truncate" title={group.path}>
                       {group.path}
                     </span>
                     <span className="shrink-0 text-muted-foreground tabular-nums">

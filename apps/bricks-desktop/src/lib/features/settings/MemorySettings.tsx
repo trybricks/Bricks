@@ -69,7 +69,7 @@ export function MemorySettings() {
     if (s.lines === 0) return t('settings.memoryEmpty')
     const lines = t('webPreview.lines', { count: s.lines })
     const bytes = formatBytes(s.bytes)
-    return bytes ? `${lines} · ${bytes}` : lines
+    return bytes ? `${lines}, ${bytes}` : lines
   }
 
   function view(scope: MemoryScope) {
@@ -141,12 +141,12 @@ export function MemorySettings() {
               {overview ? formatStats(overview.global) : '—'}
             </span>
             <ButtonGroup className="ml-auto">
-              <Button variant="outline" size="sm" onClick={() => view('global')}>
+              <Button variant="outline" size="compact" onClick={() => view('global')}>
                 {t('settings.view')}
               </Button>
               <Button
                 variant="outline"
-                size="sm"
+                size="compact"
                 className="text-destructive"
                 disabled={!overview || overview.global.lines === 0}
                 onClick={() => overview && askGlobal(overview.global)}
@@ -172,7 +172,7 @@ export function MemorySettings() {
             <ButtonGroup className="ml-auto">
               <Button
                 variant="outline"
-                size="sm"
+                size="compact"
                 disabled={!project}
                 onClick={() => view('project')}
               >
@@ -180,7 +180,7 @@ export function MemorySettings() {
               </Button>
               <Button
                 variant="outline"
-                size="sm"
+                size="compact"
                 className="text-destructive"
                 disabled={!project || !overview?.project || overview.project.lines === 0}
                 onClick={() =>
@@ -197,15 +197,12 @@ export function MemorySettings() {
           <SettingsGroup title={t('settings.memoriesOfRemovedProjects')}>
             {overview.retired.map((r) => (
               <div key={r.project_id} className="flex items-center gap-2 p-3">
-                <span className="min-w-0 truncate text-ui">
-                  {r.name ?? t('settings.unnamedProject')}
-                </span>
-                <span className="min-w-0 truncate font-mono text-caption text-muted-foreground">
-                  {r.project_id}
+                <span className="min-w-0 truncate text-ui" title={r.project_id}>
+                  {r.name ?? `${t('settings.unnamedProject')} (${r.project_id})`}
                 </span>
                 <Button
                   variant="ghost"
-                  size="sm"
+                  size="compact"
                   className="ml-auto text-destructive"
                   onClick={() => askRetired(r.project_id, r.name)}
                 >

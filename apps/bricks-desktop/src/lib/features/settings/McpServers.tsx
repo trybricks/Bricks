@@ -117,15 +117,15 @@ export function McpServers() {
                   {server.decision === 'denied' ? t('settings.mcpDenied') : t('settings.mcpPending')}
                 </span>
                 <Button
-                  size="sm"
-                  variant="secondary"
+                  size="compact"
+                  variant="outline"
                   onClick={() => projectId && void run(() => ipc.mcpDecide(projectId, server.name, true))}
                 >
                   {t('settings.mcpApprove')}
                 </Button>
                 {server.decision === 'pending' && (
                   <Button
-                    size="sm"
+                    size="compact"
                     variant="ghost"
                     onClick={() => projectId && void run(() => ipc.mcpDecide(projectId, server.name, false))}
                   >
@@ -169,7 +169,7 @@ export function McpServers() {
                 </>
               ) : projectId ? (
                 <Button
-                  size="sm"
+                  size="compact"
                   variant="ghost"
                   onClick={() => void run(() => ipc.mcpDecide(projectId, server.name, false))}
                 >
@@ -182,20 +182,20 @@ export function McpServers() {
         {result &&
           (result.ok ? (
             <>
-              <p className="flex items-center gap-1.5 pl-7 text-caption text-success">
-                <CircleCheckIcon className="size-3.5 shrink-0" aria-hidden="true" />
+              <p className="flex items-center gap-1.5 pl-7 text-caption text-foreground">
+                <CircleCheckIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                 <span className="min-w-0 truncate">
                   {result.tools.length === 1
                     ? t('settings.mcpOneTool')
-                    : t('settings.mcpTools', { count: result.tools.length })}{' '}
-                  · {result.tools.join(', ')}
+                    : t('settings.mcpTools', { count: result.tools.length })}
+                  {result.tools.length > 0 ? `: ${result.tools.join(', ')}` : ''}
                 </span>
               </p>
               {result.apps.map((tool) => (
                 <div key={tool} className="pl-7">
                   <Button
-                    size="sm"
-                    variant="secondary"
+                    size="compact"
+                    variant="outline"
                     onClick={() => setAppView({ server: server.name, tool })}
                   >
                     <AppWindowIcon aria-hidden="true" data-icon="inline-start" />

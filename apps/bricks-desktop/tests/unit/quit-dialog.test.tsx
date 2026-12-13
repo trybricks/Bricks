@@ -126,7 +126,7 @@ describe('QuitDialog rendering and actions', () => {
     expect(document.body.querySelector('[role="alertdialog"]')).toBeNull()
   })
 
-  it('renders active runs only', () => {
+  it('renders active runs only as a concise notice without listing conversation titles', () => {
     mounted = mountReact(QuitDialog, {
       target,
       props: { prompt: { runs: ['Refactor UI', ''], activeTerminals: 0, updating: false }, onClose: () => {} },
@@ -134,9 +134,12 @@ describe('QuitDialog rendering and actions', () => {
     const dialog = document.body.querySelector('[role="alertdialog"]')
     expect(dialog).not.toBeNull()
     expect(dialog?.textContent).toContain('Quit Bricks?')
-    expect(dialog?.textContent).toContain('A generation is running in these conversations:')
-    expect(dialog?.textContent).toContain('Refactor UI')
-    expect(dialog?.textContent).toContain('Untitled conversation')
+    expect(dialog?.textContent).toContain('A generation is running.')
+    expect(dialog?.querySelector('ul')).toBeNull()
+
+    flushReact(() => setLanguage('fr'))
+    expect(dialog?.textContent).toContain('Quitter Bricks ?')
+    expect(dialog?.textContent).toContain('Une génération est en cours.')
   })
 
   it('renders singular and plural open terminals alone in English and French', () => {
@@ -164,12 +167,12 @@ describe('QuitDialog rendering and actions', () => {
       props: { prompt: { runs: ['Agent task'], activeTerminals: 2, updating: false }, onClose: () => {} },
     })
     const dialog = document.body.querySelector('[role="alertdialog"]')
-    expect(dialog?.textContent).toContain('A generation is running in these conversations, and 2 terminals are still open:')
-    expect(dialog?.textContent).toContain('Agent task')
+    expect(dialog?.textContent).toContain('A generation is running, and 2 terminals are still open.')
+    expect(dialog?.querySelector('ul')).toBeNull()
 
     flushReact(() => setLanguage('fr'))
     expect(dialog?.textContent).toContain(
-      'Une génération est en cours dans ces conversations, et 2 terminaux sont encore ouverts :',
+      'Une génération est en cours, et 2 terminaux sont encore ouverts.',
     )
   })
 

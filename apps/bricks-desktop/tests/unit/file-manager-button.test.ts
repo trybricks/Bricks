@@ -34,7 +34,6 @@ describe('FileManagerButton: native Finder / File Explorer reveal icon and label
 		expect(runEnd).not.toContain('ExternalLinkIcon');
 
 		for (const file of [
-			'lib/features/context/ProjectEnvironment.tsx',
 			'lib/features/catalog/AgentProfilesView.tsx',
 			'lib/features/catalog/SkillsView.tsx',
 			'lib/features/settings/SkillsSettings.tsx',
@@ -43,6 +42,7 @@ describe('FileManagerButton: native Finder / File Explorer reveal icon and label
 		]) {
 			expect(src(file), file).toContain('FileManagerButton');
 		}
+		expect(src('lib/features/context/ProjectEnvironment.tsx')).toContain('fileManagerRevealTitle');
 	});
 });
 

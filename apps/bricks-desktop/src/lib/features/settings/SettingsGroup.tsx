@@ -33,7 +33,7 @@ export function SettingsGroup({
           <p className="text-xs text-pretty text-muted-foreground">{description}</p>
         )}
       </div>
-      <div className="flex flex-col divide-y divide-border rounded-lg border border-border bg-transparent text-foreground">
+      <div className="flex flex-col divide-y divide-border-subtle overflow-hidden rounded-xl border border-border-subtle bg-transparent text-foreground">
         {children}
       </div>
     </section>

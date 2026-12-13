@@ -14,14 +14,16 @@ use crate::services::{error, invalid, not_found};
 use cdp::{CdpLifecycleEvent, TabCdpClient};
 use parking_lot::Mutex;
 use snapshot::RefTarget;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 use tauri::opener::OpenerExt;
 use tauri::webview::{NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse};
 use tauri::{LogicalPosition, LogicalSize, Manager, Rect, Url, WebviewUrl};
 use tauri_runtime_cef::{ChromeCommandGroup, WebviewBuilderCefExt};
+use tokio::sync::Notify;
 
 /// Default homepage loaded when opening the embedded browser or a new blank tab.
 pub const DEFAULT_BROWSER_URL: &str = "https://www.google.com";
@@ -113,7 +115,80 @@ fn normalize_url_input(trimmed: &str) -> String {
 }
 
 fn is_loopback_host(host: &str) -> bool {
-    host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "[::1]"
+    let trimmed = host.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower == "localhost" || (lower.ends_with(".localhost") && lower.len() > ".localhost".len()) {
+        return true;
+    }
+    let ip_str = lower
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(&lower);
+    if let Ok(ip) = ip_str.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => v4.is_loopback() || v4.is_unspecified(),
+            std::net::IpAddr::V6(v6) => {
+                v6.is_loopback()
+                    || v6.is_unspecified()
+                    || v6
+                        .to_ipv4_mapped()
+                        .is_some_and(|v4| v4.is_loopback() || v4.is_unspecified())
+            }
+        };
+    }
+    false
+}
+
+/// Trust classification for browser navigation origins.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OriginTrust {
+    Loopback,
+    Blank,
+    External(String),
+}
+
+/// Classifies a URL into `Loopback`, `Blank`, or `External(origin)`.
+pub fn classify_url_origin(url: &str) -> OriginTrust {
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("about:blank") {
+        return OriginTrust::Blank;
+    }
+
+    let parsed = match Url::parse(trimmed) {
+        Ok(u) => u,
+        Err(_) => match validate_browser_url(trimmed) {
+            Ok(u) => u,
+            Err(_) => return OriginTrust::External(trimmed.to_string()),
+        },
+    };
+
+    if parsed.as_str() == "about:blank" {
+        return OriginTrust::Blank;
+    }
+
+    match parsed.scheme() {
+        "http" | "https" => {
+            if let Some(host) = parsed.host_str()
+                && is_loopback_host(host)
+            {
+                return OriginTrust::Loopback;
+            }
+            OriginTrust::External(parsed.origin().ascii_serialization())
+        }
+        _ => OriginTrust::External(trimmed.to_string()),
+    }
+}
+
+/// Blocks transitions from an external origin to a loopback address (SSRF protection).
+pub fn check_redirect_ssrf(initial_url: &str, final_url: &str) -> Result<(), String> {
+    if matches!(classify_url_origin(initial_url), OriginTrust::External(_))
+        && matches!(classify_url_origin(final_url), OriginTrust::Loopback)
+    {
+        return Err(format!(
+            "Blocked redirect from external origin '{initial_url}' to loopback address '{final_url}'."
+        ));
+    }
+    Ok(())
 }
 
 /// Permission policy for embedded browser tabs: explicitly deny sensitive permissions,
@@ -193,6 +268,7 @@ struct BrowserInner {
     visible: bool,
     agent_paused: bool,
     panel_requested: bool,
+    handoff_reason: Option<String>,
     next_tab_seq: u64,
     downloads: Vec<BrowserDownload>,
     next_download_seq: u64,
@@ -208,6 +284,7 @@ impl BrowserInner {
             visible: false,
             agent_paused: false,
             panel_requested: false,
+            handoff_reason: None,
             next_tab_seq: 1,
             downloads: Vec::new(),
             next_download_seq: 1,
@@ -223,6 +300,7 @@ impl BrowserInner {
             visible: self.visible,
             agent_paused: self.agent_paused,
             panel_requested: self.panel_requested,
+            handoff_reason: self.handoff_reason.clone(),
             downloads: self.downloads.clone(),
             state_seq: self.state_seq,
         }
@@ -235,6 +313,7 @@ impl BrowserInner {
             visible: self.visible,
             agent_paused: self.agent_paused,
             panel_requested: self.panel_requested,
+            handoff_reason: self.handoff_reason.clone(),
             downloads: self.downloads.clone(),
             state_seq: self.state_seq,
         }
@@ -275,6 +354,8 @@ pub struct BrowserService {
     keep_history: AtomicBool,
     download_location: Mutex<String>,
     inner: Mutex<BrowserInner>,
+    handoff_notify: Arc<Notify>,
+    approved_origins: Mutex<HashSet<String>>,
 }
 
 impl BrowserService {
@@ -286,6 +367,8 @@ impl BrowserService {
             keep_history: AtomicBool::new(true),
             download_location: Mutex::new(String::new()),
             inner: Mutex::new(BrowserInner::new()),
+            handoff_notify: Arc::new(Notify::new()),
+            approved_origins: Mutex::new(HashSet::new()),
         })
     }
 
@@ -903,6 +986,7 @@ impl BrowserService {
         let state = {
             let mut inner = self.inner.lock();
             inner.agent_paused = true;
+            inner.handoff_reason = None;
             inner.snapshot()
         };
         self.publish_state(state.clone());
@@ -913,10 +997,165 @@ impl BrowserService {
         let state = {
             let mut inner = self.inner.lock();
             inner.agent_paused = false;
+            inner.handoff_reason = None;
+            inner.snapshot()
+        };
+        self.publish_state(state.clone());
+        self.handoff_notify.notify_waiters();
+        state
+    }
+
+    /// Pauses agent automation and requests user intervention in the browser panel.
+    pub fn request_handoff(&self, reason: impl Into<String>) -> BrowserState {
+        let trimmed = reason.into().trim().to_string();
+        let clean_reason = if trimmed.is_empty() {
+            "User action required in browser".to_string()
+        } else {
+            trimmed
+        };
+        let state = {
+            let mut inner = self.inner.lock();
+            inner.agent_paused = true;
+            inner.handoff_reason = Some(clean_reason);
+            inner.panel_requested = true;
             inner.snapshot()
         };
         self.publish_state(state.clone());
         state
+    }
+
+    /// Waits until `agent_paused` becomes false (via [`resume_agent`]) or `timeout` elapses.
+    pub async fn wait_for_handoff_resume(&self, timeout: Duration) -> Result<BrowserState, String> {
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let notified = self.handoff_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            {
+                let inner = self.inner.lock();
+                if !inner.agent_paused {
+                    return Ok(inner.current_snapshot());
+                }
+            }
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return Err(format!(
+                    "Timed out after {}s waiting for user to resume browser automation.",
+                    timeout.as_secs()
+                ));
+            }
+            let remaining = deadline.saturating_duration_since(now);
+            if tokio::time::timeout(remaining, notified).await.is_err() {
+                let inner = self.inner.lock();
+                if !inner.agent_paused {
+                    return Ok(inner.current_snapshot());
+                }
+                return Err(format!(
+                    "Timed out after {}s waiting for user to resume browser automation.",
+                    timeout.as_secs()
+                ));
+            }
+        }
+    }
+
+    /// Returns whether `origin` has already been approved by the user for external navigation.
+    pub fn is_origin_approved(&self, origin: &str) -> bool {
+        self.approved_origins.lock().contains(origin.trim())
+    }
+
+    /// Records user approval for navigating/interacting with an external `origin`.
+    pub fn approve_origin(&self, origin: impl Into<String>) {
+        let clean = origin.into().trim().to_string();
+        if !clean.is_empty() {
+            self.approved_origins.lock().insert(clean);
+        }
+    }
+
+    /// Queries the CSS layout viewport `(width, height)` for `tab_id` via CDP
+    /// `Page.getLayoutMetrics`, falling back to `(1280.0, 800.0)` on error.
+    pub async fn viewport_dimensions(&self, tab_id: &str) -> Result<(f64, f64), String> {
+        let cdp = {
+            let inner = self.inner.lock();
+            inner
+                .find_tab(tab_id)
+                .ok_or_else(|| format!("Browser tab '{tab_id}' was not found."))?
+                .cdp
+                .clone()
+        };
+        let Ok(metrics) = cdp
+            .call(
+                "Page.getLayoutMetrics",
+                serde_json::json!({}),
+                Duration::from_secs(3),
+            )
+            .await
+        else {
+            return Ok((1280.0, 800.0));
+        };
+        if let Some(dims) = parse_viewport_dimensions(&metrics) {
+            return Ok(dims);
+        }
+        Ok((1280.0, 800.0))
+    }
+
+    /// Briefly waits after a browser action (capped at 1500ms), returning early
+    /// once page loading finishes and URL/title/DOM generation stabilize.
+    pub async fn settle_after_action(&self, tab_id: &str, max_wait: Duration) {
+        let effective_max = max_wait.min(Duration::from_millis(1500));
+        if effective_max.is_zero() {
+            return;
+        }
+
+        let start = tokio::time::Instant::now();
+        let deadline = start + effective_max;
+
+        let initial_step = effective_max.min(Duration::from_millis(80));
+        tokio::time::sleep(initial_step).await;
+
+        let mut last_obs: Option<(String, String, u64)> = None;
+        let mut stable_ticks: u8 = 0;
+
+        loop {
+            let snapshot = {
+                let inner = self.inner.lock();
+                inner.find_tab(tab_id).map(|t| {
+                    (
+                        t.info.loading,
+                        t.info.url.clone(),
+                        t.info.title.clone(),
+                        t.cdp.generation(),
+                    )
+                })
+            };
+            let Some((loading, url, title, generation)) = snapshot else {
+                return;
+            };
+
+            let obs = (url, title, generation);
+            if !loading {
+                if last_obs.as_ref() == Some(&obs) {
+                    stable_ticks += 1;
+                    if stable_ticks >= 1 {
+                        return;
+                    }
+                } else {
+                    stable_ticks = 0;
+                    last_obs = Some(obs);
+                }
+            } else {
+                stable_ticks = 0;
+                last_obs = Some(obs);
+            }
+
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return;
+            }
+            let sleep_for = deadline
+                .saturating_duration_since(now)
+                .min(Duration::from_millis(60));
+            tokio::time::sleep(sleep_for).await;
+        }
     }
 
     /// Closes every embedded `browser-*` child webview cleanly (called on app exit).
@@ -925,8 +1164,11 @@ impl BrowserService {
             let mut inner = self.inner.lock();
             inner.active_tab_id = None;
             inner.visible = false;
+            inner.agent_paused = false;
+            inner.handoff_reason = None;
             inner.tabs.drain(..).map(|t| t.webview).collect()
         };
+        self.handoff_notify.notify_waiters();
         for wv in webviews {
             let _ = wv.hide();
             let _ = wv.close();
@@ -1095,7 +1337,7 @@ impl BrowserService {
                     if let Some(id) = tab_id {
                         format!("Browser tab '{id}' was not found.")
                     } else {
-                        "No browser tab is open. Use browser_tabs(action=\"create\", url=...) or browser_navigate first.".to_string()
+                        "No browser tab is open. Use Browser(action=\"open\", url=...) or Browser(action=\"navigate\", url=...) first.".to_string()
                     }
                 })?;
             let tab = inner
@@ -1125,6 +1367,18 @@ impl BrowserService {
         Ok(())
     }
 
+    pub(crate) fn mark_agent_tab_controlled(&self, tab_id: &str, session_id: &str) {
+        let state = {
+            let mut inner = self.inner.lock();
+            inner.panel_requested = true;
+            if let Some(tab) = inner.find_tab_mut(tab_id) {
+                tab.info.controlled_by_agent = Some(session_id.to_string());
+            }
+            inner.snapshot()
+        };
+        self.publish_state(state);
+    }
+
     pub(crate) fn mark_agent_panel_requested(&self, session_id: &str) {
         let state = {
             let mut inner = self.inner.lock();
@@ -1147,15 +1401,20 @@ impl BrowserService {
     }
 
     pub(crate) fn lookup_tab_ref(&self, tab_id: &str, ref_id: &str) -> Result<RefTarget, String> {
+        let normalized = snapshot::normalize_ref_key(ref_id);
         let inner = self.inner.lock();
         let tab = inner
             .find_tab(tab_id)
             .ok_or_else(|| format!("Browser tab '{tab_id}' was not found."))?;
-        tab.refs.get(ref_id).cloned().ok_or_else(|| {
-            format!(
-                "Unknown element ref '{ref_id}' in tab '{tab_id}'. Call browser_read_page first to obtain valid refs."
-            )
-        })
+        tab.refs
+            .get(&normalized)
+            .or_else(|| tab.refs.get(ref_id.trim()))
+            .cloned()
+            .ok_or_else(|| {
+                format!(
+                    "Unknown element ref '{ref_id}' in tab '{tab_id}'. Call Browser(action=\"snapshot\") first to obtain valid refs."
+                )
+            })
     }
 
     pub(crate) fn is_tab_loading(&self, tab_id: &str) -> bool {
@@ -1164,6 +1423,37 @@ impl BrowserService {
             .find_tab(tab_id)
             .is_some_and(|t| t.info.loading)
     }
+}
+
+impl Drop for BrowserService {
+    fn drop(&mut self) {
+        self.handoff_notify.notify_waiters();
+    }
+}
+
+fn parse_viewport_dimensions(metrics: &serde_json::Value) -> Option<(f64, f64)> {
+    for key in ["cssLayoutViewport", "layoutViewport"] {
+        let Some(vp) = metrics.get(key) else {
+            continue;
+        };
+        let w = vp
+            .get("clientWidth")
+            .or_else(|| vp.get("width"))
+            .and_then(serde_json::Value::as_f64);
+        let h = vp
+            .get("clientHeight")
+            .or_else(|| vp.get("height"))
+            .and_then(serde_json::Value::as_f64);
+        if let (Some(w), Some(h)) = (w, h)
+            && w.is_finite()
+            && h.is_finite()
+            && w > 0.0
+            && h > 0.0
+        {
+            return Some((w, h));
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -1300,5 +1590,103 @@ mod tests {
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn origin_classification_and_ssrf_redirect_checks() {
+        assert_eq!(
+            classify_url_origin("http://localhost:3000/app"),
+            OriginTrust::Loopback
+        );
+        assert_eq!(
+            classify_url_origin("https://127.0.0.1:8443/api"),
+            OriginTrust::Loopback
+        );
+        assert_eq!(
+            classify_url_origin("http://[::1]:5173/"),
+            OriginTrust::Loopback
+        );
+        assert_eq!(
+            classify_url_origin("http://app.localhost:4000"),
+            OriginTrust::Loopback
+        );
+        assert!(is_loopback_host("::1"));
+        assert!(is_loopback_host("127.0.0.2"));
+        assert!(is_loopback_host("0.0.0.0"));
+        assert!(is_loopback_host("[::ffff:127.0.0.1]"));
+        assert_eq!(classify_url_origin("about:blank"), OriginTrust::Blank);
+        assert_eq!(
+            classify_url_origin("https://example.com/docs?q=1"),
+            OriginTrust::External("https://example.com".to_string())
+        );
+        assert_eq!(
+            classify_url_origin("https://example.com:8443/docs"),
+            OriginTrust::External("https://example.com:8443".to_string())
+        );
+        assert_eq!(
+            classify_url_origin("https://localhost.evil.com/"),
+            OriginTrust::External("https://localhost.evil.com".to_string())
+        );
+
+        assert!(check_redirect_ssrf("https://example.com", "http://127.0.0.1:8080/admin").is_err());
+        assert!(check_redirect_ssrf("https://example.com", "http://sub.localhost:3000").is_err());
+        assert!(check_redirect_ssrf("https://example.com", "http://[::1]:5173").is_err());
+        assert!(check_redirect_ssrf("https://example.com", "https://other.example.com").is_ok());
+        assert!(check_redirect_ssrf("http://localhost:3000", "http://127.0.0.1:4000").is_ok());
+        assert!(check_redirect_ssrf("about:blank", "http://localhost:3000").is_ok());
+    }
+
+    #[tokio::test]
+    async fn handoff_pause_resume_and_wait_notify_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Arc::new(Hub::new(Arc::new(
+            crate::services::changes::ChangeJournal::at(dir.path().join("changes")),
+        )));
+        let svc = BrowserService::new(hub, dir.path().join("profile"));
+
+        // Immediate return when not paused.
+        let ready = svc
+            .wait_for_handoff_resume(Duration::from_millis(50))
+            .await
+            .unwrap();
+        assert!(!ready.agent_paused);
+        assert_eq!(ready.handoff_reason, None);
+
+        // Request handoff sets paused, reason, and panel_requested.
+        let paused = svc.request_handoff("Complete 2FA challenge");
+        assert!(paused.agent_paused);
+        assert!(paused.panel_requested);
+        assert_eq!(
+            paused.handoff_reason.as_deref(),
+            Some("Complete 2FA challenge")
+        );
+
+        // Waiting while paused times out if not resumed.
+        let err = svc
+            .wait_for_handoff_resume(Duration::from_millis(40))
+            .await
+            .unwrap_err();
+        assert!(err.contains("Timed out"));
+
+        // Resuming from another task wakes wait_for_handoff_resume immediately.
+        let svc_resume = Arc::clone(&svc);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            let resumed = svc_resume.resume_agent();
+            assert!(!resumed.agent_paused);
+            assert_eq!(resumed.handoff_reason, None);
+        });
+
+        let resumed_state = svc
+            .wait_for_handoff_resume(Duration::from_secs(2))
+            .await
+            .unwrap();
+        assert!(!resumed_state.agent_paused);
+        assert_eq!(resumed_state.handoff_reason, None);
+
+        // Origin approval tracking.
+        assert!(!svc.is_origin_approved("https://example.com"));
+        svc.approve_origin("https://example.com");
+        assert!(svc.is_origin_approved("https://example.com"));
     }
 }

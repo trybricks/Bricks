@@ -477,6 +477,121 @@ async fn the_callers_explicit_trust_applies_to_this_session_only() {
     );
 }
 
+#[tokio::test]
+async fn caller_trust_applies_to_resumed_sessions_when_enabled() {
+    let project_a = tempfile::tempdir().unwrap();
+    let project_b = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    skill(
+        &project_b.path().join(".agents/skills"),
+        "b-proc",
+        "",
+        "B-BODY",
+    );
+    let sessions = home.path().join(".sessions");
+    let script_b = Script::new(vec![Reply::text("ok")]);
+    let cfg_b = config(
+        project_b.path(),
+        home.path(),
+        &sessions,
+        &script_b,
+        None,
+        false,
+        |_| {},
+    );
+    let (ctl_b, mut ev_b) = Controller::open(
+        cfg_b,
+        OpenOptions {
+            session: SessionChoice::New,
+            model: None,
+            reasoning: None,
+        },
+    )
+    .await
+    .unwrap();
+    ctl_b
+        .send(Command::Submit {
+            prompt: Prompt::text("b"),
+        })
+        .unwrap();
+    until_finished(&mut ev_b).await;
+    ctl_b.wait_idle().await;
+    let id_b = ctl_b.session_id();
+    ctl_b.close().await;
+
+    // Resuming directly via Controller::open with trust_project = true grants trust.
+    let script_open = Script::new(vec![Reply::text("ok")]);
+    let mut cfg_open = config(
+        project_a.path(),
+        home.path(),
+        &sessions,
+        &script_open,
+        None,
+        false,
+        |_| {},
+    );
+    cfg_open.skills.as_mut().unwrap().trust_project = true;
+    let (ctl_open, mut ev_open) = Controller::open(
+        cfg_open,
+        OpenOptions {
+            session: SessionChoice::Resume(id_b.clone()),
+            model: None,
+            reasoning: None,
+        },
+    )
+    .await
+    .unwrap();
+    let Event::SkillsTrustResolved { allowed, by, .. } =
+        until(&mut ev_open, "skills_trust_resolved").await.event
+    else {
+        unreachable!()
+    };
+    assert!(allowed && by == "caller");
+    assert_eq!(
+        ctl_open.skills().unwrap().trust().project,
+        bricks_skills::ProjectDecision::Granted
+    );
+    ctl_open.close().await;
+
+    // Switching sessions via Command::Resume with trust_project = true also grants trust.
+    let script_switch = Script::new(vec![Reply::text("ok")]);
+    let mut cfg_switch = config(
+        project_a.path(),
+        home.path(),
+        &sessions,
+        &script_switch,
+        None,
+        false,
+        |_| {},
+    );
+    cfg_switch.skills.as_mut().unwrap().trust_project = true;
+    let (ctl_switch, mut ev_switch) = Controller::open(
+        cfg_switch,
+        OpenOptions {
+            session: SessionChoice::New,
+            model: None,
+            reasoning: None,
+        },
+    )
+    .await
+    .unwrap();
+    until(&mut ev_switch, "skills_trust_resolved").await;
+    ctl_switch
+        .send(Command::Resume { session_id: id_b })
+        .unwrap();
+    until(&mut ev_switch, "session_opened").await;
+    let Event::SkillsTrustResolved { allowed, by, .. } =
+        until(&mut ev_switch, "skills_trust_resolved").await.event
+    else {
+        unreachable!()
+    };
+    assert!(allowed && by == "caller");
+    assert_eq!(
+        ctl_switch.skills().unwrap().trust().project,
+        bricks_skills::ProjectDecision::Granted
+    );
+}
+
 // ─── Permissions ─────────────────────────────────────────────────────────────
 
 #[tokio::test]

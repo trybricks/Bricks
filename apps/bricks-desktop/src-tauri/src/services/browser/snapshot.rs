@@ -1,104 +1,68 @@
 //! Accessibility-tree snapshot builder and element ref resolver for browser tabs.
 
 use super::cdp::{DEFAULT_CDP_TIMEOUT, TabCdpClient};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
+use std::time::Duration;
 
 pub const DEFAULT_MAX_NODES: usize = 300;
 pub const DEFAULT_MAX_CHARS: usize = 14_000;
 pub const MAX_PAGE_TEXT_CHARS: usize = 6_000;
+const BOUNDS_CALL_TIMEOUT: Duration = Duration::from_millis(1_500);
+const COLLECT_BOUNDS_CALL_TIMEOUT: Duration = Duration::from_millis(600);
 
-/// Cached target resolved from a `[ref_N]` token returned by `browser_read_page`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Viewport-relative bounding rectangle of a DOM element in CSS pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ElementBounds {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+/// Cached target resolved from a `[ref_N]` token returned by `Browser(action="snapshot")`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RefTarget {
     pub backend_dom_node_id: i64,
     pub role: String,
     pub name: String,
     pub generation: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds: Option<ElementBounds>,
 }
 
-/// Output returned by [`read_page`].
-#[derive(Debug, Clone)]
-pub struct PageSnapshot {
-    pub url: String,
-    pub title: String,
-    pub tree: String,
-    pub refs: HashMap<String, RefTarget>,
-    pub text: Option<String>,
-    pub truncated: bool,
-    pub generation: u64,
-}
+/// Normalizes user- or LLM-supplied element ref strings (e.g. `"3"`, `"@3"`,
+/// `"ref-3"`, `"[ref=3]"`, `"ref_3"`) to canonical `"ref_<N>"` keys.
+pub fn normalize_ref_key(raw: &str) -> String {
+    let mut s = raw.trim();
+    s = s.trim_matches(|c| c == '[' || c == ']').trim();
+    if let Some(after_at) = s.strip_prefix('@') {
+        s = after_at.trim();
+    }
 
-/// Captures a compact accessibility tree and optional readable text from `cdp`.
-pub async fn read_page(
-    cdp: &TabCdpClient,
-    url: &str,
-    title: &str,
-    interactive_only: bool,
-    include_text: bool,
-    max_chars: usize,
-) -> Result<PageSnapshot, String> {
-    let generation = cdp.generation();
-    let ax_res = cdp
-        .call(
-            "Accessibility.getFullAXTree",
-            json!({}),
-            DEFAULT_CDP_TIMEOUT,
-        )
-        .await?;
+    if s.len() >= 3 && s[..3].eq_ignore_ascii_case("ref") {
+        let rest = &s[3..];
+        if let Some(first) = rest.chars().next() {
+            if matches!(first, '_' | '-' | '=' | ':') || first.is_whitespace() {
+                let after = rest[first.len_utf8()..].trim();
+                if !after.is_empty() && after.chars().all(|c| c.is_ascii_digit()) {
+                    return format!("ref_{after}");
+                }
+                if first == '_' && !after.is_empty() {
+                    return format!("ref_{after}");
+                }
+            } else if rest.chars().all(|c| c.is_ascii_digit()) {
+                return format!("ref_{rest}");
+            }
+        }
+    }
 
-    let nodes = ax_res
-        .get("nodes")
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-        .unwrap_or(&[]);
+    if !s.is_empty() && s.chars().all(|c| c.is_ascii_digit()) {
+        return format!("ref_{s}");
+    }
 
-    let char_budget = max_chars.clamp(500, 40_000);
-    let (tree, refs, truncated) = build_ax_snapshot(
-        nodes,
-        interactive_only,
-        DEFAULT_MAX_NODES,
-        char_budget,
-        generation,
-    );
-
-    let text = if include_text {
-        let eval = cdp
-            .call(
-                "Runtime.evaluate",
-                json!({
-                    "expression": format!(
-                        "(() => {{ const el = document.querySelector('main') || document.body; const raw = el ? (el.innerText || '') : ''; return raw.replace(/\\n{{3,}}/g, '\\n\\n').trim().slice(0, {}); }})()",
-                        MAX_PAGE_TEXT_CHARS
-                    ),
-                    "returnByValue": true,
-                    "awaitPromise": false
-                }),
-                DEFAULT_CDP_TIMEOUT,
-            )
-            .await
-            .ok();
-        eval.and_then(|v| {
-            v.get("result")
-                .and_then(|r| r.get("value"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(String::from)
-        })
-    } else {
-        None
-    };
-
-    Ok(PageSnapshot {
-        url: url.to_string(),
-        title: title.to_string(),
-        tree,
-        refs,
-        text,
-        truncated,
-        generation,
-    })
+    s.to_string()
 }
 
 /// Formats CDP `Accessibility.getFullAXTree` nodes into a compact indented text
@@ -232,6 +196,7 @@ impl<'a> SnapshotBuilder<'a> {
                         role: role.to_string(),
                         name: name.clone(),
                         generation: self.generation,
+                        bounds: None,
                     },
                 );
                 format!("[{ref_id}] ")
@@ -434,7 +399,7 @@ pub fn ensure_fresh_ref(
     let current = cdp.generation();
     if target.generation != current {
         return Err(format!(
-            "Element ref '{ref_id}' is stale because the page navigated or updated since it was captured. Call browser_read_page again to get fresh refs."
+            "Element ref '{ref_id}' is stale because the page navigated or updated since it was captured. Call Browser(action=\"snapshot\") again to get fresh refs."
         ));
     }
     Ok(())
@@ -461,7 +426,7 @@ pub async fn resolve_ref_object_id(
         .map(String::from)
         .ok_or_else(|| {
             format!(
-                "Element ref '{ref_id}' could not be resolved in the DOM. Call browser_read_page again to refresh refs."
+                "Element ref '{ref_id}' could not be resolved in the DOM. Call Browser(action=\"snapshot\") again to refresh refs."
             )
         })
 }
@@ -525,41 +490,246 @@ pub async fn resolve_ref_center(
     match (x, y) {
         (Some(x), Some(y)) if x.is_finite() && y.is_finite() && (w > 0.0 || h > 0.0) => Ok((x, y)),
         _ => Err(format!(
-            "Element ref '{ref_id}' has no visible bounding box on screen. Try scrolling or calling browser_read_page again."
+            "Element ref '{ref_id}' has no visible bounding box on screen. Try scrolling or calling Browser(action=\"snapshot\") again."
         )),
     }
+}
+
+fn quad_bounds(quad: &[Value]) -> Option<ElementBounds> {
+    if quad.len() != 8 {
+        return None;
+    }
+    let xs: Vec<f64> = [0, 2, 4, 6]
+        .into_iter()
+        .filter_map(|i| quad[i].as_f64())
+        .collect();
+    let ys: Vec<f64> = [1, 3, 5, 7]
+        .into_iter()
+        .filter_map(|i| quad[i].as_f64())
+        .collect();
+    if xs.len() != 4 || ys.len() != 4 {
+        return None;
+    }
+    let min_x = xs.iter().copied().fold(f64::INFINITY, f64::min);
+    let max_x = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let min_y = ys.iter().copied().fold(f64::INFINITY, f64::min);
+    let max_y = ys.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let width = max_x - min_x;
+    let height = max_y - min_y;
+    if min_x.is_finite()
+        && min_y.is_finite()
+        && width.is_finite()
+        && height.is_finite()
+        && width > 0.0
+        && height > 0.0
+    {
+        Some(ElementBounds {
+            x: min_x,
+            y: min_y,
+            width,
+            height,
+        })
+    } else {
+        None
+    }
+}
+
+fn box_model_bounds(box_res: &Value) -> Option<ElementBounds> {
+    let model = box_res.get("model")?;
+    for key in ["border", "padding", "content"] {
+        if let Some(quad) = model.get(key).and_then(Value::as_array)
+            && let Some(bounds) = quad_bounds(quad)
+        {
+            return Some(bounds);
+        }
+    }
+    None
 }
 
 fn box_model_center(box_res: &Value) -> Option<(f64, f64)> {
     let model = box_res.get("model")?;
     for key in ["content", "padding", "border"] {
         if let Some(quad) = model.get(key).and_then(Value::as_array)
-            && quad.len() == 8
+            && let Some(bounds) = quad_bounds(quad)
         {
-            let xs: Vec<f64> = [0, 2, 4, 6]
-                .into_iter()
-                .filter_map(|i| quad[i].as_f64())
-                .collect();
-            let ys: Vec<f64> = [1, 3, 5, 7]
-                .into_iter()
-                .filter_map(|i| quad[i].as_f64())
-                .collect();
-            if xs.len() == 4 && ys.len() == 4 {
-                let min_x = xs.iter().copied().fold(f64::INFINITY, f64::min);
-                let max_x = xs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-                let min_y = ys.iter().copied().fold(f64::INFINITY, f64::min);
-                let max_y = ys.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-                if (max_x - min_x) > 0.0 && (max_y - min_y) > 0.0 {
-                    let cx = xs.iter().sum::<f64>() / 4.0;
-                    let cy = ys.iter().sum::<f64>() / 4.0;
-                    if cx.is_finite() && cy.is_finite() {
-                        return Some((cx, cy));
-                    }
-                }
-            }
+            return Some((
+                bounds.x + bounds.width / 2.0,
+                bounds.y + bounds.height / 2.0,
+            ));
         }
     }
     None
+}
+
+async fn resolve_ref_bounds_with_timeout(
+    cdp: &TabCdpClient,
+    target: &RefTarget,
+    timeout: Duration,
+) -> Option<ElementBounds> {
+    if target.generation != cdp.generation() {
+        return None;
+    }
+
+    if let Ok(box_res) = cdp
+        .call(
+            "DOM.getBoxModel",
+            json!({ "backendNodeId": target.backend_dom_node_id }),
+            timeout,
+        )
+        .await
+        && let Some(bounds) = box_model_bounds(&box_res)
+    {
+        return Some(bounds);
+    }
+
+    let resolved = cdp
+        .call(
+            "DOM.resolveNode",
+            json!({ "backendNodeId": target.backend_dom_node_id }),
+            timeout,
+        )
+        .await
+        .ok()?;
+    let object_id = resolved
+        .get("object")
+        .and_then(|o| o.get("objectId"))
+        .and_then(Value::as_str)?;
+
+    let rect_res = cdp
+        .call(
+            "Runtime.callFunctionOn",
+            json!({
+                "objectId": object_id,
+                "functionDeclaration": "function() { if (!this.getBoundingClientRect) return null; const r = this.getBoundingClientRect(); if (r.width <= 0 || r.height <= 0) return null; return { x: r.left, y: r.top, width: r.width, height: r.height }; }",
+                "returnByValue": true
+            }),
+            timeout,
+        )
+        .await
+        .ok()?;
+
+    let val = rect_res.get("result")?.get("value")?;
+    let x = val.get("x").and_then(Value::as_f64)?;
+    let y = val.get("y").and_then(Value::as_f64)?;
+    let width = val.get("width").and_then(Value::as_f64)?;
+    let height = val.get("height").and_then(Value::as_f64)?;
+
+    if x.is_finite()
+        && y.is_finite()
+        && width.is_finite()
+        && height.is_finite()
+        && width > 0.0
+        && height > 0.0
+    {
+        Some(ElementBounds {
+            x,
+            y,
+            width,
+            height,
+        })
+    } else {
+        None
+    }
+}
+
+/// Resolves the current viewport-relative bounding rectangle of `target` without scrolling.
+pub async fn resolve_ref_bounds(cdp: &TabCdpClient, target: &RefTarget) -> Option<ElementBounds> {
+    resolve_ref_bounds_with_timeout(cdp, target, BOUNDS_CALL_TIMEOUT).await
+}
+
+fn is_bounds_visible(bounds: &ElementBounds, viewport: Option<(f64, f64)>) -> bool {
+    if bounds.width <= 0.0
+        || bounds.height <= 0.0
+        || bounds.x + bounds.width <= 0.0
+        || bounds.y + bounds.height <= 0.0
+    {
+        return false;
+    }
+    if let Some((vw, vh)) = viewport {
+        return bounds.x < vw && bounds.y < vh;
+    }
+    true
+}
+
+fn ref_sort_key(key: &str) -> (u64, &str) {
+    let num = key
+        .strip_prefix("ref_")
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(u64::MAX);
+    (num, key)
+}
+
+async fn resolve_opt_bounds(
+    cdp: &TabCdpClient,
+    entry: Option<&(&str, &RefTarget)>,
+) -> Option<(String, ElementBounds)> {
+    let (key, target) = entry?;
+    let bounds = resolve_ref_bounds_with_timeout(cdp, target, COLLECT_BOUNDS_CALL_TIMEOUT).await?;
+    Some(((*key).to_string(), bounds))
+}
+
+/// Concurrently collects visible viewport bounding rectangles for up to `max_refs`
+/// interactive refs (bounded concurrency of 8).
+pub async fn collect_ref_bounds(
+    cdp: &TabCdpClient,
+    refs: &HashMap<String, RefTarget>,
+    max_refs: usize,
+) -> HashMap<String, ElementBounds> {
+    if max_refs == 0 || refs.is_empty() {
+        return HashMap::new();
+    }
+
+    let current_gen = cdp.generation();
+    let mut candidates: Vec<(&str, &RefTarget)> = refs
+        .iter()
+        .filter(|(_, t)| t.generation == current_gen)
+        .map(|(k, t)| (k.as_str(), t))
+        .collect();
+    candidates.sort_by(|(ka, ta), (kb, tb)| {
+        let non_interactive_a = !is_interactive_role(&ta.role);
+        let non_interactive_b = !is_interactive_role(&tb.role);
+        non_interactive_a
+            .cmp(&non_interactive_b)
+            .then_with(|| ref_sort_key(ka).cmp(&ref_sort_key(kb)))
+    });
+    candidates.truncate(max_refs);
+
+    let viewport = cdp
+        .call(
+            "Page.getLayoutMetrics",
+            json!({}),
+            COLLECT_BOUNDS_CALL_TIMEOUT,
+        )
+        .await
+        .ok()
+        .and_then(|m| {
+            let vp = m
+                .get("cssLayoutViewport")
+                .or_else(|| m.get("layoutViewport"))?;
+            let w = vp.get("clientWidth").and_then(Value::as_f64)?;
+            let h = vp.get("clientHeight").and_then(Value::as_f64)?;
+            (w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0).then_some((w, h))
+        });
+
+    let mut out = HashMap::new();
+    for chunk in candidates.chunks(8) {
+        let (r0, r1, r2, r3, r4, r5, r6, r7) = tokio::join!(
+            resolve_opt_bounds(cdp, chunk.first()),
+            resolve_opt_bounds(cdp, chunk.get(1)),
+            resolve_opt_bounds(cdp, chunk.get(2)),
+            resolve_opt_bounds(cdp, chunk.get(3)),
+            resolve_opt_bounds(cdp, chunk.get(4)),
+            resolve_opt_bounds(cdp, chunk.get(5)),
+            resolve_opt_bounds(cdp, chunk.get(6)),
+            resolve_opt_bounds(cdp, chunk.get(7)),
+        );
+        for res in [r0, r1, r2, r3, r4, r5, r6, r7].into_iter().flatten() {
+            if is_bounds_visible(&res.1, viewport) {
+                out.insert(res.0, res.1);
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -696,5 +866,58 @@ mod tests {
             }
         });
         assert_eq!(box_model_center(&model), Some((60.0, 40.0)));
+    }
+
+    #[test]
+    fn normalize_ref_key_handles_common_variants() {
+        assert_eq!(normalize_ref_key("3"), "ref_3");
+        assert_eq!(normalize_ref_key("ref_3"), "ref_3");
+        assert_eq!(normalize_ref_key("[ref=3]"), "ref_3");
+        assert_eq!(normalize_ref_key("@3"), "ref_3");
+        assert_eq!(normalize_ref_key("ref-3"), "ref_3");
+        assert_eq!(normalize_ref_key("  [ref_3]  "), "ref_3");
+        assert_eq!(normalize_ref_key("[@3]"), "ref_3");
+        assert_eq!(normalize_ref_key("REF_12"), "ref_12");
+        assert_eq!(normalize_ref_key("ref3"), "ref_3");
+        assert_eq!(normalize_ref_key(""), "");
+    }
+
+    #[test]
+    fn box_model_bounds_and_visibility_filter_work() {
+        let model = json!({
+            "model": {
+                "border": [10.0, 20.0, 110.0, 20.0, 110.0, 60.0, 10.0, 60.0],
+                "content": [12.0, 22.0, 108.0, 22.0, 108.0, 58.0, 12.0, 58.0]
+            }
+        });
+        let bounds = box_model_bounds(&model).unwrap();
+        assert_eq!(
+            bounds,
+            ElementBounds {
+                x: 10.0,
+                y: 20.0,
+                width: 100.0,
+                height: 40.0,
+            }
+        );
+        assert!(is_bounds_visible(&bounds, Some((1280.0, 800.0))));
+        assert!(!is_bounds_visible(
+            &ElementBounds {
+                x: 1300.0,
+                y: 20.0,
+                width: 50.0,
+                height: 20.0,
+            },
+            Some((1280.0, 800.0))
+        ));
+        assert!(!is_bounds_visible(
+            &ElementBounds {
+                x: -60.0,
+                y: 20.0,
+                width: 50.0,
+                height: 20.0,
+            },
+            Some((1280.0, 800.0))
+        ));
     }
 }

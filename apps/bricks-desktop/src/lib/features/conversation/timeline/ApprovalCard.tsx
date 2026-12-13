@@ -169,7 +169,7 @@ export function ApprovalCard({ approval, resolved, conversation }: ApprovalCardP
                     <Collapsible>
                       <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
                         <span className="text-muted-foreground">{CHANGE_KIND_LABEL[file.kind]}</span>
-                        <span className="min-w-0 font-mono break-all">{file.path}</span>
+                        <span className="min-w-0 break-all">{file.path}</span>
                         <DiffStat
                           additions={file.added}
                           deletions={file.removed}

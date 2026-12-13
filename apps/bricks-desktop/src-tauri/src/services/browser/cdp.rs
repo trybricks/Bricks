@@ -1,7 +1,7 @@
 //! Per-tab Chrome DevTools Protocol client built on CTauri's native CEF bridge.
 
 use parking_lot::Mutex;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -18,6 +18,7 @@ pub const DEFAULT_CDP_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct ConsoleEntry {
+    pub seq: u64,
     pub level: String,
     pub text: String,
     pub url: Option<String>,
@@ -27,6 +28,7 @@ pub struct ConsoleEntry {
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct NetworkEntry {
+    pub seq: u64,
     pub request_id: String,
     pub url: String,
     pub method: String,
@@ -36,6 +38,15 @@ pub struct NetworkEntry {
     pub resource_type: Option<String>,
     pub error: Option<String>,
     pub timestamp_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingDialog {
+    pub dialog_type: String,
+    pub message: String,
+    pub default_prompt: Option<String>,
+    pub url: String,
+    pub has_browser_handler: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,6 +62,9 @@ struct CdpState {
     pending: Mutex<HashMap<i32, oneshot::Sender<Result<Value, String>>>>,
     console_logs: Mutex<VecDeque<ConsoleEntry>>,
     network_logs: Mutex<VecDeque<NetworkEntry>>,
+    console_seq: AtomicU64,
+    network_seq: AtomicU64,
+    pending_dialog: Mutex<Option<PendingDialog>>,
     generation: AtomicU64,
     on_event: Option<LifecycleCallback>,
 }
@@ -61,9 +75,71 @@ impl CdpState {
             pending: Mutex::new(HashMap::new()),
             console_logs: Mutex::new(VecDeque::with_capacity(MAX_LOG_ENTRIES)),
             network_logs: Mutex::new(VecDeque::with_capacity(MAX_LOG_ENTRIES)),
+            console_seq: AtomicU64::new(0),
+            network_seq: AtomicU64::new(0),
+            pending_dialog: Mutex::new(None),
             generation: AtomicU64::new(1),
             on_event,
         }
+    }
+
+    fn push_console(
+        &self,
+        level: String,
+        text: String,
+        url: Option<String>,
+        line_number: Option<i64>,
+    ) {
+        let mut logs = self.console_logs.lock();
+        let seq = self.console_seq.fetch_add(1, Ordering::AcqRel) + 1;
+        push_bounded(
+            &mut logs,
+            ConsoleEntry {
+                seq,
+                level,
+                text,
+                url,
+                line_number,
+                timestamp_ms: now_ms(),
+            },
+        );
+    }
+
+    fn next_network_seq(&self) -> u64 {
+        self.network_seq.fetch_add(1, Ordering::AcqRel) + 1
+    }
+
+    fn pending_dialog(&self) -> Option<PendingDialog> {
+        self.pending_dialog.lock().clone()
+    }
+
+    fn clear_pending_dialog(&self) {
+        *self.pending_dialog.lock() = None;
+    }
+
+    fn console_cursor(&self) -> u64 {
+        self.console_seq.load(Ordering::Acquire)
+    }
+
+    fn network_cursor(&self) -> u64 {
+        self.network_seq.load(Ordering::Acquire)
+    }
+
+    fn console_since(&self, since_seq: u64) -> (Vec<ConsoleEntry>, u64) {
+        let logs = self.console_logs.lock();
+        let entries: Vec<ConsoleEntry> =
+            logs.iter().filter(|e| e.seq > since_seq).cloned().collect();
+        let cursor = self.console_seq.load(Ordering::Acquire);
+        (entries, cursor)
+    }
+
+    fn network_since(&self, since_seq: u64) -> (Vec<NetworkEntry>, u64) {
+        let logs = self.network_logs.lock();
+        let mut entries: Vec<NetworkEntry> =
+            logs.iter().filter(|e| e.seq > since_seq).cloned().collect();
+        entries.sort_by_key(|e| e.seq);
+        let cursor = self.network_seq.load(Ordering::Acquire);
+        (entries, cursor)
     }
 
     fn handle_protocol(&self, protocol: DevToolsProtocol) {
@@ -116,16 +192,40 @@ impl CdpState {
                     .and_then(|frames| frames.first())
                     .and_then(|frame| frame.get("lineNumber"))
                     .and_then(Value::as_i64);
-                push_bounded(
-                    &mut self.console_logs.lock(),
-                    ConsoleEntry {
-                        level,
-                        text,
-                        url,
-                        line_number,
-                        timestamp_ms: now_ms(),
-                    },
-                );
+                self.push_console(level, text, url, line_number);
+            }
+            "Runtime.exceptionThrown" => {
+                let details = params.get("exceptionDetails").unwrap_or(&params);
+                let text = format_exception_details(details);
+                let url = details
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from)
+                    .or_else(|| {
+                        details
+                            .get("stackTrace")
+                            .and_then(|st| st.get("callFrames"))
+                            .and_then(Value::as_array)
+                            .and_then(|frames| frames.first())
+                            .and_then(|frame| frame.get("url"))
+                            .and_then(Value::as_str)
+                            .filter(|s| !s.is_empty())
+                            .map(String::from)
+                    });
+                let line_number = details
+                    .get("lineNumber")
+                    .and_then(Value::as_i64)
+                    .or_else(|| {
+                        details
+                            .get("stackTrace")
+                            .and_then(|st| st.get("callFrames"))
+                            .and_then(Value::as_array)
+                            .and_then(|frames| frames.first())
+                            .and_then(|frame| frame.get("lineNumber"))
+                            .and_then(Value::as_i64)
+                    });
+                self.push_console("exception".to_string(), text, url, line_number);
             }
             "Log.entryAdded" => {
                 if let Some(entry) = params.get("entry") {
@@ -145,17 +245,43 @@ impl CdpState {
                         .filter(|s| !s.is_empty())
                         .map(String::from);
                     let line_number = entry.get("lineNumber").and_then(Value::as_i64);
-                    push_bounded(
-                        &mut self.console_logs.lock(),
-                        ConsoleEntry {
-                            level,
-                            text,
-                            url,
-                            line_number,
-                            timestamp_ms: now_ms(),
-                        },
-                    );
+                    self.push_console(level, text, url, line_number);
                 }
+            }
+            "Page.javascriptDialogOpening" => {
+                let dialog_type = params
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("alert")
+                    .to_string();
+                let message = params
+                    .get("message")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let default_prompt = params
+                    .get("defaultPrompt")
+                    .and_then(Value::as_str)
+                    .map(String::from);
+                let url = params
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let has_browser_handler = params
+                    .get("hasBrowserHandler")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                *self.pending_dialog.lock() = Some(PendingDialog {
+                    dialog_type,
+                    message,
+                    default_prompt,
+                    url,
+                    has_browser_handler,
+                });
+            }
+            "Page.javascriptDialogClosed" => {
+                self.clear_pending_dialog();
             }
             "Network.requestWillBeSent" => {
                 let request_id = params
@@ -182,6 +308,7 @@ impl CdpState {
                     && let Some(existing) =
                         logs.iter_mut().rev().find(|e| e.request_id == request_id)
                 {
+                    existing.seq = self.next_network_seq();
                     existing.url = url;
                     existing.method = method_name;
                     if resource_type.is_some() {
@@ -189,9 +316,11 @@ impl CdpState {
                     }
                     existing.timestamp_ms = now_ms();
                 } else {
+                    let seq = self.next_network_seq();
                     push_bounded(
                         &mut logs,
                         NetworkEntry {
+                            seq,
                             request_id,
                             url,
                             method: method_name,
@@ -234,6 +363,7 @@ impl CdpState {
                     && let Some(existing) =
                         logs.iter_mut().rev().find(|e| e.request_id == request_id)
                 {
+                    existing.seq = self.next_network_seq();
                     existing.status = status;
                     existing.status_text = status_text;
                     existing.mime_type = mime_type;
@@ -244,9 +374,11 @@ impl CdpState {
                         existing.resource_type = resource_type;
                     }
                 } else {
+                    let seq = self.next_network_seq();
                     push_bounded(
                         &mut logs,
                         NetworkEntry {
+                            seq,
                             request_id: request_id.to_string(),
                             url,
                             method: "GET".to_string(),
@@ -275,6 +407,7 @@ impl CdpState {
                     && let Some(existing) =
                         logs.iter_mut().rev().find(|e| e.request_id == request_id)
                 {
+                    existing.seq = self.next_network_seq();
                     existing.error = Some(error_text);
                 }
             }
@@ -282,6 +415,7 @@ impl CdpState {
                 if let Some(frame) = params.get("frame") {
                     let is_main = frame.get("parentId").is_none_or(Value::is_null);
                     if is_main {
+                        self.clear_pending_dialog();
                         self.generation.fetch_add(1, Ordering::AcqRel);
                         if let Some(url) = frame
                             .get("url")
@@ -297,6 +431,7 @@ impl CdpState {
                 }
             }
             "Page.navigatedWithinDocument" => {
+                self.clear_pending_dialog();
                 self.generation.fetch_add(1, Ordering::AcqRel);
                 if let Some(url) = params
                     .get("url")
@@ -489,6 +624,70 @@ impl TabCdpClient {
         }
         filtered
     }
+
+    /// Returns the latest assigned sequence number for console entries (0 if none).
+    pub fn console_cursor(&self) -> u64 {
+        self.state.console_cursor()
+    }
+
+    /// Returns the latest assigned sequence number for network entries (0 if none).
+    pub fn network_cursor(&self) -> u64 {
+        self.state.network_cursor()
+    }
+
+    /// Returns console entries with `seq > since_seq` along with the updated cursor.
+    pub fn console_since(&self, since_seq: u64) -> (Vec<ConsoleEntry>, u64) {
+        self.state.console_since(since_seq)
+    }
+
+    /// Returns network entries with `seq > since_seq` along with the updated cursor.
+    pub fn network_since(&self, since_seq: u64) -> (Vec<NetworkEntry>, u64) {
+        self.state.network_since(since_seq)
+    }
+
+    /// Returns the currently open JavaScript dialog, if any.
+    pub fn pending_dialog(&self) -> Option<PendingDialog> {
+        self.state.pending_dialog()
+    }
+
+    /// Clears any tracked JavaScript dialog state.
+    pub fn clear_pending_dialog(&self) {
+        self.state.clear_pending_dialog();
+    }
+
+    /// Fetches the response body for a captured `Network` request via `Network.getResponseBody`.
+    pub async fn get_response_body(&self, request_id: &str) -> Result<(String, bool), String> {
+        let trimmed = request_id.trim();
+        if trimmed.is_empty() {
+            return Err("request_id cannot be empty".to_string());
+        }
+        let res = self
+            .call(
+                "Network.getResponseBody",
+                json!({ "requestId": trimmed }),
+                DEFAULT_CDP_TIMEOUT,
+            )
+            .await?;
+        let body = res
+            .get("body")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                format!("Network.getResponseBody returned no body for request '{trimmed}'")
+            })?
+            .to_string();
+        let base64_encoded = res
+            .get("base64Encoded")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        Ok((body, base64_encoded))
+    }
+}
+
+impl Drop for TabCdpClient {
+    fn drop(&mut self) {
+        self.state.clear_pending_dialog();
+        self.state.pending.lock().clear();
+    }
 }
 
 fn push_bounded<T>(buf: &mut VecDeque<T>, item: T) {
@@ -525,6 +724,44 @@ fn parse_method_result(success: bool, raw: &[u8]) -> Result<Value, String> {
         };
         Err(format!("CDP error: {message}"))
     }
+}
+
+fn format_exception_details(details: &Value) -> String {
+    let base_text = details
+        .get("text")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let exc = details.get("exception");
+    let exc_desc = exc
+        .and_then(|e| e.get("description"))
+        .and_then(Value::as_str)
+        .and_then(|d| d.lines().next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if let Some(desc) = exc_desc {
+        return match base_text {
+            Some(base) if !desc.starts_with(base) => format!("{base} {desc}"),
+            _ => desc.to_string(),
+        };
+    }
+
+    if let Some(val) = exc.and_then(|e| e.get("value")) {
+        let formatted = match val {
+            Value::String(s) => s.trim().to_string(),
+            other => other.to_string(),
+        };
+        if !formatted.is_empty() {
+            return match base_text {
+                Some(base) if !formatted.starts_with(base) => format!("{base} {formatted}"),
+                _ => formatted,
+            };
+        }
+    }
+
+    base_text.unwrap_or("Uncaught exception").to_string()
 }
 
 fn format_console_args(args: Option<&Value>) -> String {
@@ -668,5 +905,178 @@ mod tests {
 
         assert_eq!(rx2.try_recv().unwrap().unwrap(), json!({ "ok": true }));
         assert!(rx1.try_recv().unwrap().unwrap_err().contains("no node"));
+    }
+
+    #[test]
+    fn exception_thrown_is_captured_with_level_exception_and_location() {
+        let state = CdpState::new(None);
+        let params = serde_json::to_vec(&json!({
+            "timestamp": 123456.0,
+            "exceptionDetails": {
+                "exceptionId": 1,
+                "text": "Uncaught",
+                "lineNumber": 42,
+                "columnNumber": 8,
+                "url": "https://example.com/app.js",
+                "exception": {
+                    "type": "object",
+                    "subtype": "error",
+                    "description": "TypeError: Cannot read properties of null\n    at handler (https://example.com/app.js:42:9)"
+                }
+            }
+        }))
+        .unwrap();
+        state.handle_protocol(DevToolsProtocol::Event {
+            method: "Runtime.exceptionThrown".into(),
+            params,
+        });
+
+        let (entries, cursor) = state.console_since(0);
+        assert_eq!(cursor, 1);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].seq, 1);
+        assert_eq!(entries[0].level, "exception");
+        assert_eq!(
+            entries[0].text,
+            "Uncaught TypeError: Cannot read properties of null"
+        );
+        assert_eq!(
+            entries[0].url.as_deref(),
+            Some("https://example.com/app.js")
+        );
+        assert_eq!(entries[0].line_number, Some(42));
+    }
+
+    #[test]
+    fn javascript_dialog_lifecycle_tracks_and_clears_pending_dialog() {
+        let state = CdpState::new(None);
+        assert!(state.pending_dialog().is_none());
+
+        let open_params = serde_json::to_vec(&json!({
+            "type": "prompt",
+            "message": "Enter token",
+            "defaultPrompt": "abc",
+            "url": "https://example.com/login",
+            "hasBrowserHandler": true
+        }))
+        .unwrap();
+        state.handle_protocol(DevToolsProtocol::Event {
+            method: "Page.javascriptDialogOpening".into(),
+            params: open_params,
+        });
+
+        assert_eq!(
+            state.pending_dialog(),
+            Some(PendingDialog {
+                dialog_type: "prompt".to_string(),
+                message: "Enter token".to_string(),
+                default_prompt: Some("abc".to_string()),
+                url: "https://example.com/login".to_string(),
+                has_browser_handler: true,
+            })
+        );
+
+        // Subframe navigation does NOT clear main dialog.
+        state.handle_protocol(DevToolsProtocol::Event {
+            method: "Page.frameNavigated".into(),
+            params: serde_json::to_vec(&json!({
+                "frame": { "id": "sub", "parentId": "main", "url": "https://ads.example.com" }
+            }))
+            .unwrap(),
+        });
+        assert!(state.pending_dialog().is_some());
+
+        // Dialog closed clears it.
+        state.handle_protocol(DevToolsProtocol::Event {
+            method: "Page.javascriptDialogClosed".into(),
+            params: serde_json::to_vec(&json!({ "result": true })).unwrap(),
+        });
+        assert!(state.pending_dialog().is_none());
+
+        // Main-frame navigation also clears any leftover pending dialog.
+        state.handle_protocol(DevToolsProtocol::Event {
+            method: "Page.javascriptDialogOpening".into(),
+            params: serde_json::to_vec(&json!({
+                "type": "alert",
+                "message": "Stale",
+                "url": "https://example.com/",
+                "hasBrowserHandler": false
+            }))
+            .unwrap(),
+        });
+        assert!(state.pending_dialog().is_some());
+        state.handle_protocol(DevToolsProtocol::Event {
+            method: "Page.frameNavigated".into(),
+            params: serde_json::to_vec(&json!({
+                "frame": { "id": "main", "url": "https://example.com/next" }
+            }))
+            .unwrap(),
+        });
+        assert!(state.pending_dialog().is_none());
+    }
+
+    #[test]
+    fn console_and_network_since_assign_monotonic_seq_past_ring_cap() {
+        let state = CdpState::new(None);
+        assert_eq!(state.console_cursor(), 0);
+        assert_eq!(state.network_cursor(), 0);
+
+        for i in 0..210 {
+            state.handle_protocol(DevToolsProtocol::Event {
+                method: "Runtime.consoleAPICalled".into(),
+                params: serde_json::to_vec(&json!({
+                    "type": "log",
+                    "args": [{ "type": "string", "value": format!("c-{i}") }]
+                }))
+                .unwrap(),
+            });
+        }
+        assert_eq!(state.console_cursor(), 210);
+        let (delta, cursor) = state.console_since(207);
+        assert_eq!(cursor, 210);
+        assert_eq!(
+            delta
+                .iter()
+                .map(|e| (e.seq, e.text.as_str()))
+                .collect::<Vec<_>>(),
+            vec![(208, "c-207"), (209, "c-208"), (210, "c-209")]
+        );
+
+        for i in 0..205 {
+            state.handle_protocol(DevToolsProtocol::Event {
+                method: "Network.requestWillBeSent".into(),
+                params: serde_json::to_vec(&json!({
+                    "requestId": format!("req-{i}"),
+                    "request": { "url": format!("https://example.com/{i}"), "method": "GET" }
+                }))
+                .unwrap(),
+            });
+        }
+        assert_eq!(state.network_cursor(), 205);
+        let (net_delta, net_cursor) = state.network_since(203);
+        assert_eq!(net_cursor, 205);
+        assert_eq!(
+            net_delta
+                .iter()
+                .map(|e| (e.seq, e.request_id.as_str()))
+                .collect::<Vec<_>>(),
+            vec![(204, "req-203"), (205, "req-204")]
+        );
+
+        // Response arriving later bumps seq so delta polling sees the updated entry.
+        state.handle_protocol(DevToolsProtocol::Event {
+            method: "Network.responseReceived".into(),
+            params: serde_json::to_vec(&json!({
+                "requestId": "req-200",
+                "response": { "status": 200, "statusText": "OK" }
+            }))
+            .unwrap(),
+        });
+        let (after_resp, cursor_after) = state.network_since(net_cursor);
+        assert_eq!(cursor_after, 206);
+        assert_eq!(after_resp.len(), 1);
+        assert_eq!(after_resp[0].request_id, "req-200");
+        assert_eq!(after_resp[0].status, Some(200));
+        assert_eq!(after_resp[0].seq, 206);
     }
 }

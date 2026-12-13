@@ -56,26 +56,23 @@ describe('the « Plus » menu and the context panel', () => {
 	});
 });
 
-describe('project environment: icons instead of the Projet, Dossier and Git labels', () => {
+describe('project overview card: Review, Git branch, and ⋮ actions menu', () => {
 	const env = src(ENVIRONMENT);
 
-	it('imports the three icons', () => {
-		expect(env).toMatch(/import\s*\{[^}]*\bFolderKanbanIcon\b[^}]*\}\s*from 'lucide-react'/);
-		expect(env).toMatch(/import\s*\{[^}]*\bFolderIcon\b[^}]*\}\s*from 'lucide-react'/);
-		expect(env).toMatch(/import\s*\{[^}]*\bGitBranchIcon\b[^}]*\}\s*from 'lucide-react'/);
+	it('titles the card Aperçu and exposes Review and Git rows without project name, path, or dirty counts', () => {
+		expect(env).toContain("title={t('context.overview')}");
+		expect(env).toContain("t('sidePanel.review')");
+		expect(env).toContain("app.setRightView('changes')");
+		expect(env).toContain('GitBranchIcon');
+		expect(env).not.toContain('FolderKanbanIcon');
+		expect(env).not.toContain('context.unstaged');
+		expect(env).not.toContain('context.untracked');
 	});
 
-	it('names each icon for screen readers with sr-only text', () => {
-		const shown: Record<string, string> = { Projet: `{${call('Projet')}}`, Dossier: `{${call('Dossier')}}`, Git: 'Git' };
-		for (const name of ['Projet', 'Dossier', 'Git']) {
-			expect(env, name).toContain(`<span className="sr-only">${shown[name]}</span>`);
-		}
-	});
-
-	it('has exactly three rows, and no model or reasoning row', () => {
-		expect(env.match(/<dt\b/g)?.length).toBe(3);
-		expect(env).not.toMatch(/sr-only">(Modèle|Raisonnement)</);
-		expect(env).not.toMatch(/>(Modèle|Raisonnement)<\/dt>/);
+	it('places a ⋮ menu in the header with copy path and reveal in Finder/Explorer actions', () => {
+		expect(env).toContain('EllipsisVerticalIcon');
+		expect(env).toContain("t('context.copyTheFolderPath')");
+		expect(env).toContain('fileManagerRevealTitle');
 	});
 });
 

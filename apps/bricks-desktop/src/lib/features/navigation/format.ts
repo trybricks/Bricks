@@ -1,6 +1,6 @@
 // Pure helpers for the navigation feature: dates, folder labels and search
 // highlighting. No Svelte or IPC imports, so they stay easy to test.
-import { t, relativeTimeFormat } from '$lib/i18n/i18n';
+import { currentLanguage, t, relativeTimeFormat } from '$lib/i18n/i18n';
 
 
 const MINUTE = 60_000;
@@ -18,6 +18,8 @@ const RELATIVE_UNITS: Array<[Intl.RelativeTimeFormatUnit, number]> = [
 ];
 
 const relativeFormat = relativeTimeFormat({ numeric: 'auto' });
+const shortFrFormat = relativeTimeFormat({ numeric: 'auto', style: 'short' });
+const narrowEnFormat = relativeTimeFormat({ numeric: 'auto', style: 'narrow' });
 
 /**
  * French relative date for a millisecond timestamp, e.g. « il y a 5 minutes »,
@@ -30,6 +32,19 @@ export function relativeDate(timestampMs: number, now: number = Date.now()): str
 		if (distance >= size) return relativeFormat.format(Math.trunc(diff / size), unit);
 	}
 	return relativeFormat.format(0, 'second');
+}
+
+/**
+ * Compact relative time for message footers and search rows: e.g. `il y a 3 min` / `3m ago`.
+ */
+export function shortRelativeDate(timestampMs: number, now: number = Date.now()): string {
+	const fmt = currentLanguage() === 'en' ? narrowEnFormat : shortFrFormat;
+	const diff = timestampMs - now;
+	const distance = Math.abs(diff);
+	for (const [unit, size] of RELATIVE_UNITS) {
+		if (distance >= size) return fmt.format(Math.trunc(diff / size), unit);
+	}
+	return fmt.format(0, 'second');
 }
 
 /** Title to show for a conversation; an untitled one gets a French placeholder. */

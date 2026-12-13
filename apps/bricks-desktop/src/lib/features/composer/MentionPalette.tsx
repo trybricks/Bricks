@@ -70,7 +70,7 @@ export function MentionPalette({
                 }}
               >
                 <FileIcon path={entry.path} kind={entry.is_dir ? 'folder' : 'file'} />
-                <span className="truncate font-mono">
+                <span className="truncate">
                   {entry.path}
                   {entry.is_dir ? '/' : ''}
                 </span>

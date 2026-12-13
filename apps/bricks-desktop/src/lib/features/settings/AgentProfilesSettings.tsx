@@ -7,7 +7,9 @@ export function AgentProfilesSettings() {
   return (
     <div className="flex flex-col gap-4">
       <p className="text-ui text-muted-foreground">{t('settings.profilesDescription')}</p>
-      <AgentProfilesView args={{}} />
+      <div className="overflow-hidden rounded-xl border border-border-subtle">
+        <AgentProfilesView args={{}} embedded />
+      </div>
     </div>
   )
 }

@@ -122,7 +122,7 @@ export function SkillPicker({ conversation, projectId, selected, onToggle, onClo
       role="group"
       aria-label={t('composer.skillsForTheNextMessage')}
       onKeyDown={onEscape}
-      className="absolute inset-x-0 bottom-full z-20 mb-2 overflow-hidden rounded-xl border bg-popover text-popover-foreground shadow-float"
+      className="absolute inset-x-0 bottom-full z-20 mb-2 overflow-hidden rounded-xl border bg-popover border-border-strong/55 text-popover-foreground shadow-float"
     >
       <Command shouldFilter={false} className="bg-transparent p-0">
         <CommandInput
@@ -133,20 +133,20 @@ export function SkillPicker({ conversation, projectId, selected, onToggle, onClo
           aria-label={t('common.searchForASkill')}
           onKeyDown={onEscape}
         />
-        <CommandList className="p-1">
+        <CommandList className="p-1.5">
           {pending ? (
-            <p role="status" className="px-2 py-3 text-sm text-muted-foreground">
+            <p role="status" className="px-2.5 py-2.5 text-ui text-muted-foreground">
               {t('composer.loadingSkills')}
             </p>
           ) : failure ? (
-            <div role="alert" className="flex flex-col items-start gap-2 px-2 py-3 text-sm text-destructive">
+            <div role="alert" className="flex flex-col items-start gap-2 px-2.5 py-2.5 text-ui text-destructive">
               <p className="break-words">{t('composer.skillsUnavailable', { failure })}</p>
-              <Button variant="outline" size="sm" onClick={() => void request(query.trim())}>
+              <Button variant="outline" size="compact" onClick={() => void request(query.trim())}>
                 {t('common.retry')}
               </Button>
             </div>
           ) : choices.length === 0 ? (
-            <p role="status" className="px-2 py-3 text-sm text-muted-foreground">
+            <p role="status" className="px-2.5 py-2.5 text-ui text-muted-foreground">
               {query.trim()
                 ? t('composer.noUsableSkillMatches', { query: query.trim() })
                 : t('composer.noUsableSkillsHere')}
@@ -160,18 +160,20 @@ export function SkillPicker({ conversation, projectId, selected, onToggle, onClo
                   value={skill.name}
                   onSelect={() => onToggle(skill.name)}
                   data-checked={isSelected}
-                  className="gap-2"
+                  className="min-h-8 gap-2 rounded-lg px-2 py-1.5"
                 >
                   <span className="flex min-w-0 flex-1 flex-col">
-                    <span className="truncate font-mono text-sm">{skill.name}</span>
+                    <span className="truncate font-mono text-compact font-medium text-foreground">
+                      {skill.name}
+                    </span>
                     {skill.description && (
-                      <span className="truncate text-xs text-muted-foreground">{skill.description}</span>
+                      <span className="truncate text-caption text-muted-foreground">{skill.description}</span>
                     )}
                   </span>
                   {skill.active && (
-                    <span className="shrink-0 text-xs text-muted-foreground">{t('composer.active')}</span>
+                    <span className="shrink-0 text-caption text-muted-foreground">{t('composer.active')}</span>
                   )}
-                  {isSelected && <CheckIcon className="size-4 shrink-0 text-primary" aria-hidden="true" />}
+                  {isSelected && <CheckIcon className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />}
                 </CommandItem>
               )
             })
@@ -179,7 +181,7 @@ export function SkillPicker({ conversation, projectId, selected, onToggle, onClo
         </CommandList>
       </Command>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t px-2 py-1.5 text-xs text-muted-foreground">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle px-2.5 py-1.5 text-caption text-muted-foreground">
         <div className="flex min-w-0 flex-col">
           {awaitingTrust && (
             <span className="break-words">{t('composer.projectSkillsAwaitingApprovalNotOffered')}</span>
@@ -188,7 +190,7 @@ export function SkillPicker({ conversation, projectId, selected, onToggle, onClo
             <span className="break-words">{t('composer.onlyTheFirstResultsAreShown')}</span>
           )}
         </div>
-        <Button variant="ghost" size="sm" onClick={() => onClose(true)} onKeyDown={onEscape}>
+        <Button variant="ghost" size="compact" onClick={() => onClose(true)} onKeyDown={onEscape}>
           <XIcon aria-hidden="true" />
           {t('common.close')}
         </Button>

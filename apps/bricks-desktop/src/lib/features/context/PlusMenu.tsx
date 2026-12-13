@@ -18,6 +18,7 @@ import { useApp } from '$lib/state/app'
 import { useConversation } from '$lib/state/conversation'
 import { ui } from '$lib/state/ui'
 import { cn } from '$lib/utils'
+import { commandIcon } from '$lib/features/commands/command-visuals'
 import { ADK_ACCESS_GROUPS } from './adkAccess'
 
 export function PlusMenu() {
@@ -48,11 +49,15 @@ export function PlusMenu() {
             {i > 0 && <DropdownMenuSeparator />}
             <DropdownMenuGroup>
               <DropdownMenuLabel>{group.label}</DropdownMenuLabel>
-              {group.items.map((item) => (
-                <DropdownMenuItem key={item.view} onSelect={() => ui.open(item.view)}>
-                  {item.label}
-                </DropdownMenuItem>
-              ))}
+              {group.items.map((item) => {
+                const Icon = commandIcon(item.view)
+                return (
+                  <DropdownMenuItem key={item.view} onSelect={() => ui.open(item.view)}>
+                    <Icon aria-hidden="true" />
+                    <span>{item.label}</span>
+                  </DropdownMenuItem>
+                )
+              })}
             </DropdownMenuGroup>
           </Fragment>
         ))}
@@ -61,7 +66,7 @@ export function PlusMenu() {
           checked={keepAwake}
           onCheckedChange={(checked) => setKeepAwake(checked === true)}
           onSelect={(e) => e.preventDefault()}
-          className="flex cursor-default items-center gap-3 rounded-sm px-2 py-1.5 outline-hidden select-none focus:bg-accent focus:text-accent-foreground"
+          className="flex cursor-default items-center gap-3 rounded-lg px-2 py-1.5 outline-hidden select-none focus:bg-element-hover focus:text-foreground"
         >
           <span className="flex min-w-0 flex-1 flex-col">
             <span className="text-sm">{t('common.keepTheComputerAwake')}</span>

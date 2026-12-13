@@ -1,11 +1,9 @@
 import { Fragment, useEffect, useRef, useState } from 'react'
-import { FolderIcon } from 'lucide-react'
-import { Item, ItemContent, ItemDescription, ItemGroup, ItemTitle } from '$lib/components/ui/item'
 import { t, useLanguage } from '$lib/i18n/i18n'
 import { app, useApp } from '$lib/state/app'
 import { errorMessage, type SessionSearchHit } from '$lib/ipc/client'
 import { useClock } from './clock'
-import { displayTitle, highlightParts, relativeDate } from './format'
+import { displayTitle, highlightParts, shortRelativeDate } from './format'
 
 const DEBOUNCE_MS = 250
 
@@ -18,15 +16,15 @@ export interface SearchResultsProps {
   onOpened?: () => void
 }
 
-/** Text is rendered as nodes, never as HTML: titles and messages are untrusted. */
+/** Text is rendered as nodes, never as HTML: titles are untrusted. */
 function Highlighted({ text, query }: { text: string; query: string }) {
   return (
     <>
       {highlightParts(text, query).map((part, index) =>
         part.match ? (
-          <mark key={index} className="rounded-sm bg-warning-soft px-0.5 text-foreground">
+          <span key={index} className="font-semibold text-foreground">
             {part.text}
-          </mark>
+          </span>
         ) : (
           <Fragment key={index}>{part.text}</Fragment>
         ),
@@ -50,7 +48,6 @@ export function SearchResults({ query = '', onQueryChange, onOpened }: SearchRes
   const requestRef = useRef(0)
 
   const pending = query.trim() !== debounced
-  const countLabel = t('navigation.resultCount', { count: hits.length })
 
   // Debounce: the query is sent only once typing has paused.
   useEffect(() => {
@@ -121,52 +118,40 @@ export function SearchResults({ query = '', onQueryChange, onOpened }: SearchRes
   }
 
   return (
-    <section aria-label={t('navigation.searchResults')} className="flex flex-col gap-1 px-2 pb-3">
+    <section aria-label={t('navigation.searchResults')} className="flex flex-col">
       {pending || loading ? (
-        <p role="status" className="px-2 py-2 text-xs text-muted-foreground">
+        <p role="status" className="px-2.5 py-2 text-xs text-muted-foreground">
           {t('common.searching')}
         </p>
       ) : failure ? (
-        <p role="alert" className="px-2 py-2 text-xs text-destructive">
+        <p role="alert" className="px-2.5 py-2 text-xs text-destructive">
           {t('common.searchFailed', { failure })}
         </p>
       ) : hits.length === 0 ? (
-        <p role="status" className="px-2 py-2 text-sm text-muted-foreground">
+        <p role="status" className="px-2.5 py-2 text-ui text-muted-foreground">
           {t('navigation.noResultsFor', { debounced })}
         </p>
       ) : (
-        <>
-          <p role="status" className="px-2 text-xs text-muted-foreground">
-            {countLabel}
-          </p>
-          <ItemGroup className="gap-0.5">
-            {hits.map((hit) => (
-              <Item key={hit.session.id} asChild size="sm" className="px-2 py-2 hover:bg-accent/60">
-                <button type="button" className="w-full text-left" onClick={() => void openHit(hit)}>
-                  <ItemContent className="min-w-0 gap-1">
-                    <ItemTitle className="w-full">
-                      <span className="min-w-0 flex-1 truncate">
-                        <Highlighted text={displayTitle(hit.session.title)} query={debounced} />
-                      </span>
-                      <span className="shrink-0 text-xs font-normal text-muted-foreground">
-                        {relativeDate(hit.session.updated_at, now)}
-                      </span>
-                    </ItemTitle>
-                    <ItemDescription className="flex min-w-0 items-center gap-1.5 text-xs line-clamp-none">
-                      <FolderIcon className="size-3.5 shrink-0" aria-hidden="true" />
-                      <span className="truncate">{projectName(hit)}</span>
-                    </ItemDescription>
-                    {hit.matched === 'message' && hit.snippet && (
-                      <ItemDescription className="text-xs">
-                        <Highlighted text={hit.snippet} query={debounced} />
-                      </ItemDescription>
-                    )}
-                  </ItemContent>
-                </button>
-              </Item>
-            ))}
-          </ItemGroup>
-        </>
+        <ul className="flex flex-col">
+          {hits.map((hit) => (
+            <li key={hit.session.id}>
+              <button
+                type="button"
+                className="flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-element-hover"
+                onClick={() => void openHit(hit)}
+              >
+                <span className="min-w-0 flex-1 truncate text-ui font-medium text-foreground">
+                  <Highlighted text={displayTitle(hit.session.title)} query={debounced} />
+                </span>
+                <span className="flex shrink-0 items-center gap-2 text-caption tabular-nums text-muted-foreground">
+                  <span className="max-w-28 truncate">{projectName(hit)}</span>
+                  <span className="h-2.5 w-px bg-border-strong" aria-hidden="true" />
+                  <span>{shortRelativeDate(hit.session.updated_at, now)}</span>
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
       )}
     </section>
   )

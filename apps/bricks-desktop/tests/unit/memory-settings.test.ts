@@ -155,9 +155,8 @@ describe('stats, view actions, and confirmations', () => {
 
 		expect(target.textContent).toContain('Vide');
 		expect(target.textContent).toContain('Alpha');
-		expect(target.textContent).toContain('12 lignes · 420 o');
+		expect(target.textContent).toContain('12 lignes, 420 o');
 		expect(target.textContent).toContain('OldRepo');
-		expect(target.textContent).toContain('p-old');
 
 		const sections = [...target.querySelectorAll('section')];
 		const globalDelete = [...sections[1].querySelectorAll('button')].find((b) =>

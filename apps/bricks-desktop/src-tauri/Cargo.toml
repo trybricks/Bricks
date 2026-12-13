@@ -40,6 +40,7 @@ ts-rs = { version = "11", features = ["serde-json-impl"] }
 uuid = { version = "1", features = ["v4"] }
 base64 = "0.22"
 sha2 = "0.10"
+image = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

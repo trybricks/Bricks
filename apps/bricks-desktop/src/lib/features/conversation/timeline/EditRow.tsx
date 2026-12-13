@@ -61,7 +61,7 @@ export function EditRow({ item, conversation, inline = false }: EditRowProps) {
         <li key={`${file.absolute ?? file.path}#${i}`} className="flex min-w-0 items-center gap-2">
           <button
             type="button"
-            className="inline-flex min-w-0 items-center gap-1.5 rounded-sm text-start font-mono text-xs hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+            className="inline-flex min-w-0 items-center gap-1.5 rounded-sm text-start text-xs hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
             title={`${file.absolute ?? file.path} · ${CHANGE_KIND_LABEL[file.kind]}${agentName ? ` · ${agentName}` : ''}`}
             onClick={() => open(file)}
           >

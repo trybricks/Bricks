@@ -4,9 +4,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { RefreshCwIcon, SaveIcon, Trash2Icon, TriangleAlertIcon } from 'lucide-react'
 import { Alert, AlertDescription } from '$lib/components/ui/alert'
-import { Badge } from '$lib/components/ui/badge'
 import { Button } from '$lib/components/ui/button'
 import { ButtonGroup } from '$lib/components/ui/button-group'
+import { ScrollArea } from '$lib/components/ui/scroll-area'
 import { Skeleton } from '$lib/components/ui/skeleton'
 import { Tabs, TabsList, TabsTrigger } from '$lib/components/ui/tabs'
 import { Textarea } from '$lib/components/ui/textarea'
@@ -170,7 +170,7 @@ export function MemoryView({ args }: { args: InspectorState['args'] }) {
 
   return (
     <div
-      className="flex min-w-0 flex-col gap-4"
+      className="flex min-h-0 min-w-0 flex-1 flex-col"
       onKeyDown={(e) => {
         if (
           (e.metaKey || e.ctrlKey) &&
@@ -183,9 +183,12 @@ export function MemoryView({ args }: { args: InspectorState['args'] }) {
         }
       }}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-5 py-2.5">
         <Tabs value={scope} onValueChange={(v) => chooseScope(v as MemoryScope)}>
-          <TabsList aria-label={t('inspect.memoryShown')}>
+          <TabsList
+            aria-label={t('inspect.memoryShown')}
+            className="h-7 [&_[data-slot=tabs-trigger]]:h-6 [&_[data-slot=tabs-trigger]]:px-2.5 [&_[data-slot=tabs-trigger]]:text-caption"
+          >
             <TabsTrigger value="project" disabled={!project}>
               {t('common.project')}
             </TabsTrigger>
@@ -196,7 +199,7 @@ export function MemoryView({ args }: { args: InspectorState['args'] }) {
         <div className="flex flex-wrap items-center gap-2">
           <Button
             variant="default"
-            size="sm"
+            size="compact"
             disabled={!dirty || busy}
             onClick={() => void save()}
           >
@@ -208,7 +211,7 @@ export function MemoryView({ args }: { args: InspectorState['args'] }) {
             <ButtonGroup>
               <Button
                 variant="destructive"
-                size="sm"
+                size="compact"
                 disabled={busy}
                 onClick={() => void clearMemory()}
               >
@@ -217,7 +220,7 @@ export function MemoryView({ args }: { args: InspectorState['args'] }) {
               </Button>
               <Button
                 variant="outline"
-                size="sm"
+                size="compact"
                 disabled={busy}
                 onClick={() => setConfirmClear(false)}
               >
@@ -228,7 +231,7 @@ export function MemoryView({ args }: { args: InspectorState['args'] }) {
             <ButtonGroup>
               <Button
                 variant="outline"
-                size="sm"
+                size="compact"
                 disabled={busy}
                 onClick={() => void reload()}
               >
@@ -237,7 +240,7 @@ export function MemoryView({ args }: { args: InspectorState['args'] }) {
               </Button>
               <Button
                 variant="outline"
-                size="sm"
+                size="compact"
                 className="text-destructive"
                 disabled={busy || !doc || doc.lines === 0}
                 onClick={() => {
@@ -253,59 +256,70 @@ export function MemoryView({ args }: { args: InspectorState['args'] }) {
         </div>
       </div>
 
-      {loadError !== null ? (
-        <Alert variant="destructive">
-          <TriangleAlertIcon aria-hidden="true" />
-          <AlertDescription>{loadError}</AlertDescription>
-        </Alert>
+      <ScrollArea className="min-h-0 flex-1" viewportClass="max-h-[calc(85vh-7rem)]">
+        {loadError !== null ? (
+        <div className="px-5 py-4">
+          <Alert variant="destructive">
+            <TriangleAlertIcon aria-hidden="true" />
+            <AlertDescription>{loadError}</AlertDescription>
+          </Alert>
+        </div>
       ) : doc === null ? (
-        <div className="flex flex-col gap-2">
+        <div className="flex flex-col gap-2 px-5 py-4">
           <Skeleton className="h-5 w-64" />
           <Skeleton className="h-64 w-full" />
         </div>
       ) : (
         <>
-          {actionError !== null && (
-            <Alert variant="destructive">
-              <TriangleAlertIcon aria-hidden="true" />
-              <AlertDescription>{actionError}</AlertDescription>
-            </Alert>
-          )}
-
-          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-caption text-muted-foreground">
-            <span className="min-w-0 truncate font-mono" title={doc.path}>
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-border-subtle px-5 py-2 text-caption text-muted-foreground">
+            <span className="min-w-0 truncate" title={doc.path}>
               {doc.path}
             </span>
             <div className="flex shrink-0 flex-wrap items-center gap-2 tabular-nums">
               <span>{t('webPreview.lines', { count: doc.lines })}</span>
-              <span>·</span>
+              <span className="h-2.5 w-px bg-border-strong" aria-hidden="true" />
               <span>{byteLabel}</span>
               {doc.updated_at !== null && (
                 <>
-                  <span>·</span>
+                  <span className="h-2.5 w-px bg-border-strong" aria-hidden="true" />
                   <time dateTime={new Date(doc.updated_at).toISOString()}>{when(doc.updated_at)}</time>
                 </>
               )}
-              {dirty && <Badge variant="secondary">{t('inspect.unsavedChanges')}</Badge>}
+              {dirty && (
+                <>
+                  <span className="h-2.5 w-px bg-border-strong" aria-hidden="true" />
+                  <span className="font-medium text-foreground">{t('inspect.unsavedChanges')}</span>
+                </>
+              )}
             </div>
           </div>
 
-          {doc.lines === 0 && (
-            <p className="text-caption text-muted-foreground">{t('inspect.emptyMemoryHint')}</p>
-          )}
+          <div className="flex flex-col gap-3 px-5 py-4">
+            {actionError !== null && (
+              <Alert variant="destructive">
+                <TriangleAlertIcon aria-hidden="true" />
+                <AlertDescription>{actionError}</AlertDescription>
+              </Alert>
+            )}
 
-          <Textarea
-            aria-label={t('inspect.memoryContent')}
-            value={draft}
-            onChange={(e) => setDraft(e.currentTarget.value)}
-            placeholder={t('inspect.memoryPlaceholder')}
-            rows={14}
-            spellCheck={false}
-            disabled={busy}
-            className="min-h-64 max-h-[50vh] resize-y font-mono text-sm leading-relaxed"
-          />
+            {doc.lines === 0 && (
+              <p className="text-caption text-muted-foreground">{t('inspect.emptyMemoryHint')}</p>
+            )}
+
+            <Textarea
+              aria-label={t('inspect.memoryContent')}
+              value={draft}
+              onChange={(e) => setDraft(e.currentTarget.value)}
+              placeholder={t('inspect.memoryPlaceholder')}
+              rows={14}
+              spellCheck={false}
+              disabled={busy}
+              className="min-h-64 max-h-[50vh] resize-y border-border-subtle bg-surface font-mono text-code leading-relaxed"
+            />
+          </div>
         </>
       )}
+      </ScrollArea>
     </div>
   )
 }

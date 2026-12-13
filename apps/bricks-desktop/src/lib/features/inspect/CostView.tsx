@@ -79,104 +79,127 @@ export function CostView({ args }: { args: InspectorState['args'] }) {
   }
 
   return (
-    <div className="flex min-w-0 flex-col gap-5">
-      <div className="flex justify-end gap-2">
-        <Button
-          variant="ghost"
-          size="sm"
-          aria-expanded={showDetails}
-          onClick={() => setShowDetails((prev) => !prev)}
-        >
-          {showDetails ? t('inspect.hideTheDetails') : t('inspect.viewTheDetailsPerAnswer')}
-        </Button>
-      </div>
+    <ScrollArea className="min-h-0 flex-1" viewportClass="max-h-[calc(85vh-3.5rem)]">
+      <div className="flex min-w-0 flex-col">
+        <section aria-labelledby={`${uid}-session`}>
+        <div className="flex items-center justify-between gap-2 border-b border-border-subtle px-5 py-2.5">
+          <h3 id={`${uid}-session`} className="text-caption font-medium text-muted-foreground">
+            {t('common.session')}
+          </h3>
+          <Button
+            variant="ghost"
+            size="compact"
+            aria-expanded={showDetails}
+            onClick={() => setShowDetails((prev) => !prev)}
+          >
+            {showDetails ? t('inspect.hideTheDetails') : t('inspect.viewTheDetailsPerAnswer')}
+          </Button>
+        </div>
 
-      <section className="flex flex-col gap-2" aria-labelledby={`${uid}-session`}>
-        <h3 id={`${uid}-session`} className="text-sm font-medium">
-          {t('common.session')}
-        </h3>
-        {!loaded && !live ? (
-          <Skeleton className="h-24 w-full" />
-        ) : !total || !consumed ? (
-          <p className="text-sm text-muted-foreground">{t('inspect.noUsageObserved')}</p>
-        ) : (
-          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-sm">
-            <dt className="text-muted-foreground">{t('inspect.requests')}</dt>
-            <dd className="tabular-nums">
-              {requests ? formatInt(requests.requests) : '—'}
-              {requests && requests.compaction_requests > 0 && (
-                <>
-                  {' '}
-                  <span className="text-muted-foreground">
-                    {t('inspect.includingForCompaction', {
-                      compactionRequests: formatInt(requests.compaction_requests),
-                    })}
-                  </span>
-                </>
-              )}
-              {requests && requests.requests_without_usage > 0 && (
-                <>
-                  {' '}
-                  <span className="text-muted-foreground">
-                    {t('inspect.withoutTokenCount', {
-                      requestsWithoutUsage: formatInt(requests.requests_without_usage),
-                    })}
-                  </span>
-                </>
-              )}
-            </dd>
+        <div className="px-5 py-2">
+          {!loaded && !live ? (
+            <Skeleton className="my-2 h-24 w-full" />
+          ) : !total || !consumed ? (
+            <p className="py-3 text-ui text-muted-foreground">{t('inspect.noUsageObserved')}</p>
+          ) : (
+            <dl className="divide-y divide-border-subtle text-ui">
+              <div className="flex items-baseline justify-between gap-4 py-2">
+                <dt className="text-muted-foreground">{t('inspect.requests')}</dt>
+                <dd className="text-right tabular-nums">
+                  {requests ? formatInt(requests.requests) : '—'}
+                  {requests && requests.compaction_requests > 0 && (
+                    <span className="ml-1.5 text-caption text-muted-foreground">
+                      {t('inspect.includingForCompaction', {
+                        compactionRequests: formatInt(requests.compaction_requests),
+                      })}
+                    </span>
+                  )}
+                  {requests && requests.requests_without_usage > 0 && (
+                    <span className="ml-1.5 text-caption text-muted-foreground">
+                      {t('inspect.withoutTokenCount', {
+                        requestsWithoutUsage: formatInt(requests.requests_without_usage),
+                      })}
+                    </span>
+                  )}
+                </dd>
+              </div>
 
-            <dt className="text-muted-foreground">{t('common.enter')}</dt>
-            <dd className="tabular-nums">{t('common.tokens', { tokens: formatInt(total.input_tokens) })}</dd>
+              <div className="flex items-baseline justify-between gap-4 py-2">
+                <dt className="text-muted-foreground">{t('common.enter')}</dt>
+                <dd className="font-mono text-compact tabular-nums">
+                  {t('common.tokens', { tokens: formatInt(total.input_tokens) })}
+                </dd>
+              </div>
 
-            <dt className="text-muted-foreground">{t('common.output')}</dt>
-            <dd className="tabular-nums">{t('common.tokens', { tokens: formatInt(total.output_tokens) })}</dd>
+              <div className="flex items-baseline justify-between gap-4 py-2">
+                <dt className="text-muted-foreground">{t('common.output')}</dt>
+                <dd className="font-mono text-compact tabular-nums">
+                  {t('common.tokens', { tokens: formatInt(total.output_tokens) })}
+                </dd>
+              </div>
 
-            <dt className="text-muted-foreground">{t('inspect.includingReasoning')}</dt>
-            <dd className="tabular-nums">{t('common.tokens', { tokens: formatInt(total.reasoning_tokens) })}</dd>
+              <div className="flex items-baseline justify-between gap-4 py-2">
+                <dt className="text-muted-foreground">{t('inspect.includingReasoning')}</dt>
+                <dd className="font-mono text-compact tabular-nums">
+                  {t('common.tokens', { tokens: formatInt(total.reasoning_tokens) })}
+                </dd>
+              </div>
 
-            <dt className="text-muted-foreground">{t('inspect.cacheRead')}</dt>
-            <dd className="tabular-nums">
-              {t('common.tokens', { tokens: formatInt(total.cache_read_input_tokens) })}
-            </dd>
+              <div className="flex items-baseline justify-between gap-4 py-2">
+                <dt className="text-muted-foreground">{t('inspect.cacheRead')}</dt>
+                <dd className="font-mono text-compact tabular-nums">
+                  {t('common.tokens', { tokens: formatInt(total.cache_read_input_tokens) })}
+                </dd>
+              </div>
 
-            <dt className="text-muted-foreground">{t('inspect.cacheWrite')}</dt>
-            <dd className="tabular-nums">
-              {t('common.tokens', { tokens: formatInt(total.cache_creation_input_tokens) })}
-            </dd>
+              <div className="flex items-baseline justify-between gap-4 py-2">
+                <dt className="text-muted-foreground">{t('inspect.cacheWrite')}</dt>
+                <dd className="font-mono text-compact tabular-nums">
+                  {t('common.tokens', { tokens: formatInt(total.cache_creation_input_tokens) })}
+                </dd>
+              </div>
 
-            <dt className="text-muted-foreground">{t('inspect.total')}</dt>
-            <dd className="tabular-nums">{t('common.tokens', { tokens: formatInt(total.total_tokens) })}</dd>
+              <div className="flex items-baseline justify-between gap-4 py-2">
+                <dt className="text-muted-foreground">{t('inspect.total')}</dt>
+                <dd className="font-mono text-compact tabular-nums">
+                  {t('common.tokens', { tokens: formatInt(total.total_tokens) })}
+                </dd>
+              </div>
 
-            <dt className="text-muted-foreground">{t('inspect.cost')}</dt>
-            <dd>
-              {cost.kind === 'exact' ? (
-                <span className="tabular-nums">{formatUsd(cost.usd)}</span>
-              ) : cost.kind === 'partial' ? (
-                <span className="tabular-nums">{t('inspect.atLeast', { usd: formatUsd(cost.usd) })}</span>
-              ) : (
-                <span>{t('inspect.unknownCostNoPricingConfigured')}</span>
-              )}
-            </dd>
-          </dl>
-        )}
-        {loadError && !total && (
-          <p role="alert" className="text-sm text-destructive">
-            {t('inspect.couldNotReloadTheTotals', { loadError })}
-          </p>
-        )}
+              <div className="flex items-baseline justify-between gap-4 py-2">
+                <dt className="text-muted-foreground">{t('inspect.cost')}</dt>
+                <dd className="font-mono text-compact font-semibold tabular-nums">
+                  {cost.kind === 'exact' ? (
+                    <span>{formatUsd(cost.usd)}</span>
+                  ) : cost.kind === 'partial' ? (
+                    <span>{t('inspect.atLeast', { usd: formatUsd(cost.usd) })}</span>
+                  ) : (
+                    <span className="font-sans font-normal text-muted-foreground">
+                      {t('inspect.unknownCostNoPricingConfigured')}
+                    </span>
+                  )}
+                </dd>
+              </div>
+            </dl>
+          )}
+          {loadError && !total && (
+            <p role="alert" className="pb-2 text-ui text-destructive">
+              {t('inspect.couldNotReloadTheTotals', { loadError })}
+            </p>
+          )}
+        </div>
       </section>
 
-      <section className="flex flex-col gap-2" aria-labelledby={`${uid}-runs`}>
-        <h3 id={`${uid}-runs`} className="text-sm font-medium">
+      <section className="flex flex-col gap-3 border-t border-border-subtle px-5 py-4" aria-labelledby={`${uid}-runs`}>
+        <h3 id={`${uid}-runs`} className="text-caption font-medium text-muted-foreground">
           {t('inspect.perTurnRootRun')}
         </h3>
         {runRows.length === 0 ? (
-          <p className="text-sm text-muted-foreground">{t('inspect.noTurnCounted')}</p>
+          <p className="text-ui text-muted-foreground">{t('inspect.noTurnCounted')}</p>
         ) : (
           runRows.map(([rootId, ru]) => (
-            <div key={rootId} className="flex min-w-0 flex-col gap-2 rounded-md border border-border p-3">
-              <p className="text-sm text-pretty">
+            <div key={rootId} className="flex min-w-0 flex-col gap-2 rounded-xl border border-border-subtle bg-surface p-3.5">
+              <p className="text-ui text-pretty">
                 <span className="text-muted-foreground">{t('inspect.turn')}</span> {runPrompt(rootId)}
               </p>
               <ScrollArea orientation="horizontal">
@@ -198,7 +221,7 @@ export function CostView({ args }: { args: InspectorState['args'] }) {
                     </tr>
                   </thead>
                   <tbody>
-                    <tr className="border-t border-border">
+                    <tr className="border-t border-border-subtle">
                       <th scope="row" className="py-1 text-left font-normal text-muted-foreground">
                         {t('common.enter')}
                       </th>
@@ -206,7 +229,7 @@ export function CostView({ args }: { args: InspectorState['args'] }) {
                       <td className="py-1 text-right">{formatInt(ru.descendants.input_tokens)}</td>
                       <td className="py-1 text-right">{formatInt(ru.total.input_tokens)}</td>
                     </tr>
-                    <tr className="border-t border-border">
+                    <tr className="border-t border-border-subtle">
                       <th scope="row" className="py-1 text-left font-normal text-muted-foreground">
                         {t('common.output')}
                       </th>
@@ -214,7 +237,7 @@ export function CostView({ args }: { args: InspectorState['args'] }) {
                       <td className="py-1 text-right">{formatInt(ru.descendants.output_tokens)}</td>
                       <td className="py-1 text-right">{formatInt(ru.total.output_tokens)}</td>
                     </tr>
-                    <tr className="border-t border-border">
+                    <tr className="border-t border-border-subtle">
                       <th scope="row" className="py-1 text-left font-normal text-muted-foreground">
                         {t('inspect.total')}
                       </th>
@@ -222,19 +245,19 @@ export function CostView({ args }: { args: InspectorState['args'] }) {
                       <td className="py-1 text-right">{formatInt(ru.descendants.total_tokens)}</td>
                       <td className="py-1 text-right">{formatInt(ru.total.total_tokens)}</td>
                     </tr>
-                    <tr className="border-t border-border">
+                    <tr className="border-t border-border-subtle">
                       <th scope="row" className="py-1 text-left font-normal text-muted-foreground">
                         {t('inspect.cost')}
                       </th>
                       <td className="py-1 text-right">{costCell(costOf(ru.own))}</td>
                       <td className="py-1 text-right">{costCell(costOf(ru.descendants))}</td>
-                      <td className="py-1 text-right">{costCell(costOf(ru.total))}</td>
+                      <td className="py-1 text-right font-medium text-foreground">{costCell(costOf(ru.total))}</td>
                     </tr>
                   </tbody>
                 </table>
               </ScrollArea>
               {!ru.final_total && (
-                <p className="text-xs text-pretty text-warning">
+                <p className="text-xs text-pretty text-muted-foreground">
                   {t('inspect.provisionalTotal', { count: ru.pending_agents })}
                 </p>
               )}
@@ -244,12 +267,12 @@ export function CostView({ args }: { args: InspectorState['args'] }) {
       </section>
 
       {showDetails && (
-        <section className="flex flex-col gap-2" aria-labelledby={`${uid}-turns`}>
-          <h3 id={`${uid}-turns`} className="text-sm font-medium">
+        <section className="flex flex-col gap-2 border-t border-border-subtle px-5 py-4" aria-labelledby={`${uid}-turns`}>
+          <h3 id={`${uid}-turns`} className="text-caption font-medium text-muted-foreground">
             {t('inspect.perAnswer')}
           </h3>
           {turns.length === 0 ? (
-            <p className="text-sm text-pretty text-muted-foreground">
+            <p className="text-ui text-pretty text-muted-foreground">
               {t('inspect.noAnswerReceivedSinceTheSession')}
             </p>
           ) : (
@@ -283,29 +306,30 @@ export function CostView({ args }: { args: InspectorState['args'] }) {
                   </thead>
                   <tbody>
                     {turns.map((turn, i) => (
-                      <tr key={i} className="border-t border-border">
-                        <td className="py-1 text-muted-foreground">{i + 1}</td>
-                        <td className="py-1">{formatClock(turn.at)}</td>
-                        <td className="max-w-[12rem] truncate py-1" title={runPrompt(turn.runId)}>
+                      <tr key={i} className="border-t border-border-subtle">
+                        <td className="py-1.5 text-muted-foreground">{i + 1}</td>
+                        <td className="py-1.5">{formatClock(turn.at)}</td>
+                        <td className="max-w-[12rem] truncate py-1.5" title={runPrompt(turn.runId)}>
                           {runPrompt(turn.runId)}
                         </td>
-                        <td className="py-1 text-right">{formatInt(turn.usage.input_tokens)}</td>
-                        <td className="py-1 text-right">{formatInt(turn.usage.output_tokens)}</td>
-                        <td className="py-1 text-right">{formatInt(turn.usage.cache_read_input_tokens)}</td>
-                        <td className="py-1 text-right">{costCell(costOf(turn.usage))}</td>
+                        <td className="py-1.5 text-right">{formatInt(turn.usage.input_tokens)}</td>
+                        <td className="py-1.5 text-right">{formatInt(turn.usage.output_tokens)}</td>
+                        <td className="py-1.5 text-right">{formatInt(turn.usage.cache_read_input_tokens)}</td>
+                        <td className="py-1.5 text-right">{costCell(costOf(turn.usage))}</td>
                       </tr>
                     ))}
                   </tbody>
                 </table>
               </ScrollArea>
-              <p className="text-xs text-pretty text-muted-foreground">
+              <p className="text-caption text-pretty text-muted-foreground">
                 {t('inspect.answersShown', { count: turns.length })}
               </p>
             </>
           )}
         </section>
       )}
-    </div>
+      </div>
+    </ScrollArea>
   )
 }
 

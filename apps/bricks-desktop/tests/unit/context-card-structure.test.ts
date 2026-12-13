@@ -35,6 +35,15 @@ describe('context card: compact, one share, one meter, no session block', () => 
 		expect(card).not.toContain('≈');
 	});
 
+	it('uses graduated monochrome shades instead of chart hues for context sources', () => {
+		expect(card).toContain("conversation: 'bg-foreground'");
+		expect(card).toContain("tool_results: 'bg-foreground/65'");
+		expect(card).toContain("tool_definitions: 'bg-foreground/40'");
+		expect(card).toContain("instructions: 'bg-foreground/22'");
+		expect(card).toContain("other: 'bg-foreground/15'");
+		expect(card).not.toContain('bg-chart-');
+	});
+
 	it('has no session consumption block and none of its row labels', () => {
 		const removed = [
 			'Consommation session',

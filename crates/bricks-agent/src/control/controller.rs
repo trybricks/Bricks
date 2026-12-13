@@ -214,10 +214,9 @@ pub struct SkillsSetup {
     pub personal: bool,
     /// Sources given by an embedder, after the default ones.
     pub extra_roots: Vec<bricks_skills::SkillRoot>,
-    /// The caller's explicit approval of the project skills of the session
-    /// opened by `Controller::open` (`--trust-project-skills`): that
-    /// project, that session only — a session resumed later in the same
-    /// controller starts undecided again.
+    /// The caller's explicit approval of project skills (`--trust-project-skills`
+    /// or `trust_project = true`): when enabled, applies to sessions opened or
+    /// resumed with this setup; otherwise each session starts undecided.
     pub trust_project: bool,
 }
 
@@ -585,7 +584,8 @@ fn session_tools(
                 project.bricks.clone(),
             )
             .with_artifacts_dir(files_dir(cfg, &meta.id).join("agents"))
-            .with_session_id(meta.id.clone()),
+            .with_session_id(meta.id.clone())
+            .with_tool_lender_opt(cfg.tool_lender.clone()),
         );
         tools.push(Box::new(crate::agents::NativeAgentTool::new(Arc::clone(
             &spawner,
@@ -643,6 +643,7 @@ fn build_agent(
         // The session agent records its usage in its root runs' ledger and
         // sees the session's sub-agents.
         ext.insert(crate::agents::RuntimeHandle(Arc::clone(sp.runtime())));
+        ext.insert(crate::agents::SpawnerHandle(Arc::clone(sp)));
     }
     let mut b = Agent::builder()
         .provider_boxed(provider)
@@ -2134,9 +2135,8 @@ impl Controller {
             None,
         )?;
         let profiles = profile_catalog(&project, &meta);
-        // The target's project has its own skills and a fresh decision:
-        // nothing of the previous project's catalog, activations or trust
-        // carries over.
+        // The target's project has its own skills and decision: nothing of the
+        // previous project's catalog, activations, or prior user trust carries over.
         let skills = skill_access(cfg, &meta.working_dir);
         // The target's own policy: nothing of the previous session's carries
         // over.
@@ -2218,6 +2218,15 @@ impl Controller {
             .store(revision, Ordering::SeqCst);
         *self.inner.skills.write() = skills;
         self.inner.queue.push(None, ev, None).await;
+        if self
+            .inner
+            .cfg
+            .skills
+            .as_ref()
+            .is_some_and(|s| s.trust_project)
+        {
+            self.decide_project_skills(true, "caller")?;
+        }
         self.announce_project_skills().await;
         Ok(())
     }

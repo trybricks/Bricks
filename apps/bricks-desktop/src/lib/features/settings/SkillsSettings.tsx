@@ -10,17 +10,26 @@ import {
   ChevronRightIcon,
   FolderInputIcon,
   PlusIcon,
+  SearchIcon,
   Trash2Icon,
   TriangleAlertIcon,
 } from 'lucide-react'
 import { RefreshCWIcon, useIconHover, type RefreshCWIconHandle } from '$lib/components/icons'
 import FileManagerButton from '$lib/features/file-icons/FileManagerButton'
 import { Alert, AlertDescription } from '$lib/components/ui/alert'
-import { Badge } from '$lib/components/ui/badge'
 import { Button } from '$lib/components/ui/button'
 import { ButtonGroup } from '$lib/components/ui/button-group'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '$lib/components/ui/dialog'
 import { Field, FieldError, FieldLabel } from '$lib/components/ui/field'
 import { Input } from '$lib/components/ui/input'
+import { ScrollArea } from '$lib/components/ui/scroll-area'
 import { Textarea } from '$lib/components/ui/textarea'
 import { t, useLanguage } from '$lib/i18n/i18n'
 import {
@@ -32,8 +41,6 @@ import {
   type SkillChange,
   type SkillsCatalog,
 } from '$lib/ipc/client'
-import { cn } from '$lib/utils'
-import SettingsGroup from './SettingsGroup'
 import {
   clampPage,
   isInstalledSkill,
@@ -41,15 +48,7 @@ import {
   skillCountLabel,
   skillSourceLabel,
   skillStateLabel,
-  skillStateTone,
-  type SkillTone,
 } from './skills'
-
-function badgeClass(tone: SkillTone): string {
-  if (tone === 'warn') return 'border-warning text-warning'
-  if (tone === 'muted') return 'text-muted-foreground'
-  return ''
-}
 
 export function SkillsSettings() {
   useLanguage()
@@ -232,125 +231,144 @@ export function SkillsSettings() {
   const pages = pageCount(total)
   const entries = listing?.entries ?? []
   const diagnostics = listing?.diagnostics ?? []
-  const omitted = listing?.catalog_omitted ?? 0
 
   return (
-    <div className="flex flex-col gap-6">
-      <section className="flex flex-col gap-3" aria-labelledby={`${uid}-title`}>
-        <h3 id={`${uid}-title`} className="text-ui font-semibold text-foreground">
-          {t('common.skills')}
-        </h3>
-
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
-          <Field className="min-w-0 flex-1">
-            <FieldLabel htmlFor={`${uid}-search`}>{t('common.search')}</FieldLabel>
-            <Input
-              id={`${uid}-search`}
-              type="search"
-              value={query}
-              onChange={(event) => onSearchInput(event.currentTarget.value)}
-              placeholder={t('common.nameOrDescription')}
-              autoComplete="off"
-              spellCheck={false}
-            />
-          </Field>
-
-          <ButtonGroup aria-label={t('common.skills')} className="shrink-0">
-            <Button variant="outline" size="sm" onClick={startAdding} disabled={busy || adding}>
-              <PlusIcon aria-hidden="true" data-icon="inline-start" />
-              {t('common.add')}
-            </Button>
-            <Button variant="outline" size="sm" onClick={() => void importFolder()} disabled={busy}>
-              <FolderInputIcon aria-hidden="true" data-icon="inline-start" />
-              {t('settings.import')}
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onMouseEnter={reloadHover.onMouseEnter}
-              onMouseLeave={reloadHover.onMouseLeave}
-              onClick={reload}
-              disabled={loading}
-            >
-              <RefreshCWIcon
-                ref={reloadHover.ref}
-                className={loading ? 'animate-spin' : undefined}
-                data-icon="inline-start"
-                aria-hidden="true"
-              />
-              {t('common.reload')}
-            </Button>
-          </ButtonGroup>
+    <div className="flex flex-col gap-5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-ui text-muted-foreground tabular-nums" aria-live="polite">
+          <span>
+            {catalog ? skillCountLabel(total) : t('settings.readingSkills')}
+            {applied ? t('settings.for', { applied }) : ''}
+          </span>
+          {done && (
+            <>
+              <span className="h-2.5 w-px bg-border-strong" aria-hidden="true" />
+              <span className="text-foreground">{done}</span>
+            </>
+          )}
         </div>
-      </section>
+        <ButtonGroup aria-label={t('common.skills')} className="shrink-0">
+          <Button variant="outline" size="compact" onClick={startAdding} disabled={busy || adding}>
+            <PlusIcon aria-hidden="true" data-icon="inline-start" />
+            {t('common.add')}
+          </Button>
+          <Button variant="outline" size="compact" onClick={() => void importFolder()} disabled={busy}>
+            <FolderInputIcon aria-hidden="true" data-icon="inline-start" />
+            {t('settings.import')}
+          </Button>
+          <Button
+            variant="outline"
+            size="compact"
+            onMouseEnter={reloadHover.onMouseEnter}
+            onMouseLeave={reloadHover.onMouseLeave}
+            onClick={reload}
+            disabled={loading}
+          >
+            <RefreshCWIcon
+              ref={reloadHover.ref}
+              className={loading ? 'animate-spin' : undefined}
+              data-icon="inline-start"
+              aria-hidden="true"
+            />
+            {t('common.reload')}
+          </Button>
+        </ButtonGroup>
+      </div>
 
       {adding && (
-        <form
-          className="flex flex-col gap-3 rounded-lg border border-border p-3"
-          aria-label={t('settings.newSkill')}
-          onSubmit={(e) => void submitNew(e)}
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open && !busy) cancelAdding()
+          }}
         >
-          <Field data-invalid={fieldError('name') ? 'true' : undefined}>
-            <FieldLabel htmlFor={`${uid}-name`}>{t('settings.name')}</FieldLabel>
-            <Input
-              id={`${uid}-name`}
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              className="font-mono"
-              placeholder="release-notes"
-              autoComplete="off"
-              spellCheck={false}
-              required
-              aria-invalid={fieldError('name') ? true : undefined}
-              aria-describedby={fieldError('name') ? `${uid}-name-error` : undefined}
-            />
-            {renderFieldMessage('name')}
-          </Field>
-          <Field data-invalid={fieldError('description') ? 'true' : undefined}>
-            <FieldLabel htmlFor={`${uid}-description`}>{t('settings.description')}</FieldLabel>
-            <Input
-              id={`${uid}-description`}
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              placeholder={t('settings.whatTheSkillDoesAndWhen')}
-              autoComplete="off"
-              required
-              aria-invalid={fieldError('description') ? true : undefined}
-              aria-describedby={fieldError('description') ? `${uid}-description-error` : undefined}
-            />
-            {renderFieldMessage('description')}
-          </Field>
-          <Field data-invalid={fieldError('instructions') ? 'true' : undefined}>
-            <FieldLabel htmlFor={`${uid}-instructions`}>{t('settings.instructions')}</FieldLabel>
-            <Textarea
-              id={`${uid}-instructions`}
-              value={instructions}
-              onChange={(e) => setInstructions(e.target.value)}
-              rows={8}
-              className="font-mono text-xs"
-              placeholder={t('settings.instructionsPlaceholder')}
-              spellCheck={false}
-              required
-              aria-invalid={fieldError('instructions') ? true : undefined}
-              aria-describedby={fieldError('instructions') ? `${uid}-instructions-error` : undefined}
-            />
-            {renderFieldMessage('instructions')}
-          </Field>
-          {otherFormError && (
-            <p role="alert" className="flex items-start gap-2 text-xs text-pretty text-destructive">
-              <TriangleAlertIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
-              {otherFormError}
-            </p>
-          )}
-          <div className="flex justify-end gap-2">
-            <Button type="button" variant="ghost" size="sm" onClick={cancelAdding} disabled={busy}>
-              {t('common.cancel')}
-            </Button>
-            <Button type="submit" size="sm" disabled={busy}>
-              {t('common.add')}
-            </Button>
-          </div>
-        </form>
+          <DialogContent
+            showCloseButton={!busy}
+            className="flex max-h-[85vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-lg"
+          >
+            <DialogHeader className="shrink-0 border-b border-border-subtle px-5 py-3.5 pr-12">
+              <DialogTitle>{t('settings.newSkill')}</DialogTitle>
+              <DialogDescription className="sr-only">{t('settings.newSkill')}</DialogDescription>
+            </DialogHeader>
+            <form
+              className="flex min-h-0 flex-1 flex-col"
+              aria-label={t('settings.newSkill')}
+              onSubmit={(e) => void submitNew(e)}
+            >
+              <ScrollArea className="min-h-0 flex-1" viewportClass="max-h-[calc(85vh-7.5rem)]">
+                <div className="flex flex-col gap-4 px-5 py-4">
+                <Field data-invalid={fieldError('name') ? 'true' : undefined}>
+                  <FieldLabel htmlFor={`${uid}-name`} className="text-caption text-muted-foreground">
+                    {t('settings.name')}
+                  </FieldLabel>
+                  <Input
+                    id={`${uid}-name`}
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    className="h-8 border-border-subtle bg-surface font-mono text-compact"
+                    placeholder="release-notes"
+                    autoComplete="off"
+                    spellCheck={false}
+                    required
+                    aria-invalid={fieldError('name') ? true : undefined}
+                    aria-describedby={fieldError('name') ? `${uid}-name-error` : undefined}
+                  />
+                  {renderFieldMessage('name')}
+                </Field>
+                <Field data-invalid={fieldError('description') ? 'true' : undefined}>
+                  <FieldLabel htmlFor={`${uid}-description`} className="text-caption text-muted-foreground">
+                    {t('settings.description')}
+                  </FieldLabel>
+                  <Input
+                    id={`${uid}-description`}
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                    className="h-8 border-border-subtle bg-surface text-ui"
+                    placeholder={t('settings.whatTheSkillDoesAndWhen')}
+                    autoComplete="off"
+                    required
+                    aria-invalid={fieldError('description') ? true : undefined}
+                    aria-describedby={fieldError('description') ? `${uid}-description-error` : undefined}
+                  />
+                  {renderFieldMessage('description')}
+                </Field>
+                <Field data-invalid={fieldError('instructions') ? 'true' : undefined}>
+                  <FieldLabel htmlFor={`${uid}-instructions`} className="text-caption text-muted-foreground">
+                    {t('settings.instructions')}
+                  </FieldLabel>
+                  <Textarea
+                    id={`${uid}-instructions`}
+                    value={instructions}
+                    onChange={(e) => setInstructions(e.target.value)}
+                    rows={8}
+                    className="border-border-subtle bg-surface font-mono text-code"
+                    placeholder={t('settings.instructionsPlaceholder')}
+                    spellCheck={false}
+                    required
+                    aria-invalid={fieldError('instructions') ? true : undefined}
+                    aria-describedby={fieldError('instructions') ? `${uid}-instructions-error` : undefined}
+                  />
+                  {renderFieldMessage('instructions')}
+                </Field>
+                {otherFormError && (
+                  <p role="alert" className="flex items-start gap-2 text-xs text-pretty text-destructive">
+                    <TriangleAlertIcon className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                    {otherFormError}
+                  </p>
+                )}
+                </div>
+              </ScrollArea>
+              <DialogFooter className="shrink-0 border-t border-border-subtle px-5 py-3">
+                <Button type="button" variant="outline" size="compact" onClick={cancelAdding} disabled={busy}>
+                  {t('common.cancel')}
+                </Button>
+                <Button type="submit" size="compact" disabled={busy}>
+                  {t('common.add')}
+                </Button>
+              </DialogFooter>
+            </form>
+          </DialogContent>
+        </Dialog>
       )}
 
       {problem && (
@@ -358,7 +376,7 @@ export function SkillsSettings() {
           <TriangleAlertIcon aria-hidden="true" />
           <AlertDescription className="flex w-full items-center justify-between gap-3">
             <span>{problem}</span>
-            <Button variant="ghost" size="sm" onClick={() => setProblem(null)}>
+            <Button variant="ghost" size="compact" onClick={() => setProblem(null)}>
               {t('common.close')}
             </Button>
           </AlertDescription>
@@ -372,184 +390,177 @@ export function SkillsSettings() {
             <p>{t('settings.couldNotReadTheSkills', { error })}</p>
             <Button
               variant="outline"
-              size="sm"
+              size="compact"
               onMouseEnter={retryHover.onMouseEnter}
               onMouseLeave={retryHover.onMouseLeave}
               onClick={reload}
               disabled={loading}
             >
-              <RefreshCWIcon ref={retryHover.ref} aria-hidden="true" />
+              <RefreshCWIcon ref={retryHover.ref} data-icon="inline-start" aria-hidden="true" />
               {t('common.retry')}
             </Button>
           </AlertDescription>
         </Alert>
-      ) : !catalog ? (
-        <p role="status" className="text-ui text-muted-foreground">
-          {t('settings.readingSkills')}
-        </p>
-      ) : (
+      ) : !catalog ? null : (
         <>
-          <div className="flex flex-wrap items-center justify-between gap-3 text-ui">
-            <span className="text-muted-foreground tabular-nums" aria-live="polite">
-              {skillCountLabel(total)}
-              {applied ? t('settings.for', { applied }) : ''}
-              {done ? ` · ${done}` : ''}
-            </span>
-            {pages > 1 && (
-              <nav aria-label={t('settings.skillPages')} className="flex items-center gap-2">
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  disabled={loading || page === 0}
-                  onClick={() => setPage((p) => p - 1)}
-                >
-                  <ChevronLeftIcon aria-hidden="true" />
-                  {t('common.previous')}
-                </Button>
-                <span className="text-muted-foreground tabular-nums">
-                  {t('common.pageOf', { value: page + 1, pages })}
-                </span>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  disabled={loading || page + 1 >= pages}
-                  onClick={() => setPage((p) => p + 1)}
-                >
-                  {t('common.next')}
-                  <ChevronRightIcon aria-hidden="true" />
-                </Button>
-              </nav>
-            )}
-          </div>
+          <div className="overflow-hidden rounded-xl border border-border-subtle">
+            <div className="relative flex items-center border-b border-border-subtle pr-3 transition-colors has-[input:focus-visible]:bg-muted/20 has-[input:focus-visible]:ring-1 has-[input:focus-visible]:ring-inset has-[input:focus-visible]:ring-ring/40">
+              <SearchIcon
+                className="pointer-events-none absolute top-1/2 left-4 size-3.5 -translate-y-1/2 text-muted-foreground"
+                aria-hidden="true"
+              />
+              <Input
+                id={`${uid}-search`}
+                type="search"
+                value={query}
+                onChange={(event) => onSearchInput(event.currentTarget.value)}
+                placeholder={t('common.searchForASkill')}
+                aria-label={t('common.searchForASkill')}
+                autoComplete="off"
+                spellCheck={false}
+                className="h-10 flex-1 rounded-none border-0 bg-transparent pl-10 pr-2 text-ui shadow-none focus-visible:ring-0 dark:bg-transparent"
+              />
+              {pages > 1 && (
+                <nav aria-label={t('settings.skillPages')} className="flex shrink-0 items-center gap-1">
+                  <Button
+                    variant="ghost"
+                    size="icon-compact"
+                    aria-label={t('common.previous')}
+                    disabled={loading || page === 0}
+                    onClick={() => setPage((p) => p - 1)}
+                  >
+                    <ChevronLeftIcon aria-hidden="true" />
+                  </Button>
+                  <span className="px-1 text-caption text-muted-foreground tabular-nums">
+                    {t('common.pageOf', { value: page + 1, pages })}
+                  </span>
+                  <Button
+                    variant="ghost"
+                    size="icon-compact"
+                    aria-label={t('common.next')}
+                    disabled={loading || page + 1 >= pages}
+                    onClick={() => setPage((p) => p + 1)}
+                  >
+                    <ChevronRightIcon aria-hidden="true" />
+                  </Button>
+                </nav>
+              )}
+            </div>
 
-          {entries.length === 0 ? (
-            <p className="text-ui text-muted-foreground">
-              {applied ? t('common.noSkillMatches', { query: applied }) : t('settings.noSkills')}
-            </p>
-          ) : (
-            <ul
-              className="flex flex-col divide-y divide-border rounded-lg border border-border"
-              aria-label={t('common.skills')}
-              aria-busy={loading}
-            >
-              {entries.map((entry) => {
-                const tone = skillStateTone(entry.state)
-                const details = entry.details ?? []
-                const installed = isInstalledSkill(entry.source)
-                return (
-                  <li key={`${entry.source}:${entry.name}`} className="flex flex-col gap-1.5 p-3">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="min-w-0 font-mono text-ui break-all text-foreground">
-                        {entry.name}
-                      </span>
-                      <Badge
-                        variant={tone === 'ok' ? 'secondary' : 'outline'}
-                        className={badgeClass(tone)}
-                      >
-                        {skillStateLabel(entry.state)}
-                      </Badge>
-                      {installed && (
-                        <div className="ml-auto flex items-center gap-1">
-                          {confirming === entry.name ? (
-                            <>
-                              <Button
-                                variant="destructive"
-                                size="sm"
-                                onClick={() => void remove(entry.name)}
-                                disabled={busy}
-                              >
-                                {t('common.delete')}
-                              </Button>
+            {entries.length === 0 ? (
+              <p className="px-4 py-6 text-ui text-muted-foreground">
+                {applied ? t('common.noSkillMatches', { query: applied }) : t('settings.noSkills')}
+              </p>
+            ) : (
+              <ul
+                className="flex flex-col divide-y divide-border-subtle"
+                aria-label={t('common.skills')}
+                aria-busy={loading}
+              >
+                {entries.map((entry) => {
+                  const stateLabel = entry.state !== 'available' ? skillStateLabel(entry.state) : null
+                  const details =
+                    entry.state !== 'available' && entry.state !== 'active' ? (entry.details ?? []) : []
+                  const installed = isInstalledSkill(entry.source)
+                  const revealPath =
+                    entry.path && !entry.path.startsWith('builtin:') ? entry.path : null
+                  const stateToneClass =
+                    entry.state === 'active'
+                      ? 'font-medium text-foreground'
+                      : entry.state === 'invalid' ||
+                          entry.state === 'incompatible' ||
+                          entry.state === 'refused'
+                        ? 'font-medium text-destructive'
+                        : 'text-muted-foreground'
+                  return (
+                    <li
+                      key={`${entry.source}:${entry.name}`}
+                      className="flex min-w-0 items-start justify-between gap-3 px-4 py-3 transition-colors hover:bg-element-hover"
+                    >
+                      <div className="flex min-w-0 flex-1 flex-col gap-1">
+                        <div className="flex min-w-0 items-baseline justify-between gap-3">
+                          <span className="min-w-0 truncate font-mono text-compact font-medium text-foreground">
+                            {entry.name}
+                          </span>
+                          <span className="flex shrink-0 items-center gap-2 text-caption text-muted-foreground">
+                            <span>{skillSourceLabel(entry.source)}</span>
+                            {stateLabel && (
+                              <>
+                                <span className="h-2.5 w-px bg-border-strong" aria-hidden="true" />
+                                <span className={stateToneClass}>{stateLabel}</span>
+                              </>
+                            )}
+                          </span>
+                        </div>
+                        {entry.description && (
+                          <p className="text-xs text-pretty text-muted-foreground">
+                            {entry.description}
+                          </p>
+                        )}
+                        {details.length > 0 && (
+                          <ul className="flex list-disc flex-col gap-0.5 pl-4 text-xs text-muted-foreground">
+                            {details.map((detail, i) => (
+                              <li key={i} className="break-words">
+                                {detail}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                      {(revealPath || installed) && (
+                        <div className="flex shrink-0 items-center gap-1">
+                          {revealPath && (
+                            <FileManagerButton
+                              targetName={entry.name}
+                              onClick={() => void revealItemInDir(revealPath).catch(() => {})}
+                            />
+                          )}
+                          {installed && (
+                            confirming === entry.name ? (
+                              <div className="flex items-center gap-1">
+                                <Button
+                                  variant="destructive"
+                                  size="compact"
+                                  onClick={() => void remove(entry.name)}
+                                  disabled={busy}
+                                >
+                                  {t('common.delete')}
+                                </Button>
+                                <Button
+                                  variant="ghost"
+                                  size="compact"
+                                  onClick={() => setConfirming(null)}
+                                  disabled={busy}
+                                >
+                                  {t('common.cancel')}
+                                </Button>
+                              </div>
+                            ) : (
                               <Button
                                 variant="ghost"
-                                size="sm"
-                                onClick={() => setConfirming(null)}
+                                size="icon-compact"
+                                aria-label={t('settings.delete', { name: entry.name })}
+                                title={t('common.delete')}
+                                onClick={() => setConfirming(entry.name)}
                                 disabled={busy}
                               >
-                                {t('common.cancel')}
+                                <Trash2Icon aria-hidden="true" />
                               </Button>
-                            </>
-                          ) : (
-                            <Button
-                              variant="ghost"
-                              size="icon-sm"
-                              aria-label={t('settings.delete', { name: entry.name })}
-                              title={t('common.delete')}
-                              onClick={() => setConfirming(entry.name)}
-                              disabled={busy}
-                            >
-                              <Trash2Icon aria-hidden="true" />
-                            </Button>
+                            )
                           )}
                         </div>
                       )}
-                    </div>
-                    <p className="text-xs text-muted-foreground">{skillSourceLabel(entry.source)}</p>
-                    {entry.description && (
-                      <p className="text-xs text-pretty text-muted-foreground">
-                        {entry.description}
-                      </p>
-                    )}
-                    {details.length > 0 && (
-                      <details className="text-xs text-muted-foreground">
-                        <summary className="cursor-pointer hover:text-foreground">
-                          {t('settings.details', { details: details.length })}
-                        </summary>
-                        <ul className="mt-1 flex list-disc flex-col gap-0.5 pl-4">
-                          {details.map((detail, i) => (
-                            <li key={i} className="break-words">
-                              {detail}
-                            </li>
-                          ))}
-                        </ul>
-                      </details>
-                    )}
-                  </li>
-                )
-              })}
-            </ul>
-          )}
-
-          {catalog.sources.length > 0 && (
-            <SettingsGroup title={t('settings.sourcesRead')}>
-              <ul className="flex flex-col">
-                {catalog.sources.map((source) => (
-                  <li
-                    key={`${source.source}:${source.path}`}
-                    className="flex items-start justify-between gap-3 p-3 text-ui"
-                  >
-                    <div className="flex min-w-0 flex-col gap-0.5">
-                      <span className="text-foreground">{skillSourceLabel(source.source)}</span>
-                      {source.path && (
-                        <span
-                          className="truncate font-mono text-xs text-muted-foreground"
-                          title={source.path}
-                        >
-                          {source.path}
-                        </span>
-                      )}
-                    </div>
-                    <div className="flex shrink-0 items-center gap-2">
-                      <span className="text-muted-foreground tabular-nums">
-                        {skillCountLabel(source.skills)}
-                      </span>
-                      {source.path && (
-                        <FileManagerButton
-                          targetName={skillSourceLabel(source.source)}
-                          onClick={() => void revealItemInDir(source.path).catch(() => {})}
-                        />
-                      )}
-                    </div>
-                  </li>
-                ))}
+                    </li>
+                  )
+                })}
               </ul>
-            </SettingsGroup>
-          )}
+            )}
+          </div>
 
-          {(diagnostics.length > 0 || omitted > 0) && (
+          {diagnostics.length > 0 && (
             <details className="text-ui">
-              <summary className="cursor-pointer text-muted-foreground hover:text-foreground">
-                {t('settings.diagnostics', { value: diagnostics.length + (omitted > 0 ? 1 : 0) })}
+              <summary className="cursor-pointer text-caption text-muted-foreground hover:text-foreground">
+                {t('settings.diagnostics', { value: diagnostics.length })}
               </summary>
               <ul className="mt-2 flex list-disc flex-col gap-1 pl-5 text-xs text-muted-foreground">
                 {diagnostics.map((line, i) => (
@@ -557,9 +568,6 @@ export function SkillsSettings() {
                     {line}
                   </li>
                 ))}
-                {omitted > 0 && (
-                  <li>{t('settings.activatableSkillIsMissingFromThe', { count: omitted })}</li>
-                )}
               </ul>
             </details>
           )}

@@ -1,7 +1,6 @@
 // Labels and pure helpers of the session inspectors (French, no state, no IPC).
 
 import { t, localeTag } from '$lib/i18n/i18n';
-import type { BadgeVariant } from '$lib/components/ui/badge';
 import type { Activity } from '$lib/ipc/engine';
 
 /** Permission levels as the engine names them (`SessionToolInfo.level`). */
@@ -29,17 +28,6 @@ export function decisionLabel(decision: string): string {
 			return t('common.refused2');
 		default:
 			return decision;
-	}
-}
-
-export function decisionVariant(decision: string): BadgeVariant {
-	switch (decision) {
-		case 'allow':
-			return 'secondary';
-		case 'deny':
-			return 'destructive';
-		default:
-			return 'outline';
 	}
 }
 

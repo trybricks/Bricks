@@ -38,14 +38,14 @@ export function CopyValue({ label, value }: CopyValueProps) {
   return (
     <div className="flex min-w-0 items-center gap-2">
       <code
-        className="min-w-0 flex-1 truncate rounded-md px-0 py-1 font-mono text-xs text-foreground"
+        className="min-w-0 flex-1 truncate px-0 py-1 font-mono text-xs text-muted-foreground"
         title={value}
       >
         {value}
       </code>
       <Button
         variant="outline"
-        size="sm"
+        size="compact"
         onMouseEnter={copyHover.onMouseEnter}
         onMouseLeave={copyHover.onMouseLeave}
         onClick={() => void copy()}

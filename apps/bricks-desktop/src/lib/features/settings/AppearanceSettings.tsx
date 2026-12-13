@@ -54,7 +54,7 @@ export function AppearanceSettings() {
               return (
                 <label
                   key={option.value}
-                  className="flex cursor-pointer items-center gap-2 rounded-md border border-border bg-background px-3 py-2 text-ui font-medium text-foreground transition-colors hover:bg-muted has-[:checked]:border-primary has-[:checked]:ring-1 has-[:checked]:ring-primary has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring"
+                  className="flex cursor-pointer items-center gap-2 rounded-lg border border-border-subtle bg-transparent px-3 py-2 text-ui font-medium text-muted-foreground transition-colors hover:bg-element-hover hover:text-foreground has-[:checked]:border-border-strong has-[:checked]:bg-element-selected has-[:checked]:text-foreground has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring"
                 >
                   <input
                     type="radio"
@@ -82,7 +82,7 @@ export function AppearanceSettings() {
               return (
                 <label
                   key={option.value}
-                  className="flex cursor-pointer items-center gap-2 rounded-md border border-border bg-background px-3 py-2 text-ui font-medium text-foreground transition-colors hover:bg-muted has-[:checked]:border-primary has-[:checked]:ring-1 has-[:checked]:ring-primary has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring"
+                  className="flex cursor-pointer items-center gap-2 rounded-lg border border-border-subtle bg-transparent px-3 py-2 text-ui font-medium text-muted-foreground transition-colors hover:bg-element-hover hover:text-foreground has-[:checked]:border-border-strong has-[:checked]:bg-element-selected has-[:checked]:text-foreground has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring"
                 >
                   <input
                     type="radio"

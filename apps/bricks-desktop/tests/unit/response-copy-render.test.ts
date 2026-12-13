@@ -4,15 +4,21 @@ import TimelineEntry from '../../src/lib/features/conversation/timeline/Timeline
 import { Conversation } from '../../src/lib/state/conversation';
 import { EnvelopeFeed, PROJECT_ID, openedSession } from './fixtures';
 
-function copyButtons(conversation: Conversation): number {
+function countInTimeline(conversation: Conversation, pattern: RegExp): number {
   return conversation.items.reduce((count, item) => {
     const html = renderHtml(TimelineEntry, { item, conversation });
-    return count + (html.match(/aria-label="Copier"/g)?.length ?? 0);
+    return count + (html.match(pattern)?.length ?? 0);
   }, 0);
 }
 
-describe('one copy action per response in the timeline', () => {
-  it('stays absent between tool rounds, appears at run end, and keeps earlier responses', () => {
+const copyButtons = (conversation: Conversation) => countInTimeline(conversation, /aria-label="Copier"/g);
+const forkButtons = (conversation: Conversation) => countInTimeline(conversation, /aria-label="Forker"/g);
+const feedbackButtons = (conversation: Conversation) =>
+  countInTimeline(conversation, /Bonne réponse|Mauvaise réponse/g);
+const timestamps = (conversation: Conversation) => countInTimeline(conversation, /<time\b/g);
+
+describe('one copy and fork action per response in the timeline (no thumbs up/down)', () => {
+  it('stays absent between tool rounds, appears at run end with fork and time, and keeps earlier responses', () => {
     const conversation = new Conversation(openedSession(), PROJECT_ID);
     const feed = new EnvelopeFeed({ runId: 'run-copy' });
     conversation.apply(feed.next({ type: 'run_started', prompt: 'Teste', attachments: [], model: 'm' }));
@@ -27,6 +33,9 @@ describe('one copy action per response in the timeline', () => {
     expect(copyButtons(conversation)).toBe(0);
     conversation.apply(feed.next({ type: 'run_finished', outcome: 'succeeded', text: 'Résultat final.', turns: 4 }));
     expect(copyButtons(conversation)).toBe(1);
+    expect(forkButtons(conversation)).toBe(1);
+    expect(timestamps(conversation)).toBe(1);
+    expect(feedbackButtons(conversation)).toBe(0);
     conversation.apply(feed.next({ type: 'run_started', prompt: 'Encore', attachments: [], model: 'm' }, { runId: 'next-run' }));
     expect(copyButtons(conversation)).toBe(1);
   });

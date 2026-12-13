@@ -9,7 +9,6 @@ import {
   MousePointerClickIcon,
 } from 'lucide-react'
 import { RefreshCWIcon, useIconHover, type RefreshCWIconHandle } from '$lib/components/icons'
-import { Badge } from '$lib/components/ui/badge'
 import { Button } from '$lib/components/ui/button'
 import { Switch } from '$lib/components/ui/switch'
 import { t, useLanguage } from '$lib/i18n/i18n'
@@ -132,7 +131,8 @@ export function ExtensionsSettings() {
               <span id="computer-use-label" className="text-ui font-medium text-foreground">
                 Computer Use
               </span>
-              <Badge variant="outline">{t('common.builtIn')}</Badge>
+              <span className="h-2.5 w-px bg-border-strong" aria-hidden="true" />
+              <span className="text-caption text-muted-foreground">{t('common.builtIn')}</span>
             </div>
             {status && (
               <span className="text-caption text-muted-foreground" data-testid="computer-use-state">
@@ -148,12 +148,12 @@ export function ExtensionsSettings() {
           />
         </div>
         {status?.driver && (
-          <div className="flex items-center justify-between gap-3 p-3 text-ui">
+          <div className="flex items-center justify-between gap-3 px-3 py-2 text-caption">
             <span className="shrink-0 whitespace-nowrap text-muted-foreground">
               Cua Driver{status.driver.version ? ` ${status.driver.version}` : ''}
             </span>
             <span
-              className="min-w-0 truncate font-mono text-caption text-muted-foreground"
+              className="min-w-0 truncate font-mono text-muted-foreground/80"
               title={status.driver.path}
             >
               {status.driver.path}
@@ -204,7 +204,7 @@ export function ExtensionsSettings() {
                   className={cn(
                     'inline-flex items-center gap-1.5 text-ui',
                     state === 'granted'
-                      ? 'text-success'
+                      ? 'text-foreground'
                       : state === 'missing'
                         ? 'text-destructive'
                         : 'text-muted-foreground',
@@ -218,7 +218,7 @@ export function ExtensionsSettings() {
                   {permissionLabel(state)}
                 </span>
                 {state === 'missing' && (
-                  <Button size="sm" variant="secondary" onClick={() => void request(permission.id)}>
+                  <Button size="compact" variant="outline" onClick={() => void request(permission.id)}>
                     <ExternalLinkIcon aria-hidden="true" data-icon="inline-start" />
                     {t('settings.openSettings')}
                   </Button>

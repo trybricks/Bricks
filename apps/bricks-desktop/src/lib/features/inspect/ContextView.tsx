@@ -8,8 +8,9 @@ import { app, useApp } from '$lib/state/app'
 import { useConversation } from '$lib/state/conversation'
 import { Button } from '$lib/components/ui/button'
 import { Marker, MarkerContent, MarkerIcon } from '$lib/components/ui/marker'
+import { Progress } from '$lib/components/ui/progress'
 import { Spinner } from '$lib/components/ui/spinner'
-import { contextLine } from '$lib/features/context/contextView'
+import { contextGauge, contextLine, formatPercent } from '$lib/features/context/contextView'
 
 export function ContextView({ args: _args }: { args: InspectorState['args'] }) {
   useLanguage()
@@ -20,6 +21,8 @@ export function ContextView({ args: _args }: { args: InspectorState['args'] }) {
   const status = conv?.context ?? null
   const stale = conv?.contextStale ?? false
   const line = contextLine(status, stale)
+  const gauge = contextGauge(status, stale)
+  const meterPercent = gauge.ratio === null ? 0 : Math.round(gauge.ratio * 100)
   const busy = conv ? conv.running || conv.busy !== null : false
 
   // Compaction: the answer is the `compaction` event newer than the request,
@@ -58,15 +61,28 @@ export function ContextView({ args: _args }: { args: InspectorState['args'] }) {
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
-      <section className="flex flex-col gap-1" aria-label={t('inspect.contextUsage')}>
-        <p className="text-base font-medium tabular-nums">{line}</p>
+      <section className="flex flex-col gap-2.5" aria-label={t('inspect.contextUsage')}>
+        <div className="flex items-baseline justify-between gap-4">
+          <span className="text-ui text-muted-foreground">{t('context.contextUsed')}</span>
+          <p className="font-mono text-compact font-medium tabular-nums text-foreground">
+            {line}
+            {gauge.percent !== null && (
+              <span className="ml-1.5 font-normal text-muted-foreground">({formatPercent(gauge.percent)})</span>
+            )}
+          </p>
+        </div>
+        <Progress
+          value={meterPercent}
+          aria-label={t('context.contextUsed')}
+          className="h-1 bg-element-selected [&_[data-slot=progress-indicator]]:bg-foreground/80"
+        />
       </section>
 
       <div className="flex flex-wrap gap-2">
-        <Button variant="outline" size="sm" onClick={() => void compact()} disabled={busy || compactPending}>
+        <Button variant="outline" size="compact" onClick={() => void compact()} disabled={busy || compactPending}>
           {compactPending ? t('common.compacting') : t('inspect.compactNow')}
         </Button>
-        <Button variant="outline" size="sm" onClick={() => ui.open('clear')}>
+        <Button variant="ghost" size="compact" onClick={() => ui.open('clear')}>
           {t('inspect.clearContext')}
         </Button>
       </div>

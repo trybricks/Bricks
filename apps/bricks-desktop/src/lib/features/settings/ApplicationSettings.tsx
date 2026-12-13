@@ -41,21 +41,27 @@ export function ApplicationSettings() {
       ) : (
         <>
           <SettingsGroup title="Bricks">
-            <dl className="grid grid-cols-[auto_1fr] items-center gap-x-6 gap-y-2 p-3 text-ui">
-              <dt className="text-muted-foreground">{t('settings.name')}</dt>
-              <dd className="text-foreground">Bricks</dd>
-              <dt className="text-muted-foreground">{t('settings.version')}</dt>
-              <dd className="text-foreground tabular-nums" title={info.version}>
-                {versionLabel(info.version)}
-              </dd>
-              <dt className="text-muted-foreground">{t('settings.platform')}</dt>
-              <dd className="text-foreground">{platformLabel(info.platform)}</dd>
+            <dl className="divide-y divide-border-subtle text-ui">
+              <div className="flex items-baseline justify-between gap-4 px-3 py-2.5">
+                <dt className="text-muted-foreground">{t('settings.name')}</dt>
+                <dd className="text-foreground">Bricks</dd>
+              </div>
+              <div className="flex items-baseline justify-between gap-4 px-3 py-2.5">
+                <dt className="text-muted-foreground">{t('settings.version')}</dt>
+                <dd className="text-foreground tabular-nums" title={info.version}>
+                  {versionLabel(info.version)}
+                </dd>
+              </div>
+              <div className="flex items-baseline justify-between gap-4 px-3 py-2.5">
+                <dt className="text-muted-foreground">{t('settings.platform')}</dt>
+                <dd className="text-foreground">{platformLabel(info.platform)}</dd>
+              </div>
             </dl>
             <div className="flex items-center justify-between gap-3 p-3">
               <span className="min-w-0 truncate text-ui text-muted-foreground">{statusLine}</span>
               <Button
                 variant="outline"
-                size="sm"
+                size="compact"
                 className="shrink-0"
                 disabled={checking}
                 onClick={() => void onUpdateAction()}

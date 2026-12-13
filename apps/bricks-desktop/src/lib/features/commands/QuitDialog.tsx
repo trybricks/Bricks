@@ -1,6 +1,7 @@
 // Confirmation when quitting or closing while runs or open terminals are active:
 // lists any conversations with a run in progress and notes open terminals, then
 // closes the application through the native command.
+import { useState } from 'react'
 import { t, useLanguage } from '$lib/i18n/i18n'
 import {
   AlertDialog,
@@ -23,6 +24,7 @@ export interface QuitDialogProps {
 
 export function QuitDialog({ prompt, onClose }: QuitDialogProps) {
   useLanguage()
+  const [quitting, setQuitting] = useState(false)
 
   const runs = prompt?.runs ?? []
   const activeTerminals = prompt?.activeTerminals ?? 0
@@ -39,11 +41,15 @@ export function QuitDialog({ prompt, onClose }: QuitDialogProps) {
           : ''
 
   async function quit() {
+    if (quitting) return
+    setQuitting(true)
     try {
       await appQuit()
     } catch (e) {
       app.fail(e)
       onClose()
+    } finally {
+      setQuitting(false)
     }
   }
 
@@ -51,25 +57,24 @@ export function QuitDialog({ prompt, onClose }: QuitDialogProps) {
     <AlertDialog
       open={prompt !== null}
       onOpenChange={(open) => {
-        if (!open) onClose()
+        if (!open && !quitting) onClose()
       }}
     >
-      <AlertDialogContent>
-        <AlertDialogHeader>
+      <AlertDialogContent className="gap-0 overflow-hidden p-0 data-[size=default]:sm:max-w-sm">
+        <AlertDialogHeader className="place-items-start gap-1.5 px-5 py-4 text-left">
           <AlertDialogTitle>{t('commands.quitBricks')}</AlertDialogTitle>
-          {description && <AlertDialogDescription>{description}</AlertDialogDescription>}
+          <AlertDialogDescription className={description ? 'text-xs text-pretty' : 'sr-only'}>
+            {description || t('commands.quitBricks')}
+          </AlertDialogDescription>
         </AlertDialogHeader>
-        {runs.length > 0 && (
-          <ul className="list-disc pl-5 text-sm">
-            {runs.map((title, i) => (
-              <li key={i}>{title || t('composer.untitledConversation')}</li>
-            ))}
-          </ul>
-        )}
-        <AlertDialogFooter>
-          <AlertDialogCancel>{t('commands.stay')}</AlertDialogCancel>
+        <AlertDialogFooter className="border-t border-border-subtle px-5 py-3">
+          <AlertDialogCancel size="compact" disabled={quitting}>
+            {t('commands.stay')}
+          </AlertDialogCancel>
           {!updating && (
-            <AlertDialogAction onClick={() => void quit()}>{t('commands.quit')}</AlertDialogAction>
+            <AlertDialogAction size="compact" disabled={quitting} onClick={() => void quit()}>
+              {t('commands.quit')}
+            </AlertDialogAction>
           )}
         </AlertDialogFooter>
       </AlertDialogContent>

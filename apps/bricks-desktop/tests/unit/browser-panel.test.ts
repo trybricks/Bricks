@@ -2,13 +2,30 @@
 // Unit coverage for the integrated browser panel: DOM occlusion detection,
 // BrowserStore state transitions / panel open requests, and TopBar browser toggle.
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
-import { renderHtml } from './react-test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createElement } from 'react'
+import { flushReact, mountReact, renderHtml, tickReact, type MountedComponent } from './react-test-utils'
 import { hasOccludingOverlay } from '../../src/lib/features/browser/overlayWatcher'
 import { resolveOmniboxInput } from '../../src/lib/features/browser/omnibox'
-import { BrowserStore } from '../../src/lib/state/browser'
+import { browser, BrowserStore, EMPTY_BROWSER_STATE } from '../../src/lib/state/browser'
 import type { BrowserState } from '../../src/lib/ipc/bindings/BrowserState'
+import { setLanguage } from '$lib/i18n/i18n'
+import { TooltipProvider } from '$lib/components/ui/tooltip'
 import TopBar from '../../src/lib/layout/TopBar'
+import BrowserPanel from '../../src/lib/features/browser/BrowserPanel'
+
+const ipcMocks = vi.hoisted(() => ({
+  invoke: vi.fn(),
+}))
+
+vi.mock('@tauri-apps/api/core', () => {
+  class Channel {
+    onmessage: ((event: unknown) => void) | null = null
+  }
+  return { Channel, invoke: (cmd: string, args?: unknown) => ipcMocks.invoke(cmd, args) }
+})
+
+vi.mock('@tauri-apps/api/dialog', () => ({ open: vi.fn() }))
 
 function makeRect(left: number, top: number, width: number, height: number): DOMRect {
   return {
@@ -161,10 +178,15 @@ describe('BrowserStore', () => {
     active_tab_id: 'tab-1',
     visible: true,
     agent_paused: false,
+    handoff_reason: null,
     panel_requested: false,
     downloads: [],
     state_seq: 1,
     ...overrides,
+  })
+
+  it('defaults EMPTY_BROWSER_STATE handoff_reason to null', () => {
+    expect(EMPTY_BROWSER_STATE.handoff_reason).toBeNull()
   })
 
   it('applies state updates and resolves activeTab', () => {
@@ -261,5 +283,147 @@ describe('resolveOmniboxInput', () => {
     expect(resolveOmniboxInput('javascript:alert(1)')).toBe('javascript:alert(1)')
     expect(resolveOmniboxInput('file:///etc/passwd')).toBe('file:///etc/passwd')
     expect(resolveOmniboxInput('data:text/html,hi')).toBe('data:text/html,hi')
+  })
+})
+
+describe('BrowserPanel handoff and agent banner', () => {
+  let target: HTMLDivElement
+  let mounted: MountedComponent<object> | null = null
+  const originalResizeObserver = globalThis.ResizeObserver
+
+  function BrowserPanelHarness() {
+    return createElement(TooltipProvider, null, createElement(BrowserPanel))
+  }
+
+  const makeState = (overrides: Partial<BrowserState> = {}): BrowserState => ({
+    tabs: [
+      {
+        id: 'tab-1',
+        label: 'browser-tab-1',
+        url: 'https://example.com',
+        title: 'Example',
+        loading: false,
+        can_go_back: false,
+        can_go_forward: false,
+        controlled_by_agent: null,
+      },
+    ],
+    active_tab_id: 'tab-1',
+    visible: true,
+    agent_paused: false,
+    handoff_reason: null,
+    panel_requested: false,
+    downloads: [],
+    state_seq: 100,
+    ...overrides,
+  })
+
+  beforeEach(() => {
+    setLanguage('en')
+    ipcMocks.invoke.mockReset()
+    ipcMocks.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === 'browser_tabs_state') return browser.state
+      if (cmd === 'browser_agent_resume') {
+        return makeState({
+          agent_paused: false,
+          handoff_reason: null,
+          state_seq: (browser.state.state_seq ?? 0) + 1,
+        })
+      }
+      return makeState()
+    })
+    if (!globalThis.ResizeObserver) {
+      globalThis.ResizeObserver = class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      } as unknown as typeof ResizeObserver
+    }
+    target = document.createElement('div')
+    document.body.appendChild(target)
+  })
+
+  afterEach(() => {
+    mounted?.unmount()
+    mounted = null
+    target.remove()
+    browser.state = { ...EMPTY_BROWSER_STATE }
+    setLanguage('fr')
+    globalThis.ResizeObserver = originalResizeObserver
+  })
+
+  it('renders the handoff banner with reason and resume action when handoff_reason is set', async () => {
+    const reason = 'Complete two-factor authentication to continue'
+    browser.applyState(makeState({ handoff_reason: reason, agent_paused: true, state_seq: 101 }))
+
+    mounted = mountReact(BrowserPanelHarness, { target })
+    await tickReact()
+
+    const alert = target.querySelector('[data-slot="alert"]')
+    expect(alert).not.toBeNull()
+    expect(alert?.textContent).toContain('Human handoff')
+    expect(alert?.textContent).toContain(reason)
+
+    flushReact(() => setLanguage('fr'))
+    expect(alert?.textContent).toContain('Relais humain demandé')
+    expect(alert?.textContent).toContain('Reprendre l’agent')
+
+    const resumeButton = [...alert!.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Reprendre l’agent'),
+    ) as HTMLButtonElement | undefined
+    expect(resumeButton).toBeDefined()
+
+    flushReact(() => resumeButton?.click())
+    await tickReact()
+    expect(ipcMocks.invoke).toHaveBeenCalledWith('browser_agent_resume', undefined)
+    expect(target.querySelector('[data-slot="alert"]')).toBeNull()
+  })
+
+  it('shows the handoff banner even when agent_paused is false and controlled_by_agent is null', async () => {
+    browser.applyState(
+      makeState({
+        handoff_reason: 'Solve the login prompt manually',
+        agent_paused: false,
+        state_seq: 102,
+      }),
+    )
+
+    mounted = mountReact(BrowserPanelHarness, { target })
+    await tickReact()
+
+    const alert = target.querySelector('[data-slot="alert"]')
+    expect(alert).not.toBeNull()
+    expect(alert?.textContent).toContain('Human handoff')
+    expect(alert?.textContent).toContain('Solve the login prompt manually')
+  })
+
+  it('preserves the compact agent banner when handoff_reason is null or empty', async () => {
+    browser.applyState(
+      makeState({
+        handoff_reason: '',
+        agent_paused: false,
+        tabs: [
+          {
+            id: 'tab-1',
+            label: 'browser-tab-1',
+            url: 'https://example.com',
+            title: 'Example',
+            loading: false,
+            can_go_back: false,
+            can_go_forward: false,
+            controlled_by_agent: 'agent-1',
+          },
+        ],
+        state_seq: 103,
+      }),
+    )
+
+    mounted = mountReact(BrowserPanelHarness, { target })
+    await tickReact()
+
+    expect(target.querySelector('[data-slot="alert"]')).toBeNull()
+    expect(target.textContent).toContain('Controlled by agent')
+    expect(target.textContent).toContain('Pause agent')
+    expect(target.textContent).not.toContain('Human handoff')
   })
 })

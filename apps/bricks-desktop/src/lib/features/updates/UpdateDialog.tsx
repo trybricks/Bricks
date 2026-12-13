@@ -125,53 +125,56 @@ export function UpdateDialog({ open, onOpenChange }: UpdateDialogProps) {
       open={open}
       onOpenChange={(next) => {
         if (!next && busy && status.phase === 'ready') return
+        if (!next) setActionError(null)
         onOpenChange(next)
       }}
     >
-      <DialogContent className="sm:max-w-md">
+      <DialogContent className="flex max-h-[85vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-md">
         {status.phase === 'downloading' && meta ? (
           <>
-            <DialogHeader>
+            <DialogHeader className="shrink-0 border-b border-border-subtle px-5 py-3.5 pr-12">
               <DialogTitle>{t('updates.downloadingTitle', { version: meta.version })}</DialogTitle>
-              <DialogDescription>
+              <DialogDescription className="text-xs">
                 {t('updates.versionTransition', {
                   current: meta.current_version,
                   next: meta.version,
                 })}
               </DialogDescription>
             </DialogHeader>
-            <div className="flex flex-col gap-2 py-2">
+            <div className="flex flex-col gap-2.5 px-5 py-4">
               <Progress
                 value={percent ?? 100}
                 max={100}
                 className={percent == null ? 'animate-pulse' : undefined}
               />
-              <p className="text-ui text-muted-foreground tabular-nums">
+              <p className="text-xs text-muted-foreground tabular-nums">
                 {t('updates.downloadProgress', { version: meta.version, progress: progressText })}
               </p>
             </div>
-            <DialogFooter>
-              <Button variant="outline" disabled={busy} onClick={() => void handleCancel()}>
+            <DialogFooter className="shrink-0 border-t border-border-subtle px-5 py-3">
+              <Button variant="outline" size="compact" disabled={busy} onClick={() => void handleCancel()}>
                 {t('updates.cancelDownload')}
               </Button>
-              <Button onClick={() => onOpenChange(false)}>{t('updates.background')}</Button>
+              <Button size="compact" onClick={() => onOpenChange(false)}>
+                {t('updates.background')}
+              </Button>
             </DialogFooter>
           </>
         ) : status.phase === 'ready' && meta ? (
           <>
-            <DialogHeader>
+            <DialogHeader className="shrink-0 border-b border-border-subtle px-5 py-3.5 pr-12">
               <DialogTitle>{t('updates.readyTitle', { version: meta.version })}</DialogTitle>
-              <DialogDescription>
+              <DialogDescription className="text-xs">
                 {t('updates.versionTransition', {
                   current: meta.current_version,
                   next: meta.version,
                 })}
               </DialogDescription>
             </DialogHeader>
-            <div className="flex flex-col gap-3 py-1">
+            <div className="flex flex-col gap-3 px-5 py-4">
               <p className="text-ui text-foreground">{t('updates.readyPrompt', { version: meta.version })}</p>
               {hasActiveRuns && (
-                <Alert variant="warning">
+                <Alert variant="destructive">
                   <TriangleAlertIcon aria-hidden="true" />
                   <AlertDescription>{t('updates.activeAgentWarning')}</AlertDescription>
                 </Alert>
@@ -183,11 +186,11 @@ export function UpdateDialog({ open, onOpenChange }: UpdateDialogProps) {
                 </Alert>
               )}
             </div>
-            <DialogFooter>
-              <Button variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>
+            <DialogFooter className="shrink-0 border-t border-border-subtle px-5 py-3">
+              <Button variant="outline" size="compact" disabled={busy} onClick={() => onOpenChange(false)}>
                 {t('updates.later')}
               </Button>
-              <Button disabled={busy} onClick={() => void handleInstall()}>
+              <Button size="compact" disabled={busy} onClick={() => void handleInstall()}>
                 {busy ? (
                   <Spinner data-icon="inline-start" />
                 ) : (
@@ -199,21 +202,21 @@ export function UpdateDialog({ open, onOpenChange }: UpdateDialogProps) {
           </>
         ) : meta ? (
           <>
-            <DialogHeader>
+            <DialogHeader className="shrink-0 border-b border-border-subtle px-5 py-3.5 pr-12">
               <DialogTitle>{t('updates.title')}</DialogTitle>
-              <DialogDescription>
+              <DialogDescription className="text-xs">
                 {t('updates.versionTransition', {
                   current: meta.current_version,
                   next: meta.version,
                 })}
               </DialogDescription>
             </DialogHeader>
-            <div className="flex flex-col gap-3 py-1">
+            <div className="flex min-h-0 flex-1 flex-col gap-3 px-5 py-4">
               {pubDate && (
-                <p className="text-xs text-muted-foreground">{t('updates.publishedOn', { date: pubDate })}</p>
+                <p className="text-caption text-muted-foreground">{t('updates.publishedOn', { date: pubDate })}</p>
               )}
-              <ScrollArea className="rounded-md border border-border bg-muted/40" viewportClass="max-h-56">
-                <div className="p-3 text-ui whitespace-pre-wrap text-foreground">
+              <ScrollArea className="rounded-xl border border-border-subtle bg-surface" viewportClass="max-h-56">
+                <div className="p-3.5 text-ui whitespace-pre-wrap text-foreground">
                   {meta.notes?.trim() || t('updates.noReleaseNotes')}
                 </div>
               </ScrollArea>
@@ -229,15 +232,16 @@ export function UpdateDialog({ open, onOpenChange }: UpdateDialogProps) {
                 </Alert>
               ) : null}
             </div>
-            <DialogFooter className="sm:justify-between">
-              <Button variant="ghost" disabled={busy} onClick={() => void handleIgnore()}>
+            <DialogFooter className="shrink-0 border-t border-border-subtle px-5 py-3 sm:justify-between">
+              <Button variant="ghost" size="compact" disabled={busy} onClick={() => void handleIgnore()}>
                 {t('updates.ignoreVersion')}
               </Button>
               <div className="flex items-center gap-2">
-                <Button variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>
+                <Button variant="outline" size="compact" disabled={busy} onClick={() => onOpenChange(false)}>
                   {t('updates.later')}
                 </Button>
                 <Button
+                  size="compact"
                   disabled={busy}
                   onMouseEnter={downloadHover.onMouseEnter}
                   onMouseLeave={downloadHover.onMouseLeave}
@@ -255,53 +259,56 @@ export function UpdateDialog({ open, onOpenChange }: UpdateDialogProps) {
           </>
         ) : status.phase === 'checking' ? (
           <>
-            <DialogHeader>
+            <DialogHeader className="shrink-0 border-b border-border-subtle px-5 py-3.5 pr-12">
               <DialogTitle>{t('updates.title')}</DialogTitle>
-              <DialogDescription>{t('updates.checkingHint')}</DialogDescription>
+              <DialogDescription className="text-xs">{t('updates.checkingHint')}</DialogDescription>
             </DialogHeader>
-            <div className="flex items-center gap-2.5 py-3 text-ui text-muted-foreground">
+            <div className="flex items-center gap-2.5 px-5 py-4 text-ui text-muted-foreground">
               <Spinner />
               <span>{t('updates.checking')}</span>
             </div>
-            <DialogFooter>
-              <Button variant="outline" onClick={() => onOpenChange(false)}>
+            <DialogFooter className="shrink-0 border-t border-border-subtle px-5 py-3">
+              <Button variant="outline" size="compact" onClick={() => onOpenChange(false)}>
                 {t('common.close')}
               </Button>
             </DialogFooter>
           </>
         ) : status.phase === 'error' ? (
           <>
-            <DialogHeader>
+            <DialogHeader className="shrink-0 border-b border-border-subtle px-5 py-3.5 pr-12">
               <DialogTitle>{t('updates.title')}</DialogTitle>
+              <DialogDescription className="sr-only">{t('updates.title')}</DialogDescription>
             </DialogHeader>
-            <Alert variant="destructive">
-              <TriangleAlertIcon aria-hidden="true" />
-              <AlertDescription>{t('updates.checkFailed', { message: status.message })}</AlertDescription>
-            </Alert>
-            <DialogFooter>
-              <Button variant="outline" onClick={() => onOpenChange(false)}>
+            <div className="px-5 py-4">
+              <Alert variant="destructive">
+                <TriangleAlertIcon aria-hidden="true" />
+                <AlertDescription>{t('updates.checkFailed', { message: status.message })}</AlertDescription>
+              </Alert>
+            </div>
+            <DialogFooter className="shrink-0 border-t border-border-subtle px-5 py-3">
+              <Button variant="outline" size="compact" onClick={() => onOpenChange(false)}>
                 {t('common.close')}
               </Button>
-              <Button disabled={busy} onClick={() => void handleCheck()}>
+              <Button size="compact" disabled={busy} onClick={() => void handleCheck()}>
                 {t('updates.retry')}
               </Button>
             </DialogFooter>
           </>
         ) : (
           <>
-            <DialogHeader>
+            <DialogHeader className="shrink-0 border-b border-border-subtle px-5 py-3.5 pr-12">
               <DialogTitle>{t('updates.title')}</DialogTitle>
-              <DialogDescription>{t('updates.currentVersionHint', { version: infoVersion })}</DialogDescription>
+              <DialogDescription className="text-xs">{t('updates.currentVersionHint', { version: infoVersion })}</DialogDescription>
             </DialogHeader>
-            <div className="flex items-center gap-2 py-2 text-ui text-foreground">
-              <CheckCircle2Icon aria-hidden="true" className="size-4 text-emerald-600" />
+            <div className="flex items-center gap-2 px-5 py-4 text-ui text-foreground">
+              <CheckCircle2Icon aria-hidden="true" className="size-4 text-muted-foreground" />
               <span>{t('updates.upToDate')}</span>
             </div>
-            <DialogFooter>
-              <Button variant="outline" onClick={() => onOpenChange(false)}>
+            <DialogFooter className="shrink-0 border-t border-border-subtle px-5 py-3">
+              <Button variant="outline" size="compact" onClick={() => onOpenChange(false)}>
                 {t('common.close')}
               </Button>
-              <Button disabled={busy} onClick={() => void handleCheck()}>
+              <Button size="compact" disabled={busy} onClick={() => void handleCheck()}>
                 {t('updates.checkForUpdates')}
               </Button>
             </DialogFooter>

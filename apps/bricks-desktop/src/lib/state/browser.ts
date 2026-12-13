@@ -10,6 +10,7 @@ export const EMPTY_BROWSER_STATE: BrowserState = {
   active_tab_id: null,
   visible: false,
   agent_paused: false,
+  handoff_reason: null,
   panel_requested: false,
   downloads: [],
   state_seq: 0,

@@ -72,7 +72,7 @@ export function CommandPalette({
   }, [id, activeIndex, items])
 
   return (
-    <div className="absolute inset-x-0 bottom-full z-20 mb-2 overflow-hidden rounded-xl border bg-popover p-1.5 text-popover-foreground shadow-float">
+    <div className="absolute inset-x-0 bottom-full z-20 mb-2 overflow-hidden rounded-xl border border-border-strong/55 bg-popover p-1.5 text-popover-foreground shadow-float">
       {status === 'loading' && items.length === 0 ? (
         <p role="status" className="px-2.5 py-1.5 text-sm text-muted-foreground">
           {labels?.loading ?? t('commands.loadingCommands')}
@@ -108,8 +108,8 @@ export function CommandPalette({
                   aria-keyshortcuts={shortcut?.toString()}
                   tabIndex={-1}
                   className={cn(
-                    'flex min-h-7 cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-ui',
-                    i === activeIndex && 'bg-accent text-accent-foreground',
+                    'flex min-h-7 cursor-pointer items-center gap-2 rounded-lg px-2 py-1 text-ui',
+                    i === activeIndex && 'bg-element-selected text-foreground',
                   )}
                   onMouseDown={(e) => e.preventDefault()}
                   onMouseEnter={() => onHover(i)}

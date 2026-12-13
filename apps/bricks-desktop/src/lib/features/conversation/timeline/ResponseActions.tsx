@@ -1,43 +1,27 @@
-// The actions of a complete response: rate it (« Bonne réponse », « Mauvaise
-// réponse », one at a time) and copy its Markdown (all its assistant segments,
-// no reasoning, tools, notices or summary).
+// The actions of a complete response: copy its Markdown, fork the conversation,
+// and show when the answer finished.
 import { useEffect, useRef, useState } from 'react'
-import { CheckIcon, ThumbsDownIcon, ThumbsUpIcon } from 'lucide-react'
+import { CheckIcon, GitForkIcon } from 'lucide-react'
 import { CopyIcon, useIconHover, type CopyIconHandle } from '$lib/components/icons'
-import { t, useLanguage } from '$lib/i18n/i18n'
+import { localeTag, t, useLanguage } from '$lib/i18n/i18n'
 import { MessageFooter } from '$lib/components/ui/message'
-import { Toggle } from '$lib/components/ui/toggle'
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '$lib/components/ui/tooltip'
-import { ratings, useRating, type Rating } from '../feedback'
+import { TooltipProvider } from '$lib/components/ui/tooltip'
+import { useClock } from '$lib/features/navigation/clock'
+import { shortRelativeDate } from '$lib/features/navigation/format'
+import { app } from '$lib/state/app'
 import MessageAction from './MessageAction'
 
 export interface ResponseActionsProps {
   text: string
   sessionId: string
+  finishedAt?: number | null
 }
 
-/** A rating belongs to this exact answer: its conversation and its text. */
-function textHash(value: string): string {
-  let h = 5381
-  for (let i = 0; i < value.length; i++) h = ((h << 5) + h + value.charCodeAt(i)) | 0
-  return (h >>> 0).toString(36) + value.length.toString(36)
-}
-
-export function ResponseActions({ text, sessionId }: ResponseActionsProps) {
+export function ResponseActions({ text, sessionId, finishedAt = null }: ResponseActionsProps) {
   useLanguage()
-  const key = ratings.key(sessionId, textHash(text))
-  const rating = useRating(key)
-
-  const choices = [
-    { value: 'good' as Rating, label: t('conversation.goodResponse'), Icon: ThumbsUpIcon },
-    { value: 'bad' as Rating, label: t('conversation.badResponse'), Icon: ThumbsDownIcon },
-  ]
-
-  function rate(value: Rating, pressed: boolean) {
-    ratings.set(key, pressed ? value : null)
-  }
-
+  const now = useClock()
   const [copied, setCopied] = useState(false)
+  const [forking, setForking] = useState(false)
   const [copyError, setCopyError] = useState<string | null>(null)
   const copyHover = useIconHover<CopyIconHandle>()
   const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
@@ -56,25 +40,19 @@ export function ResponseActions({ text, sessionId }: ResponseActionsProps) {
     }
   }
 
+  async function fork() {
+    if (!sessionId || forking) return
+    setForking(true)
+    try {
+      await app.forkSession(sessionId)
+    } finally {
+      setForking(false)
+    }
+  }
+
   return (
     <TooltipProvider delayDuration={400}>
       <MessageFooter className="mt-1 gap-0.5 px-0 py-0.5">
-        {choices.map(({ value, label, Icon }) => (
-          <Tooltip key={value}>
-            <TooltipTrigger asChild>
-              <Toggle
-                size="sm"
-                className="size-6 min-w-6 rounded-md px-0 [&_svg:not([class*='size-'])]:size-3"
-                aria-label={label}
-                pressed={rating === value}
-                onPressedChange={(pressed) => rate(value, pressed)}
-              >
-                <Icon aria-hidden="true" />
-              </Toggle>
-            </TooltipTrigger>
-            <TooltipContent>{label}</TooltipContent>
-          </Tooltip>
-        ))}
         <MessageAction
           label={t('common.copy')}
           onclick={() => void copy()}
@@ -83,6 +61,24 @@ export function ResponseActions({ text, sessionId }: ResponseActionsProps) {
         >
           {copied ? <CheckIcon aria-hidden="true" /> : <CopyIcon ref={copyHover.ref} aria-hidden="true" />}
         </MessageAction>
+        {sessionId && (
+          <MessageAction
+            label={t('navigation.fork')}
+            disabled={forking}
+            onclick={() => void fork()}
+          >
+            <GitForkIcon aria-hidden="true" />
+          </MessageAction>
+        )}
+        {finishedAt !== null && Number.isFinite(finishedAt) && (
+          <time
+            dateTime={new Date(finishedAt).toISOString()}
+            title={new Date(finishedAt).toLocaleString(localeTag())}
+            className="ml-1 text-caption tabular-nums text-muted-foreground"
+          >
+            {shortRelativeDate(finishedAt, now)}
+          </time>
+        )}
         {copyError && (
           <p className="ml-2 font-normal text-destructive" role="alert">
             {t('conversation.couldNotCopy', { copyError })}

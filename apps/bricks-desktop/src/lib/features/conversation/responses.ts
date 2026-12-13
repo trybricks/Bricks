@@ -18,13 +18,10 @@ export interface ResponseGroup {
    * one, else the last item of the response. `null` when empty.
    */
   anchorItemId: string | null
-  /** The run ended (or the stored history, which only holds ended runs). */
+  /** Whether the run ended (or the stored history, which only holds ended runs). */
   complete: boolean
-  /**
-   * The answer's text: its text segments in order (each trimmed, empty ones left
-   * out), joined by a blank line. No reasoning, tool, notice or summary. A stored
-   * run with a record uses the record's text; otherwise the items'.
-   */
+  /** Timestamp (ms) when the run finished, when known. */
+  finishedAt: number | null
   copyText: string
 }
 
@@ -99,6 +96,7 @@ function finish(
     assistantItemIds: open.items.filter((i) => i.kind === 'assistant').map((i) => i.id),
     anchorItemId: open.endItemId ?? last?.id ?? null,
     complete,
+    finishedAt: run?.finishedAt ?? record?.finished_at ?? null,
     copyText,
   }
 }

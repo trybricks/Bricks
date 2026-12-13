@@ -114,6 +114,19 @@ describe('ReaderPanel: the tabs share the width', () => {
 		const closeLine = panel.split('\n').find((line) => line.includes('size-5'));
 		expect(closeLine).toContain('shrink-0');
 	});
+
+	it('renders file chrome in UI sans while keeping the file content monospace', () => {
+		const monoLines = panel
+			.split('\n')
+			.map((line, i) => ({ line, num: i + 1 }))
+			.filter(({ line }) => line.includes('font-mono'));
+		expect(monoLines).toHaveLength(1);
+		expect(monoLines[0]?.line).toContain('min-w-max py-1 font-mono');
+		expect(source('lib/features/conversation/timeline/EditRow.tsx')).not.toContain('font-mono');
+		expect(source('lib/features/conversation/timeline/ApprovalCard.tsx')).toContain(
+			'<span className="min-w-0 break-all">{file.path}</span>',
+		);
+	});
 });
 
 describe('Composer: a rounded card, with no project strip', () => {

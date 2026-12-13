@@ -187,6 +187,7 @@ describe('Composer `+` menu, `/` palette + skills, and bold skills indicator', (
 
 		const mentionPaletteSrc = readSrc('lib/features/composer/MentionPalette.tsx');
 		expect(mentionPaletteSrc).toContain('rounded-xl border bg-popover');
+		expect(mentionPaletteSrc).not.toContain('font-mono');
 	});
 
 	it('renders CommandPalette with single-line rows, colored icons, short names, and no args or alias badges', () => {

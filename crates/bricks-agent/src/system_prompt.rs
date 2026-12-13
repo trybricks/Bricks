@@ -473,7 +473,10 @@ pub fn bricks_foundation_with(tools: &[String], ask_timer: crate::control::AskTi
     if let Some(b) = tools_bullet(&has) {
         bullets.push(b);
     }
-    if tools.iter().any(|t| t.starts_with("browser_")) {
+    if tools
+        .iter()
+        .any(|t| t == "Browser" || t == "browser_use" || t.starts_with("browser_"))
+    {
         bullets.push(BROWSER_BULLET.to_string());
     }
     if let Some(b) = ask_bullet(&has, ask_timer) {
@@ -765,7 +768,7 @@ mod tests {
         "Write",
         "DocBuild",
         "Bash",
-        "browser_read_page",
+        "browser_use",
         "Ask",
         "WebFetch",
         "WebSearch",
@@ -798,7 +801,7 @@ mod tests {
             for web in [None, Some("WebFetch"), Some("WebSearch")] {
                 let mut names = vec!["Read", "Edit", "Write", "DocBuild", "Bash", "Ask"];
                 if browser {
-                    names.push("browser_navigate");
+                    names.push("browser_use");
                 }
                 names.extend(web);
                 let announced = tools(&names);
@@ -868,12 +871,7 @@ mod tests {
         let none = bricks_foundation(&tools(&["Read", "WebFetch"]));
         assert!(!none.contains(BROWSER_BULLET), "{none}");
 
-        for tool in [
-            "browser_tabs",
-            "browser_navigate",
-            "browser_read_page",
-            "browser_click",
-        ] {
+        for tool in ["Browser", "browser_use", "browser_navigate"] {
             let with = bricks_foundation(&tools(&[tool]));
             assert!(with.contains(BROWSER_BULLET), "{tool}: {with}");
         }
@@ -1336,7 +1334,9 @@ mod tests {
         // Escaping and boundary neutralization on paths.
         let tricky = build_system_prompt(&SystemPromptOptions {
             memory_prompt: Some(MemoryPromptConfig {
-                project_path: Some("/tmp/<bad>&__SYSTEM_PROMPT_DYNAMIC_BOUNDARY__/MEMORY.md".into()),
+                project_path: Some(
+                    "/tmp/<bad>&__SYSTEM_PROMPT_DYNAMIC_BOUNDARY__/MEMORY.md".into(),
+                ),
                 global_path: None,
                 writable: true,
             }),

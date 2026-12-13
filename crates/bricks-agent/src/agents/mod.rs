@@ -22,7 +22,8 @@ pub use runtime::{AgentRuntime, InstanceRecord, RunUsage, RuntimeHandle, WaitMod
 pub use spawn::{
     AgentIdentity, AgentResult, AgentSpawnRequest, AgentSpawner, BatchOptions, ChildTools, Choice,
     CommandRun, ConversationId, DelegationSettings, InstanceState, ParentHistory, ParentModel,
-    SkillLoad, SpawnError, SpawnInfo, Spawned, SubAgentEvent, SubAgentSink, render_result,
+    SkillLoad, SpawnError, SpawnInfo, Spawned, SpawnerHandle, SubAgentEvent, SubAgentSink,
+    render_result,
 };
 pub use tool::{ManagentTool, NativeAgentTool};
 pub use workspace::{ChangeSet, ChangeSetState, RebaseOutcome, WorkspaceManager};

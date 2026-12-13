@@ -4,7 +4,7 @@ import { useRef, useState } from 'react'
 import { SearchIcon } from 'lucide-react'
 import { t, useLanguage } from '$lib/i18n/i18n'
 import { Button } from '$lib/components/ui/button'
-import { Dialog, DialogContent, DialogTitle } from '$lib/components/ui/dialog'
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '$lib/components/ui/dialog'
 import { Input } from '$lib/components/ui/input'
 import { ScrollArea } from '$lib/components/ui/scroll-area'
 import { Tooltip, TooltipContent, TooltipTrigger } from '$lib/components/ui/tooltip'
@@ -61,13 +61,14 @@ export function SearchDialog() {
       <Dialog open={open} onOpenChange={onOpenChange}>
         <DialogContent
           showCloseButton={false}
-          className="top-[15vh] translate-y-0 gap-0 overflow-hidden p-0 sm:max-w-lg"
+          className="top-[15vh] translate-y-0 gap-0 overflow-hidden rounded-xl border border-border-strong/55 bg-popover p-0 shadow-float sm:max-w-lg"
           onCloseAutoFocus={onCloseAutoFocus}
         >
           <DialogTitle className="sr-only">{LABEL}</DialogTitle>
-          <div className="relative border-b border-border">
+          <DialogDescription className="sr-only">{LABEL}</DialogDescription>
+          <div className="relative border-b border-border-subtle">
             <SearchIcon
-              className="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-muted-foreground"
+              className="pointer-events-none absolute top-1/2 left-3.5 size-3.5 -translate-y-1/2 text-muted-foreground"
               aria-hidden="true"
             />
             <Input
@@ -78,12 +79,12 @@ export function SearchDialog() {
               aria-label={t('navigation.titlesAndMessages', { LABEL })}
               autoComplete="off"
               spellCheck={false}
-              className="h-11 rounded-none border-0 pl-10 text-ui shadow-none focus-visible:ring-0 dark:bg-transparent"
+              className="h-10 rounded-none border-0 bg-transparent pl-9 text-ui shadow-none focus-visible:ring-0 dark:bg-transparent"
             />
           </div>
           {query.trim() && (
-            <ScrollArea viewportClass="max-h-[60vh]">
-              <div className="pt-2">
+            <ScrollArea viewportClass="max-h-[56vh]">
+              <div className="p-1.5">
                 <SearchResults query={query} onQueryChange={setQuery} onOpened={onResultOpened} />
               </div>
             </ScrollArea>

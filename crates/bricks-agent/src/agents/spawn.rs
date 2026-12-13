@@ -962,11 +962,67 @@ struct ParentCtx {
     long_term_memory: Option<Arc<dyn bricks_memory::LongTermMemory>>,
 }
 
+/// The shared spawner of the agent whose tool context this is.
+#[derive(Clone)]
+pub struct SpawnerHandle(pub Arc<AgentSpawner>);
+
+/// Wraps a host [`crate::ToolLender`] under a sub-agent profile's
+/// [`ToolPolicy`]: filters active and deferred tools, and promotes allowed
+/// deferred tools into active upfront tools when the profile uses an explicit
+/// allowlist (`ToolPolicy::Allow`).
+struct ProfileFilteredLender {
+    inner: Arc<dyn crate::ToolLender>,
+    policy: ToolPolicy,
+    allow_browser_delegation: bool,
+}
+
+impl crate::ToolLender for ProfileFilteredLender {
+    fn tools(&self) -> Vec<Arc<dyn Tool>> {
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for t in self.inner.tools() {
+            if t.name() == "browser_use" && !self.allow_browser_delegation {
+                continue;
+            }
+            if self.policy.allows_tool(t.name()) && seen.insert(t.name().to_string()) {
+                out.push(t);
+            }
+        }
+        if matches!(self.policy, ToolPolicy::Allow(_)) {
+            for t in self.inner.deferred_tools() {
+                if self.policy.allows_tool(t.name()) && seen.insert(t.name().to_string()) {
+                    out.push(t);
+                }
+            }
+        }
+        out
+    }
+
+    fn deferred_tools(&self) -> Vec<Arc<dyn Tool>> {
+        if matches!(self.policy, ToolPolicy::Allow(_)) {
+            return Vec::new();
+        }
+        self.inner
+            .deferred_tools()
+            .into_iter()
+            .filter(|t| {
+                !(t.name() == "browser_use" && !self.allow_browser_delegation)
+                    && self.policy.allows_tool(t.name())
+            })
+            .collect()
+    }
+
+    fn mcp_instructions(&self) -> Vec<(String, String)> {
+        self.inner.mcp_instructions()
+    }
+}
+
 /// One per session (or embedding): shared by every delegation tool.
 pub struct AgentSpawner {
     catalog: Arc<dyn ModelCatalog>,
     profiles: Arc<ProfileCatalog>,
     tools: ChildTools,
+    tool_lender: Option<Arc<dyn crate::ToolLender>>,
     bricks: BricksConfig,
     settings: DelegationSettings,
     /// Where children's transcripts are stored.
@@ -1022,6 +1078,7 @@ impl AgentSpawner {
             catalog,
             profiles,
             tools,
+            tool_lender: None,
             bricks,
             settings,
             artifacts_dir: None,
@@ -1049,6 +1106,16 @@ impl AgentSpawner {
 
     pub fn with_session_id(mut self, id: impl Into<String>) -> Self {
         self.session_id = id.into();
+        self
+    }
+
+    pub fn with_tool_lender(mut self, lender: Arc<dyn crate::ToolLender>) -> Self {
+        self.tool_lender = Some(lender);
+        self
+    }
+
+    pub fn with_tool_lender_opt(mut self, lender: Option<Arc<dyn crate::ToolLender>>) -> Self {
+        self.tool_lender = lender;
         self
     }
 
@@ -2065,6 +2132,9 @@ impl AgentSpawner {
             ext.insert(j.clone());
         }
         ext.insert(super::runtime::RuntimeHandle(Arc::clone(&self.runtime)));
+        if child_depth < self.settings.max_depth {
+            ext.insert(SpawnerHandle(Arc::clone(self)));
+        }
         // The profile's skills, as validated before the launch: whole, in
         // the system prompt (where compaction never removes them).
         // Assembled for each of its requests, from its own tools, model,
@@ -2125,6 +2195,13 @@ impl AgentSpawner {
         }
         if let Some(access) = &pc.skills {
             b = b.skills(access.clone()).preloaded_skills(preloaded);
+        }
+        if let Some(lender) = &self.tool_lender {
+            b = b.tool_lender(Arc::new(ProfileFilteredLender {
+                inner: Arc::clone(lender),
+                policy: profile.tools.clone(),
+                allow_browser_delegation: child_depth < self.settings.max_depth,
+            }));
         }
         let agent = Arc::new(
             b.build()
@@ -2961,8 +3038,7 @@ mod tests {
         // subagent_memory_write = true -> ReadWrite by default.
         let mut cfg_rw = BricksConfig::default();
         cfg_rw.agents.subagent_memory_write = true;
-        let spawner_rw =
-            AgentSpawner::new(catalog, profiles, Arc::new(Vec::new), cfg_rw);
+        let spawner_rw = AgentSpawner::new(catalog, profiles, Arc::new(Vec::new), cfg_rw);
         let (acc, mem) = spawner_rw.resolve_child_memory(&make_profile(None), Some(&parent_mem));
         assert_eq!(acc, MemoryAccess::ReadWrite);
         assert!(mem.is_some());
@@ -3065,5 +3141,311 @@ mod tests {
                 },
             ]
         );
+    }
+
+    struct StubLendedTool {
+        name: &'static str,
+    }
+
+    #[async_trait::async_trait]
+    impl Tool for StubLendedTool {
+        fn name(&self) -> &str {
+            self.name
+        }
+        fn description(&self) -> &str {
+            "stub lended tool"
+        }
+        fn input_schema(&self) -> serde_json::Value {
+            serde_json::json!({"type": "object"})
+        }
+        fn permission_level(&self) -> bricks_tools::PermissionLevel {
+            bricks_tools::PermissionLevel::ReadOnly
+        }
+        async fn execute(&self, _: serde_json::Value, _: &ToolContext) -> bricks_tools::ToolResult {
+            bricks_tools::ToolResult::success("ok")
+        }
+    }
+
+    struct StubToolLender {
+        active: Vec<Arc<dyn Tool>>,
+        deferred: Vec<Arc<dyn Tool>>,
+        instructions: Vec<(String, String)>,
+    }
+
+    impl crate::ToolLender for StubToolLender {
+        fn tools(&self) -> Vec<Arc<dyn Tool>> {
+            self.active.clone()
+        }
+
+        fn deferred_tools(&self) -> Vec<Arc<dyn Tool>> {
+            self.deferred.clone()
+        }
+
+        fn mcp_instructions(&self) -> Vec<(String, String)> {
+            self.instructions.clone()
+        }
+    }
+
+    #[test]
+    fn profile_filtered_lender_handles_allow_deny_and_inherit() {
+        use crate::ToolLender as _;
+
+        let stub_tool = |name: &'static str| -> Arc<dyn Tool> { Arc::new(StubLendedTool { name }) };
+        let inner: Arc<dyn crate::ToolLender> = Arc::new(StubToolLender {
+            active: vec![
+                stub_tool("browser_use"),
+                stub_tool("mcp__demo__ping"),
+                stub_tool("ExtraActive"),
+            ],
+            deferred: vec![
+                stub_tool("Browser"),
+                stub_tool("ExtraDeferred"),
+                // Duplicate name across active + deferred should be deduplicated on promotion.
+                stub_tool("mcp__demo__ping"),
+            ],
+            instructions: vec![("demo".into(), "Use demo carefully.".into())],
+        });
+
+        let names_of = |tools: Vec<Arc<dyn Tool>>| -> Vec<String> {
+            tools.into_iter().map(|t| t.name().to_string()).collect()
+        };
+
+        // Allow: filters active, promotes allowed deferred tools, clears deferred_tools().
+        let allow_lender = ProfileFilteredLender {
+            inner: Arc::clone(&inner),
+            policy: ToolPolicy::Allow(vec!["Browser".into(), "Read".into(), "mcp__*".into()]),
+            allow_browser_delegation: true,
+        };
+        assert_eq!(
+            names_of(allow_lender.tools()),
+            vec!["mcp__demo__ping", "Browser"]
+        );
+        assert!(allow_lender.deferred_tools().is_empty());
+        assert_eq!(
+            allow_lender.mcp_instructions(),
+            vec![("demo".into(), "Use demo carefully.".into())]
+        );
+
+        // Deny: filters both active and deferred tools without promoting deferred tools.
+        let deny_lender = ProfileFilteredLender {
+            inner: Arc::clone(&inner),
+            policy: ToolPolicy::Deny(vec!["ExtraActive".into(), "ExtraDeferred".into()]),
+            allow_browser_delegation: true,
+        };
+        assert_eq!(
+            names_of(deny_lender.tools()),
+            vec!["browser_use", "mcp__demo__ping"]
+        );
+        assert_eq!(
+            names_of(deny_lender.deferred_tools()),
+            vec!["Browser", "mcp__demo__ping"]
+        );
+        assert_eq!(
+            deny_lender.mcp_instructions(),
+            vec![("demo".into(), "Use demo carefully.".into())]
+        );
+
+        // Inherit: passes through active and deferred tools without promoting deferred tools.
+        let inherit_lender = ProfileFilteredLender {
+            inner: Arc::clone(&inner),
+            policy: ToolPolicy::Inherit,
+            allow_browser_delegation: true,
+        };
+        assert_eq!(
+            names_of(inherit_lender.tools()),
+            vec!["browser_use", "mcp__demo__ping", "ExtraActive"]
+        );
+        assert_eq!(
+            names_of(inherit_lender.deferred_tools()),
+            vec!["Browser", "ExtraDeferred", "mcp__demo__ping"]
+        );
+
+        // At max delegation depth, `browser_use` is withheld while `Browser` stays deferred.
+        let max_depth_lender = ProfileFilteredLender {
+            inner: Arc::clone(&inner),
+            policy: ToolPolicy::Inherit,
+            allow_browser_delegation: false,
+        };
+        assert_eq!(
+            names_of(max_depth_lender.tools()),
+            vec!["mcp__demo__ping", "ExtraActive"]
+        );
+        assert_eq!(
+            names_of(max_depth_lender.deferred_tools()),
+            vec!["Browser", "ExtraDeferred", "mcp__demo__ping"]
+        );
+    }
+
+    #[tokio::test]
+    async fn spawner_with_tool_lender_promotes_browser_for_browser_profile_and_keeps_browser_use_active_for_general()
+     {
+        let stub_tool = |name: &'static str| -> Arc<dyn Tool> { Arc::new(StubLendedTool { name }) };
+        let lender: Arc<dyn crate::ToolLender> = Arc::new(StubToolLender {
+            active: vec![stub_tool("browser_use")],
+            deferred: vec![stub_tool("Browser")],
+            instructions: Vec::new(),
+        });
+
+        let catalog: Arc<dyn ModelCatalog> = crate::control::scripted::ScriptedCatalog::new(
+            &["a"],
+            crate::control::scripted::Script::new(vec![]),
+        );
+        let profiles = Arc::new(ProfileCatalog::new(super::super::ProfileSources::default()));
+        let mut bricks = BricksConfig::default();
+        bricks.agents.max_depth = 2;
+        let spawner = Arc::new(
+            AgentSpawner::new(
+                Arc::clone(&catalog),
+                Arc::clone(&profiles),
+                Arc::new(bricks_tools::filesystem),
+                bricks,
+            )
+            .with_tool_lender(lender),
+        );
+
+        let build_child_for = |profile_name: &str, child_depth: u32| {
+            let spawner = Arc::clone(&spawner);
+            let catalog = Arc::clone(&catalog);
+            let profile = profiles.get(profile_name).unwrap();
+            let agent_id = format!("sub_{profile_name}");
+            async move {
+                let dir = tempfile::tempdir().unwrap();
+                let info = SpawnInfo {
+                    agent_id,
+                    parent_id: Some("main".into()),
+                    root_run_id: "run_1".into(),
+                    tool_call_id: None,
+                    profile: profile.name.clone(),
+                    profile_source: profile.source.label.clone(),
+                    profile_revision: profile.source.revision.clone(),
+                    model: Choice {
+                        requested: "inherit".into(),
+                        applied: "test/a".into(),
+                        reason: None,
+                    },
+                    reasoning: Choice {
+                        requested: "inherit".into(),
+                        applied: "(none)".into(),
+                        reason: None,
+                    },
+                    workspace: dir.path().display().to_string(),
+                    isolation: "shared".into(),
+                    task: "browse".into(),
+                    description: None,
+                    created_at: "now".into(),
+                    batch_index: None,
+                    background: false,
+                    depth: child_depth,
+                    branch: None,
+                    skills: Vec::new(),
+                };
+                let resolved = Resolved {
+                    model: info.model.clone(),
+                    reasoning: info.reasoning.clone(),
+                    warnings: Vec::new(),
+                };
+                let pc = ParentCtx {
+                    working_dir: dir.path().to_path_buf(),
+                    permissions: Arc::new(bricks_tools::permissions::AllowAll),
+                    mcp_manager: None,
+                    web: None,
+                    depth: child_depth.saturating_sub(1),
+                    sink: None,
+                    jobs: None,
+                    shell: None,
+                    skills: None,
+                    long_term_memory: None,
+                };
+                let cancel = CancellationToken::new();
+                let permit = spawner
+                    .runtime
+                    .scheduler
+                    .acquire(&cancel, || {})
+                    .await
+                    .unwrap();
+                let lease = super::super::runtime::ActivityLease::new(
+                    Arc::clone(&spawner.runtime.scheduler),
+                    permit,
+                    cancel.clone(),
+                );
+                let provider = catalog.build("test/a", None).unwrap();
+                let (agent, _, _) = spawner
+                    .build_child(
+                        &info,
+                        &profile,
+                        &[],
+                        &resolved,
+                        None,
+                        provider,
+                        &pc,
+                        dir.path(),
+                        Isolation::Shared,
+                        &cancel,
+                        Arc::clone(&lease),
+                        None,
+                    )
+                    .await
+                    .unwrap();
+                lease.release().await;
+                agent.refresh_lent_tools();
+                agent
+            }
+        };
+
+        // `browser` profile at depth 1 (< max_depth 2): Browser promoted upfront, no browser_use, no LoadTools.
+        let browser_agent = build_child_for("browser", 1).await;
+        let browser_tools: Vec<String> = browser_agent
+            .tool_list()
+            .iter()
+            .map(|t| t.name().to_string())
+            .collect();
+        assert!(
+            browser_tools.contains(&"Browser".to_string()),
+            "browser profile must expose Browser upfront: {browser_tools:?}"
+        );
+        assert!(
+            !browser_tools.contains(&"browser_use".to_string()),
+            "browser profile must not expose browser_use: {browser_tools:?}"
+        );
+        assert!(
+            !browser_tools.contains(&crate::deferred::LOAD_TOOLS.to_string()),
+            "browser profile should not have deferred LoadTools: {browser_tools:?}"
+        );
+        assert!(browser_agent.extensions.get::<SpawnerHandle>().is_some());
+
+        // `general` profile at depth 1 (< max_depth 2): browser_use active, Browser deferred via LoadTools, SpawnerHandle present.
+        let general_depth1 = build_child_for("general", 1).await;
+        let general_depth1_tools: Vec<String> = general_depth1
+            .tool_list()
+            .iter()
+            .map(|t| t.name().to_string())
+            .collect();
+        assert!(
+            general_depth1_tools.contains(&"browser_use".to_string()),
+            "general profile below max_depth must expose browser_use upfront: {general_depth1_tools:?}"
+        );
+        assert!(general_depth1.extensions.get::<SpawnerHandle>().is_some());
+
+        // `general` profile at depth 2 (== max_depth 2): browser_use withheld, Browser still deferred via LoadTools, no SpawnerHandle.
+        let general_agent = build_child_for("general", 2).await;
+        let general_tools: Vec<String> = general_agent
+            .tool_list()
+            .iter()
+            .map(|t| t.name().to_string())
+            .collect();
+        assert!(
+            !general_tools.contains(&"browser_use".to_string()),
+            "general profile at max_depth must not expose undelegatable browser_use: {general_tools:?}"
+        );
+        assert!(
+            general_tools.contains(&crate::deferred::LOAD_TOOLS.to_string()),
+            "general profile must offer LoadTools for deferred Browser: {general_tools:?}"
+        );
+        assert!(
+            !general_tools.contains(&"Browser".to_string()),
+            "general profile must keep Browser deferred until loaded: {general_tools:?}"
+        );
+        assert!(general_agent.tool_by_name("Browser").is_some());
+        assert!(general_agent.extensions.get::<SpawnerHandle>().is_none());
     }
 }

@@ -2,7 +2,7 @@
 // Owner: orchestrator. Each view lives in its owner's feature folder.
 import type { ComponentType } from 'react'
 import { ScrollArea } from '$lib/components/ui/scroll-area'
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from '$lib/components/ui/dialog'
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '$lib/components/ui/dialog'
 import { t, useLanguage } from '$lib/i18n/i18n'
 import { ui, useUi, type InspectorState, type InspectorView } from '$lib/state/ui'
 import HelpView from './HelpView'
@@ -41,11 +41,32 @@ const VIEWS: Record<InspectorView, { title: string; component: ComponentType<Vie
   config: { get title() { return t('common.configuration') }, component: ConfigView },
 }
 
+const NARROW_INSPECTORS = new Set<InspectorView>(['sessions', 'context', 'clear', 'session', 'mcp'])
+const MEDIUM_INSPECTORS = new Set<InspectorView>(['tools', 'jobs', 'skills', 'agents', 'memory', 'cost'])
+const FLUSH_INSPECTORS = new Set<InspectorView>([
+  'sessions',
+  'tools',
+  'mcp',
+  'jobs',
+  'skills',
+  'agents',
+  'memory',
+  'cost',
+])
+
 export function InspectorHost() {
   useLanguage()
   const inspector = useUi((s) => s.inspector)
   const entry = inspector ? VIEWS[inspector.view] : null
   const ViewComponent = entry?.component
+  const sizeClass = inspector
+    ? NARROW_INSPECTORS.has(inspector.view)
+      ? 'sm:max-w-xl'
+      : MEDIUM_INSPECTORS.has(inspector.view)
+        ? 'sm:max-w-2xl'
+        : 'sm:max-w-3xl'
+    : 'sm:max-w-3xl'
+  const flush = inspector ? FLUSH_INSPECTORS.has(inspector.view) : false
 
   return (
     <Dialog
@@ -54,16 +75,23 @@ export function InspectorHost() {
         if (!open) ui.close()
       }}
     >
-      <DialogContent className="flex max-h-[85vh] flex-col gap-3 sm:max-w-3xl">
+      <DialogContent className={`flex max-h-[85vh] flex-col gap-0 overflow-hidden p-0 ${sizeClass}`}>
         {entry && inspector && ViewComponent && (
           <>
-            <DialogHeader>
+            <DialogHeader className="border-b border-border-subtle px-5 py-3 pr-12">
               <DialogTitle>{entry.title}</DialogTitle>
+              <DialogDescription className="sr-only">{entry.title}</DialogDescription>
             </DialogHeader>
-            {/* The dialog has only a max height: the viewport carries its own, minus padding and title. */}
-            <ScrollArea className="min-h-0 flex-1" viewportClass="max-h-[calc(85vh-5.5rem)]">
+            {flush ? (
               <ViewComponent args={inspector.args} />
-            </ScrollArea>
+            ) : (
+              /* The dialog has only a max height: the viewport carries its own, minus header. */
+              <ScrollArea className="min-h-0 flex-1" viewportClass="max-h-[calc(85vh-3.5rem)]">
+                <div className="px-5 py-4">
+                  <ViewComponent args={inspector.args} />
+                </div>
+              </ScrollArea>
+            )}
           </>
         )}
       </DialogContent>

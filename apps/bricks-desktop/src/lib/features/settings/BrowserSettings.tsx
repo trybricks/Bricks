@@ -11,6 +11,7 @@ import {
   type BrowserLinkTarget,
 } from '$lib/ipc/client'
 import { app, useApp } from '$lib/state/app'
+import SettingsGroup from './SettingsGroup'
 
 export function BrowserSettings() {
   useLanguage()
@@ -35,7 +36,7 @@ export function BrowserSettings() {
   function update(patch: Partial<typeof browserPrefs>) {
     app.setPrefs({
       browser: {
-        ...browserPrefs,
+        ...app.prefs.browser,
         ...patch,
       },
     })
@@ -65,79 +66,79 @@ export function BrowserSettings() {
 
   return (
     <div className="flex flex-col gap-6">
-      <p className="text-ui text-muted-foreground">{t('settings.browserDescription')}</p>
-
-      <div className="flex items-start justify-between gap-4">
-        <div className="flex flex-col gap-1">
-          <span id={linkLabelId} className="text-ui font-semibold text-foreground">
-            {t('settings.browserOpenLinksIn')}
-          </span>
-          <p className="text-xs text-muted-foreground">{t('settings.browserOpenLinksInHint')}</p>
+      <SettingsGroup title={t('settings.browser')} description={t('settings.browserDescription')}>
+        <div className="flex items-center justify-between gap-4 p-3">
+          <div className="flex flex-col gap-0.5">
+            <span id={linkLabelId} className="text-ui font-medium text-foreground">
+              {t('settings.browserOpenLinksIn')}
+            </span>
+            <p className="text-xs text-muted-foreground">{t('settings.browserOpenLinksInHint')}</p>
+          </div>
+          <Select value={browserPrefs.open_links_in} onValueChange={chooseLinkTarget}>
+            <SelectTrigger aria-labelledby={linkLabelId} className="w-48 shrink-0">
+              {linkOptions.find((opt) => opt.value === browserPrefs.open_links_in)?.label}
+            </SelectTrigger>
+            <SelectContent>
+              {linkOptions.map((opt) => (
+                <SelectItem key={opt.value} value={opt.value}>
+                  {opt.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </div>
-        <Select value={browserPrefs.open_links_in} onValueChange={chooseLinkTarget}>
-          <SelectTrigger aria-labelledby={linkLabelId} className="w-48 shrink-0">
-            {linkOptions.find((opt) => opt.value === browserPrefs.open_links_in)?.label}
-          </SelectTrigger>
-          <SelectContent>
-            {linkOptions.map((opt) => (
-              <SelectItem key={opt.value} value={opt.value}>
-                {opt.label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </div>
 
-      <div className="flex flex-col gap-2">
-        <div className="flex flex-col gap-1">
-          <label htmlFor={downloadLabelId} className="text-ui font-semibold text-foreground">
-            {t('settings.browserDownloadLocation')}
-          </label>
-          <p className="text-xs text-muted-foreground">{t('settings.browserDownloadLocationHint')}</p>
-        </div>
-        <div className="flex items-center gap-2">
-          <Input
-            id={downloadLabelId}
-            readOnly
-            value={displayedDownloadDir}
-            className="min-w-0 flex-1 font-mono text-xs"
-          />
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={picking}
-            onClick={() => void pickDownloadFolder()}
-          >
-            <FolderOpenIcon aria-hidden="true" />
-            {t('settings.browserDownloadBrowse')}
-          </Button>
-          {browserPrefs.download_location && (
+        <div className="flex flex-col gap-2 p-3">
+          <div className="flex flex-col gap-0.5">
+            <label htmlFor={downloadLabelId} className="text-ui font-medium text-foreground">
+              {t('settings.browserDownloadLocation')}
+            </label>
+            <p className="text-xs text-muted-foreground">{t('settings.browserDownloadLocationHint')}</p>
+          </div>
+          <div className="flex items-center gap-2">
+            <Input
+              id={downloadLabelId}
+              readOnly
+              value={displayedDownloadDir}
+              className="h-8 min-w-0 flex-1 border-border-subtle bg-surface font-mono text-xs text-muted-foreground"
+            />
             <Button
               type="button"
-              variant="ghost"
-              size="sm"
-              onClick={() => update({ download_location: '' })}
+              variant="outline"
+              size="compact"
+              disabled={picking}
+              onClick={() => void pickDownloadFolder()}
             >
-              <RotateCcwIcon aria-hidden="true" />
-              {t('settings.browserDownloadReset')}
+              <FolderOpenIcon aria-hidden="true" />
+              {t('settings.browserDownloadBrowse')}
             </Button>
-          )}
+            {browserPrefs.download_location && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="compact"
+                onClick={() => update({ download_location: '' })}
+              >
+                <RotateCcwIcon aria-hidden="true" />
+                {t('settings.browserDownloadReset')}
+              </Button>
+            )}
+          </div>
         </div>
-      </div>
 
-      <label className="flex items-start justify-between gap-4">
-        <span className="flex flex-col gap-1">
-          <span className="text-ui font-semibold text-foreground">
-            {t('settings.browserKeepHistory')}
+        <label className="flex items-center justify-between gap-4 p-3">
+          <span className="flex flex-col gap-0.5">
+            <span className="text-ui font-medium text-foreground">
+              {t('settings.browserKeepHistory')}
+            </span>
+            <span className="text-xs text-muted-foreground">{t('settings.browserKeepHistoryHint')}</span>
           </span>
-          <span className="text-xs text-muted-foreground">{t('settings.browserKeepHistoryHint')}</span>
-        </span>
-        <Switch
-          checked={browserPrefs.keep_history}
-          onCheckedChange={(on) => update({ keep_history: on })}
-        />
-      </label>
+          <Switch
+            checked={browserPrefs.keep_history}
+            onCheckedChange={(on) => update({ keep_history: on })}
+          />
+        </label>
+      </SettingsGroup>
     </div>
   )
 }
