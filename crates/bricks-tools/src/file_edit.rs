@@ -110,7 +110,10 @@ impl Tool for FileEditTool {
     async fn preview(&self, input: &Value, ctx: &ToolContext) -> Option<ChangePreview> {
         let call = match parse_call(input) {
             Ok(call) => call,
-            Err(e) => return Some(ChangePreview::refused(e.message())),
+            Err(e) => {
+                let err = crate::tool_feedback::invalid_input(self, input, e.message());
+                return Some(ChangePreview::refused(err.content));
+            }
         };
         let absolute = absolute_path(ctx, &call.file_path);
         let before = match std::fs::read_to_string(&absolute) {
@@ -151,14 +154,6 @@ impl Tool for FileEditTool {
             Err(e) => return ToolResult::error(format!("Failed to read {}: {e}", call.file_path)),
         };
         if let Err(stale) = ensure_still_approved(ctx, &absolute, &call.file_path, Some(&bytes)) {
-            return stale;
-        }
-        if let Err(stale) = crate::read_state::ReadFileState::ensure_unchanged_since_read(
-            ctx,
-            &absolute,
-            &call.file_path,
-            Some(&bytes),
-        ) {
             return stale;
         }
         let before = match String::from_utf8(bytes.clone()) {
@@ -218,7 +213,18 @@ pub fn prepare(before: &str, call: &EditCall) -> std::result::Result<Prepared, S
                 content = plan.content;
             }
             Err(err) => {
-                let reason = describe_failure(&err, &call.file_path);
+                let mut reason = describe_failure(&err, &call.file_path);
+                if matches!(
+                    err,
+                    crate::tool_primitives::replace::ReplaceError::NotFound { .. }
+                ) && has_line_number_prefixes(&edit.old_string)
+                {
+                    reason.push_str(
+                        "\nHint: old_string appears to include line-number prefixes (such as \
+                         `N | ` or `N:`) copied from Read or grep output. Omit the line numbers \
+                         and send only the actual file text.",
+                    );
+                }
                 return Err(if call.several {
                     let order = if i > 0 {
                         " Edits apply in order: this one runs against the file as changed by the earlier edits."
@@ -237,6 +243,148 @@ pub fn prepare(before: &str, call: &EditCall) -> std::result::Result<Prepared, S
 
 fn no_change_message(file_path: &str) -> String {
     format!("No changes were produced by the edit: {file_path} is unchanged.")
+}
+
+/// Detect `   N | ...` (from `Read`) or `N:...` (from `rg -n` / `grep -n`)
+/// line-number prefixes accidentally included in `old_string`.
+fn has_line_number_prefixes(s: &str) -> bool {
+    let mut non_empty = 0usize;
+    let mut pipe_prefixed = 0usize;
+    let mut colon_nums: Vec<usize> = Vec::new();
+    let mut colon_no_space = 0usize;
+
+    for raw in s.lines() {
+        let trimmed = raw.trim_start_matches([' ', '\t']);
+        if trimmed.is_empty() {
+            continue;
+        }
+        non_empty += 1;
+        let digit_len = trimmed.bytes().take_while(|b| b.is_ascii_digit()).count();
+        if digit_len == 0 || digit_len > 7 {
+            continue;
+        }
+        let Ok(num) = trimmed[..digit_len].parse::<usize>() else {
+            continue;
+        };
+        if num == 0 {
+            continue;
+        }
+        let rest = &trimmed[digit_len..];
+        if let Some(after_ws) = rest.strip_prefix(' ') {
+            if after_ws.starts_with("| ") || after_ws == "|" {
+                pipe_prefixed += 1;
+                continue;
+            }
+        } else if rest.starts_with("| ") || rest == "|" {
+            pipe_prefixed += 1;
+            continue;
+        }
+        if let Some(after_colon) = rest.strip_prefix(':') {
+            colon_nums.push(num);
+            if !after_colon.is_empty() && !after_colon.starts_with([' ', '\t']) {
+                colon_no_space += 1;
+            }
+        }
+    }
+
+    if non_empty == 0 {
+        return false;
+    }
+    if pipe_prefixed > 0 && (pipe_prefixed * 2 >= non_empty || non_empty == 1) {
+        return true;
+    }
+    if colon_nums.len() >= 2 && colon_nums.windows(2).any(|w| w[1] == w[0] + 1) {
+        return true;
+    }
+    non_empty == 1 && colon_no_space == 1
+}
+
+/// Uniform indentation shift between a target block and the live file lines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct IndentShift {
+    pub delta: isize,
+    pub tab: usize,
+}
+
+/// Leading ASCII spaces/tabs of `s`.
+pub(crate) fn leading_indent(s: &str) -> &str {
+    &s[..s.len() - s.trim_start_matches([' ', '\t']).len()]
+}
+
+fn indent_width(indent: &str, tab: usize) -> usize {
+    indent
+        .chars()
+        .map(|c| if c == '\t' { tab } else { 1 })
+        .sum()
+}
+
+/// Check if `file_lines` matches `target_lines` after stripping trailing ASCII
+/// whitespace / CR and allowing a uniform leading indentation shift.
+pub(crate) fn match_normalized_lines(
+    file_lines: &[&str],
+    target_lines: &[&str],
+) -> Option<IndentShift> {
+    if file_lines.len() != target_lines.len() || target_lines.is_empty() {
+        return None;
+    }
+    'tabs: for tab in [4usize, 8, 2] {
+        let mut delta: Option<isize> = None;
+        for (f, t) in file_lines.iter().zip(target_lines.iter()) {
+            let f_trim = f.trim_end_matches([' ', '\t', '\r']);
+            let t_trim = t.trim_end_matches([' ', '\t', '\r']);
+            if f_trim.trim_start_matches([' ', '\t']).is_empty()
+                && t_trim.trim_start_matches([' ', '\t']).is_empty()
+            {
+                continue;
+            }
+            let fi = leading_indent(f_trim);
+            let ti = leading_indent(t_trim);
+            if f_trim[fi.len()..] != t_trim[ti.len()..] {
+                return None;
+            }
+            let d = indent_width(fi, tab) as isize - indent_width(ti, tab) as isize;
+            match delta {
+                None => delta = Some(d),
+                Some(prev) if prev == d => {}
+                Some(_) => continue 'tabs,
+            }
+        }
+        return Some(IndentShift {
+            delta: delta.unwrap_or(0),
+            tab,
+        });
+    }
+    None
+}
+
+/// Shift `line`'s leading indentation by `shift`, adopting `sample_file_indent`'s
+/// tab/space style when shifting.
+pub(crate) fn shift_line_indent(
+    line: &str,
+    shift: IndentShift,
+    sample_file_indent: &str,
+) -> String {
+    let trimmed = line.trim_end_matches('\r');
+    if trimmed.trim_start_matches([' ', '\t']).is_empty() {
+        return String::new();
+    }
+    let ind = leading_indent(trimmed);
+    let use_tabs = sample_file_indent.contains('\t');
+    let mixed = ind.contains('\t') != use_tabs;
+    if shift.delta == 0 && !mixed {
+        return trimmed.to_string();
+    }
+    let w = (indent_width(ind, shift.tab) as isize + shift.delta).max(0) as usize;
+    let new_indent = if use_tabs {
+        format!(
+            "{}{}",
+            "\t".repeat(w / shift.tab),
+            " ".repeat(w % shift.tab)
+        )
+    } else {
+        " ".repeat(w)
+    };
+    format!("{new_indent}{}", &trimmed[ind.len()..])
 }
 
 fn absolute_path(ctx: &ToolContext, file_path: &str) -> PathBuf {
@@ -1327,7 +1475,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn concurrent_agent_edit_rejects_stale_read_without_overwriting() {
+    async fn concurrent_agent_edit_applies_on_live_content_or_fails_on_conflict() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("shared.txt");
         std::fs::write(&path, "alpha\nbeta\ngamma\n").unwrap();
@@ -1350,7 +1498,7 @@ mod tests {
             .await;
         assert!(!read_b.is_error, "{}", read_b.content);
 
-        // Agent A edits cleanly.
+        // Agent A edits alpha -> ALPHA cleanly.
         let edit_a = FileEditTool
             .execute(one(&path, "alpha", "ALPHA"), &ctx_a)
             .await;
@@ -1360,22 +1508,73 @@ mod tests {
             "ALPHA\nbeta\ngamma\n"
         );
 
-        // Agent B still holds the stale read and tries to edit another line: must fail.
+        // Agent B edits a disjoint region (`gamma` -> `GAMMA`) even with an older read:
+        // unique old_string match proves live context, so it succeeds without clobbering Agent A.
         let edit_b = FileEditTool
             .execute(one(&path, "gamma", "GAMMA"), &ctx_b)
             .await;
-        assert!(edit_b.is_error, "expected stale-read conflict error");
-        assert!(
-            edit_b
-                .content
-                .contains("has changed on disk since you last read it"),
-            "{}",
-            edit_b.content
-        );
+        assert!(!edit_b.is_error, "{}", edit_b.content);
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
-            "ALPHA\nbeta\ngamma\n",
-            "stale edit must not overwrite agent A's changes"
+            "ALPHA\nbeta\nGAMMA\n"
         );
+
+        // Agent B targeting the line Agent A already changed (`alpha`) fails cleanly on match.
+        let edit_conflict = FileEditTool
+            .execute(one(&path, "alpha", "OTHER"), &ctx_b)
+            .await;
+        assert!(edit_conflict.is_error);
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "ALPHA\nbeta\nGAMMA\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn line_number_prefixes_in_old_string_produce_diagnostic_hint() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("lines.rs");
+        std::fs::write(&path, "fn main() {\n    let x = 1;\n}\n").unwrap();
+
+        let pipe_res = FileEditTool
+            .execute(
+                one(
+                    &path,
+                    " 1 | fn main() {\n 2 |     let x = 1;",
+                    "fn main() {}",
+                ),
+                &test_ctx(tmp.path()),
+            )
+            .await;
+        assert!(pipe_res.is_error);
+        assert!(
+            pipe_res.content.contains("line-number prefixes")
+                && pipe_res.content.contains("Omit the line numbers"),
+            "{}",
+            pipe_res.content
+        );
+
+        let colon_res = FileEditTool
+            .execute(
+                one(&path, "1:fn main() {\n2:    let x = 1;", "fn main() {}"),
+                &test_ctx(tmp.path()),
+            )
+            .await;
+        assert!(colon_res.is_error);
+        assert!(
+            colon_res.content.contains("line-number prefixes"),
+            "{}",
+            colon_res.content
+        );
+    }
+
+    #[test]
+    fn shared_normalization_helpers_handle_indent_shift_and_trailing_space() {
+        let file = ["    if x {  ", "        y();", "    }"];
+        let target = ["if x {", "    y();", "}"];
+        let shift = match_normalized_lines(&file, &target).expect("should match");
+        assert_eq!(shift.delta, 4);
+        assert_eq!(shift_line_indent("    z();", shift, "    "), "        z();");
+        assert_eq!(shift_line_indent("", shift, "    "), "");
     }
 }

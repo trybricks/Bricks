@@ -389,46 +389,54 @@ impl Tool for AskTool {
         };
         let question = i.question.trim().to_string();
         if question.is_empty() {
-            return ToolResult::error("`question` is empty.");
-        }
-        if !(MIN_OPTIONS..=MAX_OPTIONS).contains(&i.options.len()) {
-            return ToolResult::error(format!(
-                "`options` needs {MIN_OPTIONS} to {MAX_OPTIONS} choices (got {}).",
-                i.options.len()
+            return bricks_tools::tool_feedback::mark_validation_error(ToolResult::error(
+                "`question` is empty.",
             ));
         }
+        if !(MIN_OPTIONS..=MAX_OPTIONS).contains(&i.options.len()) {
+            return bricks_tools::tool_feedback::mark_validation_error(ToolResult::error(format!(
+                "`options` needs {MIN_OPTIONS} to {MAX_OPTIONS} choices (got {}).",
+                i.options.len()
+            )));
+        }
         if i.options.iter().any(|o| o.label.trim().is_empty()) {
-            return ToolResult::error("every option needs a non-empty `label`.");
+            return bricks_tools::tool_feedback::mark_validation_error(ToolResult::error(
+                "every option needs a non-empty `label`.",
+            ));
         }
         if let Some(r) = i.recommended
             && r >= i.options.len()
         {
-            return ToolResult::error(format!(
+            return bricks_tools::tool_feedback::mark_validation_error(ToolResult::error(format!(
                 "`recommended` is {r}, but the options go from 0 to {}.",
                 i.options.len() - 1
-            ));
+            )));
         }
         let timeout = match (self.broker.timer(), i.timeout_seconds) {
             (AskTimer::Off, None) => None,
             (AskTimer::Off, Some(_)) => {
-                return ToolResult::error(
+                return bricks_tools::tool_feedback::mark_validation_error(ToolResult::error(
                     "`timeout_seconds` is not available: questions have no timer.",
-                );
+                ));
             }
             (AskTimer::Custom { .. }, Some(_)) => {
-                return ToolResult::error(
+                return bricks_tools::tool_feedback::mark_validation_error(ToolResult::error(
                     "`timeout_seconds` is not available: the person imposed the question's duration.",
-                );
+                ));
             }
             (AskTimer::Custom { seconds }, None) => Some(seconds),
             (AskTimer::Smart, None) => {
-                return ToolResult::error(format!(
-                    "`timeout_seconds` is required ({MIN_TIMER_SECONDS}–{MAX_TIMER_SECONDS})."
+                return bricks_tools::tool_feedback::mark_validation_error(ToolResult::error(
+                    format!(
+                        "`timeout_seconds` is required ({MIN_TIMER_SECONDS}–{MAX_TIMER_SECONDS})."
+                    ),
                 ));
             }
             (AskTimer::Smart, Some(s)) if !(MIN_TIMER_SECONDS..=MAX_TIMER_SECONDS).contains(&s) => {
-                return ToolResult::error(format!(
-                    "`timeout_seconds` must be between {MIN_TIMER_SECONDS} and {MAX_TIMER_SECONDS} (got {s})."
+                return bricks_tools::tool_feedback::mark_validation_error(ToolResult::error(
+                    format!(
+                        "`timeout_seconds` must be between {MIN_TIMER_SECONDS} and {MAX_TIMER_SECONDS} (got {s})."
+                    ),
                 ));
             }
             (AskTimer::Smart, Some(s)) => Some(s),
@@ -844,6 +852,63 @@ mod tests {
         assert_eq!(
             result.metadata,
             Some(json!({ "state": "skipped", "reason": "timeout" }))
+        );
+    }
+
+    #[tokio::test]
+    async fn manual_validation_errors_mark_validation_metadata() {
+        let broker = AskBroker::new(false);
+        let tool = AskTool::new(Arc::clone(&broker));
+
+        let empty_q = tool
+            .execute(
+                json!({
+                    "question": "   ",
+                    "options": [{"label": "A"}, {"label": "B"}]
+                }),
+                &ctx(),
+            )
+            .await;
+        assert!(empty_q.is_error);
+        assert_eq!(
+            empty_q
+                .metadata
+                .as_ref()
+                .and_then(|m| m.get(bricks_tools::tool_feedback::VALIDATION_ERROR_METADATA_KEY))
+                .and_then(Value::as_bool),
+            Some(true)
+        );
+
+        let bad_rec = tool
+            .execute(
+                json!({
+                    "question": "Pick one",
+                    "options": [{"label": "A"}, {"label": "B"}],
+                    "recommended": 2
+                }),
+                &ctx(),
+            )
+            .await;
+        assert!(bad_rec.is_error);
+        assert_eq!(
+            bad_rec
+                .metadata
+                .as_ref()
+                .and_then(|m| m.get(bricks_tools::tool_feedback::VALIDATION_ERROR_METADATA_KEY))
+                .and_then(Value::as_bool),
+            Some(true)
+        );
+
+        broker.set_timer(AskTimer::Smart);
+        let missing_timeout = tool.execute(input(None), &ctx()).await;
+        assert!(missing_timeout.is_error);
+        assert_eq!(
+            missing_timeout
+                .metadata
+                .as_ref()
+                .and_then(|m| m.get(bricks_tools::tool_feedback::VALIDATION_ERROR_METADATA_KEY))
+                .and_then(Value::as_bool),
+            Some(true)
         );
     }
 }

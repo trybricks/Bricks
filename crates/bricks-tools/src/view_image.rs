@@ -151,7 +151,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn offset_and_limit_are_refused_for_an_image() {
+    async fn offset_and_limit_are_ignored_with_notice_for_an_image() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("shot.png"), png(2, 2)).unwrap();
         for input in [
@@ -162,11 +162,11 @@ mod tests {
                 .execute(input, &ctx(dir.path()))
                 .await;
             assert!(
-                r.is_error && r.content.contains("offset and limit"),
+                !r.is_error && r.content.contains("offset/limit") && r.content.contains("ignored"),
                 "{}",
                 r.content
             );
-            assert!(r.images.is_empty());
+            assert_eq!(r.images.len(), 1);
         }
     }
 
@@ -270,18 +270,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_directory_is_refused_with_a_hint_to_list_it() {
+    async fn a_directory_returns_listing_instead_of_error() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("pics")).unwrap();
         let r = crate::file_read::FileReadTool
             .execute(serde_json::json!({ "file_path": "pics" }), &ctx(dir.path()))
             .await;
-        assert!(r.is_error);
-        assert!(
-            r.content.contains("is a directory") && r.content.contains("rg --files"),
-            "{}",
-            r.content
-        );
+        assert!(!r.is_error, "{}", r.content);
+        assert!(r.content.contains("pics"), "{}", r.content);
         assert!(r.images.is_empty());
     }
 

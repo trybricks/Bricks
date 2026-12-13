@@ -533,7 +533,7 @@ pub enum Event {
         cwd: String,
         pid: u32,
     },
-    /// Output so far (throttled; read the output with `Bash` `output`).
+    /// Output so far (throttled; read the output with `Job` `output`).
     JobOutput {
         job_id: String,
         stdout_bytes: u64,

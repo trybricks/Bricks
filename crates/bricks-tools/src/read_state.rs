@@ -1,17 +1,20 @@
 //! Per-session read file state memoization.
 //!
-//! Tracks `(canonical_path, offset, limit) -> (mtime_nanos, size, sha256)` so
-//! repeated identical `Read` calls in a session return a short `[file_unchanged]`
-//! notice while the file is unchanged on disk and has not been invalidated by a
-//! write, edit, patch, or `clear()`.
+//! Tracks `(canonical_path, offset, limit) -> (mtime_nanos, size, bounded bytes)`
+//! so repeated identical `Read` calls in a session return a short
+//! `[file_unchanged]` notice while the file is unchanged on disk and has not
+//! been invalidated by a write, edit, patch, or `clear()`.
 
 use parking_lot::Mutex;
-use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::UNIX_EPOCH;
+
+/// Maximum file size (4 MiB) for which exact bytes are cached in [`ReadStamp`]
+/// for byte-for-byte comparison. Larger files fall back on `(mtime_nanos, size)`.
+pub const MAX_CACHED_COMPARE_BYTES: u64 = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct ReadKey {
@@ -20,12 +23,13 @@ struct ReadKey {
     limit: usize,
 }
 
-/// Content fingerprint of a file on disk: modification timestamp, size, and SHA-256 digest.
+/// Content fingerprint of a file on disk: modification timestamp, size, and
+/// bounded exact bytes (up to [`MAX_CACHED_COMPARE_BYTES`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadStamp {
     pub mtime_nanos: u128,
     pub size: u64,
-    pub sha256: [u8; 32],
+    pub bytes: Option<Arc<[u8]>>,
 }
 
 /// A recently read file window revalidated against its on-disk fingerprint.
@@ -78,7 +82,8 @@ impl ReadFileState {
 
     /// Verify that if `ctx`'s `ReadFileState` has a recorded read for `path`,
     /// `current_bytes` still matches the most recently recorded read window's
-    /// SHA-256 digest.
+    /// exact bytes (or `(mtime_nanos, size)` when the file exceeds
+    /// [`MAX_CACHED_COMPARE_BYTES`]).
     ///
     /// Returns `Ok(())` when no `ReadFileState` is attached to `ctx`, or when
     /// no prior read was recorded for `path`.
@@ -98,16 +103,16 @@ impl ReadFileState {
             return Ok(());
         };
         let target = canonical_key_path(path);
-        let latest_sha256 = {
+        let latest_stamp = {
             let inner = state.inner.lock();
             inner
                 .entries
                 .iter()
                 .filter(|(k, _)| k.canonical_path == target)
                 .max_by_key(|(_, entry)| entry.order)
-                .map(|(_, entry)| entry.stamp.sha256)
+                .map(|(_, entry)| entry.stamp.clone())
         };
-        let Some(expected_sha256) = latest_sha256 else {
+        let Some(expected_stamp) = latest_stamp else {
             return Ok(());
         };
         let Some(bytes) = current_bytes else {
@@ -115,8 +120,23 @@ impl ReadFileState {
                 "{shown_path} was deleted or changed on disk since you last read it (possibly by another agent or external process). Read or inspect it again before writing; nothing was written."
             )));
         };
-        let actual_sha256: [u8; 32] = Sha256::digest(bytes).into();
-        if actual_sha256 != expected_sha256 {
+        let changed = match &expected_stamp.bytes {
+            Some(expected_bytes) => bytes != expected_bytes.as_ref(),
+            None => {
+                if bytes.len() as u64 != expected_stamp.size {
+                    true
+                } else {
+                    match std::fs::metadata(path) {
+                        Ok(meta) => {
+                            let mtime = meta_mtime_nanos(&meta);
+                            mtime != expected_stamp.mtime_nanos || meta.len() != expected_stamp.size
+                        }
+                        Err(_) => true,
+                    }
+                }
+            }
+        };
+        if changed {
             return Err(crate::ToolResult::error(format!(
                 "{shown_path} has changed on disk since you last read it (modified by another agent or external process). Read it again before editing; nothing was written."
             )));
@@ -245,33 +265,46 @@ fn canonical_key_path(path: &Path) -> PathBuf {
     crate::tool_primitives::fs::canonical_or_missing(&abs)
 }
 
-/// Compute `(mtime_nanos, size, sha256)` for `path` using streaming I/O.
-pub fn file_fingerprint(path: &Path) -> Option<ReadStamp> {
-    let meta = std::fs::metadata(path).ok()?;
-    let mtime_nanos = meta
-        .modified()
+fn meta_mtime_nanos(meta: &std::fs::Metadata) -> u128 {
+    meta.modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_nanos())
-        .unwrap_or(0);
+        .unwrap_or(0)
+}
+
+/// Compute `(mtime_nanos, size, bounded bytes)` for `path`.
+pub fn file_fingerprint(path: &Path) -> Option<ReadStamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    let mtime_nanos = meta_mtime_nanos(&meta);
     let size = meta.len();
 
-    let mut file = std::fs::File::open(path).ok()?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let n = file.read(&mut buf).ok()?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
+    if size > MAX_CACHED_COMPARE_BYTES {
+        return Some(ReadStamp {
+            mtime_nanos,
+            size,
+            bytes: None,
+        });
     }
-    let sha256: [u8; 32] = hasher.finalize().into();
 
+    let file = std::fs::File::open(path).ok()?;
+    let mut buf = Vec::with_capacity(size as usize);
+    file.take(MAX_CACHED_COMPARE_BYTES + 1)
+        .read_to_end(&mut buf)
+        .ok()?;
+    if buf.len() as u64 > MAX_CACHED_COMPARE_BYTES {
+        let actual_size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(size);
+        return Some(ReadStamp {
+            mtime_nanos,
+            size: actual_size,
+            bytes: None,
+        });
+    }
+    let actual_len = buf.len() as u64;
     Some(ReadStamp {
         mtime_nanos,
-        size,
-        sha256,
+        size: actual_len,
+        bytes: Some(Arc::from(buf)),
     })
 }
 
@@ -528,6 +561,47 @@ mod tests {
             )
             .is_ok(),
             "re-approved ApprovedState must supersede ReadFileState"
+        );
+    }
+
+    #[test]
+    fn byte_for_byte_comparison_detects_same_size_changes_and_large_files_fall_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("same_len.txt");
+        std::fs::write(&file, b"abcd").unwrap();
+
+        let stamp1 = file_fingerprint(&file).unwrap();
+        assert_eq!(stamp1.bytes.as_deref(), Some(&b"abcd"[..]));
+
+        let state = Arc::new(ReadFileState::default());
+        let ctx = ctx_with_state(dir.path(), Arc::clone(&state));
+        state.record(&file, 0, 100, stamp1.clone());
+
+        // Same byte length, different bytes -> must be caught even without SHA-256.
+        std::fs::write(&file, b"abce").unwrap();
+        let stamp2 = file_fingerprint(&file).unwrap();
+        assert_ne!(stamp1, stamp2);
+        assert!(!state.check_unchanged(&file, 0, 100, &stamp2));
+        assert!(
+            ReadFileState::ensure_unchanged_since_read(&ctx, &file, "same_len.txt", Some(b"abce"))
+                .is_err()
+        );
+
+        // Giant-file stamp (bytes: None) falls back cleanly on (mtime_nanos, size).
+        let big = dir.path().join("big.bin");
+        std::fs::write(&big, b"12345").unwrap();
+        let meta = std::fs::metadata(&big).unwrap();
+        let big_stamp = ReadStamp {
+            mtime_nanos: meta_mtime_nanos(&meta),
+            size: MAX_CACHED_COMPARE_BYTES + 1,
+            bytes: None,
+        };
+        state.record(&big, 0, 100, big_stamp.clone());
+        assert!(state.check_unchanged(&big, 0, 100, &big_stamp));
+        assert!(
+            ReadFileState::ensure_unchanged_since_read(&ctx, &big, "big.bin", Some(b"12345"))
+                .is_err(),
+            "size mismatch must still fail when bytes are not cached"
         );
     }
 }

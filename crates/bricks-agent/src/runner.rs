@@ -19,6 +19,11 @@ mod skills;
 mod stream;
 mod tools;
 
+/// Marker extension telling `runner` that non-daemon background jobs owned
+/// by this agent should also complete inside the same single run before exiting.
+#[derive(Clone, Copy, Debug)]
+pub struct AwaitNonDaemonJobs;
+
 /// Maximum number of concurrent-safe tool calls run in flight together.
 pub(super) const MAX_CONCURRENT_TOOL_CALLS: usize = 8;
 
@@ -31,7 +36,7 @@ use context::{
 pub use context::{apply_tool_result_budget, apply_tool_result_budget_with};
 pub(crate) use context::{compact_now, context_status, offered_tool_names, tool_definitions};
 pub(crate) use history::{clear_context, load_session_history, revise_context, save_session};
-use history::{inject_pending, push_message, repair_interrupted};
+use history::{inject_pending, inject_pending_controls, push_message, repair_interrupted};
 use skills::{activate_user_skills, commit_skill_activation, is_skill_proposal};
 #[cfg(test)]
 use tools::MAX_TOOL_ERRORS_PER_TOOL;
@@ -307,7 +312,7 @@ pub(crate) async fn run_prepared_controlled(
             controls.finish();
         }
         repair_interrupted(agent, why);
-        inject_pending(agent, controls.as_deref(), Some(&event_tx)).await;
+        inject_pending_controls(agent, controls.as_deref(), Some(&event_tx)).await;
         if !capture.recorded
             && has_valid_run_progress(agent, capture.start_idx, &capture.tool_calls)
         {
@@ -489,8 +494,7 @@ pub(crate) async fn refresh_memory_after_compaction(
     agent: &Agent,
     event_tx: Option<&mpsc::Sender<AgentEvent>>,
 ) {
-    if agent.memory_access == crate::agents::MemoryAccess::Off
-        || agent.long_term_memory().is_none()
+    if agent.memory_access == crate::agents::MemoryAccess::Off || agent.long_term_memory().is_none()
     {
         return;
     }
@@ -514,10 +518,7 @@ pub(crate) fn sync_plan_reinject(agent: &Agent) {
     let Some(plan_svc) = agent.plan() else {
         return;
     };
-    let has_todowrite = agent
-        .tool_list()
-        .iter()
-        .any(|t| t.name() == "TodoWrite");
+    let has_todowrite = agent.tool_list().iter().any(|t| t.name() == "TodoWrite");
     if !has_todowrite {
         return;
     }
@@ -562,10 +563,7 @@ async fn sync_memory_updates(agent: &Agent, event_tx: &mpsc::Sender<AgentEvent>)
             let delta = agent.memory_files.lock().collect_delta(&snap);
             if let Some(update_text) = delta {
                 agent.messages.lock().push(Message::system(update_text));
-                agent
-                    .context
-                    .lock()
-                    .invalidate("long-term memory updated");
+                agent.context.lock().invalidate("long-term memory updated");
                 let mut notes = Vec::new();
                 emit_recalled_snapshot(
                     agent,
@@ -1416,6 +1414,52 @@ async fn run_loop(
             }
             // A message received during generation still deserves a response.
             // Closing admission and checking the queue are atomic.
+            if controls.is_some_and(|c| c.has_pending_messages()) {
+                continue;
+            }
+            if let (Some(jobs), Some(identity)) = (
+                agent.extensions.get::<bricks_tools::jobs::JobsHandle>(),
+                agent.extensions.get::<crate::agents::AgentIdentity>(),
+            ) {
+                let include_explicit = agent.extensions.get::<AwaitNonDaemonJobs>().is_some();
+                if jobs.0.has_unnotified_finished(&identity.agent_id) {
+                    continue;
+                }
+                if jobs
+                    .0
+                    .has_pending_run_jobs(&identity.agent_id, include_explicit)
+                {
+                    send(
+                        agent,
+                        Some(&event_tx),
+                        AgentEvent::Status("Waiting for background job(s) to finish...".into()),
+                    )
+                    .await;
+                    let control_fut = async {
+                        match controls {
+                            Some(c) => loop {
+                                let n = c.notified();
+                                if c.has_pending_messages() {
+                                    return;
+                                }
+                                n.await;
+                            },
+                            None => std::future::pending::<()>().await,
+                        }
+                    };
+                    tokio::select! {
+                        _ = cancel.cancelled() => {
+                            return Err(crate::BricksError::Cancelled);
+                        }
+                        _ = control_fut => {
+                            continue;
+                        }
+                        _ = jobs.0.wait_any_run_job_finished(&identity.agent_id, include_explicit) => {
+                            continue;
+                        }
+                    }
+                }
+            }
             if controls.is_some_and(|c| !c.finish_if_empty()) {
                 continue;
             }
@@ -1859,7 +1903,7 @@ async fn run_loop(
     if let Some(controls) = controls {
         controls.finish();
     }
-    inject_pending(agent, controls, Some(&event_tx)).await;
+    inject_pending_controls(agent, controls, Some(&event_tx)).await;
     if save_session(agent).await? {
         let session_id = agent.session_id.clone().unwrap_or_default();
         let _ = event_tx
@@ -2672,8 +2716,9 @@ mod compaction_cancel_tests {
                     project_hash: Some([9u8; 32]),
                     project_content: Some("Refreshed: failover uses 9443".into()),
                     recalled: Some(RecalledContext {
-                        text: "<long_term_memory>\nRefreshed: failover uses 9443\n</long_term_memory>"
-                            .into(),
+                        text:
+                            "<long_term_memory>\nRefreshed: failover uses 9443\n</long_term_memory>"
+                                .into(),
                         tokens: 12,
                         items: 1,
                         omitted: 0,

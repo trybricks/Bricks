@@ -568,10 +568,7 @@ mod tests {
         let svc = PlanService::in_dir(dir2.path());
         let ctx = ctx_with(&svc, "todo-clear");
         TodoWriteTool
-            .execute(
-                serde_json::json!({"todos": [step("A", "pending")]}),
-                &ctx,
-            )
+            .execute(serde_json::json!({"todos": [step("A", "pending")]}), &ctx)
             .await;
         let r = TodoWriteTool
             .execute(serde_json::json!({"todos": []}), &ctx)

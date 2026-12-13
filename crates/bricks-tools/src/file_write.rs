@@ -78,6 +78,12 @@ impl Tool for FileWriteTool {
         };
 
         let absolute = absolute_path(ctx, &input.file_path);
+        if absolute.is_dir() {
+            return ToolResult::error(format!(
+                "{} is a directory: Write takes the path of a file.",
+                input.file_path
+            ));
+        }
         // Held from the check of the file to the write (see `file_lock`).
         let _lock = file_lock::lock_paths(std::slice::from_ref(&absolute)).await;
         let current = tokio::fs::read(&absolute).await.ok();
@@ -108,6 +114,9 @@ impl Tool for FileWriteTool {
         match pfs::write_atomic(&target, input.content.as_bytes()).await {
             Ok(()) => {
                 crate::read_state::ReadFileState::invalidate_in_ctx(ctx, &target);
+                if target != absolute {
+                    crate::read_state::ReadFileState::invalidate_in_ctx(ctx, &absolute);
+                }
                 ToolResult::success(format!("File created successfully at: {}", input.file_path))
             }
             Err(e) => ToolResult::error(format!("Failed to write file: {}", e)),
@@ -295,5 +304,67 @@ mod tests {
             wb.content
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "agent-a\n");
+    }
+
+    #[tokio::test]
+    async fn write_succeeds_smoothly_after_own_edit_or_write_and_rejects_directories() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("subdir");
+        std::fs::create_dir(&dir).unwrap();
+        let path = tmp.path().join("flow.txt");
+        std::fs::write(&path, "v1\n").unwrap();
+
+        let state = Arc::new(crate::read_state::ReadFileState::default());
+        let ctx = ctx_in(tmp.path());
+        ctx.extensions.insert(Arc::clone(&state));
+
+        let dir_err = FileWriteTool
+            .execute(
+                serde_json::json!({ "file_path": "subdir", "content": "nope\n" }),
+                &ctx,
+            )
+            .await;
+        assert!(dir_err.is_error);
+        assert!(
+            dir_err.content.contains("is a directory"),
+            "{}",
+            dir_err.content
+        );
+
+        // Read -> Edit -> Write succeeds without requiring a re-read.
+        let r1 = crate::file_read::FileReadTool
+            .execute(serde_json::json!({ "file_path": "flow.txt" }), &ctx)
+            .await;
+        assert!(!r1.is_error, "{}", r1.content);
+
+        let e1 = crate::file_edit::FileEditTool
+            .execute(
+                serde_json::json!({
+                    "file_path": "flow.txt",
+                    "old_string": "v1",
+                    "new_string": "v2"
+                }),
+                &ctx,
+            )
+            .await;
+        assert!(!e1.is_error, "{}", e1.content);
+
+        let w1 = FileWriteTool
+            .execute(
+                serde_json::json!({ "file_path": "flow.txt", "content": "v3\n" }),
+                &ctx,
+            )
+            .await;
+        assert!(!w1.is_error, "{}", w1.content);
+
+        // Consecutive Write -> Write also succeeds smoothly.
+        let w2 = FileWriteTool
+            .execute(
+                serde_json::json!({ "file_path": "flow.txt", "content": "v4\n" }),
+                &ctx,
+            )
+            .await;
+        assert!(!w2.is_error, "{}", w2.content);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "v4\n");
     }
 }

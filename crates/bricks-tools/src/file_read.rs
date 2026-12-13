@@ -73,10 +73,13 @@ impl Tool for FileReadTool {
             return not_found_with_siblings(path, &input.file_path);
         }
         if path.is_dir() {
-            return ToolResult::error(format!(
-                "{} is a directory, not a file. Use `rg --files` or `ls` in the shell to list it.",
-                input.file_path
-            ));
+            return read_directory(
+                resolved.clone(),
+                &input.file_path,
+                input.offset,
+                input.limit,
+            )
+            .await;
         }
         let doc_size = match tokio::fs::metadata(&resolved).await {
             Ok(meta) if !meta.is_file() => {
@@ -109,24 +112,28 @@ impl Tool for FileReadTool {
         })
         .await
         .unwrap_or(MediaKind::Other);
+        let ignored_slice = input.offset.is_some() || input.limit.is_some();
         match media {
             MediaKind::Image => {
-                if input.offset.is_some() || input.limit.is_some() {
-                    return ToolResult::error(format!(
-                        "{} is an image: offset and limit apply to text files only. Read it without them.",
-                        input.file_path
-                    ));
+                let mut res = crate::view_image::view(resolved.clone(), &input.file_path).await;
+                if ignored_slice && !res.is_error {
+                    res.content = format!(
+                        "[Note: offset/limit apply only to text files and directories and were ignored for this image.]\n{}",
+                        res.content
+                    );
                 }
-                return crate::view_image::view(resolved.clone(), &input.file_path).await;
+                return res;
             }
             MediaKind::Video => {
-                if input.offset.is_some() || input.limit.is_some() {
-                    return ToolResult::error(format!(
-                        "{} is a video: offset and limit apply to text files only. Read it without them.",
-                        input.file_path
-                    ));
+                let mut res =
+                    crate::view_video::view(resolved.clone(), &input.file_path, ctx).await;
+                if ignored_slice && !res.is_error {
+                    res.content = format!(
+                        "[Note: offset/limit apply only to text files and directories and were ignored for this video.]\n{}",
+                        res.content
+                    );
                 }
-                return crate::view_video::view(resolved.clone(), &input.file_path, ctx).await;
+                return res;
             }
             MediaKind::Document => {
                 const MAX_DOCUMENT_READ_BYTES: u64 = 50 * 1024 * 1024;
@@ -241,19 +248,16 @@ impl Tool for FileReadTool {
                     serde_json::json!({ "binary": true, "mime": mime, "size": window.size }),
                 );
             }
-            pfs::FileKind::Utf16 => {
-                return ToolResult::error(format!(
-                    "{} is text encoded in UTF-16, which Read does not decode (accepted: UTF-8, with or \
-                     without a BOM). Convert it, e.g. `iconv -f UTF-16 -t UTF-8`.",
-                    input.file_path
-                ));
-            }
-            pfs::FileKind::OtherEncoding => {
-                return ToolResult::error(format!(
-                    "{} is not valid UTF-8 (probably Latin-1 or Windows-1252); Read accepts UTF-8 \
-                     text, with or without a BOM. Convert it, e.g. `iconv -f WINDOWS-1252 -t UTF-8`.",
-                    input.file_path
-                ));
+            pfs::FileKind::Utf16 | pfs::FileKind::OtherEncoding => {
+                let is_utf16 = matches!(window.kind, pfs::FileKind::Utf16);
+                return read_encoded_text(
+                    resolved.clone(),
+                    &input.file_path,
+                    is_utf16,
+                    offset,
+                    limit,
+                )
+                .await;
             }
             pfs::FileKind::Text { .. } => {}
         }
@@ -310,6 +314,280 @@ impl Tool for FileReadTool {
 
 /// Characters shown per line before it is cut.
 const MAX_LINE_CHARS: usize = 4000;
+/// Default number of directory entries returned per `Read` call.
+const DEFAULT_DIR_LIMIT: usize = 200;
+/// Maximum file size (50 MiB) decoded in-memory for non-UTF-8 encodings.
+const MAX_ENCODED_TEXT_BYTES: u64 = 50 * 1024 * 1024;
+
+async fn read_directory(
+    dir: std::path::PathBuf,
+    display_path: &str,
+    raw_offset: Option<usize>,
+    raw_limit: Option<usize>,
+) -> ToolResult {
+    let offset = raw_offset.unwrap_or(1).saturating_sub(1);
+    let limit = raw_limit.unwrap_or(DEFAULT_DIR_LIMIT);
+    let display = display_path.to_string();
+
+    let entries =
+        match tokio::task::spawn_blocking(move || -> std::result::Result<Vec<String>, String> {
+            let mut builder = crate::tool_primitives::lexical::walk_builder(
+                &dir,
+                &crate::tool_primitives::lexical::WalkFilters::default(),
+            )?;
+            builder
+                .follow_links(false)
+                .sort_by_file_name(|a, b| a.cmp(b));
+
+            let mut list = Vec::new();
+            for dent in builder.build() {
+                let Ok(entry) = dent else {
+                    continue;
+                };
+                if entry.depth() == 0 {
+                    continue;
+                }
+                let Ok(rel) = entry.path().strip_prefix(&dir) else {
+                    continue;
+                };
+                let mut rel_str = rel.to_string_lossy().replace('\\', "/");
+                if entry.file_type().is_some_and(|ft| ft.is_dir()) && !rel_str.ends_with('/') {
+                    rel_str.push('/');
+                }
+                list.push(rel_str);
+            }
+            Ok(list)
+        })
+        .await
+        {
+            Ok(Ok(entries)) => entries,
+            Ok(Err(e)) => {
+                return ToolResult::error(format!("Failed to list directory {display_path}: {e}"));
+            }
+            Err(e) => {
+                return ToolResult::error(format!("Failed to list directory {display_path}: {e}"));
+            }
+        };
+
+    let total = entries.len();
+    if total == 0 {
+        return ToolResult::success(format!(
+            "Directory {display} (0 entries):\n[This directory is empty.]"
+        ))
+        .with_metadata(serde_json::json!({
+            "directory": true,
+            "total_entries": 0,
+            "offset": 1,
+            "entries_returned": 0,
+            "next_offset": serde_json::Value::Null,
+        }));
+    }
+
+    if offset >= total {
+        return ToolResult::success(format!(
+            "Directory {display} ({total} entries):\n[No entries returned. You asked to start at offset {}, but there are only {total} entries (valid offsets are 1 to {total}). Retry with a smaller offset.]",
+            offset + 1
+        ))
+        .with_metadata(serde_json::json!({
+            "directory": true,
+            "total_entries": total,
+            "offset": offset + 1,
+            "entries_returned": 0,
+            "next_offset": serde_json::Value::Null,
+        }));
+    }
+
+    let end = if limit == 0 {
+        total
+    } else {
+        offset.saturating_add(limit).min(total)
+    };
+    let page = &entries[offset..end];
+    let first = offset + 1;
+    let last = offset + page.len();
+    let mut out = format!("Directory {display} ({total} entries):\n");
+    for item in page {
+        out.push_str(item);
+        out.push('\n');
+    }
+    if last < total {
+        out.push_str(&format!(
+            "[Showing entries {first}-{last} of {total}. To see more, call Read with offset={} (and limit={}).]",
+            last + 1,
+            limit
+        ));
+    } else if offset > 0 {
+        out.push_str(&format!(
+            "[Showing entries {first}-{last} of {total}. End of directory listing.]"
+        ));
+    }
+
+    ToolResult::success(out.trim_end_matches('\n').to_string()).with_metadata(serde_json::json!({
+        "directory": true,
+        "total_entries": total,
+        "offset": first,
+        "entries_returned": page.len(),
+        "next_offset": (last < total).then_some(last + 1),
+    }))
+}
+
+async fn read_encoded_text(
+    path: std::path::PathBuf,
+    display_path: &str,
+    is_utf16: bool,
+    offset: usize,
+    limit: usize,
+) -> ToolResult {
+    let display = display_path.to_string();
+    let meta = match tokio::fs::metadata(&path).await {
+        Ok(m) => m,
+        Err(e) => return ToolResult::error(format!("Failed to read file {display}: {e}")),
+    };
+    if meta.len() > MAX_ENCODED_TEXT_BYTES {
+        return ToolResult::error(format!(
+            "{display} is too large to decode in memory ({} MB max).",
+            MAX_ENCODED_TEXT_BYTES / (1024 * 1024)
+        ));
+    }
+    let bytes = match tokio::fs::read(&path).await {
+        Ok(b) => b,
+        Err(e) => return ToolResult::error(format!("Failed to read file {display}: {e}")),
+    };
+
+    let (encoding_name, decoded) = if is_utf16 {
+        decode_utf16(&bytes)
+    } else {
+        ("Windows-1252 / Latin-1", decode_windows_1252(&bytes))
+    };
+
+    let mut raw_lines: Vec<&str> = decoded.split('\n').collect();
+    if raw_lines.last() == Some(&"") {
+        raw_lines.pop();
+    }
+    let total_lines = raw_lines.len();
+    let end = if limit == 0 {
+        total_lines
+    } else {
+        offset.saturating_add(limit).min(total_lines)
+    };
+
+    let mut crlf = false;
+    let mut clipped_lines = 0usize;
+    let mut window_lines = Vec::new();
+    if offset < total_lines {
+        for (idx, raw) in raw_lines[offset..end].iter().enumerate() {
+            let line = match raw.strip_suffix('\r') {
+                Some(stripped) => {
+                    crlf = true;
+                    stripped
+                }
+                None => *raw,
+            };
+            let text = if line.chars().count() > MAX_LINE_CHARS {
+                clipped_lines += 1;
+                let extra = line.chars().count() - MAX_LINE_CHARS;
+                format!(
+                    "{}… [+{extra} characters on this line]",
+                    line.chars().take(MAX_LINE_CHARS).collect::<String>()
+                )
+            } else {
+                line.to_string()
+            };
+            window_lines.push((offset + idx + 1, text));
+        }
+    }
+
+    let mut out = format!(
+        "[Encoding: {encoding_name} (decoded read-only; preserve original encoding when editing)]\n"
+    );
+    out.push_str(&pfs::number_lines(&window_lines, total_lines));
+    if let Some(notice) = crate::tool_feedback::window_notice(
+        offset,
+        window_lines.len(),
+        total_lines,
+        "lines",
+        &format!(
+            "To read the rest, call Read again with offset={} (and the same limit).",
+            offset + window_lines.len() + 1
+        ),
+    ) {
+        out.push_str(&notice);
+        out.push('\n');
+    }
+    if clipped_lines > 0 {
+        out.push_str(&format!(
+            "[{} line(s) longer than {MAX_LINE_CHARS} characters were cut; use Bash (e.g. `cut -c`) to see them whole.]\n",
+            clipped_lines
+        ));
+    }
+
+    ToolResult::success(out.trim_end_matches('\n').to_string()).with_metadata(serde_json::json!({
+        "encoding": encoding_name,
+        "read_only": true,
+        "total_lines": total_lines,
+        "offset": offset + 1,
+        "lines_returned": window_lines.len(),
+        "next_offset": (offset + window_lines.len() < total_lines)
+            .then_some(offset + window_lines.len() + 1),
+        "crlf": crlf,
+    }))
+}
+
+fn decode_utf16(bytes: &[u8]) -> (&'static str, String) {
+    let (name, le, slice) = if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        ("UTF-16 LE", true, rest)
+    } else if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        ("UTF-16 BE", false, rest)
+    } else {
+        let sample = &bytes[..bytes.len().min(8192)];
+        let odd_nul = sample
+            .iter()
+            .skip(1)
+            .step_by(2)
+            .filter(|b| **b == 0)
+            .count();
+        let even_nul = sample.iter().step_by(2).filter(|b| **b == 0).count();
+        if odd_nul >= even_nul {
+            ("UTF-16 LE", true, bytes)
+        } else {
+            ("UTF-16 BE", false, bytes)
+        }
+    };
+
+    let units = slice.chunks_exact(2).map(|pair| {
+        if le {
+            u16::from_le_bytes([pair[0], pair[1]])
+        } else {
+            u16::from_be_bytes([pair[0], pair[1]])
+        }
+    });
+    let mut out = String::with_capacity(slice.len() / 2);
+    for ch in char::decode_utf16(units) {
+        out.push(ch.unwrap_or('\u{FFFD}'));
+    }
+    if slice.len() % 2 == 1 {
+        out.push('\u{FFFD}');
+    }
+    (name, out)
+}
+
+fn decode_windows_1252(bytes: &[u8]) -> String {
+    const CP1252_80_9F: [char; 32] = [
+        '\u{20AC}', '\u{0081}', '\u{201A}', '\u{0192}', '\u{201E}', '\u{2026}', '\u{2020}',
+        '\u{2021}', '\u{02C6}', '\u{2030}', '\u{0160}', '\u{2039}', '\u{0152}', '\u{008D}',
+        '\u{017D}', '\u{008F}', '\u{0090}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}',
+        '\u{2022}', '\u{2013}', '\u{2014}', '\u{02DC}', '\u{2122}', '\u{0161}', '\u{203A}',
+        '\u{0153}', '\u{009D}', '\u{017E}', '\u{0178}',
+    ];
+    let mut out = String::with_capacity(bytes.len());
+    for &b in bytes {
+        match b {
+            0x80..=0x9F => out.push(CP1252_80_9F[(b - 0x80) as usize]),
+            other => out.push(other as char),
+        }
+    }
+    out
+}
 
 /// "File not found" with the sibling names that do exist (F-A15).
 ///
@@ -599,26 +877,56 @@ mod tests {
             .flat_map(|c| c.to_le_bytes())
             .collect();
         std::fs::write(&u16, [&[0xFF, 0xFE][..], &text].concat()).unwrap();
+        let r_le_bom = read(&u16, serde_json::json!({})).await;
+        assert!(!r_le_bom.is_error, "{}", r_le_bom.content);
         assert!(
-            read(&u16, serde_json::json!({}))
-                .await
-                .content
-                .contains("UTF-16")
+            r_le_bom.content.contains("[Encoding: UTF-16 LE")
+                && r_le_bom.content.contains("1 | hello world"),
+            "{}",
+            r_le_bom.content
         );
         std::fs::write(&u16, &text).unwrap();
+        let r_le_nobom = read(&u16, serde_json::json!({})).await;
+        assert!(!r_le_nobom.is_error, "{}", r_le_nobom.content);
         assert!(
-            read(&u16, serde_json::json!({}))
-                .await
-                .content
-                .contains("UTF-16"),
-            "UTF-16 without BOM"
+            r_le_nobom.content.contains("[Encoding: UTF-16 LE")
+                && r_le_nobom.content.contains("1 | hello world"),
+            "UTF-16 LE without BOM: {}",
+            r_le_nobom.content
+        );
+
+        let u16_be = tmp.path().join("ube.txt");
+        let text_be: Vec<u8> = "hello BE\nline two\n"
+            .encode_utf16()
+            .flat_map(|c| c.to_be_bytes())
+            .collect();
+        std::fs::write(&u16_be, [&[0xFE, 0xFF][..], &text_be].concat()).unwrap();
+        let r_be_bom = read(&u16_be, serde_json::json!({})).await;
+        assert!(!r_be_bom.is_error, "{}", r_be_bom.content);
+        assert!(
+            r_be_bom.content.contains("[Encoding: UTF-16 BE")
+                && r_be_bom.content.contains("1 | hello BE")
+                && r_be_bom.content.contains("2 | line two"),
+            "{}",
+            r_be_bom.content
+        );
+        std::fs::write(&u16_be, &text_be).unwrap();
+        let r_be_nobom = read(&u16_be, serde_json::json!({ "offset": 2, "limit": 1 })).await;
+        assert!(!r_be_nobom.is_error, "{}", r_be_nobom.content);
+        assert!(
+            r_be_nobom.content.contains("[Encoding: UTF-16 BE")
+                && r_be_nobom.content.contains("2 | line two"),
+            "UTF-16 BE without BOM: {}",
+            r_be_nobom.content
         );
 
         let latin = tmp.path().join("l.txt");
-        std::fs::write(&latin, b"caf\xe9 cr\xe8me\n").unwrap();
+        std::fs::write(&latin, b"caf\xe9 cr\xe8me \x80\x93smart\x94\n").unwrap();
         let r = read(&latin, serde_json::json!({})).await;
+        assert!(!r.is_error, "{}", r.content);
         assert!(
-            r.is_error && r.content.contains("not valid UTF-8"),
+            r.content.contains("[Encoding: Windows-1252 / Latin-1 (decoded read-only; preserve original encoding when editing)]")
+                && r.content.contains("1 | café crème €“smart”"),
             "{}",
             r.content
         );
@@ -941,5 +1249,84 @@ mod tests {
             "{}",
             after_clear.content
         );
+    }
+
+    #[tokio::test]
+    async fn directory_read_lists_entries_respecting_gitignore_and_pagination() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join(".gitignore"), "ignored.txt\nbuild/\n").unwrap();
+        std::fs::write(tmp.path().join("ignored.txt"), "secret\n").unwrap();
+        std::fs::create_dir_all(tmp.path().join("build")).unwrap();
+        std::fs::write(tmp.path().join("build/out.bin"), "x").unwrap();
+        std::fs::write(tmp.path().join("a.txt"), "a").unwrap();
+        std::fs::create_dir_all(tmp.path().join("src")).unwrap();
+        std::fs::write(tmp.path().join("src/lib.rs"), "pub fn f() {}").unwrap();
+        std::fs::write(tmp.path().join("src/main.rs"), "fn main() {}").unwrap();
+
+        let mut ctx = test_ctx();
+        ctx.working_dir = tmp.path().to_path_buf();
+
+        let all = FileReadTool
+            .execute(serde_json::json!({ "file_path": "." }), &ctx)
+            .await;
+        assert!(!all.is_error, "{}", all.content);
+        assert!(all.content.contains("a.txt"), "{}", all.content);
+        assert!(all.content.contains("src/"), "{}", all.content);
+        assert!(all.content.contains("src/lib.rs"), "{}", all.content);
+        assert!(all.content.contains("src/main.rs"), "{}", all.content);
+        assert!(!all.content.contains("ignored.txt"), "{}", all.content);
+        assert!(!all.content.contains("build/"), "{}", all.content);
+
+        let page1 = FileReadTool
+            .execute(
+                serde_json::json!({ "file_path": ".", "offset": 1, "limit": 2 }),
+                &ctx,
+            )
+            .await;
+        assert!(!page1.is_error, "{}", page1.content);
+        assert!(page1.content.contains("offset=3"), "{}", page1.content);
+        let meta1 = page1.metadata.unwrap();
+        assert_eq!(meta1["directory"], true);
+        assert_eq!(meta1["next_offset"], 3);
+        assert_eq!(meta1["entries_returned"], 2);
+
+        let page2 = FileReadTool
+            .execute(
+                serde_json::json!({ "file_path": ".", "offset": 3, "limit": 2 }),
+                &ctx,
+            )
+            .await;
+        assert!(!page2.is_error, "{}", page2.content);
+        assert!(page2.content.contains("src/lib.rs"), "{}", page2.content);
+        assert!(page2.content.contains("src/main.rs"), "{}", page2.content);
+    }
+
+    #[tokio::test]
+    async fn image_and_video_ignore_offset_and_limit_with_note() {
+        let tmp = tempfile::tempdir().unwrap();
+        let png = tmp.path().join("pic.png");
+        let mut png_bytes = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13];
+        png_bytes.extend_from_slice(b"IHDR");
+        png_bytes.extend_from_slice(&2u32.to_be_bytes());
+        png_bytes.extend_from_slice(&2u32.to_be_bytes());
+        png_bytes.extend_from_slice(&[8, 6, 0, 0, 0]);
+        std::fs::write(&png, &png_bytes).unwrap();
+
+        let img_res = read(&png, serde_json::json!({ "offset": 2, "limit": 10 })).await;
+        assert!(!img_res.is_error, "{}", img_res.content);
+        assert_eq!(img_res.images.len(), 1);
+        assert!(img_res.content.contains("ignored"), "{}", img_res.content);
+
+        let mp4 = tmp.path().join("clip.mp4");
+        let mut mp4_bytes = vec![0, 0, 0, 20];
+        mp4_bytes.extend_from_slice(b"ftypisom");
+        mp4_bytes.extend_from_slice(&[0, 0, 2, 0]);
+        mp4_bytes.extend_from_slice(b"isomiso2");
+        std::fs::write(&mp4, &mp4_bytes).unwrap();
+
+        let vid_res = read(&mp4, serde_json::json!({ "offset": 1, "limit": 5 })).await;
+        assert!(!vid_res.is_error, "{}", vid_res.content);
+        assert_eq!(vid_res.videos.len(), 1);
+        assert!(vid_res.content.contains("ignored"), "{}", vid_res.content);
     }
 }

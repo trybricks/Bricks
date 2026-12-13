@@ -9,7 +9,7 @@
 #![cfg(unix)]
 
 use bricks_tools::bash::BashTool;
-use bricks_tools::jobs::{JobOwner, JobRegistry, JobSettings, JobsHandle};
+use bricks_tools::jobs::{JobOwner, JobRegistry, JobSettings, JobTool, JobsHandle};
 use bricks_tools::permissions::AllowAll;
 use bricks_tools::shell::bash::RunStatus;
 use bricks_tools::shell::{self, ShellConfig, procs};
@@ -106,7 +106,10 @@ fn tool_ctx(dir: &Path, sid: &str, jobs: Option<&Arc<JobRegistry>>) -> ToolConte
 /// `(line number, text)` of the complete lines of a `Job` output page: the
 /// header says the range (`lines a–b of n`), the body holds the lines.
 fn page_lines(content: &str) -> Vec<(u64, String)> {
-    let header = content.lines().next().unwrap_or_default();
+    let mut lines = content.lines();
+    let header = lines
+        .find(|l| l.starts_with("stdout:") || l.starts_with("stderr:"))
+        .unwrap_or_default();
     let Some(range) = regex::Regex::new(r"lines (\d+)–(\d+) of")
         .unwrap()
         .captures(header)
@@ -115,9 +118,7 @@ fn page_lines(content: &str) -> Vec<(u64, String)> {
     };
     let first: u64 = range[1].parse().unwrap();
     let last: u64 = range[2].parse().unwrap();
-    let body: Vec<&str> = content.lines().skip(1).collect();
-    let shown: Vec<&str> = body
-        .into_iter()
+    let shown: Vec<&str> = lines
         .take_while(|l| !l.starts_with("[line in progress"))
         .collect();
     assert_eq!(shown.len() as u64, last - first + 1, "{content}");
@@ -161,7 +162,7 @@ async fn job_output_pages_follow_the_cursor_without_omission() {
         .unwrap()
         .to_string();
     let task = reg.view(&id, None).unwrap().task;
-    let job = BashTool::with_jobs(Arc::clone(&reg));
+    let job = JobTool::with_jobs(Arc::clone(&reg));
 
     let mut offset = 0u64;
     let mut seen: Vec<(u64, String)> = Vec::new();

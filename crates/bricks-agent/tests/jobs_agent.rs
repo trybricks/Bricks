@@ -240,16 +240,16 @@ async fn background_jobs_are_followed_by_their_owner_and_not_by_another_agent() 
                 "Bash",
                 json!({ "command": "sleep 30", "background": true }),
             ),
-            2 => tool_call("a3", "Bash", json!({ "action": "list" })),
-            3 => tool_call("a4", "Bash", json!({ "action": "stop", "job_id": ids[0] })),
-            4 => tool_call("a5", "Bash", json!({ "action": "stop", "job_id": ids[1] })),
+            2 => tool_call("a3", "Job", json!({ "action": "list" })),
+            3 => tool_call("a4", "Job", json!({ "action": "stop", "job_id": ids[0] })),
+            4 => tool_call("a5", "Job", json!({ "action": "stop", "job_id": ids[1] })),
             _ => text("ok"),
         };
         step += 1;
         reply
     });
     let a = builder(&url_a, work.path())
-        .tools(bricks_tools::shell())
+        .tools(bricks_tools::shell_with_jobs(Arc::clone(&session)))
         .extensions(ext.clone())
         .build()
         .unwrap();
@@ -277,39 +277,39 @@ async fn background_jobs_are_followed_by_their_owner_and_not_by_another_agent() 
         let reply = match step_b {
             0 => tool_call(
                 "b1",
-                "Bash",
+                "Job",
                 json!({ "action": "status", "job_id": parent_ids[0] }),
             ),
             1 => tool_call(
                 "b2",
-                "Bash",
+                "Job",
                 json!({ "action": "output", "job_id": parent_ids[1] }),
             ),
             2 => tool_call(
                 "b3",
-                "Bash",
-                json!({ "action": "wait", "job_id": parent_ids[0], "timeout_secs": 0.05 }),
+                "Job",
+                json!({ "action": "send_input", "job_id": parent_ids[0], "input": "ping\n" }),
             ),
             3 => tool_call(
                 "b4",
-                "Bash",
+                "Job",
                 json!({ "action": "stop", "job_id": "job_000000000000" }),
             ),
-            4 => tool_call("b5", "Bash", json!({ "action": "list" })),
+            4 => tool_call("b5", "Job", json!({ "action": "list" })),
             _ => text("ok"),
         };
         step_b += 1;
         reply
     });
     let b = builder(&url_b, work.path())
-        .tools(bricks_tools::shell())
+        .tools(bricks_tools::shell_with_jobs(Arc::clone(&session)))
         .extensions(ext_b)
         .build()
         .unwrap();
     b.run("look").await.unwrap();
     let rb = tool_results(&b);
     for (i, r) in rb.iter().take(4).enumerate() {
-        assert!(r.starts_with("✗ [Bash] Failed"), "{i}: {r}");
+        assert!(r.starts_with("✗ [Job] Failed"), "{i}: {r}");
         assert!(r.contains(NO_ACCESSIBLE_JOB), "{i}: {r}");
     }
     assert!(rb[4].contains("You have no jobs"), "{}", rb[4]);
@@ -324,7 +324,7 @@ async fn the_removed_task_tools_are_unknown_to_an_agent() {
         tool_call("u1", "BashTaskOutput", json!({ "task_id": "bg-1" })),
         tool_call("u2", "BashTaskStatus", json!({})),
         tool_call("u3", "BashTaskStop", json!({ "task_id": "bg-1" })),
-        tool_call("u4", "Job", json!({ "action": "list" })),
+        tool_call("u4", "Jobs", json!({ "action": "list" })),
         text("ok"),
     ]);
     let agent = builder(&url, work.path())
@@ -334,7 +334,7 @@ async fn the_removed_task_tools_are_unknown_to_an_agent() {
     agent.run("go").await.unwrap();
     let r = tool_results(&agent);
     assert_eq!(r.len(), 4, "{r:?}");
-    for (name, result) in ["BashTaskOutput", "BashTaskStatus", "BashTaskStop", "Job"]
+    for (name, result) in ["BashTaskOutput", "BashTaskStatus", "BashTaskStop", "Jobs"]
         .iter()
         .zip(&r)
     {
@@ -354,6 +354,7 @@ async fn the_removed_task_tools_are_unknown_to_an_agent() {
         .find(|l| l.starts_with("Available tools"))
         .expect("the list of tools");
     assert!(!listed.contains("BashTask"), "{}", r[0]);
+    assert!(listed.contains("Job"), "{}", r[0]);
 }
 
 // ─── Push notifications ──────────────────────────────────────────────────────
@@ -399,7 +400,7 @@ async fn finished_background_job_delivers_push_notification_between_turns() {
             .next()
             .expect("background job id in turn 2 request");
         assert!(
-            reqs[2].contains("[system] Background job(s) finished:"),
+            reqs[2].contains("<background_job_update>"),
             "turn 3 request should carry push notification: {}",
             reqs[2]
         );
@@ -407,13 +408,14 @@ async fn finished_background_job_delivers_push_notification_between_turns() {
         assert!(reqs[2].contains("completed (exit 0)"), "{}", reqs[2]);
     }
 
-    // Exactly one push-notification message was injected, and a follow-up reply does not duplicate it.
+    // Exactly one push-notification message was injected as system role, and a follow-up reply does not duplicate it.
     let count_notifications = |a: &Agent| {
         a.messages()
             .iter()
             .filter(|m| {
-                m.get_text()
-                    .is_some_and(|t| t.contains("[system] Background job(s) finished:"))
+                m.role == Role::System
+                    && m.get_text()
+                        .is_some_and(|t| t.contains("<background_job_update>"))
             })
             .count()
     };
@@ -424,7 +426,7 @@ async fn finished_background_job_delivers_push_notification_between_turns() {
 }
 
 #[tokio::test]
-async fn waited_background_job_does_not_emit_duplicate_push_notification() {
+async fn stopped_background_job_does_not_emit_duplicate_push_notification() {
     let work = tempfile::tempdir().unwrap();
     let seen_requests: Arc<std::sync::Mutex<Vec<String>>> = Default::default();
     let seen = Arc::clone(&seen_requests);
@@ -436,13 +438,9 @@ async fn waited_background_job_does_not_emit_duplicate_push_notification() {
             0 => tool_call(
                 "w1",
                 "Bash",
-                json!({ "command": "sleep 0.25 && echo bg-waited", "background": true }),
+                json!({ "command": "sleep 30", "background": true }),
             ),
-            1 => tool_call(
-                "w2",
-                "Bash",
-                json!({ "action": "wait", "job_id": ids[0], "timeout_secs": 5 }),
-            ),
+            1 => tool_call("w2", "Job", json!({ "action": "stop", "job_id": ids[0] })),
             _ => text("done"),
         };
         step += 1;
@@ -453,7 +451,7 @@ async fn waited_background_job_does_not_emit_duplicate_push_notification() {
         .tools(bricks_tools::coding())
         .build()
         .unwrap();
-    let out = agent.run("start and wait").await.unwrap();
+    let out = agent.run("start and stop").await.unwrap();
     assert_eq!(out.text(), "done");
 
     let reqs = seen_requests.lock().unwrap();
@@ -465,7 +463,7 @@ async fn waited_background_job_does_not_emit_duplicate_push_notification() {
     );
     assert!(
         !reqs[2].contains("[system] Background job(s) finished:"),
-        "wait already observed completion, no duplicate push notification expected: {}",
+        "stop already observed completion, no duplicate push notification expected: {}",
         reqs[2]
     );
 }

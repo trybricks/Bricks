@@ -2,6 +2,7 @@
 //! checks (`ShellState` aliases/functions), and PowerShell concurrency safety.
 
 use bricks_tools::bash::BashTool;
+use bricks_tools::jobs::JobTool;
 use bricks_tools::permissions::AllowAll;
 use bricks_tools::powershell::PowerShellTool;
 use bricks_tools::shell::{self, ShellConfig};
@@ -86,47 +87,72 @@ fn bash_permission_level_for_classifies_readonly_forbidden_and_execute() {
 }
 
 #[test]
-fn bash_job_actions_classify_permissions_and_concurrency() {
-    let tool = BashTool::default();
+fn job_actions_and_bash_modes_classify_permissions_and_concurrency() {
+    let job = JobTool::default();
+    let bash = BashTool::default();
 
-    for action in ["list", "status", "output", "wait"] {
+    for action in ["list", "status", "output"] {
         let input = json!({ "action": action, "job_id": "job_123" });
         assert_eq!(
-            tool.permission_level_for(&input),
+            job.permission_level_for(&input),
             PermissionLevel::ReadOnly,
             "{action} must be ReadOnly"
         );
         assert!(
-            tool.is_concurrent_safe(&input),
+            job.is_concurrent_safe(&input),
             "{action} must be concurrent-safe"
         );
-        // `action` is inspected before `command` (even if an unsafe command field is present).
-        let with_cmd = json!({ "action": action, "command": "rm -rf /" });
-        assert_eq!(
-            tool.permission_level_for(&with_cmd),
-            PermissionLevel::ReadOnly
-        );
-        assert!(tool.is_concurrent_safe(&with_cmd));
+    }
+    // Omitted action defaults to `list` / `output` (ReadOnly & concurrent-safe).
+    for input in [json!({}), json!({ "job_id": "job_123" })] {
+        assert_eq!(job.permission_level_for(&input), PermissionLevel::ReadOnly);
+        assert!(job.is_concurrent_safe(&input));
     }
 
-    let stop = json!({ "action": "stop", "job_id": "job_123" });
-    assert_eq!(tool.permission_level_for(&stop), PermissionLevel::Execute);
-    assert!(!tool.is_concurrent_safe(&stop));
+    for action in ["send_input", "stop"] {
+        let mut input = json!({ "action": action, "job_id": "job_123" });
+        if action == "send_input" {
+            input["input"] = json!("hello\n");
+        }
+        assert_eq!(
+            job.permission_level_for(&input),
+            PermissionLevel::Execute,
+            "{action} must be Execute"
+        );
+        assert!(
+            !job.is_concurrent_safe(&input),
+            "{action} must not be concurrent-safe"
+        );
+    }
 
-    // Explicit `action: "run"` follows standard command classification.
-    let safe_run = json!({ "action": "run", "command": "ls -la" });
+    // Bash handles command execution; safe foreground is ReadOnly, background/daemon or unsafe is Execute.
+    let safe_run = json!({ "command": "ls -la" });
     assert_eq!(
-        tool.permission_level_for(&safe_run),
+        bash.permission_level_for(&safe_run),
         PermissionLevel::ReadOnly
     );
-    assert!(tool.is_concurrent_safe(&safe_run));
+    assert!(bash.is_concurrent_safe(&safe_run));
 
-    let unsafe_run = json!({ "action": "run", "command": "rm file.txt" });
+    let bg_safe = json!({ "command": "ls -la", "background": true });
     assert_eq!(
-        tool.permission_level_for(&unsafe_run),
+        bash.permission_level_for(&bg_safe),
         PermissionLevel::Execute
     );
-    assert!(!tool.is_concurrent_safe(&unsafe_run));
+    assert!(!bash.is_concurrent_safe(&bg_safe));
+
+    let daemon_safe = json!({ "command": "ls -la", "is_daemon": true });
+    assert_eq!(
+        bash.permission_level_for(&daemon_safe),
+        PermissionLevel::Execute
+    );
+    assert!(!bash.is_concurrent_safe(&daemon_safe));
+
+    let unsafe_run = json!({ "command": "rm file.txt" });
+    assert_eq!(
+        bash.permission_level_for(&unsafe_run),
+        PermissionLevel::Execute
+    );
+    assert!(!bash.is_concurrent_safe(&unsafe_run));
 }
 
 #[tokio::test]

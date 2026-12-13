@@ -12,7 +12,9 @@ pub(super) fn push_message(agent: &Agent, msg: Message) {
 }
 
 /// Preserve injected input in both histories at a valid conversation boundary.
-pub(super) async fn inject_pending(
+/// Preserve injected user messages in both histories at a loop exit without
+/// consuming background job notifications (left for reactive controller wakeups).
+pub(super) async fn inject_pending_controls(
     agent: &Agent,
     controls: Option<&crate::events::StreamControls>,
     event_tx: Option<&tokio::sync::mpsc::Sender<crate::events::AgentEvent>>,
@@ -36,24 +38,119 @@ pub(super) async fn inject_pending(
             }
         }
     }
+}
+
+/// Preserve injected input and finished background job notices before a model turn.
+pub(super) async fn inject_pending(
+    agent: &Agent,
+    controls: Option<&crate::events::StreamControls>,
+    event_tx: Option<&tokio::sync::mpsc::Sender<crate::events::AgentEvent>>,
+) {
+    inject_pending_controls(agent, controls, event_tx).await;
     if let (Some(jobs), Some(identity)) = (
         agent.extensions.get::<bricks_tools::jobs::JobsHandle>(),
         agent.extensions.get::<crate::agents::AgentIdentity>(),
-    ) {
-        let finished = jobs.0.drain_finished_notifications(&identity.agent_id);
-        if !finished.is_empty() {
-            let lines = finished
-                .into_iter()
-                .map(|line| format!("- {line}"))
-                .collect::<Vec<_>>()
-                .join("\n");
-            push_message(
-                agent,
-                Message::user(format!("[system] Background job(s) finished:\n{lines}")),
-            );
-            agent.context.lock().invalidate("background job finished");
+    ) && let Some(text) = drain_and_format_finished_jobs(&jobs.0, &identity.agent_id)
+    {
+        push_message(agent, Message::system(text));
+        agent.context.lock().invalidate("background job finished");
+    }
+}
+
+fn task_tail_snippet(task: &bricks_tools::shell::background::Task) -> Option<String> {
+    use bricks_tools::shell::background::{OutputPosition, Stream};
+    const MAX_LINES: usize = 15;
+    const MAX_BYTES: usize = 1024;
+    let mut sections = Vec::new();
+    for stream in [Stream::Stdout, Stream::Stderr] {
+        let page = task.read(stream, OutputPosition::Tail, MAX_LINES);
+        let mut lines: Vec<String> = page.lines.into_iter().map(|(_, l)| l).collect();
+        if let Some(p) = page.partial {
+            lines.push(p);
+        }
+        if lines.is_empty() {
+            continue;
+        }
+        let mut kept = Vec::new();
+        let mut used = 0usize;
+        for line in lines.into_iter().rev() {
+            let cost = line.len() + 1;
+            if !kept.is_empty() && used + cost > MAX_BYTES {
+                break;
+            }
+            used += cost;
+            kept.push(line);
+        }
+        kept.reverse();
+        let mut text = kept.join("\n");
+        if text.len() > MAX_BYTES {
+            let mut end = MAX_BYTES;
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            text.truncate(end);
+            text.push_str("...");
+        }
+        sections.push(format!("{}:\n{}", stream.name(), text));
+    }
+    (!sections.is_empty()).then(|| sections.join("\n"))
+}
+
+/// Mark finished jobs that should not trigger push notifications (`stopped` or
+/// clean-exit daemons) as already notified, then atomically drain and format any
+/// remaining finished notifications owned by `agent_id`.
+pub(crate) fn mark_ineligible_finished_jobs(
+    registry: &bricks_tools::jobs::JobRegistry,
+    agent_id: &str,
+) {
+    use bricks_tools::shell::background::TaskState;
+    for v in registry.views(Some(agent_id)) {
+        let st = v.task.state();
+        if st.is_finished() {
+            let is_stopped = matches!(st, TaskState::Stopped);
+            let is_clean_daemon = v.is_daemon && !matches!(st, TaskState::Failed { .. });
+            if is_stopped || is_clean_daemon {
+                registry.mark_notified(&v.id, Some(agent_id));
+            }
         }
     }
+}
+
+/// Atomically drain finished wake-eligible job notifications for `agent_id` and
+/// format them inside `<background_job_update>` for internal system injection.
+pub(crate) fn drain_and_format_finished_jobs(
+    registry: &bricks_tools::jobs::JobRegistry,
+    agent_id: &str,
+) -> Option<String> {
+    mark_ineligible_finished_jobs(registry, agent_id);
+    let finished = registry.drain_finished_notifications(agent_id);
+    if finished.is_empty() {
+        return None;
+    }
+    let entries: Vec<String> = finished
+        .into_iter()
+        .map(|line| {
+            let job_id = line.split_whitespace().next();
+            let view = job_id.and_then(|id| registry.view(id, Some(agent_id)));
+            let log_path = view.as_ref().and_then(|v| v.primary_log_path());
+            let tail = view.as_ref().and_then(|v| task_tail_snippet(&v.task));
+            let mut entry = format!("- {line}");
+            if let Some(lp) = log_path {
+                entry.push_str(&format!(" (log: {lp})"));
+            }
+            if let Some(tail) = tail {
+                for tline in tail.lines() {
+                    entry.push_str("\n  ");
+                    entry.push_str(tline);
+                }
+            }
+            entry
+        })
+        .collect();
+    Some(format!(
+        "<background_job_update>\n{}\n</background_job_update>",
+        entries.join("\n")
+    ))
 }
 
 /// Answer every tool call left without a result (a run stopped while tools

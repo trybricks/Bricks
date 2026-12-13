@@ -69,11 +69,20 @@ impl CallRun {
     }
 }
 
-fn is_argument_validation_error(tool_name: &str, message: &str) -> bool {
+fn is_argument_validation_error(tool_name: &str, result: &ToolResult) -> bool {
+    if result
+        .metadata
+        .as_ref()
+        .and_then(|m| m.get(bricks_tools::tool_feedback::VALIDATION_ERROR_METADATA_KEY))
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+    {
+        return true;
+    }
     let rejected_prefix = format!("Tool '{tool_name}' rejected your arguments:");
     let wire_prefix =
         format!("Tool '{tool_name}' did not run: the arguments you sent were not valid JSON");
-    message.starts_with(&rejected_prefix) || message.starts_with(&wire_prefix)
+    result.content.starts_with(&rejected_prefix) || result.content.starts_with(&wire_prefix)
 }
 
 async fn run_post_tool_use_hooks(
@@ -192,9 +201,10 @@ pub(super) async fn decide_and_run(
                 );
             }
             Decided::NotRun(reason) => {
+                let not_run = ToolResult::error(reason);
                 if !used_repair_callback
                     && site.has_repairer()
-                    && is_argument_validation_error(tool_name, &reason)
+                    && is_argument_validation_error(tool_name, &not_run)
                 {
                     used_repair_callback = true;
                     if let Some(candidate) = site
@@ -203,21 +213,20 @@ pub(super) async fn decide_and_run(
                             tool_description: tool.description().to_string(),
                             input_schema: schema.clone(),
                             input: input.clone(),
-                            error: reason.clone(),
+                            error: not_run.content.clone(),
                         })
                         .await
                         && candidate != input
                         && !bricks_tools::tool_feedback::is_wire_parse_failure(&candidate)
                     {
-                        input =
-                            bricks_tools::tool_feedback::repair_tool_input(&schema, &candidate)
-                                .unwrap_or(candidate);
+                        input = bricks_tools::tool_feedback::repair_tool_input(&schema, &candidate)
+                            .unwrap_or(candidate);
                         hooked = false;
                         reapproved_after_stale = false;
                         continue;
                     }
                 }
-                return CallRun::not_run(ToolResult::error(reason), input);
+                return CallRun::not_run(not_run, input);
             }
         };
         let is_reapproved = reapproved_after_stale || decide_reapproved;
@@ -234,8 +243,7 @@ pub(super) async fn decide_and_run(
                 cumulative_cost_usd: site.cumulative_cost,
                 message_count: site.message_count,
             };
-            let (effective, modified) = match bricks_hooks::run_hooks(site.hooks, &hook_ctx).await
-            {
+            let (effective, modified) = match bricks_hooks::run_hooks(site.hooks, &hook_ctx).await {
                 HookAction::Block(reason) => {
                     return CallRun::not_run(
                         ToolResult::error(format!("Blocked by hook: {}", reason)),
@@ -274,7 +282,7 @@ pub(super) async fn decide_and_run(
         if result.is_error
             && !used_repair_callback
             && site.has_repairer()
-            && is_argument_validation_error(tool_name, &result.content)
+            && is_argument_validation_error(tool_name, &result)
         {
             used_repair_callback = true;
             if let Some(candidate) = site
@@ -444,7 +452,9 @@ fn memory_write_denial(
     if !writes {
         return None;
     }
-    let guard = ctx.extensions.get::<crate::memory_files::MemoryWriteGuard>()?;
+    let guard = ctx
+        .extensions
+        .get::<crate::memory_files::MemoryWriteGuard>()?;
     if guard.access == crate::agents::MemoryAccess::ReadWrite {
         return None;
     }
@@ -971,5 +981,100 @@ mod tests {
             run.result.content
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "v2\n");
+    }
+
+    #[test]
+    fn is_argument_validation_error_prefers_structured_metadata_with_legacy_fallback() {
+        // Structured metadata triggers regardless of custom message wording.
+        let custom_meta = bricks_tools::tool_feedback::mark_validation_error(ToolResult::error(
+            "give `url` or `doc`",
+        ));
+        assert!(is_argument_validation_error("WebFetch", &custom_meta));
+
+        // Explicit `false` or absent metadata does not trigger unless legacy prefix matches.
+        let non_validation = ToolResult::error("network timeout")
+            .with_metadata(serde_json::json!({"validation_error": false}));
+        assert!(!is_argument_validation_error("WebFetch", &non_validation));
+
+        // Legacy prefix fallback continues to match.
+        let legacy_rejected = ToolResult::error("Tool 'Edit' rejected your arguments: bad shape");
+        assert!(is_argument_validation_error("Edit", &legacy_rejected));
+
+        let legacy_wire = ToolResult::error(
+            "Tool 'Edit' did not run: the arguments you sent were not valid JSON",
+        );
+        assert!(is_argument_validation_error("Edit", &legacy_wire));
+
+        let wrong_tool_prefix = ToolResult::error("Tool 'Other' rejected your arguments: bad");
+        assert!(!is_argument_validation_error("Edit", &wrong_tool_prefix));
+    }
+
+    #[tokio::test]
+    async fn decide_and_run_triggers_repairer_on_structured_validation_metadata() {
+        struct CustomValidationTool(Arc<AtomicUsize>);
+        #[async_trait]
+        impl Tool for CustomValidationTool {
+            fn name(&self) -> &str {
+                "CustomTool"
+            }
+            fn description(&self) -> &str {
+                "test"
+            }
+            fn input_schema(&self) -> serde_json::Value {
+                serde_json::json!({
+                    "type": "object",
+                    "properties": { "mode": { "type": "string" } }
+                })
+            }
+            async fn execute(&self, input: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                if input.get("mode").and_then(serde_json::Value::as_str) == Some("valid") {
+                    ToolResult::success("ok")
+                } else {
+                    bricks_tools::tool_feedback::mark_validation_error(ToolResult::error(
+                        "custom unprefixed validation failure",
+                    ))
+                }
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let repair_calls = Arc::new(AtomicUsize::new(0));
+        let repair_calls_cb = Arc::clone(&repair_calls);
+        let repairer: crate::ToolCallRepairFn = Arc::new(move |_req| {
+            let repair_calls_cb = Arc::clone(&repair_calls_cb);
+            Box::pin(async move {
+                repair_calls_cb.fetch_add(1, Ordering::SeqCst);
+                Some(serde_json::json!({"mode": "valid"}))
+            })
+        });
+        let policy = Policy {
+            answer: PermissionDecision::Allow,
+            asked: AtomicUsize::new(0),
+        };
+        let tool_ctx = ctx(&runtime(&[]), dir.path(), None, None);
+        let site = CallSite {
+            tool_id: "c1",
+            tool_ctx: &tool_ctx,
+            permissions: &policy,
+            hooks: &[],
+            turn: 1,
+            cumulative_cost: 0.0,
+            message_count: 0,
+            repair_tool_call: Some(&repairer),
+            repair_agent: None,
+        };
+        let run = decide_and_run(
+            &site,
+            &CustomValidationTool(Arc::clone(&calls)),
+            "CustomTool",
+            serde_json::json!({"mode": "bad"}),
+        )
+        .await;
+        assert!(!run.result.is_error, "{}", run.result.content);
+        assert_eq!(run.result.content, "ok");
+        assert_eq!(repair_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 }

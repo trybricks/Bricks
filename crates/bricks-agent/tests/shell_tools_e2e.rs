@@ -242,13 +242,13 @@ async fn background_jobs_through_the_agent() {
                     "timeout_secs": 15
                 }),
             ),
-            1 => tool_call("b2", "Bash", json!({ "action": "output", "job_id": id })),
-            2 => tool_call("b3", "Bash", json!({ "action": "list" })),
-            3 => tool_call("b4", "Bash", json!({ "action": "stop", "job_id": id })),
-            4 => tool_call("b5", "Bash", json!({ "action": "stop", "job_id": id })),
+            1 => tool_call("b2", "Job", json!({ "action": "output", "job_id": id })),
+            2 => tool_call("b3", "Job", json!({ "action": "list" })),
+            3 => tool_call("b4", "Job", json!({ "action": "stop", "job_id": id })),
+            4 => tool_call("b5", "Job", json!({ "action": "stop", "job_id": id })),
             5 => tool_call(
                 "b6",
-                "Bash",
+                "Job",
                 json!({ "action": "output", "job_id": "job_000000000000" }),
             ),
             _ => text("ok"),
@@ -274,12 +274,12 @@ async fn background_jobs_through_the_agent() {
         .unwrap();
     assert!(r[1].contains("Serving HTTP"), "{}", r[1]);
     assert!(r[2].contains(&format!("{id} [running]")), "{}", r[2]);
-    assert!(r[3].starts_with("✓ [Bash] Success"), "{}", r[3]);
+    assert!(r[3].starts_with("✓ [Job] Success"), "{}", r[3]);
     assert!(r[3].contains(&format!("{id} [stopped]")), "{}", r[3]);
     // Stopping a stopped job is not an error.
-    assert!(r[4].starts_with("✓ [Bash] Success"), "{}", r[4]);
+    assert!(r[4].starts_with("✓ [Job] Success"), "{}", r[4]);
     assert!(r[4].contains(&format!("{id} [stopped]")), "{}", r[4]);
-    assert!(r[5].starts_with("✗ [Bash] Failed"), "{}", r[5]);
+    assert!(r[5].starts_with("✗ [Job] Failed"), "{}", r[5]);
     assert!(r[5].contains("No accessible job"), "{}", r[5]);
     assert!(
         std::net::TcpStream::connect(("127.0.0.1", port)).is_err(),

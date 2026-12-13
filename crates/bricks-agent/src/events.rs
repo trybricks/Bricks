@@ -392,6 +392,7 @@ struct ControlState {
 pub(crate) struct StreamControls {
     inner: parking_lot::Mutex<ControlState>,
     cancel: tokio_util::sync::CancellationToken,
+    notify: tokio::sync::Notify,
 }
 
 impl StreamControls {
@@ -399,6 +400,7 @@ impl StreamControls {
         Self {
             inner: Default::default(),
             cancel,
+            notify: tokio::sync::Notify::new(),
         }
     }
 
@@ -447,6 +449,7 @@ impl StreamControls {
             id: id.clone(),
             text: message,
         });
+        self.notify.notify_waiters();
         Ok(id)
     }
 
@@ -467,6 +470,14 @@ impl StreamControls {
 
     pub(crate) fn drain_messages(&self) -> Vec<QueuedMessage> {
         std::mem::take(&mut self.inner.lock().messages)
+    }
+
+    pub(crate) fn has_pending_messages(&self) -> bool {
+        !self.inner.lock().messages.is_empty()
+    }
+
+    pub(crate) fn notified(&self) -> tokio::sync::futures::Notified<'_> {
+        self.notify.notified()
     }
 
     pub(crate) fn finish_if_empty(&self) -> bool {

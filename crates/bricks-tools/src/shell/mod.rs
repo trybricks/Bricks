@@ -90,10 +90,11 @@ impl BashSettings {
             .filter_map(|entry| resolve_extra_path(entry, home.as_deref()).ok())
             .collect();
         if let Some(secs) = self.max_timeout_secs {
-            config.max_timeout = Duration::from_secs(secs.max(1));
+            config.max_timeout = Duration::from_secs(secs.clamp(1, crate::jobs::MAX_JOB_WAIT_SECS));
         }
         if let Some(secs) = self.default_timeout_secs {
-            config.default_timeout = Duration::from_secs(secs.max(1));
+            config.default_timeout =
+                Duration::from_secs(secs.clamp(1, crate::jobs::MAX_JOB_WAIT_SECS));
         }
     }
 
@@ -162,8 +163,8 @@ impl Default for ShellConfig {
             pwsh_path: None,
             prepend_path: Vec::new(),
             extra_path: Vec::new(),
-            default_timeout: Duration::from_secs(300),
-            max_timeout: Duration::from_secs(3600),
+            default_timeout: Duration::from_secs(120),
+            max_timeout: Duration::from_secs(crate::jobs::MAX_JOB_WAIT_SECS),
             term_grace: Duration::from_secs(2),
             drain: Duration::from_millis(500),
             progress_every: Duration::from_secs(10),
@@ -444,6 +445,62 @@ impl ShellSessions {
         tasks.push(task);
     }
 
+    /// Start an ordinary command that can either settle synchronously if it
+    /// finishes within the wait window or be promoted to a background job
+    /// without killing it.
+    #[cfg(unix)]
+    pub async fn spawn_promotable(
+        &self,
+        command: &str,
+        stdin: Option<&str>,
+        default_cwd: &Path,
+        config: &ShellConfig,
+    ) -> std::io::Result<PromotableCommand> {
+        let n = self.next_task.fetch_add(1, Ordering::SeqCst);
+        let dir = self.dir.join(format!("task-{n}"));
+        let launch = self.state.launch(default_cwd);
+        let bash = bash_path(config)?;
+        let ordinary = background::Ordinary {
+            capture: config.capture.clone(),
+            spill: [
+                self.dir.join(format!("raw-{n}.stdout")),
+                self.dir.join(format!("raw-{n}.stderr")),
+            ],
+            grace: config.term_grace,
+        };
+        let task = match background::Task::start(background::TaskSpec {
+            id: format!("bg-{n}"),
+            command,
+            prelude: &launch.prelude,
+            cwd: &launch.base.cwd.pwd,
+            notes: &launch.notes,
+            env: &launch.env,
+            stdin,
+            ready_pattern: None,
+            dir: dir.clone(),
+            bash: &bash,
+            limits: config.tasks.clone(),
+            ordinary: Some(ordinary),
+        })
+        .await
+        {
+            Ok(t) => t,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&dir);
+                return Err(e);
+            }
+        };
+        self.keep_task(Arc::clone(&task));
+        Ok(PromotableCommand {
+            task,
+            seq: launch.seq,
+            base: launch.base,
+            state: Arc::clone(&self.state),
+            launch_notes: launch.notes,
+            armed: true,
+        })
+    }
+
     /// A task of this session (and only of this session).
     pub fn task(&self, id: &str) -> Option<Arc<background::Task>> {
         self.tasks.lock().iter().find(|t| t.id == id).cloned()
@@ -499,6 +556,121 @@ impl Drop for ShellSessions {
     }
 }
 
+/// Handle to an ordinary command started with [`ShellSessions::spawn_promotable`]
+/// that can finish synchronously or be promoted to a background job.
+#[cfg(unix)]
+pub struct PromotableCommand {
+    task: Arc<background::Task>,
+    seq: u64,
+    base: state::Snapshot,
+    state: Arc<state::ShellState>,
+    launch_notes: Vec<String>,
+    armed: bool,
+}
+
+#[cfg(unix)]
+impl PromotableCommand {
+    pub fn task(&self) -> &Arc<background::Task> {
+        &self.task
+    }
+
+    /// Settle a finished promotable command synchronously, publishing its
+    /// shell state changes and returning its [`bash::RunOutcome`].
+    pub fn finish_sync(mut self) -> bash::RunOutcome {
+        self.armed = false;
+        let normal = matches!(
+            self.task.state(),
+            background::TaskState::Completed { .. }
+                | background::TaskState::Failed {
+                    code: Some(_),
+                    signal: None
+                }
+        );
+        let mut published_cwd = None;
+        if normal
+            && let Some(end) = self
+                .task
+                .state_file()
+                .and_then(|p| std::fs::read(p).ok())
+                .and_then(|bytes| state::parse_dump(&bytes))
+        {
+            self.state.publish(self.seq, &self.base, &end);
+            published_cwd = Some(end.cwd.pwd);
+        }
+        let status = match self.task.state() {
+            background::TaskState::Completed { code } => bash::RunStatus::Exited { code },
+            background::TaskState::Failed {
+                code: Some(code),
+                signal: None,
+            } => bash::RunStatus::Exited { code },
+            background::TaskState::Failed { signal, .. } => bash::RunStatus::Killed { signal },
+            background::TaskState::Stopped
+            | background::TaskState::Starting
+            | background::TaskState::Running => bash::RunStatus::Cancelled,
+        };
+        let [stdout, stderr] = self
+            .task
+            .output()
+            .unwrap_or_else(|| [capture::Captured::default(), capture::Captured::default()]);
+        let mut notes = self.launch_notes.clone();
+        if published_cwd.is_none() {
+            notes.push(
+                "environment changes not available: the command did not end normally \
+                 (interrupted, timed out, or it replaced its shell with exec), so its \
+                 directory and variables are not kept"
+                    .into(),
+            );
+        }
+        if let Some(t) = self.task.leftovers()
+            && !t.targeted.is_empty()
+        {
+            notes.push(format!(
+                "{} process(es) left running by the command were stopped ({}); use \
+                 `background: true` for long-running processes",
+                t.targeted.len(),
+                t.targeted
+                    .iter()
+                    .map(|p| p.to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        bash::RunOutcome {
+            status,
+            stdout,
+            stderr,
+            duration: self.task.elapsed(),
+            cwd: published_cwd,
+            notes,
+            terminated: procs::Termination::default(),
+        }
+    }
+
+    /// Promote the still-running command into a background task so it outlives
+    /// this tool call without publishing into the session state.
+    pub fn promote_to_background(mut self, sessions: &ShellSessions) -> Arc<background::Task> {
+        self.armed = false;
+        self.task.promote_to_background();
+        sessions.keep_task(Arc::clone(&self.task));
+        Arc::clone(&self.task)
+    }
+
+    /// Stop the command (e.g. on cancellation or quota failure).
+    pub async fn cancel(mut self, grace: Duration) {
+        self.armed = false;
+        self.task.stop(grace).await;
+    }
+}
+
+#[cfg(unix)]
+impl Drop for PromotableCommand {
+    fn drop(&mut self) {
+        if self.armed {
+            self.task.kill_now();
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -547,8 +719,8 @@ mod tests {
     #[test]
     fn shell_config_defaults_and_timeout_settings_apply() {
         let defaults = ShellConfig::default();
-        assert_eq!(defaults.default_timeout, Duration::from_secs(300));
-        assert_eq!(defaults.max_timeout, Duration::from_secs(3600));
+        assert_eq!(defaults.default_timeout, Duration::from_secs(120));
+        assert_eq!(defaults.max_timeout, Duration::from_secs(600));
 
         let settings = BashSettings {
             default_timeout_secs: Some(0),
@@ -567,7 +739,7 @@ mod tests {
         };
         custom.apply_to(&mut config);
         assert_eq!(config.default_timeout, Duration::from_secs(450));
-        assert_eq!(config.max_timeout, Duration::from_secs(7200));
+        assert_eq!(config.max_timeout, Duration::from_secs(600));
     }
 
     #[test]

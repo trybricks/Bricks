@@ -100,9 +100,9 @@ impl Tool for WebFetchTool {
         let offset = input.offset.unwrap_or(0);
         let format = input.format.as_deref().unwrap_or("markdown");
         if !matches!(format, "markdown" | "raw" | "json_summary") {
-            return ToolResult::error(format!(
+            return crate::tool_feedback::mark_validation_error(ToolResult::error(format!(
                 "unknown format `{format}` (markdown, raw or json_summary)"
-            ));
+            )));
         }
         let doc = match (&input.doc, &input.url) {
             (Some(id), _) => match web.stored(id.trim()) {
@@ -115,7 +115,11 @@ impl Tool for WebFetchTool {
                 }
             },
             (None, Some(url)) => web.read(url.trim(), input.refresh.unwrap_or(false)).await,
-            (None, None) => return ToolResult::error("give `url` or `doc`"),
+            (None, None) => {
+                return crate::tool_feedback::mark_validation_error(ToolResult::error(
+                    "give `url` or `doc`",
+                ));
+            }
         };
         let doc = match doc {
             Ok(d) => d,
@@ -685,5 +689,48 @@ Use Retry-After headers when provided by upstream servers.\n\n\
         let high_web = WebContext::new(high_cfg, None).unwrap();
         let high_out = passages(&doc, "max_retries Retry-After", Some(400), &high_web);
         assert!(high_out.contains("passages shown"));
+    }
+
+    #[tokio::test]
+    async fn manual_validation_errors_mark_validation_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let web = WebContext::new(WebConfig::default(), None).unwrap();
+        let extensions = Extensions::default();
+        extensions.insert(Arc::new(web));
+        let ctx = ToolContext {
+            working_dir: dir.path().to_path_buf(),
+            session_id: "s-wf".into(),
+            permissions: Arc::new(crate::permissions::AllowAll),
+            cost_tracker: Arc::new(CostTracker::new()),
+            mcp_manager: None,
+            extensions,
+        };
+
+        let missing_target = WebFetchTool.execute(serde_json::json!({}), &ctx).await;
+        assert!(missing_target.is_error);
+        assert_eq!(
+            missing_target
+                .metadata
+                .as_ref()
+                .and_then(|m| m.get(crate::tool_feedback::VALIDATION_ERROR_METADATA_KEY))
+                .and_then(Value::as_bool),
+            Some(true)
+        );
+
+        let bad_format = WebFetchTool
+            .execute(
+                serde_json::json!({"url": "https://example.com", "format": "xml"}),
+                &ctx,
+            )
+            .await;
+        assert!(bad_format.is_error);
+        assert_eq!(
+            bad_format
+                .metadata
+                .as_ref()
+                .and_then(|m| m.get(crate::tool_feedback::VALIDATION_ERROR_METADATA_KEY))
+                .and_then(Value::as_bool),
+            Some(true)
+        );
     }
 }

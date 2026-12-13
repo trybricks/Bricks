@@ -27,7 +27,7 @@ use bricks_types::{BricksError, Message, Usage};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
@@ -441,7 +441,10 @@ struct Inner {
     provider_revision: AtomicU64,
     /// The session's last run in this controller ended with its answer
     /// (`succeeded`): its plan is done with at the next message.
-    last_run_succeeded: std::sync::atomic::AtomicBool,
+    last_run_succeeded: AtomicBool,
+    /// Set at the start of `Controller::close()`. Prevents late background
+    /// job notices during or after shutdown.
+    closed: AtomicBool,
 }
 
 /// One session, driven by commands. Cheap to clone.
@@ -626,6 +629,7 @@ fn build_agent(
         Some(files_dir(cfg, &meta.id).join("jobs")),
     );
     ext.insert(bricks_tools::jobs::JobsHandle(jobs));
+    ext.insert(crate::runner::AwaitNonDaemonJobs);
     // The session's plan, kept with its files (`plan.json`): the same file
     // whatever agent is built for the session, never a sub-agent's.
     ext.insert(bricks_tools::todo_write::PlanHandle(
@@ -681,6 +685,11 @@ fn build_agent(
         b = b.skills(access);
     }
     let agent = Arc::new(b.build().map_err(|e| e.to_string())?);
+    agent.extensions.insert(crate::agents::AgentIdentity {
+        agent_id: format!("main_{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
+        parent_id: None,
+        root_run_id: String::new(),
+    });
     let weak = Arc::downgrade(&agent);
     agent
         .extensions
@@ -931,12 +940,13 @@ impl Controller {
             skills: parking_lot::RwLock::new(skills),
             active_controls: parking_lot::Mutex::new(None),
             provider_revision: AtomicU64::new(revision),
-            last_run_succeeded: std::sync::atomic::AtomicBool::new(false),
+            last_run_succeeded: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
         });
         if let Some(sp) = &spawner {
             install_session_sink(&queue, sp.runtime());
         }
-        install_job_sink(&queue, &inner.agent.read());
+        install_job_sink(&queue, &inner.agent.read(), Arc::downgrade(&inner));
         install_plan_sink(&queue, &inner.agent.read());
         queue.push(None, opened, None).await;
         let controller = Controller { inner };
@@ -1948,7 +1958,7 @@ impl Controller {
                     {
                         return;
                     }
-                    this.run(run_id, converted, token).await
+                    this.run_with_kind(run_id, converted, token).await
                 });
                 Ok(())
             }
@@ -2076,6 +2086,13 @@ impl Controller {
             }
             Command::ClearContext => match self.agent().clear_context().await {
                 Ok(n) => {
+                    let agent = self.agent();
+                    if let (Some(jobs), Some(identity)) = (
+                        agent.extensions.get::<bricks_tools::jobs::JobsHandle>(),
+                        agent.extensions.get::<crate::agents::AgentIdentity>(),
+                    ) {
+                        let _ = jobs.0.drain_finished_notifications(&identity.agent_id);
+                    }
                     q.push(
                         None,
                         Event::ContextCleared {
@@ -2165,7 +2182,7 @@ impl Controller {
         if let Some(sp) = &spawner {
             install_session_sink(&self.inner.queue, sp.runtime());
         }
-        install_job_sink(&self.inner.queue, &agent);
+        install_job_sink(&self.inner.queue, &agent, Arc::downgrade(&self.inner));
         install_plan_sink(&self.inner.queue, &agent);
         let count = session_store(cfg)
             .load(&meta.id)
@@ -2231,7 +2248,12 @@ impl Controller {
         Ok(())
     }
 
-    async fn run(&self, run_id: String, converted: attach::Converted, token: CancellationToken) {
+    async fn run_with_kind(
+        &self,
+        run_id: String,
+        converted: attach::Converted,
+        token: CancellationToken,
+    ) {
         let agent = self.agent();
         let q = self.inner.queue.clone();
         let rid = Some(run_id.as_str());
@@ -2407,9 +2429,24 @@ impl Controller {
                 ..
             }
         );
+        let cancelled = matches!(
+            &finished,
+            Event::RunFinished {
+                outcome: RunOutcome::Cancelled,
+                ..
+            }
+        );
         self.inner
             .last_run_succeeded
             .store(succeeded, Ordering::SeqCst);
+        if cancelled
+            && let (Some(jobs), Some(identity)) = (
+                agent.extensions.get::<bricks_tools::jobs::JobsHandle>(),
+                agent.extensions.get::<crate::agents::AgentIdentity>(),
+            )
+        {
+            jobs.0.stop_non_daemon_owned_by(&identity.agent_id).await;
+        }
         q.push(rid, finished, Some(&token)).await;
         {
             let mut m = self.inner.meta.lock();
@@ -2464,6 +2501,7 @@ impl Controller {
     /// End the session: cancel what runs, close the agent's shells and MCP
     /// connections. The session itself stays stored.
     pub async fn close(&self) {
+        self.inner.closed.store(true, Ordering::SeqCst);
         self.agent().cancel();
         if let Some(j) = self
             .agent()
@@ -3033,16 +3071,109 @@ fn install_plan_sink(q: &Arc<EventQueue>, agent: &Agent) {
     plan.set_observer(Some(Arc::new(Forward(q.clone()))));
 }
 
-/// Job events reach the queue in order, outside runs.
-fn install_job_sink(q: &Arc<EventQueue>, agent: &Agent) {
+impl Controller {
+    #[allow(clippy::too_many_arguments)]
+    fn on_job_finished(
+        &self,
+        expected_agent: &std::sync::Weak<Agent>,
+        job_id: &str,
+        agent_id: &str,
+        is_daemon: bool,
+        state: &str,
+        log_path: Option<String>,
+        summary_tail: Option<String>,
+    ) {
+        if self.inner.closed.load(Ordering::SeqCst) {
+            return;
+        }
+        let Some(expected) = expected_agent.upgrade() else {
+            return;
+        };
+        let current = self.agent();
+        if !Arc::ptr_eq(&current, &expected) {
+            return;
+        }
+        let Some(identity) = current.extensions.get::<crate::agents::AgentIdentity>() else {
+            return;
+        };
+        if identity.agent_id != agent_id {
+            return;
+        }
+        // Normal daemon exits or manual stops never trigger unsolicited chat notices.
+        if !is_daemon || state != "failed" {
+            if let Some(jobs) = current.extensions.get::<bricks_tools::jobs::JobsHandle>()
+                && (is_daemon || state == "stopped")
+            {
+                jobs.0.mark_notified(job_id, Some(agent_id));
+            }
+            return;
+        }
+        // When a daemon crashes, always emit a non-bubble system notice
+        // without injecting fake user chat messages.
+        let is_idle = *self.inner.activity.lock() == Activity::Idle;
+        if is_idle && let Some(jobs) = current.extensions.get::<bricks_tools::jobs::JobsHandle>() {
+            jobs.0.mark_notified(job_id, Some(agent_id));
+        }
+        let mut msg = format!("Daemon job {job_id} failed unexpectedly.");
+        if let Some(lp) = log_path {
+            msg.push_str(&format!(" Log: {lp}"));
+        }
+        if let Some(tail) = summary_tail {
+            msg.push_str(&format!("\n{tail}"));
+        }
+        let q = self.inner.queue.clone();
+        tokio::spawn(async move {
+            q.push(None, Event::Notice { message: msg }, None).await;
+        });
+    }
+}
+
+/// Job events reach the queue in order, outside runs, and surface unexpected
+/// daemon crashes as non-chat notices when idle.
+fn install_job_sink(q: &Arc<EventQueue>, agent: &Arc<Agent>, controller: std::sync::Weak<Inner>) {
     let Some(jobs) = agent.extensions.get::<bricks_tools::jobs::JobsHandle>() else {
         return;
     };
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<bricks_tools::jobs::JobEvent>();
     let q = q.clone();
+    let weak_agent = Arc::downgrade(agent);
     tokio::spawn(async move {
         while let Some(ev) = rx.recv().await {
+            let finished_info = match &ev {
+                bricks_tools::jobs::JobEvent::Finished {
+                    job_id,
+                    agent_id,
+                    is_daemon,
+                    state,
+                    log_path,
+                    summary_tail,
+                    ..
+                } => Some((
+                    job_id.clone(),
+                    agent_id.clone(),
+                    *is_daemon,
+                    state.clone(),
+                    log_path.clone(),
+                    summary_tail.clone(),
+                )),
+                _ => None,
+            };
             q.push(None, job_event(ev), None).await;
+            if let Some((job_id, agent_id, is_daemon, state, log_path, summary_tail)) =
+                finished_info
+                && let Some(inner) = controller.upgrade()
+            {
+                let ctl = Controller { inner };
+                ctl.on_job_finished(
+                    &weak_agent,
+                    &job_id,
+                    &agent_id,
+                    is_daemon,
+                    &state,
+                    log_path,
+                    summary_tail,
+                );
+            }
         }
     });
     jobs.0.set_sink(Arc::new(move |ev| {
@@ -3060,6 +3191,7 @@ pub(crate) fn job_event(e: bricks_tools::jobs::JobEvent) -> Event {
             command,
             cwd,
             pid,
+            ..
         } => Event::JobStarted {
             job_id,
             agent_id,
@@ -3085,6 +3217,7 @@ pub(crate) fn job_event(e: bricks_tools::jobs::JobEvent) -> Event {
             duration_ms,
             logs,
             logs_error,
+            ..
         } => Event::JobFinished {
             job_id,
             state,

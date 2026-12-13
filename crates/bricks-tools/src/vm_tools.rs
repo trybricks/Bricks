@@ -128,7 +128,7 @@ impl Tool for RecvVmMessageTool {
                     "type": "number",
                     "exclusiveMinimum": 0,
                     "maximum": crate::jobs::MAX_JOB_WAIT_SECS,
-                    "description": "How long to wait in seconds (default 5, max 3600)"
+                    "description": "How long to wait in seconds (default 5, max 600)"
                 }
             },
             "required": ["topic"]
@@ -384,6 +384,7 @@ mod tests {
         for bad in [
             serde_json::json!({ "topic": "t", "timeout_secs": 0 }),
             serde_json::json!({ "topic": "t", "timeout_secs": -1.5 }),
+            serde_json::json!({ "topic": "t", "timeout_secs": 600.5 }),
             serde_json::json!({ "topic": "t", "timeout_secs": 3600.5 }),
             serde_json::json!({ "topic": "t", "timeout_ms": 1000 }),
         ] {

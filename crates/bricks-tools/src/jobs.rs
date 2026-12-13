@@ -1,12 +1,12 @@
 //! Commands as jobs: one registry per session over the shell's supervised
-//! tasks (`Bash` with `background: true`), with an owner, a
-//! quota, events, durable logs, and the `Bash` job actions (`list`, `status`,
-//! `output`, `wait`, `stop`).
+//! tasks (`Bash` with `background: true`, `is_daemon: true`, or auto-backgrounded
+//! after `wait_ms`), with an owner, a quota, events, durable logs, and the
+//! non-blocking [`JobTool`] (`list`, `status`, `output`, `send_input`, `stop`).
 //!
-//! * Every job is a background command (`background: true`), seen through
-//!   `Bash` by the agent that started it.
+//! * Every job is a supervised background command, started by `Bash` and
+//!   inspected or controlled by the agent that started it via `Job`.
 //! * A job belongs to the agent that started it (recorded with its root run
-//!   and workspace); only that agent sees it through `Bash` (an id guessed
+//!   and workspace); only that agent sees it through `Job` (an id guessed
 //!   from another agent or session gives nothing). Frontends see the
 //!   session's jobs.
 //! * It runs from a snapshot of its owner's shell (working directory,
@@ -27,6 +27,7 @@
 
 use super::*;
 use crate::shell::background::{Readiness, Stream, Task, TaskState};
+use crate::tool_report::{ToolBody, ToolReport, ToolStatus};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -82,6 +83,11 @@ pub enum JobEvent {
         command: String,
         cwd: String,
         pid: u32,
+        #[serde(default)]
+        is_daemon: bool,
+        /// Live raw log paths (`[stdout.log, stderr.log]`) on disk.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        log_paths: Vec<String>,
     },
     /// Throttled: how much output so far (never the output itself).
     Output {
@@ -91,6 +97,10 @@ pub enum JobEvent {
     },
     Finished {
         job_id: String,
+        #[serde(default)]
+        agent_id: String,
+        #[serde(default)]
+        is_daemon: bool,
         /// `completed`, `failed`, `stopped`.
         state: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -104,6 +114,12 @@ pub enum JobEvent {
         /// Why a durable copy is missing, when copying failed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         logs_error: Option<String>,
+        /// Primary log path (durable stdout copy if kept, else live stdout log).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        log_path: Option<String>,
+        /// Tail snippet of recent stdout/stderr when the job finished.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        summary_tail: Option<String>,
     },
 }
 
@@ -114,6 +130,8 @@ struct Entry {
     owner: JobOwner,
     task: Arc<Task>,
     cwd: PathBuf,
+    is_daemon: bool,
+    await_in_run: bool,
     notified: bool,
     logs: Vec<String>,
     logs_error: Option<String>,
@@ -133,6 +151,7 @@ pub struct JobRegistry {
     sink: Mutex<Option<JobSink>>,
     /// Where finished jobs' logs are copied.
     durable_dir: Option<PathBuf>,
+    auto_notify: tokio::sync::Notify,
 }
 
 /// A place reserved for a job: taken by [`JobRegistry::register`], given
@@ -160,6 +179,7 @@ impl JobRegistry {
             table: Mutex::new(Table::default()),
             sink: Mutex::new(None),
             durable_dir,
+            auto_notify: tokio::sync::Notify::new(),
         })
     }
 
@@ -196,7 +216,7 @@ impl JobRegistry {
         let n = running + table.reserved;
         if n >= self.settings.max_jobs {
             return Err(format!(
-                "{n} background job(s) already run or are starting in this session; the limit is {} ([background] max_jobs). Stop one first (Bash action \"stop\").",
+                "{n} background job(s) already run or are starting in this session; the limit is {} ([background] max_jobs). Stop one first (Job action \"stop\").",
                 self.settings.max_jobs
             ));
         }
@@ -210,19 +230,50 @@ impl JobRegistry {
     /// until it ends.
     pub fn register(
         self: &Arc<Self>,
-        mut slot: JobSlot,
+        slot: JobSlot,
         owner: JobOwner,
         task: Arc<Task>,
         cwd: &Path,
     ) -> String {
+        self.register_with_options(slot, owner, task, cwd, false, false)
+    }
+
+    /// Track a started task as a job (optionally marked `is_daemon`), in the
+    /// place `slot` reserved; watch it until it ends.
+    pub fn register_with_daemon(
+        self: &Arc<Self>,
+        slot: JobSlot,
+        owner: JobOwner,
+        task: Arc<Task>,
+        cwd: &Path,
+        is_daemon: bool,
+    ) -> String {
+        self.register_with_options(slot, owner, task, cwd, is_daemon, false)
+    }
+
+    /// Track a started task as a job with explicit `is_daemon` and
+    /// `await_in_run` lifecycle flags.
+    pub fn register_with_options(
+        self: &Arc<Self>,
+        mut slot: JobSlot,
+        owner: JobOwner,
+        task: Arc<Task>,
+        cwd: &Path,
+        is_daemon: bool,
+        await_in_run: bool,
+    ) -> String {
         let id = format!("job_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+        let agent_id = owner.agent_id.clone();
+        let start_log_paths = live_task_log_paths(&task);
         self.emit(JobEvent::Started {
             job_id: id.clone(),
-            agent_id: owner.agent_id.clone(),
+            agent_id: agent_id.clone(),
             root_run_id: owner.root_run_id.clone(),
             command: task.command.chars().take(300).collect(),
             cwd: cwd.display().to_string(),
             pid: task.pid,
+            is_daemon,
+            log_paths: start_log_paths,
         });
         {
             // The place reserved becomes the job, in one step.
@@ -234,6 +285,8 @@ impl JobRegistry {
                 owner,
                 task: Arc::clone(&task),
                 cwd: cwd.to_path_buf(),
+                is_daemon,
+                await_in_run,
                 notified: false,
                 logs: Vec::new(),
                 logs_error: None,
@@ -263,20 +316,30 @@ impl JobRegistry {
                 e.logs = logs.clone();
                 e.logs_error = logs_error.clone();
             }
+            let log_path = logs
+                .first()
+                .cloned()
+                .or_else(|| live_task_log_paths(&task).into_iter().next());
+            let summary_tail = build_summary_tail(&task);
             let (state, code, signal) = match task.state() {
                 TaskState::Completed { code } => ("completed", Some(code), None),
                 TaskState::Failed { code, signal } => ("failed", code, signal),
                 TaskState::Stopped => ("stopped", None, None),
                 _ => ("failed", None, None),
             };
+            me.auto_notify.notify_waiters();
             me.emit(JobEvent::Finished {
                 job_id: jid,
+                agent_id,
+                is_daemon,
                 state: state.into(),
                 code,
                 signal,
                 duration_ms: task.elapsed().as_millis() as u64,
                 logs,
                 logs_error,
+                log_path,
+                summary_tail,
             });
         });
         id
@@ -330,19 +393,28 @@ impl JobRegistry {
             })
     }
 
-    /// The jobs `viewer` may see, with what `Bash` shows of them.
+    /// The jobs `viewer` may see, with what `Job` shows of them.
     pub fn views(&self, viewer: Option<&str>) -> Vec<JobView> {
         self.table
             .lock()
             .entries
             .iter()
             .filter(|e| viewer.is_none_or(|v| e.owner.agent_id == v))
-            .map(|e| JobView {
-                id: e.id.clone(),
-                task: Arc::clone(&e.task),
-                cwd: e.cwd.clone(),
-                kept_logs: e.logs.clone(),
-                logs_error: e.logs_error.clone(),
+            .map(|e| {
+                let log_paths = if !e.logs.is_empty() {
+                    e.logs.clone()
+                } else {
+                    live_task_log_paths(&e.task)
+                };
+                JobView {
+                    id: e.id.clone(),
+                    task: Arc::clone(&e.task),
+                    cwd: e.cwd.clone(),
+                    is_daemon: e.is_daemon,
+                    log_paths,
+                    kept_logs: e.logs.clone(),
+                    logs_error: e.logs_error.clone(),
+                }
             })
             .collect()
     }
@@ -373,6 +445,19 @@ impl JobRegistry {
             task.stop(Duration::from_millis(self.settings.stop_grace_ms))
                 .await,
         )
+    }
+
+    /// Write `text` to a running job's interactive stdin.
+    pub async fn send_input(
+        &self,
+        id: &str,
+        viewer: Option<&str>,
+        text: &str,
+    ) -> std::result::Result<(), String> {
+        let Some((task, ..)) = self.find(id, viewer) else {
+            return Err(NO_ACCESSIBLE_JOB.to_string());
+        };
+        task.send_input(text).await
     }
 
     /// Mark a job as already notified so no duplicate push notification is
@@ -412,6 +497,61 @@ impl JobRegistry {
             .collect()
     }
 
+    /// Returns `true` when `agent_id` owns any running non-daemon job that
+    /// should complete within the current run.
+    pub fn has_pending_run_jobs(&self, agent_id: &str, include_explicit_non_daemon: bool) -> bool {
+        self.table.lock().entries.iter().any(|e| {
+            e.owner.agent_id == agent_id
+                && !e.is_daemon
+                && (e.await_in_run || include_explicit_non_daemon)
+                && !e.task.state().is_finished()
+        })
+    }
+
+    /// Returns `true` when `agent_id` owns any finished job whose completion
+    /// notice has not been delivered yet.
+    pub fn has_unnotified_finished(&self, agent_id: &str) -> bool {
+        self.table
+            .lock()
+            .entries
+            .iter()
+            .any(|e| e.owner.agent_id == agent_id && !e.notified && e.task.state().is_finished())
+    }
+
+    /// Suspend until at least one pending job of `agent_id` finishes (or none
+    /// remain pending).
+    pub async fn wait_any_run_job_finished(
+        &self,
+        agent_id: &str,
+        include_explicit_non_daemon: bool,
+    ) {
+        loop {
+            let notified = self.auto_notify.notified();
+            if self.has_unnotified_finished(agent_id)
+                || !self.has_pending_run_jobs(agent_id, include_explicit_non_daemon)
+            {
+                return;
+            }
+            notified.await;
+        }
+    }
+
+    /// Stop every non-daemon job owned by `agent_id`.
+    pub async fn stop_non_daemon_owned_by(&self, agent_id: &str) {
+        let tasks: Vec<Arc<Task>> = self
+            .table
+            .lock()
+            .entries
+            .iter()
+            .filter(|e| e.owner.agent_id == agent_id && !e.is_daemon)
+            .map(|e| Arc::clone(&e.task))
+            .collect();
+        for t in tasks {
+            t.stop(Duration::from_millis(self.settings.stop_grace_ms))
+                .await;
+        }
+    }
+
     /// Stop every job of an agent (it ended).
     pub async fn stop_owned_by(&self, agent_id: &str) {
         let tasks: Vec<Arc<Task>> = self
@@ -444,12 +584,16 @@ impl JobRegistry {
     }
 }
 
-/// A job as `Bash` shows it.
+/// A job as `Job` shows it.
 #[derive(Clone)]
 pub struct JobView {
     pub id: String,
     pub task: Arc<Task>,
     pub cwd: PathBuf,
+    pub is_daemon: bool,
+    /// Active raw log paths (`[stdout, stderr]`): durable copies if kept,
+    /// else live raw logs on disk.
+    pub log_paths: Vec<String>,
     /// Durable copies of the raw logs, once they exist (the job ended).
     pub kept_logs: Vec<String>,
     /// Why a durable copy is missing, when copying failed.
@@ -457,6 +601,23 @@ pub struct JobView {
 }
 
 impl JobView {
+    /// Active log paths (`[stdout, stderr]`): durable copies once made, else
+    /// the live raw logs on disk.
+    pub fn effective_log_paths(&self) -> Vec<String> {
+        if !self.kept_logs.is_empty() {
+            return self.kept_logs.clone();
+        }
+        if !self.log_paths.is_empty() {
+            return self.log_paths.clone();
+        }
+        live_task_log_paths(&self.task)
+    }
+
+    /// Primary log path (stdout log if available).
+    pub fn primary_log_path(&self) -> Option<String> {
+        self.effective_log_paths().into_iter().next()
+    }
+
     /// One line: id, state and exit, pid, duration, readiness, what each
     /// stream received, directory and command.
     fn line(&self) -> String {
@@ -470,6 +631,7 @@ impl JobView {
             },
             _ => String::new(),
         };
+        let daemon = if self.is_daemon { " (daemon)" } else { "" };
         let ready = match &st.readiness {
             Readiness::NotChecked => "not checked".to_string(),
             Readiness::Waiting => "not yet".to_string(),
@@ -478,7 +640,7 @@ impl JobView {
             }
         };
         format!(
-            "{} [{}{exit}] pid {} · {} · ready: {ready} · stdout {} lines / {} B · stderr {} lines / {} B · cwd {} · {}",
+            "{} [{}{exit}]{daemon} pid {} · {} · ready: {ready} · stdout {} lines / {} B · stderr {} lines / {} B · cwd {} · {}",
             self.id,
             st.state.label(),
             st.pid,
@@ -506,12 +668,7 @@ impl JobView {
         if !self.kept_logs.is_empty() {
             return format!("raw logs (kept): {}", self.kept_logs.join(", "));
         }
-        let (out, err) = self.task.raw_logs();
-        let present: Vec<String> = [out, err]
-            .into_iter()
-            .filter(|p| p.exists())
-            .map(|p| p.display().to_string())
-            .collect();
+        let present = live_task_log_paths(&self.task);
         if present.is_empty() {
             "raw logs: no longer available".to_string()
         } else {
@@ -520,10 +677,29 @@ impl JobView {
     }
 }
 
+pub(crate) fn live_task_log_paths(task: &Task) -> Vec<String> {
+    let (out, err) = task.raw_logs();
+    [out, err]
+        .into_iter()
+        .filter(|p| p.exists())
+        .map(|p| p.display().to_string())
+        .collect()
+}
+
+fn build_summary_tail(task: &Task) -> Option<String> {
+    let mut parts = Vec::new();
+    for stream in [Stream::Stdout, Stream::Stderr] {
+        if let Some(page) = tail_preview(task, stream, 15, 1024) {
+            parts.push(page.trim_end().to_string());
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join("\n"))
+}
+
 /// What a job id the caller cannot see gets: the same answer whether it does
 /// not exist or belongs to another agent.
 pub const NO_ACCESSIBLE_JOB: &str = "No accessible job with this id. A job is visible only to the \
-    agent that started it. Use Bash with action \"list\" to see your jobs.";
+    agent that started it. Use `Job` with action \"list\" to see your jobs.";
 
 /// Marker of a line cut to fit a page.
 const PAGE_CUT: &str = " [truncated to fit the page; the whole line is in the raw log]";
@@ -540,7 +716,6 @@ pub(crate) enum JobStream {
 }
 
 #[derive(Debug, Clone)]
-#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) enum JobRequest {
     List,
     Status {
@@ -548,14 +723,14 @@ pub(crate) enum JobRequest {
     },
     Output {
         job_id: String,
-        stream: JobStream,
+        stream: Option<JobStream>,
         offset: Option<u64>,
         limit: Option<u64>,
         tail: bool,
     },
-    Wait {
+    SendInput {
         job_id: String,
-        timeout_secs: Option<f64>,
+        input: String,
     },
     Stop {
         job_id: String,
@@ -564,9 +739,8 @@ pub(crate) enum JobRequest {
 
 pub(crate) const DEFAULT_LIMIT: u64 = 200;
 pub(crate) const MAX_LIMIT: u64 = 2000;
-pub const DEFAULT_WAIT_SECS: u64 = 60;
 pub const DEFAULT_READY_SECS: u64 = 10;
-pub const MAX_JOB_WAIT_SECS: u64 = 3600;
+pub const MAX_JOB_WAIT_SECS: u64 = 600;
 
 pub(crate) fn validate_timeout_secs(timeout_secs: Option<f64>) -> std::result::Result<(), String> {
     if let Some(t) = timeout_secs
@@ -579,7 +753,336 @@ pub(crate) fn validate_timeout_secs(timeout_secs: Option<f64>) -> std::result::R
     Ok(())
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
+/// Non-blocking background job inspector and controller (`Job`).
+#[derive(Default, Clone)]
+pub struct JobTool {
+    jobs: Option<Arc<JobRegistry>>,
+}
+
+impl JobTool {
+    /// `Job` bound to the session's job registry.
+    pub fn with_jobs(registry: Arc<JobRegistry>) -> Self {
+        Self {
+            jobs: Some(registry),
+        }
+    }
+
+    /// The registry its jobs are read from, if any.
+    pub fn registry(&self) -> Option<&Arc<JobRegistry>> {
+        self.jobs.as_ref()
+    }
+}
+
+const NO_REGISTRY_JOB: &str = "this Job tool has no job registry, so background job actions \
+    cannot run. Assemble the tools with shell_with_jobs(registry).";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum JobAction {
+    List,
+    Status,
+    Output,
+    SendInput,
+    Stop,
+}
+
+impl JobAction {
+    fn name(self) -> &'static str {
+        match self {
+            JobAction::List => "list",
+            JobAction::Status => "status",
+            JobAction::Output => "output",
+            JobAction::SendInput => "send_input",
+            JobAction::Stop => "stop",
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct JobToolRawInput {
+    action: Option<JobAction>,
+    job_id: Option<String>,
+    stream: Option<JobStream>,
+    offset: Option<u64>,
+    limit: Option<u64>,
+    tail: Option<bool>,
+    input: Option<String>,
+}
+
+fn reject_job_fields(
+    action: JobAction,
+    disallowed: &[(&str, bool)],
+) -> std::result::Result<(), String> {
+    let bad: Vec<&str> = disallowed
+        .iter()
+        .filter_map(|(name, present)| present.then_some(*name))
+        .collect();
+    if bad.is_empty() {
+        return Ok(());
+    }
+    let list = bad
+        .iter()
+        .map(|f| format!("`{f}`"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let verb = if bad.len() == 1 { "is" } else { "are" };
+    Err(format!(
+        "{list} {verb} not allowed with `action: \"{}\"`.",
+        action.name()
+    ))
+}
+
+fn require_job_id(
+    action: JobAction,
+    job_id: Option<String>,
+) -> std::result::Result<String, String> {
+    match job_id {
+        Some(id) if !id.trim().is_empty() => Ok(id.trim().to_string()),
+        _ => Err(format!(
+            "`{}` needs a non-empty `job_id`. Use `Job` with `action: \"list\"` to see your jobs.",
+            action.name()
+        )),
+    }
+}
+
+impl JobToolRawInput {
+    fn into_request(self) -> std::result::Result<JobRequest, String> {
+        let action = self.action.unwrap_or(if self.job_id.is_some() {
+            JobAction::Output
+        } else {
+            JobAction::List
+        });
+        match action {
+            JobAction::List => {
+                reject_job_fields(
+                    action,
+                    &[
+                        ("job_id", self.job_id.is_some()),
+                        ("stream", self.stream.is_some()),
+                        ("offset", self.offset.is_some()),
+                        ("limit", self.limit.is_some()),
+                        ("tail", self.tail.is_some()),
+                        ("input", self.input.is_some()),
+                    ],
+                )?;
+                Ok(JobRequest::List)
+            }
+            JobAction::Status => {
+                reject_job_fields(
+                    action,
+                    &[
+                        ("stream", self.stream.is_some()),
+                        ("offset", self.offset.is_some()),
+                        ("limit", self.limit.is_some()),
+                        ("tail", self.tail.is_some()),
+                        ("input", self.input.is_some()),
+                    ],
+                )?;
+                let job_id = require_job_id(action, self.job_id)?;
+                Ok(JobRequest::Status { job_id })
+            }
+            JobAction::Output => {
+                reject_job_fields(action, &[("input", self.input.is_some())])?;
+                if let Some(l) = self.limit
+                    && !(1..=MAX_LIMIT).contains(&l)
+                {
+                    return Err(format!(
+                        "`limit` must be between 1 and {MAX_LIMIT} (got {l})."
+                    ));
+                }
+                if self.tail == Some(true) && self.offset.is_some() {
+                    return Err(
+                        "`tail` returns the last `limit` lines: give `tail` or `offset`, not both."
+                            .into(),
+                    );
+                }
+                let tail = self.tail.unwrap_or(self.offset.is_none());
+                let job_id = require_job_id(action, self.job_id)?;
+                Ok(JobRequest::Output {
+                    job_id,
+                    stream: self.stream,
+                    offset: self.offset,
+                    limit: self.limit,
+                    tail,
+                })
+            }
+            JobAction::SendInput => {
+                reject_job_fields(
+                    action,
+                    &[
+                        ("stream", self.stream.is_some()),
+                        ("offset", self.offset.is_some()),
+                        ("limit", self.limit.is_some()),
+                        ("tail", self.tail.is_some()),
+                    ],
+                )?;
+                let job_id = require_job_id(action, self.job_id)?;
+                let Some(input) = self.input else {
+                    return Err("`send_input` requires `input`.".into());
+                };
+                Ok(JobRequest::SendInput { job_id, input })
+            }
+            JobAction::Stop => {
+                reject_job_fields(
+                    action,
+                    &[
+                        ("stream", self.stream.is_some()),
+                        ("offset", self.offset.is_some()),
+                        ("limit", self.limit.is_some()),
+                        ("tail", self.tail.is_some()),
+                        ("input", self.input.is_some()),
+                    ],
+                )?;
+                let job_id = require_job_id(action, self.job_id)?;
+                Ok(JobRequest::Stop { job_id })
+            }
+        }
+    }
+}
+
+fn classify_job_permission(input: &Value) -> PermissionLevel {
+    match input.get("action").and_then(|v| v.as_str()) {
+        Some("list" | "status" | "output") | None => PermissionLevel::ReadOnly,
+        Some("send_input" | "stop") => PermissionLevel::Execute,
+        Some(_) => PermissionLevel::Execute,
+    }
+}
+
+#[async_trait]
+impl Tool for JobTool {
+    fn name(&self) -> &str {
+        "Job"
+    }
+
+    fn description(&self) -> &str {
+        "Inspect or control background jobs started by `Bash` (non-blocking; there is no `wait` \
+         action — end your turn to receive automatic completion notifications). \
+         `list` (default when `job_id` is omitted): list your background jobs. \
+         `status`: show one job's state, elapsed time, and log file paths (`Read` can inspect \
+         the full log files). \
+         `output` (default when `job_id` is provided): return status, elapsed time, exit code, \
+         log file paths, and recent stdout/stderr (`tail: true` by default; pass `offset`/`limit` \
+         or `stream: \"stdout\"|\"stderr\"` for paged reading). \
+         `send_input`: write `input` to a running interactive background job's stdin. \
+         `stop`: terminate `job_id` (TERM then KILL, idempotent)."
+    }
+
+    fn permission_level(&self) -> PermissionLevel {
+        PermissionLevel::Execute
+    }
+
+    fn permission_level_for(&self, input: &Value) -> PermissionLevel {
+        classify_job_permission(input)
+    }
+
+    fn is_concurrent_safe(&self, input: &Value) -> bool {
+        self.permission_level_for(input) == PermissionLevel::ReadOnly
+    }
+
+    fn category(&self) -> ToolCategory {
+        ToolCategory::Shell
+    }
+
+    fn job_registry(&self) -> Option<Arc<JobRegistry>> {
+        self.jobs.clone()
+    }
+
+    fn on_job_registry(&self, registry: &Arc<JobRegistry>) -> Option<Box<dyn Tool>> {
+        Some(Box::new(JobTool::with_jobs(Arc::clone(registry))))
+    }
+
+    fn input_schema(&self) -> Value {
+        serde_json::json!({
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["list", "status", "output", "send_input", "stop"],
+                    "description": "Action to perform (defaults to \"output\" when job_id is given, else \"list\")"
+                },
+                "job_id": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Job id returned by Bash (required for status, output, send_input, stop)"
+                },
+                "stream": {
+                    "type": "string",
+                    "enum": ["stdout", "stderr"],
+                    "description": "For output: stream to read (default: stdout, with stderr preview when non-empty)"
+                },
+                "offset": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "For output: 0-based line offset (incompatible with tail: true)"
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": MAX_LIMIT,
+                    "default": DEFAULT_LIMIT,
+                    "description": "For output: lines to return"
+                },
+                "tail": {
+                    "type": "boolean",
+                    "default": true,
+                    "description": "For output: return the last limit lines (defaults to true unless offset is provided)"
+                },
+                "input": {
+                    "type": "string",
+                    "description": "For send_input: text to write to the running job's stdin"
+                }
+            },
+            "additionalProperties": false
+        })
+    }
+
+    async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
+        let raw: JobToolRawInput = match crate::tool_feedback::parse_input(self, &input) {
+            Ok(i) => i,
+            Err(e) => return e,
+        };
+        let req = match raw.into_request() {
+            Ok(r) => r,
+            Err(e) => return crate::tool_feedback::invalid_input(self, &input, e),
+        };
+        #[cfg(feature = "vms")]
+        if ctx
+            .extensions
+            .get::<std::sync::Arc<dyn bricks_vms::Sandbox>>()
+            .is_some()
+        {
+            return ToolResult::error("background job actions are not available in a sandbox.");
+        }
+        let Some(registry) = &self.jobs else {
+            return ToolResult::error(NO_REGISTRY_JOB);
+        };
+        job_action(registry, req, ctx).await
+    }
+}
+
+fn job_metadata(job: &JobView) -> serde_json::Value {
+    let st = job.task.status();
+    let exit_code = match st.state {
+        TaskState::Completed { code } => Some(code),
+        TaskState::Failed { code, .. } => code,
+        _ => None,
+    };
+    let log_paths = job.effective_log_paths();
+    let log_path = log_paths.first().cloned();
+    serde_json::json!({
+        "job_id": job.id,
+        "state": st.state.label(),
+        "exit_code": exit_code,
+        "elapsed_ms": st.elapsed.as_millis() as u64,
+        "pid": st.pid,
+        "is_daemon": job.is_daemon,
+        "cwd": job.cwd.display().to_string(),
+        "log_path": log_path,
+        "log_paths": log_paths,
+    })
+}
+
 pub(crate) async fn job_action(
     reg: &JobRegistry,
     req: JobRequest,
@@ -595,30 +1098,57 @@ pub(crate) async fn job_action(
         let jobs = reg.views(Some(&viewer));
         if jobs.is_empty() {
             return ToolResult::success(
-                "You have no jobs. Start one with Bash `background: true`.",
+                "You have no jobs. Start one with Bash `background: true` (or long commands auto-background after 10s).",
             );
         }
-        return ToolResult::success(
-            jobs.iter()
-                .map(JobView::line)
-                .collect::<Vec<_>>()
-                .join("\n"),
-        );
+        let text = jobs
+            .iter()
+            .map(|j| {
+                let logs = j.effective_log_paths();
+                if logs.is_empty() {
+                    j.line()
+                } else {
+                    format!("{} · logs: {}", j.line(), logs.join(", "))
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut report = ToolReport::new(ToolStatus::Success, ToolBody::Text(text));
+        report.data = Some(serde_json::json!({
+            "jobs": jobs.iter().map(job_metadata).collect::<Vec<_>>(),
+        }));
+        return ToolResult::from_report(report);
     }
     let id = match &req {
         JobRequest::List => unreachable!("handled above"),
         JobRequest::Status { job_id }
         | JobRequest::Output { job_id, .. }
-        | JobRequest::Wait { job_id, .. }
-        | JobRequest::Stop { job_id } => job_id.trim(),
+        | JobRequest::SendInput { job_id, .. }
+        | JobRequest::Stop { job_id } => job_id.trim().to_string(),
     };
-    let Some(job) = reg.view(id, Some(&viewer)) else {
+    let Some(job) = reg.view(&id, Some(&viewer)) else {
         return ToolResult::error(NO_ACCESSIBLE_JOB);
     };
     match req {
         JobRequest::List => unreachable!("handled above"),
         JobRequest::Status { .. } => {
-            ToolResult::success(format!("{}\n{}", job.line(), job.logs_line()))
+            let st = job.task.status();
+            let mut report = ToolReport::new(
+                if st.state.is_finished() {
+                    ToolStatus::Success
+                } else {
+                    ToolStatus::Running
+                },
+                ToolBody::Text(format!("{}\n{}", job.line(), job.logs_line())),
+            );
+            report.duration = Some(st.elapsed);
+            report.exit_code = match st.state {
+                TaskState::Completed { code } => Some(code),
+                TaskState::Failed { code, .. } => code,
+                _ => None,
+            };
+            report.data = Some(job_metadata(&job));
+            ToolResult::from_report(report)
         }
         JobRequest::Output {
             stream,
@@ -627,54 +1157,100 @@ pub(crate) async fn job_action(
             tail,
             ..
         } => {
-            let stream = match stream {
-                JobStream::Stdout => Stream::Stdout,
-                JobStream::Stderr => Stream::Stderr,
-            };
+            let st = job.task.status();
             let limit = limit.unwrap_or(DEFAULT_LIMIT) as usize;
             let position = if tail {
                 crate::shell::background::OutputPosition::Tail
             } else {
                 crate::shell::background::OutputPosition::Offset(offset.unwrap_or(0))
             };
-            let page = job.task.read(stream, position, limit);
-            ToolResult::success(render_page(&page, reg.settings.max_page_bytes))
-        }
-        JobRequest::Wait { timeout_secs, .. } => {
-            let limit = Duration::from_secs_f64(timeout_secs.unwrap_or(DEFAULT_WAIT_SECS as f64));
-            let ended = job.task.wait_finished(limit).await;
-            if ended {
-                reg.mark_notified(id, Some(&viewer));
-            }
-            let view = reg.view(id, Some(&viewer)).unwrap_or(job);
-            if ended {
-                // The end of what it wrote, so that one call tells how it
-                // ended; the offsets lead to the rest.
-                let budget = reg.settings.max_page_bytes / 2;
-                let mut text = view.line();
-                for stream in [Stream::Stdout, Stream::Stderr] {
-                    if let Some(page) = tail_preview(&view.task, stream, WAIT_TAIL_LINES, budget) {
-                        text.push('\n');
-                        text.push_str(&page);
+            let mut parts = vec![job.line(), job.logs_line()];
+            match stream {
+                Some(s) => {
+                    let s = match s {
+                        JobStream::Stdout => Stream::Stdout,
+                        JobStream::Stderr => Stream::Stderr,
+                    };
+                    let page = job.task.read(s, position, limit);
+                    parts.push(
+                        render_page(&page, reg.settings.max_page_bytes)
+                            .trim_end()
+                            .to_string(),
+                    );
+                }
+                None => {
+                    let page = job.task.read(Stream::Stdout, position, limit);
+                    parts.push(
+                        render_page(&page, reg.settings.max_page_bytes)
+                            .trim_end()
+                            .to_string(),
+                    );
+                    if offset.is_none()
+                        && st.stderr_bytes > 0
+                        && let Some(err_preview) = tail_preview(
+                            &job.task,
+                            Stream::Stderr,
+                            50,
+                            reg.settings.max_page_bytes / 2,
+                        )
+                    {
+                        parts.push(err_preview.trim_end().to_string());
                     }
                 }
-                ToolResult::success(text.trim_end().to_string())
-            } else {
-                ToolResult::success(format!(
-                    "{}\nStill running after {}: the wait timed out, and the job was not \
-                     stopped (wait again, read its output, or stop it).",
-                    view.line(),
-                    bricks_types::duration::display_ms(limit)
-                ))
             }
+            let mut report = ToolReport::new(
+                if st.state.is_finished() {
+                    ToolStatus::Success
+                } else {
+                    ToolStatus::Running
+                },
+                ToolBody::Text(parts.join("\n")),
+            );
+            report.duration = Some(st.elapsed);
+            report.exit_code = match st.state {
+                TaskState::Completed { code } => Some(code),
+                TaskState::Failed { code, .. } => code,
+                _ => None,
+            };
+            report.data = Some(job_metadata(&job));
+            ToolResult::from_report(report)
+        }
+        JobRequest::SendInput { input, .. } => {
+            if let Err(e) = reg.send_input(&id, Some(&viewer), &input).await {
+                return ToolResult::error(e);
+            }
+            let view = reg.view(&id, Some(&viewer)).unwrap_or(job);
+            let mut report = ToolReport::new(
+                ToolStatus::Running,
+                ToolBody::Text(format!(
+                    "Sent {} byte(s) to {id} stdin.\n{}",
+                    input.len(),
+                    view.line()
+                )),
+            );
+            report.duration = Some(view.task.elapsed());
+            report.data = Some(job_metadata(&view));
+            ToolResult::from_report(report)
         }
         JobRequest::Stop { .. } => {
             job.task
                 .stop(Duration::from_millis(reg.settings.stop_grace_ms))
                 .await;
-            reg.mark_notified(id, Some(&viewer));
-            let view = reg.view(id, Some(&viewer)).unwrap_or(job);
-            ToolResult::success(view.line())
+            reg.mark_notified(&id, Some(&viewer));
+            let view = reg.view(&id, Some(&viewer)).unwrap_or(job);
+            let st = view.task.status();
+            let mut report = ToolReport::new(
+                ToolStatus::Success,
+                ToolBody::Text(format!("{}\n{}", view.line(), view.logs_line())),
+            );
+            report.duration = Some(st.elapsed);
+            report.exit_code = match st.state {
+                TaskState::Completed { code } => Some(code),
+                TaskState::Failed { code, .. } => code,
+                _ => None,
+            };
+            report.data = Some(job_metadata(&view));
+            ToolResult::from_report(report)
         }
     }
 }
@@ -704,7 +1280,7 @@ fn format_finished_notification(id: &str, task: &Task) -> String {
     let duration = bricks_types::duration::display_ms(task.elapsed());
     let command = truncate_command(&task.command, 80);
     format!(
-        "{id} [{}{detail}] ({duration}) `{command}`: use `Bash` `output` if needed",
+        "{id} [{}{detail}] ({duration}) `{command}`: use `Job` `output` if needed",
         state.label()
     )
 }
@@ -712,9 +1288,6 @@ fn format_finished_notification(id: &str, task: &Task) -> String {
 /// The line that sets a line in progress apart on a page.
 const PAGE_PARTIAL_MARKER: &str =
     "[line in progress, not yet complete; it does not move the offset]";
-
-/// The lines of each stream shown when a wait sees the job end.
-const WAIT_TAIL_LINES: usize = 100;
 
 /// The last `lines` lines of a stream, as many as fit in `budget` (the last
 /// one at least, cut by the page when longer): `None` when it wrote nothing.
@@ -891,7 +1464,7 @@ mod tests {
     }
 
     async fn job(c: &ToolContext, input: Value) -> ToolResult {
-        BashTool::with_jobs(session_registry(c))
+        JobTool::with_jobs(session_registry(c))
             .execute(input, c)
             .await
     }
@@ -913,10 +1486,23 @@ mod tests {
         .await;
         assert!(!r.is_error, "{}", r.content);
         let id = job_id(&r.content);
+        // Eager log paths on Bash response.
+        assert!(
+            r.metadata
+                .as_ref()
+                .and_then(|m| m["log_paths"].as_array())
+                .is_some_and(|a| a.len() == 2),
+            "{:?}",
+            r.metadata
+        );
 
-        // Another agent cannot see, read or stop it.
-        for action in ["status", "output", "wait", "stop"] {
-            let r = job(&b, json!({ "action": action, "job_id": id })).await;
+        // Another agent cannot see, read, message or stop it.
+        for action in ["status", "output", "send_input", "stop"] {
+            let mut payload = json!({ "action": action, "job_id": id });
+            if action == "send_input" {
+                payload["input"] = json!("hi\n");
+            }
+            let r = job(&b, payload).await;
             assert!(r.is_error, "{action}: {}", r.content);
             assert_eq!(r.content, NO_ACCESSIBLE_JOB, "{action}");
         }
@@ -926,21 +1512,40 @@ mod tests {
                 .content
                 .contains("You have no jobs")
         );
+        // Omitting action with no job_id defaults to list.
+        assert!(
+            job(&b, json!({}))
+                .await
+                .content
+                .contains("You have no jobs")
+        );
 
-        let w = job(
-            &a,
-            json!({ "action": "wait", "job_id": id, "timeout_secs": 10.0 }),
-        )
-        .await;
-        assert!(w.content.contains("completed"), "{}", w.content);
-        let out = job(&a, json!({ "action": "output", "job_id": id })).await;
+        // Wait for task completion via handle (Job tool is non-blocking).
+        assert!(
+            reg.view(&id, Some("agent_a"))
+                .unwrap()
+                .task
+                .wait_finished(Duration::from_secs(5))
+                .await
+        );
+        // Default action with job_id is `output` (and tail defaults to true).
+        let out = job(&a, json!({ "job_id": id })).await;
         assert!(out.content.contains("one\ntwo\n"), "{}", out.content);
+        assert!(out.content.contains("oops"), "{}", out.content);
+        assert!(
+            out.metadata
+                .as_ref()
+                .and_then(|m| m["log_path"].as_str())
+                .is_some(),
+            "{:?}",
+            out.metadata
+        );
         let err = job(
             &a,
             json!({ "action": "output", "job_id": id, "stream": "stderr" }),
         )
         .await;
-        assert!(err.content.contains("oops") && !err.content.contains("one"));
+        assert!(err.content.contains("oops") && !err.content.contains("one\n"));
         let page = job(
             &a,
             json!({ "action": "output", "job_id": id, "offset": 1, "limit": 1 }),
@@ -952,21 +1557,36 @@ mod tests {
             page.content
         );
 
-        // Its end is an event, with durable logs.
+        // Its end is an event, with durable logs and summary_tail.
         tokio::time::sleep(Duration::from_millis(300)).await;
         let evs = events.lock().clone();
-        assert!(matches!(&evs[0], JobEvent::Started { agent_id, .. } if agent_id == "agent_a"));
-        let logs = evs
+        assert!(matches!(
+            &evs[0],
+            JobEvent::Started {
+                agent_id,
+                is_daemon: false,
+                log_paths,
+                ..
+            } if agent_id == "agent_a" && log_paths.len() == 2
+        ));
+        let (logs, summary_tail) = evs
             .iter()
             .find_map(|e| match e {
-                JobEvent::Finished { state, logs, .. } if state == "completed" => {
-                    Some(logs.clone())
+                JobEvent::Finished {
+                    state,
+                    logs,
+                    summary_tail,
+                    agent_id,
+                    ..
+                } if state == "completed" && agent_id == "agent_a" => {
+                    Some((logs.clone(), summary_tail.clone()))
                 }
                 _ => None,
             })
             .expect("finished");
         assert_eq!(logs.len(), 2);
         assert!(std::fs::read_to_string(&logs[0]).unwrap().contains("two"));
+        assert!(summary_tail.as_deref().is_some_and(|s| s.contains("two")));
     }
 
     #[tokio::test]
@@ -1006,11 +1626,13 @@ mod tests {
         reg.set_sink(Arc::new(move |e| ev.lock().push(e)));
         let a = ctx(dir.path(), &reg, "agent_a");
         let id = job_id(&start(&a, "echo done", json!({})).await.content);
-        job(
-            &a,
-            json!({ "action": "wait", "job_id": id, "timeout_secs": 10.0 }),
-        )
-        .await;
+        assert!(
+            reg.view(&id, Some("agent_a"))
+                .unwrap()
+                .task
+                .wait_finished(Duration::from_secs(5))
+                .await
+        );
         let mut error = None;
         for _ in 0..50 {
             error = events.lock().iter().find_map(|e| match e {
@@ -1172,7 +1794,7 @@ mod tests {
         assert!(joined.contains(&ok_id), "{joined}");
         assert!(joined.contains("completed (exit 0)"), "{joined}");
         assert!(joined.contains("..."), "truncated command: {joined}");
-        assert!(joined.contains("Bash"), "{joined}");
+        assert!(joined.contains("Job"), "{joined}");
         assert!(joined.contains("output"), "{joined}");
         assert!(joined.contains(&fail_id), "{joined}");
         assert!(joined.contains("failed (exit 7)"), "{joined}");
@@ -1191,7 +1813,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn wait_and_stop_suppress_duplicate_notifications() {
+    async fn stop_suppresses_duplicate_notifications() {
         let dir = tempfile::tempdir().unwrap();
         let reg = JobRegistry::new(
             JobSettings {
@@ -1202,32 +1824,16 @@ mod tests {
         );
         let a = ctx(dir.path(), &reg, "agent_a");
 
-        // Job 1: waited to completion -> no duplicate notification.
-        let id1 = job_id(&start(&a, "sleep 0.2; echo done", json!({})).await.content);
-        let w = job(
-            &a,
-            json!({ "action": "wait", "job_id": id1, "timeout_secs": 5.0 }),
-        )
-        .await;
-        assert!(w.content.contains("completed"), "{}", w.content);
-        assert!(reg.drain_finished_notifications("agent_a").is_empty());
-
-        // Job 2: stopped via Bash stop -> no duplicate notification.
-        let id2 = job_id(&start(&a, "sleep 30", json!({})).await.content);
-        let s = job(&a, json!({ "action": "stop", "job_id": id2 })).await;
+        // Job 1: stopped via Job stop -> no duplicate notification.
+        let id1 = job_id(&start(&a, "sleep 30", json!({})).await.content);
+        let s = job(&a, json!({ "action": "stop", "job_id": id1 })).await;
         assert!(s.content.contains("stopped"), "{}", s.content);
         assert!(reg.drain_finished_notifications("agent_a").is_empty());
 
-        // Job 3: wait times out (ended == false), then job finishes -> notification IS delivered.
-        let id3 = job_id(&start(&a, "sleep 0.4; echo late", json!({})).await.content);
-        let wt = job(
-            &a,
-            json!({ "action": "wait", "job_id": id3, "timeout_secs": 0.05 }),
-        )
-        .await;
-        assert!(wt.content.contains("Still running"), "{}", wt.content);
+        // Job 2: runs to completion without stop -> notification IS delivered.
+        let id2 = job_id(&start(&a, "sleep 0.2; echo late", json!({})).await.content);
         assert!(
-            reg.view(&id3, Some("agent_a"))
+            reg.view(&id2, Some("agent_a"))
                 .unwrap()
                 .task
                 .wait_finished(Duration::from_secs(5))
@@ -1235,7 +1841,103 @@ mod tests {
         );
         let notes = reg.drain_finished_notifications("agent_a");
         assert_eq!(notes.len(), 1, "{notes:?}");
-        assert!(notes[0].contains(&id3), "{notes:?}");
+        assert!(notes[0].contains(&id2), "{notes:?}");
+    }
+
+    #[tokio::test]
+    async fn job_tool_supports_send_input_default_tail_and_rejects_wait() {
+        let dir = tempfile::tempdir().unwrap();
+        let reg = JobRegistry::new(
+            JobSettings {
+                stop_grace_ms: 200,
+                ..Default::default()
+            },
+            None,
+        );
+        let a = ctx(dir.path(), &reg, "agent_a");
+
+        // `wait` action and unknown parameters are rejected cleanly.
+        let wait_err = job(&a, json!({ "action": "wait", "job_id": "job_123" })).await;
+        assert!(wait_err.is_error, "{}", wait_err.content);
+        let bogus_err = job(&a, json!({ "action": "list", "bogus": 1 })).await;
+        assert!(bogus_err.is_error, "{}", bogus_err.content);
+        assert!(bogus_err.content.contains("unknown field"));
+
+        // `send_input` delivers lines to a running `cat` background job.
+        let r = start(&a, "cat", json!({})).await;
+        assert!(!r.is_error, "{}", r.content);
+        let id = job_id(&r.content);
+
+        let sent = job(
+            &a,
+            json!({ "action": "send_input", "job_id": id, "input": "alpha\nbeta\ngamma\n" }),
+        )
+        .await;
+        assert!(!sent.is_error, "{}", sent.content);
+
+        // Wait briefly for `cat` to echo the lines into stdout.log.
+        let mut saw = false;
+        for _ in 0..40 {
+            let out = job(&a, json!({ "job_id": id, "limit": 2 })).await;
+            assert!(!out.is_error, "{}", out.content);
+            // Default tail: true returns the last 2 lines (`beta` and `gamma`), not `alpha`.
+            if out.content.contains("beta")
+                && out.content.contains("gamma")
+                && !out.content.contains("alpha")
+            {
+                saw = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(saw, "cat did not echo sent stdin with default tail");
+
+        // Stop the `cat` job and verify send_input afterwards returns a clear error.
+        let stopped = job(&a, json!({ "action": "stop", "job_id": id })).await;
+        assert!(!stopped.is_error, "{}", stopped.content);
+        let after = job(
+            &a,
+            json!({ "action": "send_input", "job_id": id, "input": "late\n" }),
+        )
+        .await;
+        assert!(after.is_error, "{}", after.content);
+        assert!(
+            after.content.contains("already finished"),
+            "{}",
+            after.content
+        );
+    }
+
+    #[tokio::test]
+    async fn is_daemon_is_tracked_in_events_and_views() {
+        let dir = tempfile::tempdir().unwrap();
+        let reg = JobRegistry::new(JobSettings::default(), None);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let ev = Arc::clone(&events);
+        reg.set_sink(Arc::new(move |e| ev.lock().push(e)));
+        let a = ctx(dir.path(), &reg, "agent_a");
+
+        let r = start(&a, "sleep 30", json!({ "is_daemon": true })).await;
+        assert!(!r.is_error, "{}", r.content);
+        let id = job_id(&r.content);
+        assert_eq!(r.metadata.as_ref().unwrap()["is_daemon"], json!(true));
+
+        let view = reg.view(&id, Some("agent_a")).expect("view");
+        assert!(view.is_daemon);
+        let list = job(&a, json!({ "action": "list" })).await;
+        assert!(list.content.contains("(daemon)"), "{}", list.content);
+
+        job(&a, json!({ "action": "stop", "job_id": id })).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let evs = events.lock().clone();
+        assert!(evs.iter().any(|e| matches!(
+            e,
+            JobEvent::Started { job_id, is_daemon: true, .. } if job_id == &id
+        )));
+        assert!(evs.iter().any(|e| matches!(
+            e,
+            JobEvent::Finished { job_id, is_daemon: true, .. } if job_id == &id
+        )));
     }
 }
 

@@ -137,14 +137,6 @@ impl Tool for ApplyPatchTool {
             {
                 return stale;
             }
-            if let Err(stale) = crate::read_state::ReadFileState::ensure_unchanged_since_read(
-                ctx,
-                path,
-                shown,
-                current.as_deref(),
-            ) {
-                return stale;
-            }
         }
         match apply_unified_patch(&input.patch, &ctx.working_dir) {
             Ok(changes) if changes.is_empty() => ToolResult::error(NO_FILE_CHANGES),
@@ -181,6 +173,7 @@ struct Hunk {
     old_count: usize,
     new_count: usize,
     header: String,
+    context_hint: Option<String>,
     lines: Vec<HunkLine>,
     /// `\ No newline at end of file` after the last old / new line.
     old_no_eol: bool,
@@ -189,10 +182,13 @@ struct Hunk {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct FilePatch {
-    /// `None` for `/dev/null`.
+    /// `None` for `/dev/null` or `*** Add File:`.
     old: Option<String>,
+    /// `None` for `/dev/null` or `*** Delete File:`.
     new: Option<String>,
     hunks: Vec<Hunk>,
+    /// `true` for `*** Delete File:` (deletes the entire file without hunks).
+    delete_whole: bool,
 }
 
 /// Decode a header path: C-quoted or plain (up to a tab, i.e. before a
@@ -263,13 +259,141 @@ fn parse_hunk_header(line: &str) -> Option<(usize, usize, usize, usize)> {
     Some((os, oc, ns, nc))
 }
 
+fn clean_codex_path(rest: &str) -> std::result::Result<String, String> {
+    let trimmed = rest.trim();
+    if trimmed.is_empty() {
+        return Err("empty path in patch directive".into());
+    }
+    Ok(trimmed.to_string())
+}
+
+fn is_codex_directive(line: &str) -> bool {
+    line == "*** Begin Patch"
+        || line == "*** End Patch"
+        || line == "*** End of File"
+        || line.starts_with("*** Update File: ")
+        || line.starts_with("*** Add File: ")
+        || line.starts_with("*** Delete File: ")
+        || line.starts_with("*** Move to: ")
+}
+
 fn parse_patch(patch: &str) -> std::result::Result<Vec<FilePatch>, String> {
     let lines: Vec<&str> = patch.split('\n').collect();
     let mut files: Vec<FilePatch> = Vec::new();
     let mut git_header = false;
     let mut i = 0;
     while i < lines.len() {
-        let line = lines[i].strip_suffix('\r').unwrap_or(lines[i]);
+        let line = strip_cr(lines[i]);
+        if line == "*** Begin Patch" || line == "*** End Patch" {
+            i += 1;
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("*** Update File: ") {
+            let path = clean_codex_path(rest)?;
+            i += 1;
+            if let Some(next_line) = lines.get(i).map(|l| strip_cr(l))
+                && let Some(move_rest) = next_line.strip_prefix("*** Move to: ")
+            {
+                let dest = clean_codex_path(move_rest)?;
+                if dest != path {
+                    return Err(format!(
+                        "`{path}` → `{dest}`: renames are not supported by ApplyPatch; use Bash (`git mv`) for that part"
+                    ));
+                }
+                i += 1;
+            }
+            files.push(FilePatch {
+                old: Some(path.clone()),
+                new: Some(path),
+                hunks: Vec::new(),
+                delete_whole: false,
+            });
+            git_header = false;
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("*** Add File: ") {
+            let path = clean_codex_path(rest)?;
+            i += 1;
+            let mut add_lines = Vec::new();
+            let mut new_no_eol = false;
+            while i < lines.len() {
+                let at_end = i + 1 == lines.len() && lines[i].is_empty();
+                if at_end {
+                    break;
+                }
+                let raw = strip_cr(lines[i]);
+                if is_codex_directive(raw)
+                    || raw == "@@"
+                    || raw.starts_with("@@ ")
+                    || raw.starts_with("--- ")
+                    || raw.starts_with("diff --git ")
+                {
+                    if raw == "*** End of File" {
+                        i += 1;
+                    }
+                    break;
+                }
+                if raw.starts_with('\\') {
+                    new_no_eol = true;
+                    i += 1;
+                    continue;
+                }
+                if let Some(added) = raw.strip_prefix('+') {
+                    add_lines.push(HunkLine {
+                        kind: '+',
+                        text: added.to_string(),
+                    });
+                    i += 1;
+                } else if raw.is_empty() && add_lines.is_empty() {
+                    i += 1;
+                } else {
+                    return Err(format!(
+                        "line {}: `*** Add File: {path}` expects `+` lines",
+                        i + 1
+                    ));
+                }
+            }
+            let hunks = if add_lines.is_empty() {
+                Vec::new()
+            } else {
+                vec![Hunk {
+                    old_start: 0,
+                    old_count: 0,
+                    new_count: add_lines.len(),
+                    header: format!("@@ -0,0 +1,{} @@", add_lines.len()),
+                    context_hint: None,
+                    lines: add_lines,
+                    old_no_eol: false,
+                    new_no_eol,
+                }]
+            };
+            files.push(FilePatch {
+                old: None,
+                new: Some(path),
+                hunks,
+                delete_whole: false,
+            });
+            git_header = false;
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("*** Delete File: ") {
+            let path = clean_codex_path(rest)?;
+            files.push(FilePatch {
+                old: Some(path),
+                new: None,
+                hunks: Vec::new(),
+                delete_whole: true,
+            });
+            git_header = false;
+            i += 1;
+            continue;
+        }
+        if line.starts_with("*** Move to: ") {
+            return Err(format!(
+                "line {}: `*** Move to:` must immediately follow `*** Update File:`",
+                i + 1
+            ));
+        }
         if line.starts_with("diff --git ") {
             git_header = true;
             i += 1;
@@ -329,50 +453,90 @@ fn parse_patch(patch: &str) -> std::result::Result<Vec<FilePatch>, String> {
                 old,
                 new,
                 hunks: Vec::new(),
+                delete_whole: false,
             });
             git_header = false;
             i += 2;
             continue;
         }
-        if line.starts_with("@@ ") {
-            let file = files
-                .last_mut()
-                .ok_or_else(|| format!("line {}: a hunk before any `---`/`+++` header", i + 1))?;
-            let (os, oc, _ns, nc) = parse_hunk_header(line)
-                .ok_or_else(|| format!("line {}: malformed hunk header `{line}`", i + 1))?;
+        if line == "@@" || line.starts_with("@@ ") {
+            let file = files.last_mut().ok_or_else(|| {
+                format!(
+                    "line {}: a hunk before any `---`/`+++` or `*** Update File:` header",
+                    i + 1
+                )
+            })?;
+            let (os, oc, nc, has_counts, context_hint) =
+                if let Some((os, oc, _ns, nc)) = parse_hunk_header(line) {
+                    (os, oc, nc, true, None)
+                } else if line.starts_with("@@ -") {
+                    return Err(format!("line {}: malformed hunk header `{line}`", i + 1));
+                } else {
+                    let hint = line.strip_prefix("@@").unwrap_or("").trim();
+                    (1, 0, 0, false, (!hint.is_empty()).then(|| hint.to_string()))
+                };
             let mut hunk = Hunk {
                 old_start: os,
                 old_count: oc,
                 new_count: nc,
                 header: line.to_string(),
+                context_hint,
                 lines: Vec::new(),
                 old_no_eol: false,
                 new_no_eol: false,
             };
             let (mut seen_old, mut seen_new) = (0usize, 0usize);
             i += 1;
-            while seen_old < oc || seen_new < nc {
+            while i < lines.len() {
                 // The empty string after the patch's final newline is the end
                 // of the text, not an empty context line.
                 let at_end = i + 1 == lines.len() && lines[i].is_empty();
-                let Some(raw) = lines.get(i).filter(|_| !at_end) else {
-                    return Err(format!(
-                        "{}: the hunk ends early ({seen_old}/{oc} old and {seen_new}/{nc} new lines)",
-                        hunk.header
-                    ));
-                };
+                if at_end {
+                    break;
+                }
+                let raw = strip_cr(lines[i]);
+                if raw == "@@"
+                    || raw.starts_with("@@ ")
+                    || raw.starts_with("diff --git ")
+                    || is_codex_directive(raw)
+                {
+                    if raw == "*** End of File" {
+                        i += 1;
+                    }
+                    break;
+                }
+                if raw.starts_with("--- ") {
+                    let next_line = lines.get(i + 1).map(|l| strip_cr(l)).unwrap_or("");
+                    if next_line.starts_with("+++ ")
+                        || next_line.starts_with("@@ ")
+                        || next_line == "@@"
+                        || !has_counts
+                        || (seen_old >= oc && seen_new >= nc)
+                    {
+                        break;
+                    }
+                }
+                if raw.starts_with('\\') {
+                    if let Some(prev) = hunk.lines.last() {
+                        match prev.kind {
+                            '-' => hunk.old_no_eol = true,
+                            '+' => hunk.new_no_eol = true,
+                            _ => {
+                                hunk.old_no_eol = true;
+                                hunk.new_no_eol = true;
+                            }
+                        }
+                    }
+                    i += 1;
+                    continue;
+                }
                 let (kind, text) = match raw.chars().next() {
                     Some(c @ (' ' | '-' | '+')) => (c, raw[1..].to_string()),
                     // An empty context line whose space was stripped.
                     None => (' ', String::new()),
-                    Some('\\') => {
-                        i += 1;
-                        continue;
-                    }
                     Some(_) => {
                         return Err(format!(
-                            "{}: line {} is not part of the hunk (counts say {oc} old / {nc} new lines, \
-                             found {seen_old} / {seen_new})",
+                            "{}: line {} is not part of the hunk",
                             hunk.header,
                             i + 1
                         ));
@@ -386,27 +550,16 @@ fn parse_patch(patch: &str) -> std::result::Result<Vec<FilePatch>, String> {
                     '-' => seen_old += 1,
                     _ => seen_new += 1,
                 }
-                if seen_old > oc || seen_new > nc {
-                    return Err(format!(
-                        "{}: more lines than the header announces",
-                        hunk.header
-                    ));
-                }
                 hunk.lines.push(HunkLine { kind, text });
                 i += 1;
-                // `\ No newline at end of file` refers to the line just read.
-                if lines.get(i).is_some_and(|l| l.starts_with('\\')) {
-                    match kind {
-                        '-' => hunk.old_no_eol = true,
-                        '+' => hunk.new_no_eol = true,
-                        _ => {
-                            hunk.old_no_eol = true;
-                            hunk.new_no_eol = true;
-                        }
-                    }
-                    i += 1;
-                }
             }
+            if hunk.lines.is_empty() {
+                return Err(format!("{}: hunk has no content lines", hunk.header));
+            }
+            // Recalculate hunk counts from actual `-`/`+`/` ` lines in case
+            // the `@@ -a,b +c,d @@` arithmetic was slightly off.
+            hunk.old_count = seen_old;
+            hunk.new_count = seen_new;
             file.hunks.push(hunk);
             continue;
         }
@@ -437,46 +590,109 @@ fn patch_files(patch: &str, root: &Path) -> std::result::Result<Vec<(PathBuf, St
 
 // ─── Paths ───────────────────────────────────────────────────────────────────
 
-/// Resolve `rel` inside `root`: relative, no `..` escape, no symlink on the
-/// way, and the nearest existing ancestor inside the root.
-fn resolve(root: &Path, rel: &str) -> std::result::Result<PathBuf, String> {
-    let p = Path::new(rel);
-    if p.is_absolute() {
-        return Err(format!(
-            "`{rel}`: absolute paths are refused; use a path relative to the working directory"
-        ));
-    }
-    let mut depth = 0isize;
-    for c in p.components() {
+/// Normalize `.` and `..` lexically for an absolute path.
+fn normalize_lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in path.components() {
         match c {
-            Component::ParentDir => {
-                depth -= 1;
-                if depth < 0 {
-                    return Err(format!("`{rel}`: the path leaves the working directory"));
-                }
-            }
-            Component::Normal(_) => depth += 1,
+            Component::Prefix(p) => out.push(p.as_os_str()),
+            Component::RootDir => out.push(Component::RootDir.as_os_str()),
             Component::CurDir => {}
-            _ => return Err(format!("`{rel}`: unsupported path component")),
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::Normal(s) => out.push(s),
         }
     }
+    out
+}
+
+/// Resolve `raw_path` inside `root`: relative or absolute within `root`,
+/// no `..` escape, no symlink on the way inside `root`, and canonical
+/// resolution strictly inside `root`.
+fn resolve(root: &Path, raw_path: &str) -> std::result::Result<PathBuf, String> {
     let root_canon = std::fs::canonicalize(root).map_err(|e| format!("working directory: {e}"))?;
-    let full = root.join(p);
-    // Walk every existing prefix: none may be a symlink, all stay inside.
+    let p = Path::new(raw_path);
+
+    let rel_parts: Vec<std::ffi::OsString> = if p.is_absolute() {
+        let norm = normalize_lexical(p);
+        let comps: Vec<Component<'_>> = norm.components().collect();
+        let mut cur = PathBuf::new();
+        let mut matched_idx = None;
+        for (idx, c) in comps.iter().enumerate() {
+            cur.push(c.as_os_str());
+            if let Ok(canon) = std::fs::canonicalize(&cur)
+                && canon == root_canon
+            {
+                matched_idx = Some(idx);
+                break;
+            }
+        }
+        let Some(idx) = matched_idx else {
+            return Err(format!(
+                "`{raw_path}`: absolute path leaves the working directory"
+            ));
+        };
+        let rest = &comps[idx + 1..];
+        if rest.is_empty() {
+            return Err(format!(
+                "`{raw_path}`: refers to the working directory root, not a file"
+            ));
+        }
+        rest.iter().map(|c| c.as_os_str().to_os_string()).collect()
+    } else {
+        let mut depth = 0isize;
+        let mut parts = Vec::new();
+        for c in p.components() {
+            match c {
+                Component::ParentDir => {
+                    depth -= 1;
+                    if depth < 0 {
+                        return Err(format!(
+                            "`{raw_path}`: the path leaves the working directory"
+                        ));
+                    }
+                    parts.pop();
+                }
+                Component::Normal(s) => {
+                    depth += 1;
+                    parts.push(s.to_os_string());
+                }
+                Component::CurDir => {}
+                _ => return Err(format!("`{raw_path}`: unsupported path component")),
+            }
+        }
+        if parts.is_empty() {
+            return Err(format!(
+                "`{raw_path}`: refers to the working directory root, not a file"
+            ));
+        }
+        parts
+    };
+
+    let mut full = root.to_path_buf();
+    for part in &rel_parts {
+        full.push(part);
+    }
+
+    // Walk every existing prefix under `root`: none may be a symlink, all stay inside.
     let mut cur = root.to_path_buf();
-    for c in p.components() {
-        cur.push(c);
+    for part in &rel_parts {
+        cur.push(part);
         match std::fs::symlink_metadata(&cur) {
             Ok(m) if m.file_type().is_symlink() => {
                 return Err(format!(
-                    "`{rel}`: goes through a symbolic link ({}), which is refused",
+                    "`{raw_path}`: goes through a symbolic link ({}), which is refused",
                     cur.display()
                 ));
             }
             Ok(_) => {
-                let canon = std::fs::canonicalize(&cur).map_err(|e| format!("`{rel}`: {e}"))?;
+                let canon =
+                    std::fs::canonicalize(&cur).map_err(|e| format!("`{raw_path}`: {e}"))?;
                 if !canon.starts_with(&root_canon) {
-                    return Err(format!("`{rel}`: resolves outside the working directory"));
+                    return Err(format!(
+                        "`{raw_path}`: resolves outside the working directory"
+                    ));
                 }
             }
             Err(_) => break,
@@ -514,6 +730,43 @@ fn strip_cr(s: &str) -> &str {
     s.strip_suffix('\r').unwrap_or(s)
 }
 
+fn nearest_candidate(
+    lines: &[String],
+    pos: usize,
+    old_block: &[&str],
+) -> Option<(usize, f32, String)> {
+    if old_block.is_empty() || pos >= lines.len() || lines.len() > 50_000 {
+        return None;
+    }
+    let win_len = old_block.len().min(lines.len() - pos);
+    let target: String = old_block
+        .iter()
+        .map(|l| strip_cr(l))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut best: Option<(usize, f32)> = None;
+    for at in pos..=(lines.len() - win_len) {
+        let candidate_text: String = lines[at..at + win_len]
+            .iter()
+            .map(|l| strip_cr(l))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let sim = similar::TextDiff::from_chars(candidate_text.as_str(), target.as_str()).ratio();
+        if sim >= 0.45 && best.is_none_or(|(_, b)| sim > b) {
+            best = Some((at, sim));
+        }
+    }
+    let (at, sim) = best?;
+    let excerpt = lines[at..at + win_len]
+        .iter()
+        .enumerate()
+        .take(8)
+        .map(|(k, l)| format!("{:>6} | {}", at + k + 1, strip_cr(l)))
+        .collect::<Vec<_>>()
+        .join("\n");
+    Some((at + 1, sim, excerpt))
+}
+
 /// Apply the hunks of one file to its lines.
 fn apply_hunks(
     name: &str,
@@ -532,11 +785,20 @@ fn apply_hunks(
             .filter(|l| l.kind != '+')
             .map(|l| l.text.as_str())
             .collect();
-        let expected = if h.old_count == 0 {
+        let expected = if let Some(ref hint) = h.context_hint {
+            lines
+                .iter()
+                .enumerate()
+                .skip(pos)
+                .find(|(_, l)| strip_cr(l).contains(hint.as_str()))
+                .map(|(idx, _)| idx + 1)
+                .unwrap_or(pos)
+        } else if h.old_count == 0 {
             h.old_start
         } else {
             h.old_start.saturating_sub(1)
         };
+        let expected = expected.clamp(pos, lines.len());
         let matches_at = |at: usize| -> bool {
             at >= pos
                 && at + old_block.len() <= lines.len()
@@ -545,24 +807,54 @@ fn apply_hunks(
                     .enumerate()
                     .all(|(k, t)| strip_cr(&lines[at + k]) == strip_cr(t))
         };
-        // The stated line first, then the nearest place, never before the
-        // previous hunk.
-        let mut found = None;
+        let normalized_at = |at: usize| -> Option<crate::file_edit::IndentShift> {
+            if old_block.is_empty() || at < pos || at + old_block.len() > lines.len() {
+                return None;
+            }
+            let file_slice: Vec<&str> = lines[at..at + old_block.len()]
+                .iter()
+                .map(String::as_str)
+                .collect();
+            crate::file_edit::match_normalized_lines(&file_slice, &old_block)
+        };
+
+        // Exact match first: stated line, then nearest place after previous hunk.
+        let mut found: Option<(usize, Option<crate::file_edit::IndentShift>)> = None;
         for d in 0..=lines.len() {
             let below = expected + d;
             if matches_at(below) {
-                found = Some(below);
+                found = Some((below, None));
                 break;
             }
             if d > 0 && expected >= d && matches_at(expected - d) {
-                found = Some(expected - d);
+                found = Some((expected - d, None));
                 break;
             }
             if below > lines.len() && expected < d {
                 break;
             }
         }
-        let Some(at) = found else {
+        // Fallback: indentation / trailing-whitespace normalization.
+        if found.is_none() && !old_block.is_empty() {
+            for d in 0..=lines.len() {
+                let below = expected + d;
+                if let Some(shift) = normalized_at(below) {
+                    found = Some((below, Some(shift)));
+                    break;
+                }
+                if d > 0
+                    && expected >= d
+                    && let Some(shift) = normalized_at(expected - d)
+                {
+                    found = Some((expected - d, Some(shift)));
+                    break;
+                }
+                if below > lines.len() && expected < d {
+                    break;
+                }
+            }
+        }
+        let Some((at, shift)) = found else {
             let show: Vec<String> = lines
                 .iter()
                 .enumerate()
@@ -570,7 +862,7 @@ fn apply_hunks(
                 .take(old_block.len().clamp(3, 8))
                 .map(|(i, l)| format!("{:>6} | {}", i + 1, strip_cr(l)))
                 .collect();
-            return Err(format!(
+            let mut msg = format!(
                 "{name}: hunk {} ({}) does not match the file — its context/removed lines are not \
                  at line {} or anywhere after the previous hunk. File around line {}:\n{}",
                 n + 1,
@@ -578,9 +870,23 @@ fn apply_hunks(
                 expected + 1,
                 expected + 1,
                 show.join("\n")
-            ));
+            );
+            if let Some((cand_line, sim, excerpt)) = nearest_candidate(&lines, pos, &old_block)
+                && cand_line != expected + 1
+            {
+                msg.push_str(&format!(
+                    "\nNearest candidate at line {cand_line} ({:.0}% similar):\n{excerpt}",
+                    sim * 100.0
+                ));
+            }
+            return Err(msg);
         };
         out.extend(lines[pos..at].iter().cloned());
+        let sample_indent = lines[at..at + old_block.len()]
+            .iter()
+            .find(|l| !l.trim().is_empty())
+            .map(|l| crate::file_edit::leading_indent(l))
+            .unwrap_or("");
         // Index in the old block: context lines keep the file's exact text
         // (its `\r` included).
         let mut k = 0usize;
@@ -591,7 +897,11 @@ fn apply_hunks(
                     k += 1;
                 }
                 '+' => {
-                    let mut t = l.text.clone();
+                    let mut t = if let Some(s) = shift {
+                        crate::file_edit::shift_line_indent(&l.text, s, sample_indent)
+                    } else {
+                        l.text.clone()
+                    };
                     if crlf && !t.ends_with('\r') {
                         t.push('\r');
                     }
@@ -623,6 +933,7 @@ fn apply_hunks(
 
 fn plan(patch: &str, root: &Path) -> std::result::Result<Vec<Action>, String> {
     let files = parse_patch(patch)?;
+    let root_canon = std::fs::canonicalize(root).ok();
     let mut seen = std::collections::HashSet::new();
     let mut actions = Vec::new();
     for f in &files {
@@ -631,9 +942,6 @@ fn plan(patch: &str, root: &Path) -> std::result::Result<Vec<Action>, String> {
             .clone()
             .or(f.old.clone())
             .expect("checked while parsing");
-        if !seen.insert(rel.clone()) {
-            return Err(format!("`{rel}` appears more than once in the patch"));
-        }
         if f.old.is_some() && f.new.is_some() && f.old != f.new {
             return Err(format!(
                 "`{}` → `{}`: a different old and new path is a rename, which is not supported",
@@ -642,54 +950,75 @@ fn plan(patch: &str, root: &Path) -> std::result::Result<Vec<Action>, String> {
             ));
         }
         let path = resolve(root, &rel)?;
+        let shown = path
+            .strip_prefix(root)
+            .ok()
+            .or_else(|| {
+                root_canon
+                    .as_ref()
+                    .and_then(|rc| path.strip_prefix(rc).ok())
+            })
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| rel.clone());
+        if !seen.insert(path.clone()) {
+            return Err(format!("`{shown}` appears more than once in the patch"));
+        }
         let exists = path.exists();
         match (&f.old, &f.new) {
             (None, Some(_)) => {
                 if exists {
                     return Err(format!(
-                        "`{rel}` is created by the patch but already exists"
+                        "`{shown}` is created by the patch but already exists"
                     ));
                 }
                 if f.hunks.iter().any(|h| h.old_count != 0) {
-                    return Err(format!("`{rel}`: a created file cannot have old lines"));
+                    return Err(format!("`{shown}`: a created file cannot have old lines"));
                 }
-                let (content, added, _) = apply_hunks(&rel, "", &f.hunks)?;
+                let (content, added, _) = apply_hunks(&shown, "", &f.hunks)?;
                 actions.push(Action::Write {
                     path,
                     content: content.into_bytes(),
                     created: true,
-                    summary: format!("{rel}: created (+{added})"),
+                    summary: format!("{shown}: created (+{added})"),
                 });
             }
             (Some(_), new) => {
                 if !exists {
-                    return Err(format!("`{rel}` does not exist"));
+                    return Err(format!("`{shown}` does not exist"));
                 }
-                let bytes = std::fs::read(&path).map_err(|e| format!("`{rel}`: {e}"))?;
+                let bytes = std::fs::read(&path).map_err(|e| format!("`{shown}`: {e}"))?;
                 let original = String::from_utf8(bytes).map_err(|_| {
-                    format!("`{rel}` is not UTF-8 text; binary files are not patched")
+                    format!("`{shown}` is not UTF-8 text; binary files are not patched")
                 })?;
-                let (content, added, removed) = apply_hunks(&rel, &original, &f.hunks)?;
-                if new.is_none() {
-                    if !content.is_empty() {
-                        return Err(format!(
-                            "`{rel}` is deleted by the patch, but its hunks do not remove every line"
-                        ));
-                    }
+                if new.is_none() && f.delete_whole && f.hunks.is_empty() {
+                    let removed = split_keep(&original).0.len();
                     actions.push(Action::Delete {
                         path,
-                        summary: format!("{rel}: deleted (−{removed})"),
+                        summary: format!("{shown}: deleted (−{removed})"),
                     });
                 } else {
-                    actions.push(Action::Write {
-                        path,
-                        content: content.into_bytes(),
-                        created: false,
-                        summary: format!(
-                            "{rel}: modified ({} hunk(s), +{added} −{removed})",
-                            f.hunks.len()
-                        ),
-                    });
+                    let (content, added, removed) = apply_hunks(&shown, &original, &f.hunks)?;
+                    if new.is_none() {
+                        if !content.is_empty() {
+                            return Err(format!(
+                                "`{shown}` is deleted by the patch, but its hunks do not remove every line"
+                            ));
+                        }
+                        actions.push(Action::Delete {
+                            path,
+                            summary: format!("{shown}: deleted (−{removed})"),
+                        });
+                    } else {
+                        actions.push(Action::Write {
+                            path,
+                            content: content.into_bytes(),
+                            created: false,
+                            summary: format!(
+                                "{shown}: modified ({} hunk(s), +{added} −{removed})",
+                                f.hunks.len()
+                            ),
+                        });
+                    }
                 }
             }
             (None, None) => unreachable!("rejected while parsing"),
@@ -828,14 +1157,24 @@ mod tests {
     }
 
     #[test]
-    fn counts_are_checked() {
-        let d = dir_with(&[("f.txt", "a\nb\n")]);
-        let err = apply_unified_patch(
+    fn hunk_counts_are_recalculated_when_slightly_off_and_bad_headers_rejected() {
+        let d = dir_with(&[("f.txt", "a\nb\nc\n")]);
+        // Header says 3/3, actual hunk has 2 old / 2 new lines.
+        apply_unified_patch(
             "--- a/f.txt\n+++ b/f.txt\n@@ -1,3 +1,3 @@\n a\n-b\n+c\n",
             d.path(),
         )
-        .unwrap_err();
-        assert!(err.contains("ends early"), "{err}");
+        .unwrap();
+        assert_eq!(read(&d, "f.txt"), "a\nc\nc\n");
+
+        // Header says 1/1, actual hunk has 3 old / 3 new lines.
+        apply_unified_patch(
+            "--- a/f.txt\n+++ b/f.txt\n@@ -1,1 +1,1 @@\n a\n-c\n+B\n c\n",
+            d.path(),
+        )
+        .unwrap();
+        assert_eq!(read(&d, "f.txt"), "a\nB\nc\n");
+
         let err = apply_unified_patch("--- f.txt\n@@ -1 +1 @@\n-x\n+y\n", d.path()).unwrap_err();
         assert!(err.contains("followed by a `+++ ` line"), "{err}");
     }
@@ -997,5 +1336,119 @@ mod tests {
             .await;
         assert!(rg.content.contains("1 | g"), "{}", rg.content);
         assert!(!rg.content.starts_with("[file_unchanged]"));
+    }
+
+    #[test]
+    fn absolute_paths_inside_working_dir_are_allowed_and_outside_are_refused() {
+        let d = dir_with(&[("sub/f.txt", "hello\n")]);
+        let abs_in = d.path().join("sub/f.txt");
+        let patch = format!(
+            "--- {}\n+++ {}\n@@ -1 +1 @@\n-hello\n+world\n",
+            abs_in.display(),
+            abs_in.display()
+        );
+        apply_unified_patch(&patch, d.path()).unwrap();
+        assert_eq!(read(&d, "sub/f.txt"), "world\n");
+
+        let outside = tempfile::tempdir().unwrap();
+        let abs_out = outside.path().join("escape.txt");
+        std::fs::write(&abs_out, "secret\n").unwrap();
+        let bad_patch = format!(
+            "--- {}\n+++ {}\n@@ -1 +1 @@\n-secret\n+pwn\n",
+            abs_out.display(),
+            abs_out.display()
+        );
+        let err = apply_unified_patch(&bad_patch, d.path()).unwrap_err();
+        assert!(err.contains("leaves the working directory"), "{err}");
+        assert_eq!(std::fs::read_to_string(&abs_out).unwrap(), "secret\n");
+    }
+
+    #[test]
+    fn codex_begin_end_patch_envelope_and_directives_are_supported() {
+        let d = dir_with(&[
+            ("update.rs", "fn a() {\n    let x = 1;\n}\n"),
+            ("remove.txt", "bye\n"),
+            ("uni.txt", "one\n"),
+        ]);
+        let abs_update = d.path().join("update.rs");
+        let codex_patch = [
+            "*** Begin Patch".to_string(),
+            format!("*** Update File: {}", abs_update.display()),
+            "@@ fn a()".to_string(),
+            " fn a() {".to_string(),
+            "-    let x = 1;".to_string(),
+            "+    let x = 42;".to_string(),
+            " }".to_string(),
+            "*** Add File: created.txt".to_string(),
+            "+first".to_string(),
+            "+second".to_string(),
+            "*** Delete File: remove.txt".to_string(),
+            "*** End Patch".to_string(),
+            String::new(),
+        ]
+        .join("\n");
+        let out = apply_unified_patch(&codex_patch, d.path()).unwrap();
+        assert_eq!(out.len(), 3, "{out:?}");
+        assert_eq!(read(&d, "update.rs"), "fn a() {\n    let x = 42;\n}\n");
+        assert_eq!(read(&d, "created.txt"), "first\nsecond\n");
+        assert!(!d.path().join("remove.txt").exists());
+
+        // Unified diff wrapped in *** Begin Patch / *** End Patch also works.
+        let wrapped_unified = "*** Begin Patch\n--- a/uni.txt\n+++ b/uni.txt\n@@ -1 +1 @@\n-one\n+two\n*** End Patch\n";
+        apply_unified_patch(wrapped_unified, d.path()).unwrap();
+        assert_eq!(read(&d, "uni.txt"), "two\n");
+    }
+
+    #[test]
+    fn normalized_fallback_and_nearest_candidate_diagnostics() {
+        let d = dir_with(&[(
+            "indent.rs",
+            "fn outer() {\n    if ok {\n        do_old();\n    }\n}\n",
+        )]);
+        // Patch omits 4 spaces of indentation and has trailing spaces: normalized fallback adapts `+` line.
+        let patch = "--- a/indent.rs\n+++ b/indent.rs\n@@ -2,3 +2,3 @@\n if ok {\n-    do_old();   \n+    do_new();\n }\n";
+        apply_unified_patch(patch, d.path()).unwrap();
+        assert_eq!(
+            read(&d, "indent.rs"),
+            "fn outer() {\n    if ok {\n        do_new();\n    }\n}\n"
+        );
+
+        // When context truly differs at another line, nearest candidate is surfaced.
+        let d2 = dir_with(&[(
+            "cand.rs",
+            "fn one() {}\nfn two() {}\nfn three() {}\nfn four() {\n    let a = 1;\n    let b = 2;\n    a + b\n}\n",
+        )]);
+        let bad = "--- a/cand.rs\n+++ b/cand.rs\n@@ -1,4 +1,4 @@\n fn four() {\n     let a = 1;\n-    let b = 99;\n+    let b = 3;\n     a + b\n";
+        let err = apply_unified_patch(bad, d2.path()).unwrap_err();
+        assert!(err.contains("Nearest candidate at line 4"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn apply_patch_succeeds_even_if_another_region_was_edited_since_read() {
+        let d = dir_with(&[("shared.txt", "alpha\nbeta\ngamma\n")]);
+        let state = Arc::new(crate::read_state::ReadFileState::default());
+        let ctx = ToolContext {
+            working_dir: d.path().to_path_buf(),
+            session_id: "patch-live-context-test".into(),
+            permissions: Arc::new(crate::permissions::AllowAll),
+            cost_tracker: Arc::new(CostTracker::new()),
+            mcp_manager: None,
+            extensions: Extensions::default(),
+        };
+        ctx.extensions.insert(Arc::clone(&state));
+
+        let r = crate::file_read::FileReadTool
+            .execute(serde_json::json!({ "file_path": "shared.txt" }), &ctx)
+            .await;
+        assert!(!r.is_error);
+
+        // External edit changes line 1; patch targets line 3.
+        std::fs::write(d.path().join("shared.txt"), "ALPHA\nbeta\ngamma\n").unwrap();
+        let patch = "--- a/shared.txt\n+++ b/shared.txt\n@@ -2,2 +2,2 @@\n beta\n-gamma\n+GAMMA\n";
+        let res = ApplyPatchTool
+            .execute(serde_json::json!({ "patch": patch }), &ctx)
+            .await;
+        assert!(!res.is_error, "{}", res.content);
+        assert_eq!(read(&d, "shared.txt"), "ALPHA\nbeta\nGAMMA\n");
     }
 }

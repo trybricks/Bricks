@@ -601,12 +601,15 @@ pub fn shell() -> Vec<Box<dyn Tool>> {
     }
 }
 
-/// Native shell tools on one job registry: `Bash` on Unix,
+/// Native shell tools on one job registry: `Bash` and `Job` on Unix,
 /// `PowerShell` on non-Unix. What a session uses.
 pub fn shell_with_jobs(registry: Arc<jobs::JobRegistry>) -> Vec<Box<dyn Tool>> {
     #[cfg(unix)]
     {
-        vec![Box::new(bash::BashTool::with_jobs(registry))]
+        vec![
+            Box::new(bash::BashTool::with_jobs(Arc::clone(&registry))),
+            Box::new(jobs::JobTool::with_jobs(registry)),
+        ]
     }
     #[cfg(not(unix))]
     {
@@ -720,7 +723,7 @@ mod unknown_parameter_policy {
 
     /// The built-in tools with no required parameter, in `all()` order.
     #[cfg(unix)]
-    const UNPROBED: &[&str] = &["CodeStats", "Bash", "WebFetch"];
+    const UNPROBED: &[&str] = &["CodeStats", "Job", "WebFetch"];
     #[cfg(not(unix))]
     const UNPROBED: &[&str] = &["CodeStats", "WebFetch"];
 
@@ -811,7 +814,6 @@ mod unknown_parameter_policy {
         for payload in [
             serde_json::json!({ UNKNOWN_KEY: "x" }),
             serde_json::json!({ "command": "true", UNKNOWN_KEY: "x" }),
-            serde_json::json!({ "action": "list", UNKNOWN_KEY: "x" }),
         ] {
             let res = bash.execute(payload.clone(), &ctx).await;
             assert!(res.is_error, "{payload}: accepted unknown parameter");
@@ -821,6 +823,35 @@ mod unknown_parameter_policy {
                 res.content
             );
         }
+    }
+
+    #[tokio::test]
+    async fn job_rejects_an_unknown_parameter() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = ctx_in(tmp.path());
+        let job = jobs::JobTool::default();
+
+        for payload in [
+            serde_json::json!({ UNKNOWN_KEY: "x" }),
+            serde_json::json!({ "action": "list", UNKNOWN_KEY: "x" }),
+            serde_json::json!({ "action": "output", "job_id": "job_1", UNKNOWN_KEY: "x" }),
+        ] {
+            let res = job.execute(payload.clone(), &ctx).await;
+            assert!(res.is_error, "{payload}: accepted unknown parameter");
+            assert!(
+                res.content.contains(REJECTION) && res.content.contains(UNKNOWN_KEY),
+                "{payload}: {}",
+                res.content
+            );
+        }
+
+        let wait_res = job
+            .execute(
+                serde_json::json!({ "action": "wait", "job_id": "job_1" }),
+                &ctx,
+            )
+            .await;
+        assert!(wait_res.is_error, "Job must reject removed `wait` action");
     }
 
     /// `Edit` once accepted `path` as an alias for `file_path`, teaching a name

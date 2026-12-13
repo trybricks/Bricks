@@ -192,7 +192,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn offset_and_limit_are_rejected_for_video() {
+    async fn offset_and_limit_are_ignored_with_notice_for_video() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("clip.mp4"), mp4_bytes()).unwrap();
         for input in [
@@ -202,9 +202,13 @@ mod tests {
             let r = crate::file_read::FileReadTool
                 .execute(input, &ctx(dir.path()))
                 .await;
-            assert!(r.is_error, "expected error for offset/limit on video");
-            assert!(r.content.contains("offset and limit"), "{}", r.content);
-            assert!(r.videos.is_empty());
+            assert!(!r.is_error, "expected video to still load: {}", r.content);
+            assert!(
+                r.content.contains("offset/limit") && r.content.contains("ignored"),
+                "{}",
+                r.content
+            );
+            assert_eq!(r.videos.len(), 1);
         }
     }
 

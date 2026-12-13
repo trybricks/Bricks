@@ -904,3 +904,299 @@ async fn engine_config_shell_prepend_path_wins_over_extra_path_and_process_path(
     assert!(!tool_out.contains("FROM_EXTRA"), "{tool_out}");
     ctl.close().await;
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn background_job_completes_within_single_run_without_user_message_bubble() {
+    let mut env = open_with(
+        vec![
+            Reply::tool(
+                "b1",
+                "Bash",
+                json!({ "command": "sleep 0.15 && echo DONE_MARKER", "wait_ms": 20 }),
+            ),
+            Reply::text("Waiting briefly for the job."),
+            Reply::text("Background job finished and observed."),
+        ],
+        false,
+        Some(SessionPolicy::chosen(PermissionProfile::Execute)),
+        64,
+    )
+    .await;
+    until(&mut env.events, "session_opened").await;
+    env.ctl
+        .send(Command::Submit {
+            prompt: Prompt::text("start background job"),
+        })
+        .unwrap();
+
+    // Everything finishes in ONE single run (no second RunStarted / no fake user bubble).
+    let evs = tokio::time::timeout(Duration::from_secs(15), until_finished(&mut env.events))
+        .await
+        .expect("single run completes after auto-background job finishes");
+    assert_eq!(outcome(evs.last().unwrap()), RunOutcome::Succeeded);
+
+    let run_starts: Vec<String> = evs
+        .iter()
+        .filter_map(|e| match &e.event {
+            Event::RunStarted { prompt, .. } => Some(prompt.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(run_starts, vec!["start background job".to_string()]);
+    assert!(
+        !evs.iter()
+            .any(|e| matches!(e.event, Event::MessageInjected { .. })),
+        "job completion must not appear as a user chat injection"
+    );
+
+    let job_id = evs
+        .iter()
+        .find_map(|e| match &e.event {
+            Event::JobStarted { job_id, .. } => Some(job_id.clone()),
+            _ => None,
+        })
+        .expect("job_started emitted");
+    assert!(
+        evs.iter().any(|e| matches!(
+            &e.event,
+            Event::JobFinished { job_id: jid, state, code: Some(0), .. } if jid == &job_id && state == "completed"
+        )),
+        "job_finished should be emitted for {job_id}"
+    );
+
+    match &evs.last().unwrap().event {
+        Event::RunFinished { text, .. } => {
+            assert_eq!(text, "Background job finished and observed.");
+        }
+        other => panic!("expected run_finished, got {other:?}"),
+    }
+
+    // Verify the model received the `<background_job_update>` as a system message inside the same run.
+    let reqs = env.script.requests();
+    assert_eq!(reqs.len(), 3);
+    let last_req = format!("{:?}", reqs.last().unwrap().1);
+    assert!(last_req.contains("<background_job_update>"), "{last_req}");
+    assert!(last_req.contains(&job_id), "{last_req}");
+    assert!(last_req.contains("completed (exit 0)"), "{last_req}");
+
+    // Ensure no trailing duplicate run starts afterward.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    while let Some(e) = env.events.try_next() {
+        assert!(
+            !matches!(e.event, Event::RunStarted { .. }),
+            "unexpected extra run_started: {:?}",
+            e.event
+        );
+    }
+    env.ctl.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cancelling_a_run_interrupts_background_wait_and_stops_job() {
+    let mut env = open_with(
+        vec![
+            Reply::tool(
+                "b1",
+                "Bash",
+                json!({ "command": "sleep 30 && echo AFTER_CANCEL", "background": true }),
+            ),
+            Reply::text("Waiting on background job."),
+            Reply::text("should never be requested"),
+        ],
+        false,
+        Some(SessionPolicy::chosen(PermissionProfile::Execute)),
+        64,
+    )
+    .await;
+    until(&mut env.events, "session_opened").await;
+    env.ctl
+        .send(Command::Submit {
+            prompt: Prompt::text("start and cancel"),
+        })
+        .unwrap();
+    until(&mut env.events, "job_started").await;
+    tokio::time::timeout(Duration::from_secs(10), env.script.wait_requests(2))
+        .await
+        .expect("second LLM request reached");
+
+    env.ctl.send(Command::Cancel).unwrap();
+    let evs = tokio::time::timeout(Duration::from_secs(10), until_finished(&mut env.events))
+        .await
+        .expect("cancelled run finishes");
+    assert_eq!(outcome(evs.last().unwrap()), RunOutcome::Cancelled);
+
+    if !evs
+        .iter()
+        .any(|e| matches!(e.event, Event::JobFinished { .. }))
+    {
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            until(&mut env.events, "job_finished"),
+        )
+        .await
+        .expect("job_finished arrives");
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    while let Some(e) = env.events.try_next() {
+        assert!(
+            !matches!(e.event, Event::RunStarted { .. }),
+            "cancelled run must not trigger extra run: {:?}",
+            e.event
+        );
+    }
+    assert_eq!(env.script.requests().len(), 2);
+    env.ctl.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn daemon_jobs_do_not_block_turn_and_emit_notice_only_on_failure() {
+    // 1. Long-running daemon lets the run complete immediately and stays silent while running.
+    {
+        let mut env = open_with(
+            vec![
+                Reply::tool(
+                    "d1",
+                    "Bash",
+                    json!({ "command": "sleep 300", "is_daemon": true }),
+                ),
+                Reply::text("Daemon running."),
+                Reply::text("unexpected wakeup"),
+            ],
+            false,
+            Some(SessionPolicy::chosen(PermissionProfile::Execute)),
+            64,
+        )
+        .await;
+        until(&mut env.events, "session_opened").await;
+        env.ctl
+            .send(Command::Submit {
+                prompt: Prompt::text("start daemon"),
+            })
+            .unwrap();
+        let evs = tokio::time::timeout(Duration::from_secs(15), until_finished(&mut env.events))
+            .await
+            .expect("turn 1 finishes without blocking on daemon");
+        assert_eq!(outcome(evs.last().unwrap()), RunOutcome::Succeeded);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        while let Some(e) = env.events.try_next() {
+            assert!(
+                !matches!(e.event, Event::RunStarted { .. }),
+                "running daemon must not start another run: {:?}",
+                e.event
+            );
+        }
+        assert_eq!(env.script.requests().len(), 2);
+        env.ctl.close().await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert_eq!(env.script.requests().len(), 2);
+    }
+
+    // 2. Daemon exiting cleanly (exit 0) does not trigger an extra run or failure notice.
+    {
+        let mut env = open_with(
+            vec![
+                Reply::tool(
+                    "d2",
+                    "Bash",
+                    json!({ "command": "sleep 0.15 && echo DAEMON_OK", "is_daemon": true }),
+                ),
+                Reply::text("Daemon started."),
+                Reply::text("unexpected wakeup"),
+            ],
+            false,
+            Some(SessionPolicy::chosen(PermissionProfile::Execute)),
+            64,
+        )
+        .await;
+        until(&mut env.events, "session_opened").await;
+        env.ctl
+            .send(Command::Submit {
+                prompt: Prompt::text("start clean daemon"),
+            })
+            .unwrap();
+        let evs = tokio::time::timeout(Duration::from_secs(15), until_finished(&mut env.events))
+            .await
+            .expect("turn 1 finishes");
+        assert_eq!(outcome(evs.last().unwrap()), RunOutcome::Succeeded);
+        if !evs
+            .iter()
+            .any(|e| matches!(e.event, Event::JobFinished { .. }))
+        {
+            tokio::time::timeout(
+                Duration::from_secs(10),
+                until(&mut env.events, "job_finished"),
+            )
+            .await
+            .expect("job_finished arrives");
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        while let Some(e) = env.events.try_next() {
+            assert!(
+                !matches!(e.event, Event::RunStarted { .. } | Event::Notice { .. }),
+                "clean daemon exit must stay silent: {:?}",
+                e.event
+            );
+        }
+        assert_eq!(env.script.requests().len(), 2);
+        env.ctl.close().await;
+    }
+
+    // 3. Daemon failing while idle emits a non-bubble Event::Notice (no fake user RunStarted).
+    {
+        let mut env = open_with(
+            vec![
+                Reply::tool(
+                    "d3",
+                    "Bash",
+                    json!({ "command": "sleep 0.15 && echo DAEMON_CRASH >&2 && exit 2", "is_daemon": true }),
+                ),
+                Reply::text("Daemon started."),
+            ],
+            false,
+            Some(SessionPolicy::chosen(PermissionProfile::Execute)),
+            64,
+        )
+        .await;
+        until(&mut env.events, "session_opened").await;
+        env.ctl
+            .send(Command::Submit {
+                prompt: Prompt::text("start failing daemon"),
+            })
+            .unwrap();
+        let evs1 = tokio::time::timeout(Duration::from_secs(15), until_finished(&mut env.events))
+            .await
+            .expect("turn 1 finishes");
+        assert_eq!(outcome(evs1.last().unwrap()), RunOutcome::Succeeded);
+        let notice = if let Some(found) = evs1
+            .iter()
+            .find(|e| matches!(e.event, Event::Notice { .. }))
+            .cloned()
+        {
+            found
+        } else {
+            tokio::time::timeout(Duration::from_secs(10), until(&mut env.events, "notice"))
+                .await
+                .expect("failed daemon emits non-chat Notice")
+        };
+        match &notice.event {
+            Event::Notice { message } => {
+                assert!(message.contains("failed"), "{message}");
+                assert!(message.contains("DAEMON_CRASH"), "{message}");
+            }
+            other => panic!("expected Notice, got {other:?}"),
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        while let Some(e) = env.events.try_next() {
+            assert!(
+                !matches!(e.event, Event::RunStarted { .. }),
+                "failed daemon must not spawn fake user RunStarted: {:?}",
+                e.event
+            );
+        }
+        assert_eq!(env.script.requests().len(), 2);
+        env.ctl.close().await;
+    }
+}

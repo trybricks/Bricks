@@ -25,11 +25,11 @@ fn every_tool_has_a_substantive_description() {
 }
 
 /// The native tools removed so far: fifteen in 14.8.1, the three
-/// background-task tools when `Job` took over (and `Job` itself when merged
-/// into `Bash`), four unused system tools, CodeScout/CodeSearch, Glob/Grep
-/// (replaced by ripgrep via Bash/PowerShell), and the five dedicated memory
-/// tools (replaced by direct `Read`/`Edit`/`Write` on `MEMORY.md`).
-const REMOVED: [&str; 32] = [
+/// background-task tools when `Job` took over, four unused system tools,
+/// CodeScout/CodeSearch, Glob/Grep (replaced by ripgrep via Bash/PowerShell),
+/// and the five dedicated memory tools (replaced by direct `Read`/`Edit`/`Write`
+/// on `MEMORY.md`).
+const REMOVED: [&str; 31] = [
     "EnterPlanMode",
     "ExitPlanMode",
     "CronCreate",
@@ -48,7 +48,6 @@ const REMOVED: [&str; 32] = [
     "BashTaskStatus",
     "BashTaskOutput",
     "BashTaskStop",
-    "Job",
     "EnterWorktree",
     "ExitWorktree",
     "SyntheticOutput",
@@ -81,19 +80,20 @@ fn the_built_in_surface_is_exactly_the_kept_tools() {
         "CodeStats",
     ];
     if cfg!(unix) {
-        expected.push("Bash");
+        expected.extend(["Bash", "Job"]);
     } else {
         expected.push("PowerShell");
     }
     expected.extend(["WebFetch", "WebSearch", "TodoWrite"]);
     assert_eq!(all, expected);
 
-    // Only the platform-native shell is exposed by default.
+    // Only the platform-native shell is exposed by default; on Unix,
+    // `shell_with_jobs` pairs `Bash` with `Job` on the shared registry.
     if cfg!(unix) {
         assert_eq!(names(&bricks_tools::shell()), ["Bash"]);
-        assert_eq!(names(&bricks_tools::shell_with_jobs(reg)), ["Bash"]);
+        assert_eq!(names(&bricks_tools::shell_with_jobs(reg)), ["Bash", "Job"]);
         assert!(!all.contains(&"PowerShell".to_string()));
-        assert!(!all.contains(&"Job".to_string()));
+        assert!(all.contains(&"Job".to_string()));
     } else {
         assert_eq!(names(&bricks_tools::shell()), ["PowerShell"]);
         assert_eq!(names(&bricks_tools::shell_with_jobs(reg)), ["PowerShell"]);
@@ -103,7 +103,7 @@ fn the_built_in_surface_is_exactly_the_kept_tools() {
 
     // `all()` is the coding tools plus the plan.
     let mut coding_and_plan = names(&bricks_tools::coding());
-    assert_eq!(coding_and_plan.len(), 9);
+    assert_eq!(coding_and_plan.len(), if cfg!(unix) { 10 } else { 9 });
     coding_and_plan.extend(names(&bricks_tools::planning()));
     assert_eq!(all, coding_and_plan);
     assert_eq!(names(&bricks_tools::planning()), ["TodoWrite"]);

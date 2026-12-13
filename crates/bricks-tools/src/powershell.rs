@@ -1053,7 +1053,7 @@ impl Tool for PowerShellTool {
          `Bash` for Unix shells). Read-only commands run statelessly in parallel without locking \
          the session; stateful or mutative commands run in this session's persistent PowerShell \
          ($env:, Set-Location, variables, functions and aliases persist). `timeout_secs` in \
-         seconds (default 300, max 3600; supports run cancellation)."
+         seconds (default 120, max 600; supports run cancellation)."
     }
     fn permission_level(&self) -> PermissionLevel {
         PermissionLevel::Execute
@@ -1083,7 +1083,7 @@ impl Tool for PowerShellTool {
                     "type": "number",
                     "exclusiveMinimum": 0,
                     "maximum": crate::jobs::MAX_JOB_WAIT_SECS,
-                    "description": "Timeout in seconds (default 300, max 3600)"
+                    "description": "Timeout in seconds (default 120, max 600)"
                 }
             },
             "required": ["command"],
@@ -1106,11 +1106,13 @@ impl Tool for PowerShellTool {
             return crate::tool_feedback::invalid_input(self, &input, e);
         }
         let config = crate::bash::shell_config(ctx);
+        let max_cap = Duration::from_secs(crate::jobs::MAX_JOB_WAIT_SECS);
         let timeout = parsed
             .timeout_secs
             .map(Duration::from_secs_f64)
             .unwrap_or(config.default_timeout)
-            .min(config.max_timeout);
+            .min(config.max_timeout)
+            .min(max_cap);
         let cancel = ctx
             .extensions
             .get::<crate::RunCancel>()
@@ -1345,18 +1347,18 @@ mod tests {
         let tool = PowerShellTool;
         let desc = tool.description();
         assert!(desc.contains("timeout_secs"), "{desc}");
-        assert!(desc.contains("default 300"), "{desc}");
-        assert!(desc.contains("max 3600"), "{desc}");
+        assert!(desc.contains("default 120"), "{desc}");
+        assert!(desc.contains("max 600"), "{desc}");
 
         let schema = tool.input_schema();
         assert!(schema["properties"].get("timeout").is_none());
         assert_eq!(schema["properties"]["timeout_secs"]["type"], "number");
-        assert_eq!(schema["properties"]["timeout_secs"]["maximum"], 3600);
+        assert_eq!(schema["properties"]["timeout_secs"]["maximum"], 600);
         let timeout_desc = schema["properties"]["timeout_secs"]["description"]
             .as_str()
             .expect("timeout_secs description");
-        assert!(timeout_desc.contains("default 300"), "{timeout_desc}");
-        assert!(timeout_desc.contains("max 3600"), "{timeout_desc}");
+        assert!(timeout_desc.contains("default 120"), "{timeout_desc}");
+        assert!(timeout_desc.contains("max 600"), "{timeout_desc}");
     }
 
     #[test]
@@ -1508,6 +1510,7 @@ mod tests {
             serde_json::json!({ "command": "Get-Location", "timeout": 1000 }),
             serde_json::json!({ "command": "Get-Location", "timeout_secs": 0 }),
             serde_json::json!({ "command": "Get-Location", "timeout_secs": -1.0 }),
+            serde_json::json!({ "command": "Get-Location", "timeout_secs": 600.5 }),
             serde_json::json!({ "command": "Get-Location", "timeout_secs": 3600.5 }),
         ] {
             let res = PowerShellTool.execute(bad.clone(), &ctx).await;

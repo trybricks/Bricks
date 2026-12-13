@@ -66,9 +66,32 @@ pub fn is_wire_parse_failure(input: &Value) -> bool {
         && input.get(RAW_KEY).and_then(Value::as_str).is_some()
 }
 
+/// Metadata key set on [`ToolResult`] when a tool rejects its arguments due to
+/// schema, shape, or validation errors before execution.
+pub const VALIDATION_ERROR_METADATA_KEY: &str = "validation_error";
+
+/// Mark a [`ToolResult`] as an argument validation error in structured metadata
+/// (`metadata["validation_error"] = true`), preserving any existing metadata
+/// object fields.
+pub fn mark_validation_error(mut res: ToolResult) -> ToolResult {
+    match &mut res.metadata {
+        Some(Value::Object(map)) => {
+            map.insert(VALIDATION_ERROR_METADATA_KEY.to_string(), Value::Bool(true));
+        }
+        slot => {
+            let mut map = serde_json::Map::new();
+            map.insert(VALIDATION_ERROR_METADATA_KEY.to_string(), Value::Bool(true));
+            *slot = Some(Value::Object(map));
+        }
+    }
+    res
+}
+
 /// Deterministically repair a malformed JSON object string (strips surrounding
-/// Markdown fences, removes trailing commas before `}` or `]` outside string
-/// literals, and balances unclosed quotes and missing closing brackets/braces).
+/// Markdown fences, extracts the outermost balanced JSON object from surrounding
+/// conversational prose if present, removes trailing commas before `}` or `]`
+/// outside string literals, and balances unclosed quotes and missing closing
+/// brackets/braces).
 ///
 /// Returns `Some(Value::Object(_))` when repair succeeds, or `None` when the
 /// text still cannot be parsed or is not a JSON object.
@@ -77,77 +100,64 @@ pub fn repair_raw_json(raw: &str) -> Option<Value> {
     if stripped.is_empty() {
         return None;
     }
-    if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(stripped) {
-        return Some(Value::Object(obj));
+    if let Ok(val) = serde_json::from_str::<Value>(stripped) {
+        return match val {
+            Value::Object(_) => Some(val),
+            _ => None,
+        };
     }
 
-    let mut balanced = String::with_capacity(stripped.len() + 8);
-    let mut in_string = false;
-    let mut escaped = false;
-    let mut stack: Vec<char> = Vec::new();
-
-    for ch in stripped.chars() {
-        balanced.push(ch);
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_string = false;
+    let mut cursor = 0usize;
+    while let Some(rel_start) = stripped[cursor..].find('{') {
+        let start = cursor + rel_start;
+        match extract_balanced_object(&stripped[start..]) {
+            BalancedObject::Complete(end_rel) => {
+                let candidate = &stripped[start..start + end_rel];
+                if let Some(obj) = repair_object_slice(candidate) {
+                    return Some(obj);
+                }
+                cursor = start + end_rel;
             }
-            continue;
-        }
-        match ch {
-            '"' => in_string = true,
-            '{' => stack.push('}'),
-            '[' => stack.push(']'),
-            '}' if stack.last() == Some(&'}') => {
-                stack.pop();
+            BalancedObject::Truncated { in_string } => {
+                let mut candidate = &stripped[start..];
+                if !in_string
+                    && stripped[..start].contains("```")
+                    && let Some(without_fence) = candidate.trim_end().strip_suffix("```")
+                {
+                    candidate = without_fence;
+                }
+                return repair_object_slice(candidate);
             }
-            ']' if stack.last() == Some(&']') => {
-                stack.pop();
-            }
-            _ => {}
         }
     }
-
-    if in_string {
-        if escaped {
-            // Drop dangling trailing backslash so the closing quote closes the string.
-            balanced.pop();
-        }
-        balanced.push('"');
-    }
-    while let Some(close) = stack.pop() {
-        balanced.push(close);
-    }
-
-    let cleaned = remove_trailing_commas(&balanced);
-    match serde_json::from_str::<Value>(&cleaned) {
-        Ok(Value::Object(obj)) => Some(Value::Object(obj)),
-        _ => None,
-    }
+    None
 }
 
 /// Attempt deterministic, lossless repair on a tool input before rejection:
 ///
 /// 1. If `input` is a wire parse-failure marker (`__parse_error` + `__raw`),
-///    try [`repair_raw_json`] on `__raw` and then apply top-level key repair to
-///    the recovered object.
-/// 2. If `input` is a JSON object, rename misspelled top-level keys to match
-///    `schema` parameters only when the match is unambiguous, the target key
-///    does not already exist, and no two unknown keys collide on the same target.
+///    try [`repair_raw_json`] on `__raw` and then apply recursive schema-driven
+///    key repair and value coercion to the recovered object.
+/// 2. Otherwise, recursively repair misspelled object keys (when unambiguous,
+///    unused, and collision-free) and coerce mis-typed scalar/stringified
+///    values according to `schema` across nested objects and array items.
 ///
-/// Returns `Some(repaired)` only when at least one repair or key rename
-/// changed the input cleanly; otherwise returns `None`.
+/// Note: this runs in the agent dispatcher before tool execution. Direct calls
+/// to [`Tool::execute`] / [`parse_input`] / [`reject_unknown_keys`] still
+/// strictly reject undeclared keys (for example `path` on `Edit`) so invalid
+/// direct calls teach the canonical parameter names.
+///
+/// Returns `Some(repaired)` only when at least one repair, coercion, or key
+/// rename changed the input cleanly (or when a wire parse failure was
+/// recovered); otherwise returns `None`.
 pub fn repair_tool_input(schema: &Value, input: &Value) -> Option<Value> {
     if is_wire_parse_failure(input) {
         let raw = input.get(RAW_KEY).and_then(Value::as_str)?;
         let recovered = repair_raw_json(raw)?;
-        return Some(repair_object_keys(schema, &recovered).unwrap_or(recovered));
+        return Some(repair_value_with_schema(schema, &recovered));
     }
-    repair_object_keys(schema, input)
+    let repaired = repair_value_with_schema(schema, input);
+    (repaired != *input).then_some(repaired)
 }
 
 // ─── Public API ──────────────────────────────────────────────────────────────
@@ -202,12 +212,12 @@ where
 /// Build the "your arguments were rejected" message for a tool that validated
 /// its input by hand rather than through serde.
 pub fn invalid_input<S: Tool + ?Sized>(tool: &S, sent: &Value, err: impl Display) -> ToolResult {
-    ToolResult::error(invalid_input_message(
+    mark_validation_error(ToolResult::error(invalid_input_message(
         tool.name(),
         &tool.input_schema(),
         sent,
         err,
-    ))
+    )))
 }
 
 /// [`invalid_input`] without the [`Tool`] indirection — for tests and for
@@ -229,7 +239,11 @@ pub fn invalid_input_message(
     let wire_failure = is_wire_parse_failure(sent);
     tracing::debug!(
         tool = name,
-        kind = if wire_failure { "wire_parse" } else { "invalid_shape" },
+        kind = if wire_failure {
+            "wire_parse"
+        } else {
+            "invalid_shape"
+        },
         "tool input rejected"
     );
     let mut renames: Vec<(String, String)> = Vec::new();
@@ -744,8 +758,416 @@ fn unique_closest<'a>(target: &str, candidates: &[&'a str]) -> Option<&'a str> {
     (best_matches.len() == 1).then_some(best_matches[0])
 }
 
-fn repair_object_keys(schema: &Value, input: &Value) -> Option<Value> {
-    let obj = input.as_object()?;
+enum BalancedObject {
+    Complete(usize),
+    Truncated { in_string: bool },
+}
+
+fn extract_balanced_object(s: &str) -> BalancedObject {
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+
+    for (idx, ch) in s.char_indices() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_string = true,
+            '{' => depth += 1,
+            '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return BalancedObject::Complete(idx + ch.len_utf8());
+                }
+            }
+            _ => {}
+        }
+    }
+    BalancedObject::Truncated { in_string }
+}
+
+fn repair_object_slice(slice: &str) -> Option<Value> {
+    if slice.is_empty() {
+        return None;
+    }
+    if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(slice) {
+        return Some(Value::Object(obj));
+    }
+
+    let mut balanced = String::with_capacity(slice.len() + 8);
+    let mut in_string = false;
+    let mut escaped = false;
+    let mut stack: Vec<char> = Vec::new();
+
+    for ch in slice.chars() {
+        balanced.push(ch);
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match ch {
+            '"' => in_string = true,
+            '{' => stack.push('}'),
+            '[' => stack.push(']'),
+            '}' if stack.last() == Some(&'}') => {
+                stack.pop();
+            }
+            ']' if stack.last() == Some(&']') => {
+                stack.pop();
+            }
+            _ => {}
+        }
+    }
+
+    if in_string {
+        if escaped {
+            // Drop dangling trailing backslash so the closing quote closes the string.
+            balanced.pop();
+        }
+        balanced.push('"');
+    }
+    while let Some(close) = stack.pop() {
+        balanced.push(close);
+    }
+
+    let cleaned = remove_trailing_commas(&balanced);
+    match serde_json::from_str::<Value>(&cleaned) {
+        Ok(Value::Object(obj)) => Some(Value::Object(obj)),
+        _ => None,
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+struct SchemaTypes {
+    string: bool,
+    integer: bool,
+    number: bool,
+    boolean: bool,
+    array: bool,
+    object: bool,
+    null: bool,
+}
+
+impl SchemaTypes {
+    fn union(&mut self, other: Self) {
+        self.string |= other.string;
+        self.integer |= other.integer;
+        self.number |= other.number;
+        self.boolean |= other.boolean;
+        self.array |= other.array;
+        self.object |= other.object;
+        self.null |= other.null;
+    }
+
+    fn is_unconstrained(&self) -> bool {
+        !self.string
+            && !self.integer
+            && !self.number
+            && !self.boolean
+            && !self.array
+            && !self.object
+            && !self.null
+    }
+
+    fn add_type_name(&mut self, name: &str) {
+        match name {
+            "string" => self.string = true,
+            "integer" => self.integer = true,
+            "number" => self.number = true,
+            "boolean" => self.boolean = true,
+            "array" => self.array = true,
+            "object" => self.object = true,
+            "null" => self.null = true,
+            _ => {}
+        }
+    }
+
+    fn allows_value(&self, v: &Value) -> bool {
+        if self.is_unconstrained() {
+            return true;
+        }
+        match v {
+            Value::Null => self.null,
+            Value::Bool(_) => self.boolean,
+            Value::Number(n) => {
+                if n.is_i64() || n.is_u64() {
+                    self.integer || self.number
+                } else {
+                    self.number
+                }
+            }
+            Value::String(_) => self.string,
+            Value::Array(_) => self.array,
+            Value::Object(_) => self.object,
+        }
+    }
+}
+
+fn schema_types(schema: &Value) -> SchemaTypes {
+    let mut types = SchemaTypes::default();
+    match schema.get("type") {
+        Some(Value::String(s)) => types.add_type_name(s),
+        Some(Value::Array(arr)) => {
+            for item in arr {
+                if let Some(s) = item.as_str() {
+                    types.add_type_name(s);
+                }
+            }
+        }
+        _ => {}
+    }
+    if schema.get("properties").is_some() {
+        types.object = true;
+    }
+    if schema.get("items").is_some() {
+        types.array = true;
+    }
+    if types.is_unconstrained()
+        && let Some(values) = schema.get("enum").and_then(Value::as_array)
+    {
+        for v in values {
+            match v {
+                Value::String(_) => types.string = true,
+                Value::Bool(_) => types.boolean = true,
+                Value::Number(n) => {
+                    if n.is_i64() || n.is_u64() {
+                        types.integer = true;
+                    } else {
+                        types.number = true;
+                    }
+                }
+                Value::Null => types.null = true,
+                Value::Array(_) => types.array = true,
+                Value::Object(_) => types.object = true,
+            }
+        }
+    }
+    for key in ["oneOf", "anyOf"] {
+        if let Some(branches) = schema.get(key).and_then(Value::as_array) {
+            for branch in branches {
+                types.union(schema_types(branch));
+            }
+        }
+    }
+    types
+}
+
+fn select_object_schema<'a>(
+    schema: &'a Value,
+    obj: &serde_json::Map<String, Value>,
+) -> Option<&'a Value> {
+    if schema.get("properties").is_some() {
+        return Some(schema);
+    }
+    let mut candidates: Vec<&'a Value> = Vec::new();
+    for key in ["oneOf", "anyOf"] {
+        if let Some(branches) = schema.get(key).and_then(Value::as_array) {
+            for branch in branches {
+                if branch.get("properties").is_some() {
+                    candidates.push(branch);
+                }
+            }
+        }
+    }
+    if candidates.len() == 1 {
+        return Some(candidates[0]);
+    }
+    if candidates.len() > 1 {
+        let mut best_score = 0usize;
+        let mut best: Vec<&'a Value> = Vec::new();
+        for branch in candidates {
+            let Some(props) = branch.get("properties").and_then(Value::as_object) else {
+                continue;
+            };
+            let score = obj.keys().filter(|k| props.contains_key(*k)).count();
+            if score > best_score {
+                best_score = score;
+                best.clear();
+                best.push(branch);
+            } else if score == best_score && score > 0 {
+                best.push(branch);
+            }
+        }
+        if best.len() == 1 {
+            return Some(best[0]);
+        }
+    }
+    None
+}
+
+fn select_array_item_schema(schema: &Value) -> Option<&Value> {
+    if let Some(items) = schema.get("items") {
+        return Some(items);
+    }
+    let mut item_candidates: Vec<&Value> = Vec::new();
+    for key in ["oneOf", "anyOf"] {
+        if let Some(branches) = schema.get(key).and_then(Value::as_array) {
+            for branch in branches {
+                if let Some(items) = branch.get("items") {
+                    item_candidates.push(items);
+                }
+            }
+        }
+    }
+    (item_candidates.len() == 1).then_some(item_candidates[0])
+}
+
+fn has_array_branch_without_items(schema: &Value) -> bool {
+    if schema.get("type").and_then(Value::as_str) == Some("array") && schema.get("items").is_none()
+    {
+        return true;
+    }
+    if let Some(arr) = schema.get("type").and_then(Value::as_array)
+        && arr.iter().any(|v| v.as_str() == Some("array"))
+        && schema.get("items").is_none()
+    {
+        return true;
+    }
+    for key in ["oneOf", "anyOf"] {
+        if let Some(branches) = schema.get(key).and_then(Value::as_array)
+            && branches.iter().any(has_array_branch_without_items)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn repair_value_with_schema(schema: &Value, value: &Value) -> Value {
+    if value.is_null() {
+        return Value::Null;
+    }
+    let types = schema_types(schema);
+
+    // Step 1: coerce string values when `string` is not an allowed schema type.
+    if let Value::String(s) = value
+        && !types.string
+    {
+        let trimmed = s.trim();
+        if types.boolean {
+            if trimmed.eq_ignore_ascii_case("true") {
+                return Value::Bool(true);
+            }
+            if trimmed.eq_ignore_ascii_case("false") {
+                return Value::Bool(false);
+            }
+        }
+        if types.integer
+            && !trimmed.is_empty()
+            && let Ok(i) = trimmed.parse::<i64>()
+        {
+            return Value::Number(i.into());
+        }
+        if types.number
+            && !trimmed.is_empty()
+            && let Ok(i) = trimmed.parse::<i64>()
+        {
+            return Value::Number(i.into());
+        }
+        if types.number
+            && !trimmed.is_empty()
+            && let Ok(f) = trimmed.parse::<f64>()
+            && f.is_finite()
+            && let Some(num) = serde_json::Number::from_f64(f)
+        {
+            return Value::Number(num);
+        }
+        if types.object
+            && trimmed.starts_with('{')
+            && let Some(parsed_obj) = serde_json::from_str::<Value>(trimmed)
+                .ok()
+                .filter(Value::is_object)
+                .or_else(|| repair_raw_json(trimmed))
+        {
+            return repair_value_with_schema(schema, &parsed_obj);
+        }
+        if types.array && trimmed.starts_with('[') {
+            let parsed_arr = serde_json::from_str::<Value>(trimmed)
+                .ok()
+                .filter(Value::is_array)
+                .or_else(|| {
+                    let cleaned = remove_trailing_commas(trimmed);
+                    serde_json::from_str::<Value>(&cleaned)
+                        .ok()
+                        .filter(Value::is_array)
+                });
+            if let Some(arr) = parsed_arr {
+                return repair_value_with_schema(schema, &arr);
+            }
+        }
+    }
+
+    // Step 2: wrap a scalar into a singleton array when schema expects `array`
+    // (and does not accept the scalar directly) and `items` accepts it.
+    if matches!(value, Value::String(_) | Value::Number(_) | Value::Bool(_))
+        && types.array
+        && !types.allows_value(value)
+    {
+        if let Some(items_schema) = select_array_item_schema(schema) {
+            let item_types = schema_types(items_schema);
+            let candidate = repair_value_with_schema(items_schema, value);
+            if item_types.allows_value(&candidate) {
+                return Value::Array(vec![candidate]);
+            }
+        } else if has_array_branch_without_items(schema) {
+            return Value::Array(vec![value.clone()]);
+        }
+    }
+
+    // Step 3: recurse into arrays.
+    if let Value::Array(items) = value {
+        if let Some(items_schema) = select_array_item_schema(schema) {
+            return Value::Array(
+                items
+                    .iter()
+                    .map(|item| repair_value_with_schema(items_schema, item))
+                    .collect(),
+            );
+        }
+        return value.clone();
+    }
+
+    // Step 4: rename unambiguous object keys and recurse into object properties.
+    if let Value::Object(obj) = value {
+        let Some(obj_schema) = select_object_schema(schema, obj) else {
+            return value.clone();
+        };
+        let renames = compute_key_renames(obj_schema, obj);
+        let props = obj_schema.get("properties").and_then(Value::as_object);
+        let mut repaired = serde_json::Map::with_capacity(obj.len());
+        for (k, v) in obj {
+            let new_key = renames.get(k).cloned().unwrap_or_else(|| k.clone());
+            let new_val = if let Some(prop_schema) = props.and_then(|p| p.get(&new_key)) {
+                repair_value_with_schema(prop_schema, v)
+            } else {
+                v.clone()
+            };
+            repaired.insert(new_key, new_val);
+        }
+        return Value::Object(repaired);
+    }
+
+    value.clone()
+}
+
+fn compute_key_renames(
+    schema: &Value,
+    obj: &serde_json::Map<String, Value>,
+) -> std::collections::HashMap<String, String> {
     let (req, opt) = schema_params(schema);
     let known: Vec<String> = req
         .iter()
@@ -753,12 +1175,12 @@ fn repair_object_keys(schema: &Value, input: &Value) -> Option<Value> {
         .map(|(n, _)| n.clone())
         .collect();
     if known.is_empty() {
-        return None;
+        return std::collections::HashMap::new();
     }
 
-    let misses = near_misses_with_limit(input, &known, usize::MAX);
+    let misses = near_misses_with_limit(&Value::Object(obj.clone()), &known, usize::MAX);
     if misses.is_empty() {
-        return None;
+        return std::collections::HashMap::new();
     }
 
     let unused: Vec<&str> = known
@@ -786,22 +1208,10 @@ fn repair_object_keys(schema: &Value, input: &Value) -> Option<Value> {
         proposals.push((sent_key, target_key));
     }
 
-    let renames: std::collections::HashMap<String, String> = proposals
+    proposals
         .into_iter()
         .filter(|(_, target)| target_counts.get(target).copied().unwrap_or(0) == 1)
-        .collect();
-
-    if renames.is_empty() {
-        return None;
-    }
-
-    let mut repaired = serde_json::Map::with_capacity(obj.len());
-    for (k, v) in obj {
-        let new_key = renames.get(k).cloned().unwrap_or_else(|| k.clone());
-        repaired.insert(new_key, v.clone());
-    }
-    let out = Value::Object(repaired);
-    (out != *input).then_some(out)
+        .collect()
 }
 
 /// The corrected call to show the model: the arguments it actually sent, with
@@ -1301,5 +1711,239 @@ mod tests {
             repair_tool_input(&edit_schema, &json!({"file_path": "a.rs", "string": "abc"})),
             None
         );
+    }
+
+    #[test]
+    fn repair_raw_json_extracts_object_from_conversational_prose() {
+        let wrapped = "Sure, I will read the file now:\n```json\n{\"file_path\": \"/a.rs\", \"limit\": 10,}\n```\nHope that helps!";
+        assert_eq!(
+            repair_raw_json(wrapped),
+            Some(json!({"file_path": "/a.rs", "limit": 10}))
+        );
+
+        let prose_with_braces_in_string =
+            "Calling tool: {\"file_path\": \"dir/{sub}/a.rs\", \"note\": \"} ok\"} done!";
+        assert_eq!(
+            repair_raw_json(prose_with_braces_in_string),
+            Some(json!({"file_path": "dir/{sub}/a.rs", "note": "} ok"}))
+        );
+
+        let prose_plus_truncated = "Here is the call: {\"items\": [{\"name\": \"hel";
+        assert_eq!(
+            repair_raw_json(prose_plus_truncated),
+            Some(json!({"items": [{"name": "hel"}]}))
+        );
+
+        let prose_with_non_json_brace =
+            "Note {ignore}: calling {\"file_path\": \"/b.rs\"} afterwards.";
+        assert_eq!(
+            repair_raw_json(prose_with_non_json_brace),
+            Some(json!({"file_path": "/b.rs"}))
+        );
+
+        let broken_outer_must_not_leak_inner =
+            "{\"outer\": {\"inner\": 1}, \"broken\": invalid_bareword}";
+        assert_eq!(repair_raw_json(broken_outer_must_not_leak_inner), None);
+    }
+
+    #[test]
+    fn repair_tool_input_coerces_scalars_and_repairs_nested_arrays() {
+        // Primitive coercions: integer, number, boolean, nullable type/anyOf.
+        let scalar_schema = json!({
+            "type": "object",
+            "properties": {
+                "limit": { "type": "integer" },
+                "weight": { "type": ["number", "null"] },
+                "flag": { "anyOf": [{ "type": "boolean" }, { "type": "null" }] },
+                "flexible": { "anyOf": [{ "type": "string" }, { "type": "integer" }] },
+                "exclude": { "type": "array", "items": { "type": "string" } },
+                "nums": { "type": "array", "items": { "type": "integer" } }
+            }
+        });
+        let repaired = repair_tool_input(
+            &scalar_schema,
+            &json!({
+                "limit": "20",
+                "weight": "-3.5",
+                "flag": " TRUE ",
+                "flexible": "20",
+                "exclude": "*.lock",
+                "nums": "42"
+            }),
+        )
+        .expect("should coerce scalars");
+        assert_eq!(
+            repaired,
+            json!({
+                "limit": 20,
+                "weight": -3.5,
+                "flag": true,
+                "flexible": "20",
+                "exclude": ["*.lock"],
+                "nums": [42]
+            })
+        );
+
+        // Non-numeric strings for integer/number and non-matching scalars for array of objects are left untouched.
+        assert_eq!(
+            repair_tool_input(&scalar_schema, &json!({"limit": "-3.5", "weight": "NaN"})),
+            None
+        );
+
+        // Recursive edits[*] key repair + boolean coercion.
+        let edit_schema = json!({
+            "type": "object",
+            "properties": {
+                "file_path": { "type": "string" },
+                "edits": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "old_string": { "type": "string" },
+                            "new_string": { "type": "string" },
+                            "replace_all": { "type": "boolean" }
+                        },
+                        "required": ["old_string"]
+                    }
+                }
+            },
+            "required": ["file_path"]
+        });
+        let repaired_edits = repair_tool_input(
+            &edit_schema,
+            &json!({
+                "filePath": "src/main.rs",
+                "edits": [
+                    { "oldString": "a", "newString": "b", "replaceAll": "false" }
+                ]
+            }),
+        )
+        .expect("should repair nested edits[*]");
+        assert_eq!(
+            repaired_edits,
+            json!({
+                "file_path": "src/main.rs",
+                "edits": [
+                    { "old_string": "a", "new_string": "b", "replace_all": false }
+                ]
+            })
+        );
+
+        // Stringified JSON arrays/objects + nested missions[*] and todos[*].
+        let agent_schema = json!({
+            "type": "object",
+            "properties": {
+                "missions": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "prompt": { "type": "string" },
+                            "fork": { "type": "boolean" }
+                        },
+                        "required": ["prompt"]
+                    }
+                },
+                "opts": {
+                    "oneOf": [
+                        {
+                            "type": "object",
+                            "properties": {
+                                "max_steps": { "type": "integer" }
+                            }
+                        },
+                        { "type": "null" }
+                    ]
+                }
+            }
+        });
+        let repaired_agent = repair_tool_input(
+            &agent_schema,
+            &json!({
+                "missions": "[{\"promt\": \"audit\", \"fork\": \"true\"}]",
+                "opts": "{\"maxSteps\": \"12\"}"
+            }),
+        )
+        .expect("should parse stringified JSON and recursively repair");
+        assert_eq!(
+            repaired_agent,
+            json!({
+                "missions": [{ "prompt": "audit", "fork": true }],
+                "opts": { "max_steps": 12 }
+            })
+        );
+
+        let todo_schema = json!({
+            "type": "object",
+            "properties": {
+                "todos": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "content": { "type": "string" },
+                            "status": { "type": "string" }
+                        },
+                        "required": ["content", "status"]
+                    }
+                }
+            },
+            "required": ["todos"]
+        });
+        let repaired_todos = repair_tool_input(
+            &todo_schema,
+            &json!({
+                "todos": [{ "contnt": "Run tests", "stat": "pending" }]
+            }),
+        )
+        .expect("should repair todos[*]");
+        assert_eq!(
+            repaired_todos,
+            json!({
+                "todos": [{ "content": "Run tests", "status": "pending" }]
+            })
+        );
+    }
+
+    #[test]
+    fn mark_validation_error_sets_metadata_and_preserves_fields() {
+        let marked = mark_validation_error(
+            ToolResult::error("custom message").with_metadata(json!({"code": "E_BAD"})),
+        );
+        assert_eq!(
+            marked.metadata,
+            Some(json!({"code": "E_BAD", "validation_error": true}))
+        );
+
+        let empty_meta = mark_validation_error(ToolResult::error("bad"));
+        assert_eq!(empty_meta.metadata, Some(json!({"validation_error": true})));
+
+        let msg_only = invalid_input(&FakeTool, &json!({}), "missing");
+        assert_eq!(
+            msg_only
+                .metadata
+                .as_ref()
+                .and_then(|m| m.get(VALIDATION_ERROR_METADATA_KEY))
+                .and_then(Value::as_bool),
+            Some(true)
+        );
+    }
+
+    struct FakeTool;
+    #[async_trait::async_trait]
+    impl Tool for FakeTool {
+        fn name(&self) -> &str {
+            "Read"
+        }
+        fn description(&self) -> &str {
+            "d"
+        }
+        fn input_schema(&self) -> Value {
+            read_schema()
+        }
+        async fn execute(&self, _i: Value, _c: &crate::ToolContext) -> ToolResult {
+            ToolResult::success("")
+        }
     }
 }

@@ -344,6 +344,12 @@ pub struct Task {
     leftovers: parking_lot::Mutex<Option<procs::Termination>>,
     /// Final state file of an ordinary command, complete once it ended.
     state_file: Option<PathBuf>,
+    /// Whether processes left in the process group should be terminated when
+    /// the shell exits (true for ordinary commands, cleared if promoted to a
+    /// background job).
+    kill_leftovers: std::sync::atomic::AtomicBool,
+    /// Optional writable stdin for interactive background tasks.
+    stdin: tokio::sync::Mutex<Option<tokio::process::ChildStdin>>,
     finished: tokio::sync::watch::Receiver<bool>,
     /// Set once the task is settled for readiness: it said it is ready, or
     /// it ended. Starts set when no readiness pattern was given.
@@ -429,12 +435,14 @@ impl Task {
         std::fs::write(&script, command)?;
         let prelude_path = dir.join("prelude.sh");
         std::fs::write(&prelude_path, prelude)?;
+        let is_ordinary = ordinary.is_some();
         let stdin_cfg = match stdin {
             Some(text) => {
                 let p = dir.join("stdin");
                 std::fs::write(&p, text)?;
                 std::process::Stdio::from(std::fs::File::open(&p)?)
             }
+            None if !is_ordinary => std::process::Stdio::piped(),
             None => std::process::Stdio::null(),
         };
         let mut cmd = tokio::process::Command::new(bash);
@@ -474,6 +482,7 @@ impl Task {
         #[cfg(windows)]
         cmd.creation_flags(procs::DETACHED);
         let mut child = cmd.spawn()?;
+        let child_stdin = child.stdin.take();
         let pid = child.id().unwrap_or(0);
         let is_ordinary = ordinary.is_some();
         let (captures, grace, state_file) = match ordinary {
@@ -519,6 +528,8 @@ impl Task {
             captured: parking_lot::Mutex::new(None),
             leftovers: parking_lot::Mutex::new(None),
             state_file: state_file.clone(),
+            kill_leftovers: std::sync::atomic::AtomicBool::new(is_ordinary),
+            stdin: tokio::sync::Mutex::new(child_stdin),
             finished: done_rx,
             settled,
             stop_requested: std::sync::atomic::AtomicBool::new(false),
@@ -556,7 +567,11 @@ impl Task {
         let t = task.clone();
         tokio::spawn(async move {
             let status = child.wait().await;
-            if is_ordinary && pid != 0 && procs::group_alive(pid) {
+            *t.stdin.lock().await = None;
+            if t.kill_leftovers.load(std::sync::atomic::Ordering::SeqCst)
+                && pid != 0
+                && procs::group_alive(pid)
+            {
                 // An ordinary command's processes left in its group (`cmd &`)
                 // are not its to keep: stopped now, so the streams close.
                 let members = procs::group_members(pid);
@@ -786,6 +801,65 @@ impl Task {
             self.logs[0].lock().raw_path.clone(),
             self.logs[1].lock().raw_path.clone(),
         )
+    }
+
+    /// Release ordinary-command captures and stop treating group members as
+    /// leftovers when promoting a still-running command into a background job.
+    pub fn promote_to_background(&self) {
+        self.kill_leftovers
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        if let Some(caps) = &self.captures {
+            *caps[0].lock() = None;
+            *caps[1].lock() = None;
+        }
+    }
+
+    /// Write `text` to the running task's stdin pipe if it was launched with
+    /// interactive stdin and the pipe is still open.
+    pub async fn send_input(&self, text: &str) -> Result<(), String> {
+        use tokio::io::AsyncWriteExt;
+        const MAX_INPUT_BYTES: usize = 1024 * 1024;
+        const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+
+        if text.len() > MAX_INPUT_BYTES {
+            return Err(format!(
+                "input too large ({} bytes, max {MAX_INPUT_BYTES}).",
+                text.len()
+            ));
+        }
+
+        let state = self.state();
+        if state.is_finished() {
+            return Err(format!(
+                "job {} has already finished ({}); cannot send input.",
+                self.id,
+                state.label()
+            ));
+        }
+        let mut guard = self.stdin.lock().await;
+        let Some(stdin) = guard.as_mut() else {
+            return Err(
+                "cannot send input: job stdin is closed or was not launched with interactive stdin \
+                 (start with `background: true` without initial `input` for interactive stdin)."
+                    .to_string(),
+            );
+        };
+        let io = async {
+            stdin.write_all(text.as_bytes()).await?;
+            stdin.flush().await
+        };
+        match tokio::time::timeout(WRITE_TIMEOUT, io).await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(e)) => {
+                *guard = None;
+                Err(format!("failed to write to job stdin: {e}"))
+            }
+            Err(_) => Err(format!(
+                "timed out sending input to job {} after {}s (child stdin buffer full).",
+                self.id,
+                WRITE_TIMEOUT.as_secs()
+            )),
+        }
     }
 
     /// Duration since the start (monotonic).

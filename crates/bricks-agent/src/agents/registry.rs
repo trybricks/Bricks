@@ -569,9 +569,10 @@ mod tests {
         assert_eq!(explore.model, ModelPref::Inherit);
         assert_eq!(explore.permissions, ProfilePermissions::Inherit);
         assert_eq!(explore.isolation, Isolation::Shared);
-        // Bash, PowerShell, and read-only tools MUST be allowed in explore.
+        // Bash, PowerShell, Job, and read-only tools MUST be allowed in explore.
         assert!(explore.allows_tool("Bash"));
         assert!(explore.allows_tool("PowerShell"));
+        assert!(explore.allows_tool("Job"));
         assert!(explore.allows_tool("Read"));
         assert!(explore.allows_tool("CodeStats"));
         assert_eq!(explore.memory, Some(MemoryAccess::ReadOnly));
@@ -605,6 +606,7 @@ mod tests {
             "browser_use",
             "browser_tabs",
             "Jobs",
+            "Job",
             "Bash",
             "PowerShell",
             "Write",

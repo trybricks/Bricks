@@ -370,8 +370,9 @@ fn english_list(items: &[&str]) -> String {
     }
 }
 
-/// Exploration, editing, and shell guidance naming only the announced tools
-/// among `Read`, `Edit`, `Write`, `DocBuild`, `Bash`, and `PowerShell`.
+/// Exploration, editing, shell, and background job guidance naming only the
+/// announced tools among `Read`, `Edit`, `Write`, `DocBuild`, `Bash`,
+/// `PowerShell`, and `Job`.
 fn tools_bullet(has: &dyn Fn(&str) -> bool) -> Option<String> {
     let shells: Vec<&str> = ["Bash", "PowerShell"]
         .into_iter()
@@ -399,15 +400,20 @@ fn tools_bullet(has: &dyn Fn(&str) -> bool) -> Option<String> {
     let doc_build = has("DocBuild").then_some("DocBuild for office and PDF documents".to_string());
     let shell_use = match (has("Bash"), has("PowerShell")) {
         (true, true) => Some(
-            "Bash (including background work) and PowerShell when dedicated tools do not fit"
+            "Bash (command execution and auto-background up to 600s) and PowerShell when dedicated tools do not fit"
                 .to_string(),
         ),
-        (true, false) => {
-            Some("Bash (including background work) when dedicated tools do not fit".to_string())
-        }
+        (true, false) => Some(
+            "Bash (command execution and auto-background up to 600s) when dedicated tools do not fit"
+                .to_string(),
+        ),
         (false, true) => Some("PowerShell when dedicated tools do not fit".to_string()),
         (false, false) => None,
     };
+    let job_use = has("Job").then_some(
+        "Job for non-blocking background job output, status, input, and stop (completion wakes you automatically, so never poll in a loop)"
+            .to_string(),
+    );
 
     let mut use_parts: Vec<String> = Vec::new();
     if !edit.is_empty() {
@@ -421,6 +427,9 @@ fn tools_bullet(has: &dyn Fn(&str) -> bool) -> Option<String> {
     }
     if let Some(sh) = shell_use {
         use_parts.push(sh);
+    }
+    if let Some(job) = job_use {
+        use_parts.push(job);
     }
     let use_refs: Vec<&str> = use_parts.iter().map(String::as_str).collect();
     let use_part = match use_refs.as_slice() {
@@ -768,6 +777,7 @@ mod tests {
         "Write",
         "DocBuild",
         "Bash",
+        "Job",
         "browser_use",
         "Ask",
         "WebFetch",
@@ -799,7 +809,7 @@ mod tests {
 
         for browser in [false, true] {
             for web in [None, Some("WebFetch"), Some("WebSearch")] {
-                let mut names = vec!["Read", "Edit", "Write", "DocBuild", "Bash", "Ask"];
+                let mut names = vec!["Read", "Edit", "Write", "DocBuild", "Bash", "Job", "Ask"];
                 if browser {
                     names.push("browser_use");
                 }
@@ -837,11 +847,11 @@ mod tests {
     }
 
     #[test]
-    fn the_bash_bullet_includes_background_work_without_naming_job() {
+    fn the_bash_and_job_bullets_only_name_announced_tools() {
         let alone = bricks_foundation(&tools(&["Bash"]));
         assert!(
             alone.contains(
-                "- Explore with ripgrep via Bash (`rg --files -g '<pattern>'` to find paths, `rg -n -- '<pattern>' <dir>` to search contents), batching independent lookups; use Bash (including background work) when dedicated tools do not fit."
+                "- Explore with ripgrep via Bash (`rg --files -g '<pattern>'` to find paths, `rg -n -- '<pattern>' <dir>` to search contents), batching independent lookups; use Bash (command execution and auto-background up to 600s) when dedicated tools do not fit."
             ) && !alone.contains("Job"),
             "{alone}"
         );
@@ -849,20 +859,30 @@ mod tests {
         assert!(
             pwsh_only.contains(
                 "- Explore with ripgrep via PowerShell (`rg --files -g '<pattern>'` to find paths, `rg -n -- '<pattern>' <dir>` to search contents), batching independent lookups; use PowerShell when dedicated tools do not fit."
-            ) && !pwsh_only.contains("Bash"),
+            ) && !pwsh_only.contains("Bash")
+                && !pwsh_only.contains("Job"),
             "{pwsh_only}"
         );
         let both = bricks_foundation(&tools(&["Bash", "PowerShell", "Read"]));
         assert!(
             both.contains("ripgrep via Bash and PowerShell")
                 && both.contains("and Read, batching independent lookups")
-                && both.contains("Bash (including background work) and PowerShell when dedicated tools do not fit"),
+                && both.contains("Bash (command execution and auto-background up to 600s) and PowerShell when dedicated tools do not fit"),
             "{both}"
         );
         let job_only = bricks_foundation(&tools(&["Job"]));
         assert!(
-            !job_only.contains("Bash") && !job_only.contains("Job"),
+            !job_only.contains("Bash")
+                && job_only.contains(
+                    "- Use Job for non-blocking background job output, status, input, and stop (completion wakes you automatically, so never poll in a loop)."
+                ),
             "{job_only}"
+        );
+        let bash_and_job = bricks_foundation(&tools(&["Bash", "Job"]));
+        assert!(
+            bash_and_job.contains("Bash (command execution and auto-background up to 600s) when dedicated tools do not fit")
+                && bash_and_job.contains("Job for non-blocking background job output, status, input, and stop (completion wakes you automatically, so never poll in a loop)"),
+            "{bash_and_job}"
         );
     }
 
@@ -918,7 +938,7 @@ mod tests {
         let f = bricks_foundation(&tools(&["Read", "Bash"]));
         assert!(
             f.contains(
-                "- Explore with ripgrep via Bash (`rg --files -g '<pattern>'` to find paths, `rg -n -- '<pattern>' <dir>` to search contents) and Read, batching independent lookups; use Bash (including background work) when dedicated tools do not fit."
+                "- Explore with ripgrep via Bash (`rg --files -g '<pattern>'` to find paths, `rg -n -- '<pattern>' <dir>` to search contents) and Read, batching independent lookups; use Bash (command execution and auto-background up to 600s) when dedicated tools do not fit."
             ),
             "{f}"
         );
@@ -926,7 +946,7 @@ mod tests {
         let f = bricks_foundation(&tools(&["Edit", "Bash"]));
         assert!(
             f.contains(
-                "- Explore with ripgrep via Bash (`rg --files -g '<pattern>'` to find paths, `rg -n -- '<pattern>' <dir>` to search contents), batching independent lookups; use Edit after reading the relevant context, and Bash (including background work) when dedicated tools do not fit."
+                "- Explore with ripgrep via Bash (`rg --files -g '<pattern>'` to find paths, `rg -n -- '<pattern>' <dir>` to search contents), batching independent lookups; use Edit after reading the relevant context, and Bash (command execution and auto-background up to 600s) when dedicated tools do not fit."
             ),
             "{f}"
         );

@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Commit 272 (2026/12/13)
+
+- Breaking change: lower `MAX_JOB_WAIT_SECS` and `ShellConfig::max_timeout` from `3600` to `600` seconds, split job inspection and control into a dedicated non-blocking `Job` tool (`list`, `status`, `output` with default tail and log paths, `send_input`, `stop`, removing blocking `wait`), and add 10s auto-backgrounding (`wait_ms`, `is_daemon`) to `Bash`.
+- Keep non-daemon and auto-backgrounded jobs reactive inside a single agent run (`runner.rs`, `events.rs`, `jobs.rs`), injecting `<background_job_update>` as `Role::System` without creating user chat bubbles or second runs, and emit non-chat `Event::Notice` alerts only when idle `is_daemon` jobs crash (`controller.rs`).
+- Add prose-wrapped JSON extraction, recursive schema-driven coercion and key repair across nested objects and array items, and `metadata["validation_error"]` triggers (`tool_feedback.rs`, `dispatch.rs`, `web_fetch.rs`, `ask.rs`, `file_edit.rs`).
+- Remove `sha2` from `ReadFileState` in favor of byte-for-byte comparison, make `Read` list directories via `walk_builder`, decode UTF-16 and Windows-1252 read-only, and ignore media `offset`/`limit` with a notice, while loosening stale-read locks on `Edit`/`ApplyPatch`, adding line-number hints on `Edit`, and supporting confined absolute paths, Codex `*** Begin Patch` envelopes, hunk recalculation, and indentation fallback on `ApplyPatch`.
+
 ### Commit 271 (2026/12/13)
 
 - Breaking change: replace the 13 legacy `browser_*` tools in `apps/bricks-desktop` with a single upfront `browser_use` delegation facade and a unified deferred `Browser` tool (21 actions covering tabs, navigation, AX snapshots, Set-of-Marks annotated screenshots, `zoom`, pointer/keyboard actions, `fill`, JS `dialog`, workspace-confined `upload`, `viewport`, `eval`, response-body `logs`, human `handoff`, and sequential `batch`), dual ref and `0..1000` coordinate targeting, post-action observation, `<untrusted_page_content>` framing, `host_facts` metadata, and origin-based permissions with SSRF redirect protection.

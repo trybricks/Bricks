@@ -803,7 +803,7 @@ async fn a_readiness_wait_ends_with_the_task_when_the_line_never_comes() {
 #[tokio::test]
 async fn jobs_report_the_directory_they_started_in() {
     use bricks_tools::bash::BashTool;
-    use bricks_tools::jobs::{JobOwner, JobRegistry, JobSettings, JobsHandle};
+    use bricks_tools::jobs::{JobOwner, JobRegistry, JobSettings, JobTool, JobsHandle};
     use bricks_tools::{CostTracker, Extensions, Tool, ToolContext};
     use serde_json::json;
 
@@ -827,6 +827,7 @@ async fn jobs_report_the_directory_they_started_in() {
         extensions,
     };
     let bash = BashTool::with_jobs(Arc::clone(&reg));
+    let job = JobTool::with_jobs(Arc::clone(&reg));
     let cd = bash.execute(json!({ "command": "cd subdir" }), &ctx).await;
     assert!(!cd.is_error, "{}", cd.content);
 
@@ -845,14 +846,14 @@ async fn jobs_report_the_directory_they_started_in() {
         background.content
     );
     let id = data["job_id"].as_str().unwrap().to_string();
-    let list = bash.execute(json!({ "action": "list" }), &ctx).await;
+    let list = job.execute(json!({ "action": "list" }), &ctx).await;
     let line = list
         .content
         .lines()
         .find(|l| l.contains(id.as_str()))
         .unwrap_or_else(|| panic!("{id} not listed: {}", list.content));
     assert!(line.contains("/subdir"), "{line}");
-    bash.execute(json!({ "action": "stop", "job_id": id }), &ctx)
+    job.execute(json!({ "action": "stop", "job_id": id }), &ctx)
         .await;
     shell::close_session_now(&session_id);
 }
