@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Commit 275 (2026/12/14)
+
+- Update long-lived background job integration tests (`bash_run_lifetime.rs`, `projects.rs`, `agents_runtime.rs`) to pass `"is_daemon": true` so session-owned daemon fixtures outlive runs and complete turns immediately under reactive job waiting.
+
 ### Commit 274 (2026/12/14)
 
 - Fix Release CTauri CLI installation by passing `--locked` (`release.yml`), resolve Rust formatting across workspace crates and clippy warnings in `file_read.rs` and `browser/tools/mod.rs`, and eliminate the Linux watcher-thread warm-up race in `procs_lifecycle.rs`.

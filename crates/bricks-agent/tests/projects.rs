@@ -305,7 +305,7 @@ async fn the_previous_sessions_jobs_end_with_the_resume() {
         Reply::tool(
             "b1",
             "Bash",
-            json!({"command": "sleep 300", "background": true}),
+            json!({"command": "sleep 300", "background": true, "is_daemon": true}),
         ),
         Reply::text("started"),
     ]);

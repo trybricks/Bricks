@@ -94,7 +94,7 @@ async fn cancelling_a_run_stops_foreground_commands_while_background_jobs_outliv
             Reply::tool(
                 "bg",
                 "Bash",
-                json!({ "command": sleeper(&background_pid), "background": true }),
+                json!({ "command": sleeper(&background_pid), "background": true, "is_daemon": true }),
             ),
             Reply::tool("fg", "Bash", json!({ "command": sleeper(&foreground_pid) })),
             Reply::hang(),
