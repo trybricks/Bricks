@@ -76,7 +76,7 @@ It runs natively on CTauri v3 and CEF, without Electron, so it opens in a blink 
   | Area | Tools |
   |---|---|
   | Files and documents | `Read` (text, native documents with `pages`/`sheet`/`range`/`slides` slicing, images, and videos), `Write`, `Edit`, `ApplyPatch`, `DocBuild` (pure-Rust `XLSX`, `DOCX`, `PPTX`, `PDF` creation and editing) |
-  | Shell and code | `Bash` (foreground and background jobs; bundles `ripgrep 16.0.0` `rg`), `PowerShell` (bundles `rg`), `CodeStats` (`kodestats 0.2.0`) |
+  | Shell and code | `Bash` (foreground and background jobs; bundles `ripgrep 16.0.0` `rg`), `PowerShell` (bundles `rg`), `CodeStats` (`kodestats 0.3.1`) |
   | Web and browser | `WebSearch` (native + configured fallback), `WebFetch`, `browser_*` (13 Chromium browser automation tools when active) |
   | Planning, history, and skills | `TodoWrite`, `ReadSessionHistory`, `Skill`, `Ask` (interactive sessions) |
   | Sub-agents | `Agent`, `Managent`, `Messagent` |
@@ -85,7 +85,7 @@ It runs natively on CTauri v3 and CEF, without Electron, so it opens in a blink 
 - **Native documents without external runtimes.** The pure-Rust `bricks-docs` crate parses `PDF`, `DOCX`, `ODT`, `XLSX`, `XLS`, `XLSB`, `ODS`, and `PPTX` files and creates or edits `XLSX`, `DOCX`, `PPTX` (including OOXML `notesMaster` speaker notes), and `PDF` documents in-process.
 - **Parallel and safe.** Independent tool calls run concurrently, file edits use file-level `ReadFileState` optimistic concurrency checks before atomic writes, and read-only `PowerShell` calls on Windows run in parallel with clean cancellation (`RunCancel`).
 - **Sub-agents and Browser Steward.** Delegate work to the built-in `general`, `explore` (read-only), and `browser` (**Browser Steward** via `/browser [task]`, scoped to Chromium browser + MCP tools with execution permissions) agents, or define custom Markdown profiles. Parallel writers run in isolated Git worktrees, and every sub-agent opens as a live read-only branch with streaming text and thinking.
-- **Code understanding.** Lexical search, Tree-sitter syntax support for Rust, TypeScript, JavaScript, Python, and Go, optional language servers (`bricks-lsp`), and `CodeStats` (`kodestats 0.2.0` with directory breakdowns, `code_only`, `no_tests`, git filters, and `.kodestatsignore`).
+- **Code understanding.** Lexical search, Tree-sitter syntax support for Rust, TypeScript, JavaScript, Python, and Go, optional language servers (`bricks-lsp`), and `CodeStats` (`kodestats 0.3.1` with directory breakdowns, `code_only`, `no_tests`, git filters, `max_file_size`, `timeout_secs`, and `.kodestatsignore`).
 - **Context management.** Track usage by source, run late token-pressure and idle-time microcompaction with Anthropic prompt-cache breakpoints, compact or clear conversations (`12,000`-token summary budget with post-compaction restoration of recently read files), query pre-compaction history via `ReadSessionHistory`, and shrink noisy tool outputs (`minimal` compression by default) while keeping originals one click away.
 - **Memory and skills.** Optional long-term memory stored in one `MEMORY.md` file per scope (`project` and `global`), read and updated directly with `Read`, `Edit`, and `Write`, plus Agent Skills installed in Bricks' store (project skills run only once trusted).
 - **Computer Use.** Optional desktop and screen control powered by Cua Driver (`0.73.7`), bundled for macOS ARM64 and Windows x64 and enabled in Settings.

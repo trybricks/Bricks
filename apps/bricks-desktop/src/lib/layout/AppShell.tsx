@@ -431,7 +431,7 @@ export function AppShell({
 
   return (
     <>
-      <div className="box-border flex h-dvh min-h-0 w-full flex-col overflow-clip border border-black/80 bg-sidebar text-foreground dark:border-black">
+      <div className="flex h-dvh min-h-0 w-full flex-col overflow-clip bg-sidebar text-foreground">
         <h1 className="sr-only">Bricks</h1>
         {topbar ? topbar(controls) : <TopBar {...controls} />}
 

@@ -28,7 +28,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{File, Metadata};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use tokio_util::sync::CancellationToken;
 
 /// Cancellation token of the run a tool call belongs to (set by the runner).
@@ -39,7 +39,7 @@ pub struct RunCancel(pub CancellationToken);
 /// plus `.tokeignore` for backwards compatibility).
 const TOKEIGNORE: &str = ".tokeignore";
 const KODESTATSIGNORE: &str = ".kodestatsignore";
-/// Glob patterns excluded when `no_tests` is enabled (matching `kodestats` 0.2).
+/// Glob patterns excluded when `no_tests` is enabled (matching `kodestats` 0.3).
 const NO_TESTS_EXCLUDES: &[&str] = &[
     "tests/",
     "test/",
@@ -112,6 +112,8 @@ struct Input {
     exclude: Vec<String>,
     min_lines: Option<i64>,
     max_lines: Option<i64>,
+    max_file_size: Option<i64>,
+    timeout_secs: Option<f64>,
     #[serde(default)]
     code_only: bool,
     #[serde(default)]
@@ -140,6 +142,8 @@ struct Params {
     /// bounds are left out of the analysis, as KodeStats does.
     min_lines: Option<u64>,
     max_lines: Option<u64>,
+    max_file_size: Option<u64>,
+    timeout: Option<std::time::Duration>,
     code_only: bool,
     no_tests: bool,
     tracked_only: bool,
@@ -156,6 +160,7 @@ type SharedOutcome = Shared<BoxFuture<'static, Arc<Outcome>>>;
 enum Outcome {
     Done(Value),
     Cancelled,
+    TimedOut(std::time::Duration),
     Failed(String),
 }
 
@@ -216,18 +221,20 @@ impl Tool for CodeStatsTool {
 
     fn description(&self) -> &str {
         "Code statistics: count the lines of code, comments and blank lines of a file or a \
-         directory tree, in total, per language, per directory or per file (KodeStats 0.2, in \
-         process). Follows .gitignore, .ignore, .kodestatsignore and .tokeignore, counts hidden \
-         files, never follows directory links, and leaves out what .gitattributes marks \
-         linguist-generated, -vendored or -documentation; a file mixing languages counts for its \
-         primary language. Each row gives its share of the code (`percent`). `detail: \"dirs\"` \
-         with `dir_depth` groups by directory; `detail: \"files\"` with `top_n` gives the \
-         largest files. `code_only` excludes documentation/data/config formats, `no_tests` \
-         excludes test directories and test files, and `tracked_only`/`changed`/`git_ref` scope \
-         the count to Git-tracked or changed files. `min_lines`/`max_lines` leave out files \
-         outside those bounds. `format: \"markdown\"` answers with a table. `top_n` only limits \
-         the rows shown: totals always cover the whole analysis. Check `partial` (and \
-         `warnings`) before presenting totals as complete."
+         directory tree, in total, per language, per directory or per file (KodeStats 0.3.1, in \
+         process). Follows .gitignore, .ignore, .kodestatsignore and .tokeignore (also under \
+         tracked_only/changed/git_ref), counts hidden files, never follows directory links, and \
+         leaves out what .gitattributes marks linguist-generated, -vendored or -documentation; a \
+         file mixing languages counts for its primary language. Each row gives its share of the \
+         code (`percent`). `detail: \"dirs\"` with `dir_depth` groups by directory; \
+         `detail: \"files\"` with `top_n` gives the largest files. `code_only` excludes \
+         documentation/data/config formats, `no_tests` excludes test directories and test files, \
+         and `tracked_only`/`changed`/`git_ref` scope the count to Git-tracked or changed files. \
+         `min_lines`/`max_lines` leave out files outside those line bounds, `max_file_size` skips \
+         files larger than N bytes, and `timeout_secs` aborts if scanning exceeds a wall-clock \
+         limit. `format: \"markdown\"` answers with a table. `top_n` only limits the rows shown: \
+         totals always cover the whole analysis. Check `partial` (and `warnings`) before \
+         presenting totals as complete."
     }
 
     fn permission_level(&self) -> PermissionLevel {
@@ -250,6 +257,8 @@ impl Tool for CodeStatsTool {
                 "exclude": { "type": "array", "items": { "type": "string" }, "description": "Gitignore-style globs to leave out, relative to the analysed directory. Exclusions only: no `!`." },
                 "min_lines": { "type": "integer", "minimum": 0, "description": "Leave out files with fewer lines (code, comments and blanks)." },
                 "max_lines": { "type": "integer", "minimum": 0, "description": "Leave out files with more lines (code, comments and blanks)." },
+                "max_file_size": { "type": "integer", "minimum": 0, "description": "Leave out files larger than this size in bytes." },
+                "timeout_secs": { "type": "number", "exclusiveMinimum": 0, "maximum": crate::jobs::MAX_JOB_WAIT_SECS, "description": "Maximum wall-clock duration in seconds before aborting the scan (max 600)." },
                 "code_only": { "type": "boolean", "default": false, "description": "Exclude non-code formats such as documentation, data, and config files." },
                 "no_tests": { "type": "boolean", "default": false, "description": "Exclude common test directories and test files (`tests/`, `test/`, `__tests__/`, `*.test.*`, `*.spec.*`, `*_test.*`, `test_*.*`)." },
                 "tracked_only": { "type": "boolean", "default": false, "description": "Count only files tracked by Git (fails outside a Git repository). When combined with `changed`, excludes untracked files." },
@@ -320,6 +329,7 @@ impl Tool for CodeStatsTool {
                 ToolResult::success(markdown(v)).with_metadata(v.clone())
             }
             Some(Outcome::Done(v)) => ToolResult::success(v.to_string()).with_metadata(v.clone()),
+            Some(Outcome::TimedOut(t)) => timed_out_result(*t),
             Some(Outcome::Failed(e)) => ToolResult::error(format!("CodeStats failed: {e}")),
             Some(Outcome::Cancelled) | None => cancelled(),
         }
@@ -334,6 +344,19 @@ fn cancelled() -> ToolResult {
         ToolBody::Text("CodeStats annulé : aucun total rendu.".into()),
     );
     r.termination = Some("annulé".into());
+    ToolResult::from_report(r)
+}
+
+fn timed_out_result(timeout: std::time::Duration) -> ToolResult {
+    let mut r = ToolReport::new(
+        ToolStatus::TimedOut,
+        ToolBody::Text(format!(
+            "CodeStats timed out after {:.3}s: no totals returned.",
+            timeout.as_secs_f64()
+        )),
+    );
+    r.timeout = Some(timeout);
+    r.termination = Some("timeout".into());
     ToolResult::from_report(r)
 }
 
@@ -391,6 +414,9 @@ fn validate(input: Input, working_dir: &Path) -> std::result::Result<Params, Str
             "`min_lines` ({min}) is more than `max_lines` ({max})"
         ));
     }
+    let max_file_size = bound("max_file_size", input.max_file_size)?;
+    crate::jobs::validate_timeout_secs(input.timeout_secs)?;
+    let timeout = input.timeout_secs.map(std::time::Duration::from_secs_f64);
     let markdown = match input.format.as_deref().map(str::trim) {
         None | Some("") | Some("json") => false,
         Some("markdown") => true,
@@ -458,6 +484,8 @@ fn validate(input: Input, working_dir: &Path) -> std::result::Result<Params, Str
         exclude,
         min_lines,
         max_lines,
+        max_file_size,
+        timeout,
         code_only: input.code_only,
         no_tests: input.no_tests,
         tracked_only: input.tracked_only,
@@ -531,8 +559,10 @@ enum FileOutcome {
         changed: bool,
     },
     NotCode,
+    Oversized,
     Skipped(&'static str),
     Cancelled,
+    TimedOut,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -873,11 +903,81 @@ fn is_overridden(ov: &ignore::overrides::Override, rel: &Path) -> bool {
     false
 }
 
+struct DotIgnoreCache {
+    cache: HashMap<PathBuf, Option<ignore::gitignore::Gitignore>>,
+}
+
+impl DotIgnoreCache {
+    fn new() -> Self {
+        Self {
+            cache: HashMap::new(),
+        }
+    }
+
+    fn load_dir(dir: &Path) -> Option<ignore::gitignore::Gitignore> {
+        let dot_ignore = dir.join(".ignore");
+        let kodestats_ignore = dir.join(KODESTATSIGNORE);
+        let toke_ignore = dir.join(TOKEIGNORE);
+        let has_ignore = dot_ignore.is_file();
+        let has_kodestats = kodestats_ignore.is_file();
+        let has_toke = toke_ignore.is_file();
+        if !has_ignore && !has_kodestats && !has_toke {
+            return None;
+        }
+        let mut builder = ignore::gitignore::GitignoreBuilder::new(dir);
+        if has_ignore {
+            let _ = builder.add(&dot_ignore);
+        }
+        if has_kodestats {
+            let _ = builder.add(&kodestats_ignore);
+        }
+        if has_toke {
+            let _ = builder.add(&toke_ignore);
+        }
+        builder.build().ok()
+    }
+
+    fn is_ignored(&mut self, abs_file: &Path) -> bool {
+        let mut curr_opt = abs_file.parent();
+        while let Some(curr) = curr_opt {
+            if !self.cache.contains_key(curr) {
+                self.cache.insert(curr.to_path_buf(), Self::load_dir(curr));
+            }
+            if let Some(Some(gi)) = self.cache.get(curr)
+                && abs_file.starts_with(curr)
+            {
+                match gi.matched_path_or_any_parents(abs_file, false) {
+                    ignore::Match::Ignore(_) => return true,
+                    ignore::Match::Whitelist(_) => return false,
+                    ignore::Match::None => {}
+                }
+            }
+            curr_opt = curr.parent();
+        }
+        false
+    }
+}
+
+enum GitCollectError {
+    TimedOut,
+    Failed(String),
+}
+
+impl From<String> for GitCollectError {
+    fn from(s: String) -> Self {
+        Self::Failed(s)
+    }
+}
+
 fn collect_git_candidates(
     ctx: &mut WalkContext<'_>,
     excludes: &[String],
     cancel: &CancellationToken,
-) -> std::result::Result<Vec<Candidate>, String> {
+    deadline: Option<std::time::Instant>,
+) -> std::result::Result<Vec<Candidate>, GitCollectError> {
+    if deadline.is_some_and(|dl| std::time::Instant::now() >= dl) {
+        return Err(GitCollectError::TimedOut);
+    }
     let scope_target = if ctx.params.is_file {
         &ctx.params.target
     } else {
@@ -901,14 +1001,14 @@ fn collect_git_candidates(
             }
         })?;
     if !toplevel.status.success() {
-        return Err(format!(
+        return Err(GitCollectError::Failed(format!(
             "'{}' is not inside a git repository.",
             shown(&ctx.params.target, ctx.base)
-        ));
+        )));
     }
     let raw_repo = String::from_utf8_lossy(&toplevel.stdout).trim().to_string();
     let canon_repo = std::fs::canonicalize(&raw_repo)
-        .map_err(|e| format!("failed to resolve git repository root: {e}"))?;
+        .map_err(|e| GitCollectError::Failed(format!("failed to resolve git repository root: {e}")))?;
 
     if let Some(ref git_ref) = ctx.params.git_ref {
         let rev_out = std::process::Command::new("git")
@@ -916,9 +1016,11 @@ fn collect_git_candidates(
             .arg(&canon_repo)
             .args(["rev-parse", "--verify", "--quiet", git_ref])
             .output()
-            .map_err(|e| format!("failed to execute git: {e}"))?;
+            .map_err(|e| GitCollectError::Failed(format!("failed to execute git: {e}")))?;
         if !rev_out.status.success() {
-            return Err(format!("unknown git revision '{git_ref}'."));
+            return Err(GitCollectError::Failed(format!(
+                "unknown git revision '{git_ref}'."
+            )));
         }
     }
 
@@ -967,10 +1069,14 @@ fn collect_git_candidates(
     sorted_rels.sort();
     sorted_rels.dedup();
 
+    let mut dot_ignores = DotIgnoreCache::new();
     let mut candidates = Vec::new();
     for repo_rel in sorted_rels {
         if cancel.is_cancelled() {
             return Ok(Vec::new());
+        }
+        if deadline.is_some_and(|dl| std::time::Instant::now() >= dl) {
+            return Err(GitCollectError::TimedOut);
         }
         let abs = canon_repo.join(&repo_rel);
         if !abs.starts_with(ctx.root) {
@@ -980,9 +1086,13 @@ fn collect_git_candidates(
             continue;
         }
         let rel_to_root = abs.strip_prefix(ctx.root).unwrap_or(&abs);
-        if let Some(ref ov) = ov
-            && is_overridden(ov, rel_to_root)
+        if (ov.as_ref().is_some_and(|o| is_overridden(o, rel_to_root)))
+            || dot_ignores.is_ignored(&abs)
         {
+            if ctx.params.is_file && abs == ctx.params.target {
+                ctx.warnings
+                    .add("ignored", Some(&shown(&ctx.params.target, ctx.base)));
+            }
             continue;
         }
         let Ok(meta) = std::fs::symlink_metadata(&abs) else {
@@ -1009,6 +1119,21 @@ fn analyse(
 ) -> Outcome {
     if cancel.is_cancelled() {
         return Outcome::Cancelled;
+    }
+    let deadline = params.timeout.map(|d| std::time::Instant::now() + d);
+    let timed_out_flag = AtomicBool::new(false);
+    let is_timed_out = || {
+        if timed_out_flag.load(Ordering::Relaxed) {
+            return true;
+        }
+        if deadline.is_some_and(|dl| std::time::Instant::now() >= dl) {
+            timed_out_flag.store(true, Ordering::Relaxed);
+            return true;
+        }
+        false
+    };
+    if is_timed_out() {
+        return Outcome::TimedOut(params.timeout.unwrap_or_default());
     }
     let root = analysis_root(&params.target, params.is_file).to_path_buf();
     let mut warnings = Warnings::default();
@@ -1041,12 +1166,18 @@ fn analyse(
             seen: &mut seen,
             warnings: &mut warnings,
         };
-        let list = match collect_git_candidates(&mut walk_ctx, &excludes, cancel) {
+        let list = match collect_git_candidates(&mut walk_ctx, &excludes, cancel, deadline) {
             Ok(list) => list,
-            Err(e) => return Outcome::Failed(e),
+            Err(GitCollectError::TimedOut) => {
+                return Outcome::TimedOut(params.timeout.unwrap_or_default());
+            }
+            Err(GitCollectError::Failed(e)) => return Outcome::Failed(e),
         };
         if cancel.is_cancelled() {
             return Outcome::Cancelled;
+        }
+        if is_timed_out() {
+            return Outcome::TimedOut(params.timeout.unwrap_or_default());
         }
         list
     } else {
@@ -1085,6 +1216,9 @@ fn analyse(
         for entry in wb.build() {
             if cancel.is_cancelled() {
                 return Outcome::Cancelled;
+            }
+            if is_timed_out() {
+                return Outcome::TimedOut(params.timeout.unwrap_or_default());
             }
             let entry = match entry {
                 Ok(e) => e,
@@ -1127,7 +1261,17 @@ fn analyse(
     let outcomes: Vec<FileOutcome> = candidates
         .par_iter()
         .map(|c| {
-            let o = count_file(c, &root, &config, params, scratch.path(), probe, cancel);
+            let o = count_file(
+                c,
+                &root,
+                &config,
+                params,
+                scratch.path(),
+                probe,
+                cancel,
+                deadline,
+                &timed_out_flag,
+            );
             if let (FileOutcome::Counted { .. }, Some(f)) = (&o, &probe.counted) {
                 f();
             }
@@ -1142,13 +1286,21 @@ fn analyse(
     let mut files: Vec<(String, LanguageType, Tally)> = Vec::new();
     let mut generated: (u64, Vec<String>) = (0, Vec::new());
     let mut out_of_bounds: u64 = 0;
+    let mut oversized: u64 = 0;
     for (c, o) in candidates.iter().zip(outcomes) {
         let (lang, code, comments, blanks, changed) = match o {
             FileOutcome::Cancelled => return Outcome::Cancelled,
+            FileOutcome::TimedOut => {
+                return Outcome::TimedOut(params.timeout.unwrap_or_default());
+            }
             FileOutcome::NotCode => {
                 if params.is_file {
                     warnings.add("unrecognized", Some(&c.shown));
                 }
+                continue;
+            }
+            FileOutcome::Oversized => {
+                oversized += 1;
                 continue;
             }
             FileOutcome::Skipped(cause) => {
@@ -1281,6 +1433,10 @@ fn analyse(
             m.insert("min_lines".into(), params.min_lines.into());
             m.insert("max_lines".into(), params.max_lines.into());
             m.insert("outside_line_bounds".into(), out_of_bounds.into());
+        }
+        if let Some(max_size) = params.max_file_size {
+            m.insert("max_file_size".into(), max_size.into());
+            m.insert("oversized".into(), oversized.into());
         }
         if !attributes.patterns.is_empty() {
             m.insert(
@@ -1449,6 +1605,12 @@ fn markdown(out: &Value) -> String {
             n(out, "outside_line_bounds")
         ));
     }
+    if out.get("oversized").is_some() {
+        text.push_str(&format!(
+            "\n{} files over max_file_size left out.\n",
+            n(out, "oversized")
+        ));
+    }
     if out["partial"] == true {
         let causes: Vec<String> = out["warnings"]
             .as_array()
@@ -1490,6 +1652,7 @@ fn detect_by_name(absent: &Path, path: &Path) -> Option<Detect> {
 }
 
 /// Opens, checks, reads and counts one file.
+#[allow(clippy::too_many_arguments)]
 fn count_file(
     c: &Candidate,
     root: &Path,
@@ -1498,9 +1661,17 @@ fn count_file(
     scratch: &Path,
     probe: &CodeStatsProbe,
     cancel: &CancellationToken,
+    deadline: Option<std::time::Instant>,
+    timed_out_flag: &AtomicBool,
 ) -> FileOutcome {
     if cancel.is_cancelled() {
         return FileOutcome::Cancelled;
+    }
+    if timed_out_flag.load(Ordering::Relaxed)
+        || deadline.is_some_and(|dl| std::time::Instant::now() >= dl)
+    {
+        timed_out_flag.store(true, Ordering::Relaxed);
+        return FileOutcome::TimedOut;
     }
     let (file, before) = match open_checked(c, root) {
         Ok(f) => f,
@@ -1518,6 +1689,9 @@ fn count_file(
     }
     if params.language.is_some_and(|want| want != lang) {
         return FileOutcome::NotCode;
+    }
+    if params.max_file_size.is_some_and(|max| before.len() > max) {
+        return FileOutcome::Oversized;
     }
     if let Some(f) = &probe.opened {
         f(&c.open);

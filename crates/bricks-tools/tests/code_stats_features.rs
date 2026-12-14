@@ -2,8 +2,9 @@
 //! (`min_lines` / `max_lines`), `.gitattributes` exclusions, and the Markdown
 //! answer (`format`), with git's rules for `.gitattributes`.
 
-use bricks_tools::code_stats::CodeStatsTool;
+use bricks_tools::code_stats::{CodeStatsProbe, CodeStatsTool};
 use bricks_tools::permissions::AllowAll;
+use bricks_tools::tool_report::ToolStatus;
 use bricks_tools::{CostTracker, Extensions, Tool, ToolContext, ToolResult};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -554,6 +555,11 @@ fn schema_and_description_name_the_new_inputs() {
     assert_eq!(props["dir_depth"]["default"], 1);
     assert_eq!(props["min_lines"]["minimum"], 0);
     assert_eq!(props["max_lines"]["minimum"], 0);
+    assert_eq!(props["max_file_size"]["type"], "integer");
+    assert_eq!(props["max_file_size"]["minimum"], 0);
+    assert_eq!(props["timeout_secs"]["type"], "number");
+    assert_eq!(props["timeout_secs"]["exclusiveMinimum"], 0);
+    assert_eq!(props["timeout_secs"]["maximum"], 600);
     assert_eq!(props["code_only"]["type"], "boolean");
     assert_eq!(props["no_tests"]["type"], "boolean");
     assert_eq!(props["tracked_only"]["type"], "boolean");
@@ -563,6 +569,7 @@ fn schema_and_description_name_the_new_inputs() {
     assert_eq!(props["format"]["default"], "json");
     let text = tool.description();
     for word in [
+        "0.3.1",
         "percent",
         "dirs",
         "dir_depth",
@@ -574,6 +581,8 @@ fn schema_and_description_name_the_new_inputs() {
         ".kodestatsignore",
         "min_lines",
         "max_lines",
+        "max_file_size",
+        "timeout_secs",
         "gitattributes",
         "markdown",
         "top_n",
@@ -732,4 +741,173 @@ async fn git_scoped_filters_work_and_fail_outside_repo() {
 
     let bad_rev = call(&c, json!({"git_ref": "nonexistent-ref-xyz"})).await;
     assert!(bad_rev.is_error && bad_rev.content.contains("unknown git revision"));
+}
+
+#[tokio::test]
+async fn max_file_size_skips_oversized_files_without_reading_them() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    let small = "fn s() {}\n"; // 10 bytes
+    let exact = "fn exact() {}\n"; // 14 bytes
+    let large = "fn large() {\n    let x = 1;\n    let y = 2;\n}\n";
+    write(p, "small.rs", small);
+    write(p, "exact.rs", exact);
+    write(p, "large.rs", large);
+    write(p, "empty.rs", "");
+    write(p, "ignored_big.xyz", "a".repeat(500));
+
+    let opened = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let opened_hook = Arc::clone(&opened);
+    let c = ctx(p);
+    c.extensions.insert(CodeStatsProbe {
+        opened: Some(Arc::new(move |path: &Path| {
+            opened_hook
+                .lock()
+                .unwrap()
+                .push(path.file_name().unwrap().to_string_lossy().into_owned());
+        })),
+        ..Default::default()
+    });
+
+    // Limit is inclusive: exact.rs (14 bytes) stays in; large.rs is skipped before read.
+    let v = stats(&c, json!({"max_file_size": 14, "detail": "files"})).await;
+    assert_eq!(v["max_file_size"], 14, "{v}");
+    assert_eq!(v["oversized"], 1, "only code file large.rs counts: {v}");
+    assert_eq!(v["partial"], false, "{v}");
+    assert_eq!(
+        paths(&v),
+        vec![
+            "empty.rs".to_string(),
+            "exact.rs".to_string(),
+            "small.rs".to_string()
+        ],
+        "{v}"
+    );
+    assert!(
+        !opened.lock().unwrap().iter().any(|n| n == "large.rs"),
+        "large.rs must not be read"
+    );
+
+    // Zero keeps only 0-byte files.
+    let zero = stats(&c, json!({"max_file_size": 0, "detail": "files"})).await;
+    assert_eq!(paths(&zero), vec!["empty.rs".to_string()], "{zero}");
+    assert_eq!(zero["oversized"], 3, "{zero}");
+
+    // Without max_file_size, the fields are absent.
+    let unset = stats(&c, json!({})).await;
+    assert!(unset.get("max_file_size").is_none(), "{unset}");
+    assert!(unset.get("oversized").is_none(), "{unset}");
+
+    // Markdown notes oversized exclusions.
+    let md = call(&c, json!({"max_file_size": 14, "format": "markdown"})).await;
+    assert!(!md.is_error, "{}", md.content);
+    assert!(
+        md.content.contains("1 files over max_file_size left out."),
+        "{}",
+        md.content
+    );
+
+    for bad in [json!({"max_file_size": -1}), json!({"max_file_size": "14"})] {
+        let r = call(&c, bad.clone()).await;
+        assert!(r.is_error, "{bad} accepted: {}", r.content);
+        assert!(r.content.contains("max_file_size"), "{bad}: {}", r.content);
+    }
+}
+
+#[tokio::test]
+async fn timeout_secs_validation_and_expiration() {
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), "main.rs", RUST);
+    let c = ctx(d.path());
+
+    for bad in [
+        json!({"timeout_secs": 0}),
+        json!({"timeout_secs": -0.5}),
+        json!({"timeout_secs": 600.5}),
+        json!({"timeout_secs": "1.0"}),
+    ] {
+        let r = call(&c, bad.clone()).await;
+        assert!(r.is_error, "{bad} accepted: {}", r.content);
+        assert!(r.content.contains("timeout_secs"), "{bad}: {}", r.content);
+    }
+
+    // Force deterministic expiration after the walk via probe sleep.
+    let slow = ctx(d.path());
+    slow.extensions.insert(CodeStatsProbe {
+        walked: Some(Arc::new(|| {
+            std::thread::sleep(std::time::Duration::from_millis(60));
+        })),
+        ..Default::default()
+    });
+    let timed = call(&slow, json!({"timeout_secs": 0.02})).await;
+    assert!(timed.is_error, "{}", timed.content);
+    let rep = timed.to_report();
+    assert_eq!(rep.status, ToolStatus::TimedOut, "{}", timed.content);
+    assert!(rep.timeout.is_some());
+    assert!(!timed.content.contains("\"totals\""), "{}", timed.content);
+}
+
+#[tokio::test]
+async fn git_scoped_filters_respect_ignore_files() {
+    let d = tempfile::tempdir().unwrap();
+    let outer = d.path();
+    let repo = outer.join("repo");
+    std::fs::create_dir_all(repo.join("sub")).unwrap();
+    let run_git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run_git(&["init"]);
+    run_git(&["config", "user.email", "test@example.com"]);
+    run_git(&["config", "user.name", "Test"]);
+
+    for f in [
+        "keep.rs",
+        "ks_ignored.rs",
+        "tk_ignored.rs",
+        "dot_ignored.rs",
+        "sub/parent_ignored.rs",
+        "sub/sub_keep.rs",
+    ] {
+        write(&repo, f, "fn f() {}\n");
+    }
+    run_git(&["add", "."]);
+    run_git(&["commit", "-m", "init"]);
+
+    write(&repo, ".kodestatsignore", "ks_ignored.rs\n");
+    write(&repo, ".tokeignore", "tk_ignored.rs\n");
+    write(&repo, ".ignore", "dot_ignored.rs\n");
+    write(outer, ".kodestatsignore", "parent_ignored.rs\n");
+
+    let c = ctx(&repo);
+    let tracked = stats(&c, json!({"tracked_only": true, "detail": "files"})).await;
+    assert_eq!(
+        paths(&tracked),
+        vec!["keep.rs".to_string(), "sub/sub_keep.rs".to_string()],
+        "{tracked}"
+    );
+
+    // Modify ignored and kept files; changed only reports the non-ignored one.
+    write(&repo, "ks_ignored.rs", "fn f() {}\nfn g() {}\n");
+    write(&repo, "keep.rs", "fn f() {}\nfn g() {}\n");
+    let changed = stats(&c, json!({"changed": true, "detail": "files"})).await;
+    assert_eq!(paths(&changed), vec!["keep.rs".to_string()], "{changed}");
+
+    // Single-file request under tracked_only also reports ignored warning.
+    let single = stats(&c, json!({"path": "ks_ignored.rs", "tracked_only": true})).await;
+    assert_eq!(single["totals"]["files"], 0, "{single}");
+    assert!(
+        causes(&single).contains(&"ignored".to_string()),
+        "{single}"
+    );
 }

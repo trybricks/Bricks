@@ -194,7 +194,7 @@ Create or edit office and PDF documents in pure Rust via `bricks-docs` with zero
 
 ### CodeStats
 
-Count the code, comment and blank lines of a file or a directory tree, in total, per language, per directory, or per file (`kodestats 0.2.0`, in process, no external program). The walk follows `.gitignore`, `.ignore`, `.kodestatsignore` and `.tokeignore`, nested, counts hidden files, and leaves out paths marked `linguist-generated`, `linguist-vendored`, or `linguist-documentation` in `.gitattributes`. Directory links are not followed.
+Count the code, comment and blank lines of a file or a directory tree, in total, per language, per directory, or per file (`kodestats 0.3.1`, in process, no external program). The walk follows `.gitignore`, `.ignore`, `.kodestatsignore` and `.tokeignore`, nested (also under `tracked_only`, `changed`, and `git_ref`), counts hidden files, and leaves out paths marked `linguist-generated`, `linguist-vendored`, or `linguist-documentation` in `.gitattributes`. Directory links are not followed.
 
 **Permission:** ReadOnly
 
@@ -235,6 +235,14 @@ Count the code, comment and blank lines of a file or a directory tree, in total,
     max_lines: {
       type: 'integer',
       description: 'Leave out files with more total lines (code, comments and blanks).',
+    },
+    max_file_size: {
+      type: 'integer',
+      description: 'Leave out files larger than this size in bytes.',
+    },
+    timeout_secs: {
+      type: 'number',
+      description: 'Maximum wall-clock duration in seconds before aborting the scan (max 600).',
     },
     code_only: {
       type: 'boolean',

@@ -237,6 +237,26 @@ async fn the_session_and_its_child_send_the_foundation_with_their_own_bullets() 
     // CodeStats is announced once (no foundation bullet); NotebookEdit is gone.
     let announced: Vec<&str> = parent.tools.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(announced.iter().filter(|n| **n == "CodeStats").count(), 1);
+    let code_stats_def = parent
+        .tools
+        .iter()
+        .find(|t| t.name == "CodeStats")
+        .expect("CodeStats tool definition");
+    assert!(
+        code_stats_def.description.contains("KodeStats 0.3.1"),
+        "{}",
+        code_stats_def.description
+    );
+    assert!(
+        code_stats_def.input_schema["properties"]
+            .get("max_file_size")
+            .is_some()
+    );
+    assert!(
+        code_stats_def.input_schema["properties"]
+            .get("timeout_secs")
+            .is_some()
+    );
     assert!(!announced.contains(&"NotebookEdit"));
     assert!(!p.contains("Use CodeStats to"));
     assert!(!p.contains("NotebookEdit"));

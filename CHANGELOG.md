@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Commit 273 (2026/12/14)
+
+- Upgrade `kodestats` from `0.2.0` to `0.3.1` (`Cargo.toml`, `Cargo.lock`) and adapt `CodeStatsTool` (`crates/bricks-tools/src/code_stats.rs`) with `max_file_size`, `timeout_secs` (up to `600`s), and `.ignore`/`.kodestatsignore`/`.tokeignore` filtering in Git-scoped modes (`tracked_only`, `changed`, `git_ref`).
+- Update the `CodeStats` model tool definition, feature tests (`code_stats_features.rs`), request-level prompt definition checks (`system_prompt_requests.rs`), and documentation (`README.md`, `built-in-tools.mdx`, `api-tools.mdx`).
+- Remove the outer CSS border (`border-black/80`, `dark:border-black`) from `AppShell.tsx` so macOS renders its native window bezel and rounded corners cleanly.
+
 ### Commit 272 (2026/12/13)
 
 - Breaking change: lower `MAX_JOB_WAIT_SECS` and `ShellConfig::max_timeout` from `3600` to `600` seconds, split job inspection and control into a dedicated non-blocking `Job` tool (`list`, `status`, `output` with default tail and log paths, `send_input`, `stop`, removing blocking `wait`), and add 10s auto-backgrounding (`wait_ms`, `is_daemon`) to `Bash`.

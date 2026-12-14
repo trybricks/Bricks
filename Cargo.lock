@@ -1661,7 +1661,6 @@ dependencies = [
  "lock_api",
  "once_cell",
  "parking_lot_core",
- "serde",
 ]
 
 [[package]]
@@ -3766,16 +3765,14 @@ dependencies = [
 
 [[package]]
 name = "kodestats"
-version = "0.2.0"
+version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5226abf66a0aa1d16eac5984050bf09422120883350c28b5256600f2081b47b0"
+checksum = "8fccb74d47cac8e832c352547172070e5380b8afc4838864db2bc86c9e3b86b1"
 dependencies = [
  "aho-corasick",
  "clap-cargo",
- "dashmap",
  "encoding_rs_io",
  "etcetera",
- "grep-searcher",
  "ignore",
  "json5",
  "log",

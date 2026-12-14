@@ -71,7 +71,7 @@ chrono = { version = "0.4", features = ["serde"] }
 regex = "1"
 walkdir = "2"
 ignore = "0.4.26"
-kodestats = { version = "0.2.0", default-features = false }
+kodestats = { version = "0.3.1", default-features = false }
 grep = "0.4.1"
 tempfile = "3"
 dirs = "5"
