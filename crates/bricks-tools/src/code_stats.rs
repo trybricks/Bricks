@@ -1007,8 +1007,9 @@ fn collect_git_candidates(
         )));
     }
     let raw_repo = String::from_utf8_lossy(&toplevel.stdout).trim().to_string();
-    let canon_repo = std::fs::canonicalize(&raw_repo)
-        .map_err(|e| GitCollectError::Failed(format!("failed to resolve git repository root: {e}")))?;
+    let canon_repo = std::fs::canonicalize(&raw_repo).map_err(|e| {
+        GitCollectError::Failed(format!("failed to resolve git repository root: {e}"))
+    })?;
 
     if let Some(ref git_ref) = ctx.params.git_ref {
         let rev_out = std::process::Command::new("git")

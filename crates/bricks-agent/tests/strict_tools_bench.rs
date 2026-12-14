@@ -5,7 +5,9 @@ use bricks_agent::BricksConfig;
 use bricks_agent::agents::{ManagentTool, MessagentTool, NativeAgentTool, ProfileSources};
 use bricks_agent::control::ask::{AskBroker, AskTimer, AskTool};
 use bricks_agent::control::scripted::{Reply, Script};
-use bricks_agent::control::{Command, Controller, EngineConfig, OpenOptions, Prompt, SessionChoice};
+use bricks_agent::control::{
+    Command, Controller, EngineConfig, OpenOptions, Prompt, SessionChoice,
+};
 use bricks_provider::{SchemaDialect, adapt_tools_with_strict};
 use bricks_tools::doc_build::DocBuildTool;
 use bricks_tools::file_edit::{FileEditTool, parse_call as parse_edit_call};
@@ -93,10 +95,7 @@ async fn collect_real_toolset() -> Vec<ToolDefinition> {
     })
     .unwrap();
     while let Some(ev) = events.next().await {
-        if matches!(
-            ev.event,
-            bricks_agent::control::Event::RunFinished { .. }
-        ) {
+        if matches!(ev.event, bricks_agent::control::Event::RunFinished { .. }) {
             break;
         }
     }
@@ -304,10 +303,21 @@ async fn strict_tools_compliance_null_roundtrip_and_benchmark() {
     let mut total_oai_loose = 0usize;
     let mut total_oai_strict = 0usize;
 
-    println!("\n=== Bricks Strict Tools Benchmark ({} tools) ===", tools.len());
+    println!(
+        "\n=== Bricks Strict Tools Benchmark ({} tools) ===",
+        tools.len()
+    );
     println!(
         "{:<16} {:>6} {:>9} {:>10} {:>8} {:>9} {:>10} {:>8} {:>8}",
-        "Tool", "Strict", "AnthLoose", "AnthStrict", "ΔAnth", "OaiLoose", "OaiStrict", "ΔOAI", "Obj/Prop"
+        "Tool",
+        "Strict",
+        "AnthLoose",
+        "AnthStrict",
+        "ΔAnth",
+        "OaiLoose",
+        "OaiStrict",
+        "ΔOAI",
+        "Obj/Prop"
     );
 
     for (i, def) in tools.iter().enumerate() {

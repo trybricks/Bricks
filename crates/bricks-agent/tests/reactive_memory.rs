@@ -32,8 +32,10 @@ fn build_scoped_memory(
 ) {
     let proj = Arc::new(MarkdownMemoryStore::new(proj_dir));
     let glob = Arc::new(MarkdownMemoryStore::new(global_dir));
-    let ltm: Arc<dyn LongTermMemory> =
-        Arc::new(ScopedMarkdownMemory::new(Some(proj.clone()), Some(glob.clone())));
+    let ltm: Arc<dyn LongTermMemory> = Arc::new(ScopedMarkdownMemory::new(
+        Some(proj.clone()),
+        Some(glob.clone()),
+    ));
     (proj, glob, ltm)
 }
 
@@ -75,7 +77,8 @@ async fn reactive_memory_freezes_system_and_emits_delta_only_when_changed() {
     std::fs::create_dir_all(&wd).unwrap();
     std::fs::write(wd.join("readme.txt"), "hello repo\n").unwrap();
 
-    let (proj, glob, ltm) = build_scoped_memory(&wd.join(".bricks/memory"), &dir.path().join("global"));
+    let (proj, glob, ltm) =
+        build_scoped_memory(&wd.join(".bricks/memory"), &dir.path().join("global"));
     proj.write("- Initial project fact").unwrap();
     glob.write("- Initial global fact").unwrap();
 
@@ -164,7 +167,10 @@ async fn reactive_memory_freezes_system_and_emits_delta_only_when_changed() {
     assert_eq!(turn3_updates.len(), 1);
     assert_eq!(turn3_updates[0].role, Role::System);
     let u_text = turn3_updates[0].get_all_text();
-    assert!(u_text.contains("<memory_update scope=\"project\">"), "{u_text}");
+    assert!(
+        u_text.contains("<memory_update scope=\"project\">"),
+        "{u_text}"
+    );
     assert!(u_text.contains("- Added during turn"), "{u_text}");
     assert!(!u_text.contains("scope=\"global\""), "{u_text}");
 
@@ -193,7 +199,8 @@ async fn reactive_memory_freezes_system_and_emits_delta_only_when_changed() {
         "{last_update}"
     );
     assert!(
-        last_update.contains("<memory_update scope=\"global\">\n- Updated global fact\n</memory_update>"),
+        last_update
+            .contains("<memory_update scope=\"global\">\n- Updated global fact\n</memory_update>"),
         "{last_update}"
     );
 
@@ -214,7 +221,13 @@ async fn reactive_memory_freezes_system_and_emits_delta_only_when_changed() {
     let fresh_sys = fresh_reqs[0].1.system.as_deref().unwrap();
     assert!(fresh_sys.contains("- Updated global fact"), "{fresh_sys}");
     assert!(!fresh_sys.contains("Initial project fact"), "{fresh_sys}");
-    assert!(!fresh_reqs[0].1.messages.iter().any(is_memory_update_message));
+    assert!(
+        !fresh_reqs[0]
+            .1
+            .messages
+            .iter()
+            .any(is_memory_update_message)
+    );
 }
 
 #[tokio::test]
@@ -307,7 +320,9 @@ async fn subagent_memory_access_controls_write_edit_and_apply_patch_to_memory_di
             bricks.agent.model = Some("test/a".into());
             bricks.agents.enabled = true;
             let ltm = Arc::new(ScopedMarkdownMemory::new(
-                Some(Arc::new(MarkdownMemoryStore::new(wd.join(".bricks/memory")))),
+                Some(Arc::new(MarkdownMemoryStore::new(
+                    wd.join(".bricks/memory"),
+                ))),
                 Some(Arc::new(MarkdownMemoryStore::new(&self.0))),
             ));
             Ok(ProjectContext {
@@ -481,12 +496,7 @@ async fn subagent_memory_access_controls_write_edit_and_apply_patch_to_memory_di
         off_child: off_child_script,
         rw_child: rw_child_script,
     });
-    let mut cfg = EngineConfig::new(
-        &wd,
-        catalog,
-        BricksConfig::default(),
-        wd.join(".sessions"),
-    );
+    let mut cfg = EngineConfig::new(&wd, catalog, BricksConfig::default(), wd.join(".sessions"));
     cfg.tools = Arc::new(bricks_tools::coding);
     cfg.project_loader = Some(Arc::new(TestLoader(home.join("memory/global"))));
 
@@ -555,7 +565,10 @@ async fn subagent_memory_access_controls_write_edit_and_apply_patch_to_memory_di
     }
     let (_, ws_err, ws_out) = find_tool("w_ws");
     assert!(!ws_err, "workspace write must succeed: {ws_out}");
-    assert_eq!(std::fs::read_to_string(wd.join("ok.txt")).unwrap(), "workspace ok\n");
+    assert_eq!(
+        std::fs::read_to_string(wd.join("ok.txt")).unwrap(),
+        "workspace ok\n"
+    );
 
     let (_, off_err, off_out) = find_tool("w_off");
     assert!(off_err, "mem_off write must be denied: {off_out}");
@@ -584,7 +597,8 @@ async fn readonly_memory_denies_without_prompting_ask_approver_and_custom_deny_h
     let dir = tempfile::tempdir().unwrap();
     let wd = dir.path().join("repo");
     std::fs::create_dir_all(&wd).unwrap();
-    let (proj, _glob, ltm) = build_scoped_memory(&wd.join(".bricks/memory"), &dir.path().join("global"));
+    let (proj, _glob, ltm) =
+        build_scoped_memory(&wd.join(".bricks/memory"), &dir.path().join("global"));
     proj.write("- Existing note\n").unwrap();
 
     // 1. Agent with ReadOnly memory + CountingApprover under Ask profile:
@@ -610,10 +624,18 @@ async fn readonly_memory_denies_without_prompting_ask_approver_and_custom_deny_h
         .build()
         .unwrap();
     agent_ro.run("try write").await.unwrap();
-    assert_eq!(asks.load(Ordering::SeqCst), 0, "approver must not be prompted");
+    assert_eq!(
+        asks.load(Ordering::SeqCst),
+        0,
+        "approver must not be prompted"
+    );
     let res_ro = tool_results(&agent_ro);
     assert!(res_ro[0].2);
-    assert!(res_ro[0].1.contains("Permission denied:"), "{}", res_ro[0].1);
+    assert!(
+        res_ro[0].1.contains("Permission denied:"),
+        "{}",
+        res_ro[0].1
+    );
 
     // 2. Root agent with ReadWrite memory under Custom { write: Deny } ("read-only / plan" policy):
     //    Write to MEMORY.md is STILL denied by Custom policy.
@@ -644,6 +666,10 @@ async fn readonly_memory_denies_without_prompting_ask_approver_and_custom_deny_h
     agent_custom.run("try write under deny").await.unwrap();
     let res_custom = tool_results(&agent_custom);
     assert!(res_custom[0].2);
-    assert!(res_custom[0].1.contains("Permission denied:"), "{}", res_custom[0].1);
+    assert!(
+        res_custom[0].1.contains("Permission denied:"),
+        "{}",
+        res_custom[0].1
+    );
     assert_eq!(proj.read().unwrap().content, "- Existing note");
 }

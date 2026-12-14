@@ -27,7 +27,7 @@ members = [
 ]
 
 [workspace.package]
-version = "2026.12.10"
+version = "2026.12.14"
 edition = "2024"
 authors = ["ainsiparlaitzarathoustra"]
 license = "MPL-2.0"
@@ -101,26 +101,26 @@ quote = "1"
 proc-macro2 = "1"
 
 # Workspace crates
-bricks = { path = "crates/bricks", version = "2026.12.10" }
-bricks-types = { path = "crates/bricks-types", version = "2026.12.10" }
-bricks-docs = { path = "crates/bricks-docs", version = "2026.12.10" }
-bricks-provider = { path = "crates/bricks-provider", version = "2026.12.10" }
-bricks-tools = { path = "crates/bricks-tools", version = "2026.12.10" }
-bricks-tools-derive = { path = "crates/bricks-tools-derive", version = "2026.12.10" }
-bricks-agent = { path = "crates/bricks-agent", version = "2026.12.10" }
-bricks-memory = { path = "crates/bricks-memory", version = "2026.12.10" }
-bricks-hooks = { path = "crates/bricks-hooks", version = "2026.12.10" }
-bricks-mcp = { path = "crates/bricks-mcp", version = "2026.12.10" }
-bricks-lsp = { path = "crates/bricks-lsp", version = "2026.12.10" }
-bricks-compression = { path = "crates/bricks-compression", version = "2026.12.10" }
-bricks-skills = { path = "crates/bricks-skills", version = "2026.12.10" }
-bricks-vms = { path = "crates/bricks-vms", version = "2026.12.10" }
-bricks-agentlang = { path = "crates/bricks-agentlang", version = "2026.12.10" }
-bricks-agentrl = { path = "crates/bricks-agentrl", version = "2026.12.10" }
-bricks-workflows = { path = "crates/bricks-workflows", version = "2026.12.10" }
-bricks-web = { path = "crates/bricks-web", version = "2026.12.10" }
+bricks = { path = "crates/bricks", version = "2026.12.14" }
+bricks-types = { path = "crates/bricks-types", version = "2026.12.14" }
+bricks-docs = { path = "crates/bricks-docs", version = "2026.12.14" }
+bricks-provider = { path = "crates/bricks-provider", version = "2026.12.14" }
+bricks-tools = { path = "crates/bricks-tools", version = "2026.12.14" }
+bricks-tools-derive = { path = "crates/bricks-tools-derive", version = "2026.12.14" }
+bricks-agent = { path = "crates/bricks-agent", version = "2026.12.14" }
+bricks-memory = { path = "crates/bricks-memory", version = "2026.12.14" }
+bricks-hooks = { path = "crates/bricks-hooks", version = "2026.12.14" }
+bricks-mcp = { path = "crates/bricks-mcp", version = "2026.12.14" }
+bricks-lsp = { path = "crates/bricks-lsp", version = "2026.12.14" }
+bricks-compression = { path = "crates/bricks-compression", version = "2026.12.14" }
+bricks-skills = { path = "crates/bricks-skills", version = "2026.12.14" }
+bricks-vms = { path = "crates/bricks-vms", version = "2026.12.14" }
+bricks-agentlang = { path = "crates/bricks-agentlang", version = "2026.12.14" }
+bricks-agentrl = { path = "crates/bricks-agentrl", version = "2026.12.14" }
+bricks-workflows = { path = "crates/bricks-workflows", version = "2026.12.14" }
+bricks-web = { path = "crates/bricks-web", version = "2026.12.14" }
 bricks-testkit = { path = "crates/bricks-testkit" }
-bricks-config = { path = "crates/bricks-config", version = "2026.12.10" }
+bricks-config = { path = "crates/bricks-config", version = "2026.12.14" }
 clap = { version = "4.5", features = ["derive"] }
 nucleo-matcher = "0.3"
 

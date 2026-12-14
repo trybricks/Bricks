@@ -906,8 +906,5 @@ async fn git_scoped_filters_respect_ignore_files() {
     // Single-file request under tracked_only also reports ignored warning.
     let single = stats(&c, json!({"path": "ks_ignored.rs", "tracked_only": true})).await;
     assert_eq!(single["totals"]["files"], 0, "{single}");
-    assert!(
-        causes(&single).contains(&"ignored".to_string()),
-        "{single}"
-    );
+    assert!(causes(&single).contains(&"ignored".to_string()), "{single}");
 }

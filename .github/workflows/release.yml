@@ -665,7 +665,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo install --git https://github.com/AshlarAI/CTauri.git --rev "${{ steps.ctauri.outputs.rev }}" --force tauri-cli
+          cargo install --locked --git https://github.com/AshlarAI/CTauri.git --rev "${{ steps.ctauri.outputs.rev }}" --force tauri-cli
           cargo tauri --version
 
       - name: Install desktop frontend dependencies

@@ -261,9 +261,9 @@ pub struct ToolCallRepairRequest {
 pub type ToolCallRepairFn = Arc<
     dyn Fn(
             ToolCallRepairRequest,
-        ) -> std::pin::Pin<
-            Box<dyn std::future::Future<Output = Option<serde_json::Value>> + Send>,
-        > + Send
+        )
+            -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<serde_json::Value>> + Send>>
+        + Send
         + Sync,
 >;
 

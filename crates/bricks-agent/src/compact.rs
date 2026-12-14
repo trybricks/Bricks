@@ -1400,7 +1400,9 @@ mod tests {
         let tail_pos = msgs.len() - 1;
         msgs.insert(
             tail_pos,
-            Message::system("<memory_update scope=\"global\">\nRECENT_MEM_MARKER\n</memory_update>"),
+            Message::system(
+                "<memory_update scope=\"global\">\nRECENT_MEM_MARKER\n</memory_update>",
+            ),
         );
 
         let summary_input = render_for_summary(&msgs, 50_000, &est());

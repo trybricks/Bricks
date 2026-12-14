@@ -75,12 +75,17 @@ fn gone(pid: u32) -> bool {
 
 #[tokio::test]
 async fn every_wait_ends_its_watcher_and_keeps_no_descriptor_or_zombie() {
+    let initial_threads = if cfg!(target_os = "linux") {
+        0
+    } else {
+        threads()
+    };
     // Warm-up: the first stop starts whatever the process needs once.
     let mut warm = sleeper();
     let wpid = warm.id().unwrap();
     procs::terminate(vec![wpid], Duration::from_secs(2)).await;
     let _ = warm.wait().await;
-    let base_threads = threads_back_to(threads()).await;
+    let base_threads = threads_back_to(initial_threads).await;
     let base_fds = open_fds();
 
     // The instrument: while a wait is pending, one more thread exists.

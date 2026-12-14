@@ -278,7 +278,8 @@ impl ScopedMarkdownMemory {
         let char_budget = token_budget.saturating_mul(4);
         let mut warnings = Vec::new();
 
-        let (project_hash, project_raw) = read_scope(self.project.as_deref(), "project", &mut warnings);
+        let (project_hash, project_raw) =
+            read_scope(self.project.as_deref(), "project", &mut warnings);
         let (global_hash, global_raw) = read_scope(self.global.as_deref(), "global", &mut warnings);
 
         let project_content = project_raw
@@ -363,12 +364,22 @@ fn render_recalled(
 
     let (p_trunc, g_trunc) = match (project, global) {
         (Some(p), None) => (
-            Some(truncate_single_scope(p, max_lines, char_budget, PROJECT_HEADER)),
+            Some(truncate_single_scope(
+                p,
+                max_lines,
+                char_budget,
+                PROJECT_HEADER,
+            )),
             None,
         ),
         (None, Some(g)) => (
             None,
-            Some(truncate_single_scope(g, max_lines, char_budget, GLOBAL_HEADER)),
+            Some(truncate_single_scope(
+                g,
+                max_lines,
+                char_budget,
+                GLOBAL_HEADER,
+            )),
         ),
         (Some(p), Some(g)) => {
             let (pt, gt) = truncate_both_scopes(p, g, max_lines, char_budget);
@@ -820,7 +831,11 @@ mod tests {
             "---\nid: note_bbb222\ncreated_at: 100\nupdated_at: 500\n---\nPrefer concise\nreplies.\n",
         )
         .unwrap();
-        std::fs::write(mem_dir.join("note_empty.md"), "---\nid: note_empty\n---\n   \n").unwrap();
+        std::fs::write(
+            mem_dir.join("note_empty.md"),
+            "---\nid: note_empty\n---\n   \n",
+        )
+        .unwrap();
         std::fs::write(mem_dir.join("unrelated.md"), "Ignore me").unwrap();
 
         let store = MarkdownMemoryStore::new(&mem_dir);
@@ -840,7 +855,10 @@ mod tests {
         // Writing MEMORY.md makes it authoritative over legacy files.
         let written = store.write("# Memory\n- Authoritative entry").unwrap();
         assert_eq!(written.content, "# Memory\n- Authoritative entry");
-        assert_eq!(store.read().unwrap().content, "# Memory\n- Authoritative entry");
+        assert_eq!(
+            store.read().unwrap().content,
+            "# Memory\n- Authoritative entry"
+        );
 
         // Writing empty deletes both MEMORY.md and legacy note_*.md files.
         store.write("   ").unwrap();
@@ -920,7 +938,12 @@ mod tests {
         // Empty scopes yield empty snapshot and None recalled.
         let snap0 = mem.snapshot(1000).await.unwrap();
         assert_eq!(snap0, MemorySnapshot::default());
-        assert!(mem.recall_context("anything", 1000).await.unwrap().is_none());
+        assert!(
+            mem.recall_context("anything", 1000)
+                .await
+                .unwrap()
+                .is_none()
+        );
 
         let p_doc = proj.write("- Project uses Svelte 5.").unwrap();
         let g_doc = glob.write("- User prefers French replies.").unwrap();
@@ -958,8 +981,8 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         proj.write(&big_proj).unwrap();
-        let limited = ScopedMarkdownMemory::new(Some(proj.clone()), Some(glob.clone()))
-            .with_limits(10, 1500);
+        let limited =
+            ScopedMarkdownMemory::new(Some(proj.clone()), Some(glob.clone())).with_limits(10, 1500);
         let snap_lim = limited.snapshot(1500).await.unwrap();
         let rec_lim = snap_lim.recalled.unwrap();
         assert_eq!(rec_lim.items, 10);

@@ -313,8 +313,7 @@ mod tests {
             }),
         ];
 
-        let (messages, adj) =
-            run_pre_model_turn_hooks(&hooks, &ctx(HookEvent::PreModelTurn)).await;
+        let (messages, adj) = run_pre_model_turn_hooks(&hooks, &ctx(HookEvent::PreModelTurn)).await;
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].get_all_text(), "step 1");
         assert_eq!(adj.active_tools, Some(vec!["Read".to_string()]));

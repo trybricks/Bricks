@@ -21,7 +21,9 @@ use bricks_agent::system_prompt::{SYSTEM_PROMPT_DYNAMIC_BOUNDARY, SystemPromptOp
 use bricks_agent::{Agent, BricksConfig, ToolLender};
 use bricks_hooks::{Hook, HookAction, HookContext, HookEvent, TurnAdjustment};
 use bricks_provider::{CompletionRequest, CompletionStream, ModelInfo, ModelLimits, Provider};
-use bricks_tools::permissions::{AllowAll, PermissionDecision, PermissionPolicy, PermissionRequest};
+use bricks_tools::permissions::{
+    AllowAll, PermissionDecision, PermissionPolicy, PermissionRequest,
+};
 use bricks_tools::{PermissionLevel, Tool, ToolCategory, ToolContext, ToolResult};
 use bricks_types::{
     BricksError, ContentBlock, Message, OutputSchema, StopReason, StreamErrorKind, StreamEvent,
@@ -685,10 +687,7 @@ async fn run_structured_parses_json_strips_fences_and_leaves_history_untouched()
     let reqs = script.requests();
     let structured_req = &reqs[1].1;
     assert_eq!(structured_req.messages.len(), 1);
-    assert_eq!(
-        structured_req.messages[0].get_all_text(),
-        "extract summary"
-    );
+    assert_eq!(structured_req.messages[0].get_all_text(), "extract summary");
     assert!(structured_req.tools.is_empty());
     assert_eq!(structured_req.tool_choice, Some(ToolChoice::None));
     assert_eq!(
@@ -914,7 +913,11 @@ async fn streaming_tool_inputs_emit_start_and_batched_deltas_and_flush_on_stop()
         .position(|e| matches!(e, AgentEvent::ToolStart { id, .. } if id == "tc_stream"))
         .expect("ToolStart must be emitted");
 
-    assert_eq!(deltas.len(), 2, "expected mid-stream batch flush + stop flush");
+    assert_eq!(
+        deltas.len(),
+        2,
+        "expected mid-stream batch flush + stop flush"
+    );
     assert!(start_pos < deltas[0].0 && deltas[1].0 < tool_start_pos);
     let reassembled: String = deltas.iter().map(|(_, d, _)| d.as_str()).collect();
     assert_eq!(reassembled, total_json);
@@ -1219,7 +1222,11 @@ async fn repair_tool_call_callback_repairs_once_and_never_bypasses_permissions()
 
     let out2 = agent2.run("read secret").await.unwrap();
     assert_eq!(out2.text(), "denied");
-    assert_eq!(calls2.load(Ordering::SeqCst), 0, "denied repaired call must never run");
+    assert_eq!(
+        calls2.load(Ordering::SeqCst),
+        0,
+        "denied repaired call must never run"
+    );
     assert!(out2.tool_calls[0].is_error);
     assert!(out2.tool_calls[0].result.contains("Permission denied"));
     // Permission policy checked the bad shape first, then checked the repaired secret.txt!
@@ -1467,7 +1474,7 @@ async fn canonical_tool_order_across_runs_keeps_deferred_activation_order() {
         tool_names(&reqs[1].1),
         vec!["OwnZ", "OwnA", "LentA", "LentZ", "LoadTools", "DefC"]
     );
-        assert_eq!(
+    assert_eq!(
         tool_names(&reqs[2].1),
         vec![
             "OwnZ",

@@ -280,14 +280,24 @@ mod tests {
         let h_p2 = [2u8; 32];
         let h_g1 = [3u8; 32];
 
-        state.record_snapshot(&snap(Some(h_p1), Some("- proj 1"), Some(h_g1), Some("- glob 1")));
+        state.record_snapshot(&snap(
+            Some(h_p1),
+            Some("- proj 1"),
+            Some(h_g1),
+            Some("- glob 1"),
+        ));
         assert!(!state.is_dirty());
         assert!(!state.needs_full());
 
         state.mark_stale();
         assert!(state.is_dirty());
         assert_eq!(
-            state.collect_delta(&snap(Some(h_p1), Some("- proj 1"), Some(h_g1), Some("- glob 1"))),
+            state.collect_delta(&snap(
+                Some(h_p1),
+                Some("- proj 1"),
+                Some(h_g1),
+                Some("- glob 1")
+            )),
             None
         );
         assert!(!state.is_dirty());
@@ -295,7 +305,12 @@ mod tests {
         // Only project changed.
         state.mark_stale();
         let delta = state
-            .collect_delta(&snap(Some(h_p2), Some("- proj 2"), Some(h_g1), Some("- glob 1")))
+            .collect_delta(&snap(
+                Some(h_p2),
+                Some("- proj 2"),
+                Some(h_g1),
+                Some("- glob 1"),
+            ))
             .expect("project delta expected");
         assert!(delta.contains("<memory_update scope=\"project\">\n- proj 2\n</memory_update>"));
         assert!(!delta.contains("scope=\"global\""));

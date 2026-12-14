@@ -1143,7 +1143,11 @@ async fn wire_trace_captures_streaming_non_streaming_and_http_errors() {
     assert!(t1.error.is_none());
     assert!(!t1.sse_chunks.is_empty());
     assert!(t1.usage.as_ref().is_some_and(|u| u.output_tokens == 500));
-    assert!(t1.response_blocks.iter().any(|b| matches!(b, ContentBlock::ToolUse { name, .. } if name == "read_file")));
+    assert!(
+        t1.response_blocks
+            .iter()
+            .any(|b| matches!(b, ContentBlock::ToolUse { name, .. } if name == "read_file"))
+    );
     assert!(!t1.request_body.to_string().contains(KEY));
 
     // Verify non-streaming record
@@ -1153,14 +1157,22 @@ async fn wire_trace_captures_streaming_non_streaming_and_http_errors() {
     assert_eq!(t2.http_status, Some(200));
     assert_eq!(t2.stop_reason, Some(StopReason::EndTurn));
     assert!(t2.sse_chunks.is_empty());
-    assert!(t2.response_blocks.iter().any(|b| matches!(b, ContentBlock::Text { text } if text == "ok-ns")));
+    assert!(
+        t2.response_blocks
+            .iter()
+            .any(|b| matches!(b, ContentBlock::Text { text } if text == "ok-ns"))
+    );
 
     // Verify error record
     let t3 = &records[2];
     assert_eq!(t3.turn, 3);
     assert_eq!(t3.http_status, Some(429));
     assert!(t3.response_blocks.is_empty());
-    assert!(t3.error.as_deref().is_some_and(|e| e.contains("***") && !e.contains(KEY)));
+    assert!(
+        t3.error
+            .as_deref()
+            .is_some_and(|e| e.contains("***") && !e.contains(KEY))
+    );
     assert_eq!(mock.requests().len(), 3);
 }
 

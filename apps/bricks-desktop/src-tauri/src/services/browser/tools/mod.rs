@@ -54,7 +54,7 @@ impl BrowserUseTool {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct BrowserUseInput {
     #[serde(alias = "prompt")]
@@ -63,18 +63,6 @@ struct BrowserUseInput {
     tab_id: Option<String>,
     model: Option<String>,
     return_screenshot: bool,
-}
-
-impl Default for BrowserUseInput {
-    fn default() -> Self {
-        Self {
-            task: String::new(),
-            url: None,
-            tab_id: None,
-            model: None,
-            return_screenshot: false,
-        }
-    }
 }
 
 #[async_trait::async_trait]
@@ -1216,7 +1204,7 @@ mod tests {
                 .and_then(|m| m.get("host_facts"))
                 .is_some()
         );
-        assert!(svc.is_origin_approved("https://example.com") == false);
+        assert!(!svc.is_origin_approved("https://example.com"));
     }
 
     #[test]

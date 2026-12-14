@@ -55,7 +55,13 @@ pub fn adapt_tools_with_strict(
     strict: SchemaDialect,
     enable_strict: bool,
 ) -> Vec<Value> {
-    adapt_tools_with(tools, |t| if enable_strict && t.strict { strict } else { loose })
+    adapt_tools_with(tools, |t| {
+        if enable_strict && t.strict {
+            strict
+        } else {
+            loose
+        }
+    })
 }
 
 fn adapt_tools_with(
@@ -437,12 +443,18 @@ mod tests {
         nested_req.sort_unstable();
         assert_eq!(nested_req, ["end", "start"]);
         assert_eq!(nested["properties"]["start"]["type"], json!("integer"));
-        assert_eq!(nested["properties"]["end"]["type"], json!(["integer", "null"]));
+        assert_eq!(
+            nested["properties"]["end"]["type"],
+            json!(["integer", "null"])
+        );
         assert!(nested["properties"]["start"].get("minimum").is_none());
         assert_eq!(schema["properties"]["file_path"]["type"], json!("string"));
         assert!(schema["properties"]["file_path"].get("format").is_none());
         assert!(schema["properties"]["file_path"].get("default").is_none());
-        assert_eq!(schema["properties"]["mode"]["enum"], json!(["full", "head", null]));
+        assert_eq!(
+            schema["properties"]["mode"]["enum"],
+            json!(["full", "head", null])
+        );
         assert_eq!(tool["function"]["strict"], json!(true));
     }
 
@@ -630,7 +642,10 @@ mod tests {
             input_examples: vec![json!({"file_path": "src/lib.rs"})],
         };
 
-        for dialect in [SchemaDialect::AnthropicNative, SchemaDialect::AnthropicStrict] {
+        for dialect in [
+            SchemaDialect::AnthropicNative,
+            SchemaDialect::AnthropicStrict,
+        ] {
             let out = adapt_tools(std::slice::from_ref(&tool), dialect);
             assert_eq!(
                 out[0]["input_examples"],

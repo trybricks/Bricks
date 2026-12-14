@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Commit 274 (2026/12/14)
+
+- Fix Release CTauri CLI installation by passing `--locked` (`release.yml`), resolve Rust formatting across workspace crates and clippy warnings in `file_read.rs` and `browser/tools/mod.rs`, and eliminate the Linux watcher-thread warm-up race in `procs_lifecycle.rs`.
+- Bump workspace crates, `Cargo.lock`, `apps/bricks-desktop` manifests, and `tauri.conf.json` to CalVer `2026.12.14` for the `v2026.12.14` release.
+
 ### Commit 273 (2026/12/14)
 
 - Upgrade `kodestats` from `0.2.0` to `0.3.1` (`Cargo.toml`, `Cargo.lock`) and adapt `CodeStatsTool` (`crates/bricks-tools/src/code_stats.rs`) with `max_file_size`, `timeout_secs` (up to `600`s), and `.ignore`/`.kodestatsignore`/`.tokeignore` filtering in Git-scoped modes (`tracked_only`, `changed`, `git_ref`).

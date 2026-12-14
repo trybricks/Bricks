@@ -617,8 +617,9 @@ async fn a_plan_survives_a_resume_and_a_new_session_has_its_own() {
     assert!(
         reqs[2].1.messages.iter().any(|m| {
             m.role == bricks_types::Role::System
-                && m.get_text()
-                    .is_some_and(|t| t.starts_with("<plan revision=\"1\"") && t.contains("Écrire les tests"))
+                && m.get_text().is_some_and(|t| {
+                    t.starts_with("<plan revision=\"1\"") && t.contains("Écrire les tests")
+                })
         }),
         "cold resume re-injects <plan> as a mid-conversation system message"
     );

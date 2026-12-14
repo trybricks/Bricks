@@ -243,7 +243,10 @@ impl Compat {
                 .prompt_cache_markers
                 .or(provider.prompt_cache_markers)
                 .unwrap_or(true),
-            strict_tools: model.strict_tools.or(provider.strict_tools).unwrap_or(false),
+            strict_tools: model
+                .strict_tools
+                .or(provider.strict_tools)
+                .unwrap_or(false),
         }
     }
 }

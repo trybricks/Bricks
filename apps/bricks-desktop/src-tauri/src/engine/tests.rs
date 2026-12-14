@@ -1984,7 +1984,11 @@ async fn streaming_tool_input_events_reach_desktop_channel_and_recent_events() {
     std::fs::write(wd.join("a.txt"), "hello").unwrap();
     let (state, project) = state_with_project(home.path(), &wd);
     let script = Script::new(vec![
-        Reply::tool("tc_stream", "Read", serde_json::json!({"file_path": "a.txt"})),
+        Reply::tool(
+            "tc_stream",
+            "Read",
+            serde_json::json!({"file_path": "a.txt"}),
+        ),
         Reply::text("done"),
     ]);
     let entry = open_scripted(&state, &project, &wd, script).await;
