@@ -15,9 +15,11 @@ import { Spinner } from '$lib/components/ui/spinner'
 import { Switch } from '$lib/components/ui/switch'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '$lib/components/ui/tooltip'
 import { localeTag, t, useLanguage } from '$lib/i18n/i18n'
+import type { CatalogModelView } from '$lib/ipc/bindings/CatalogModelView'
 import type { ModelView } from '$lib/ipc/bindings/ModelView'
 import { cn } from '$lib/utils'
 import { formatModalities, formatPrice, formatTokens } from './format'
+import ProviderLogo from './ProviderLogo'
 import { displayName, profileLabel } from './models'
 import { compactCount } from './usage'
 
@@ -29,6 +31,9 @@ export type ModelTest =
 
 export interface ModelRowProps {
   model: ModelView
+  catalogModel?: CatalogModelView | null
+  providerLogo?: string | null
+  providerName?: string | null
   test: ModelTest | null
   busy?: boolean
   onTest: () => void
@@ -39,6 +44,9 @@ export interface ModelRowProps {
 
 export function ModelRow({
   model,
+  catalogModel = null,
+  providerLogo = null,
+  providerName = null,
   test,
   busy = false,
   onTest,
@@ -52,11 +60,21 @@ export function ModelRow({
   const title = displayName(model.name, model.id)
   const context = model.max_input_tokens
   const [expanded, setExpanded] = useState(false)
+  const labLogo = catalogModel?.lab_logo ?? providerLogo
+  const locale = localeTag()
+  const capabilities = catalogModel
+    ? [
+        catalogModel.reasoning ? t('settings.reasoningCap') : null,
+        catalogModel.tool_call ? t('settings.toolCallCap') : null,
+        catalogModel.structured_output ? t('settings.structuredOutputCap') : null,
+      ].filter((v): v is string => v !== null)
+    : []
 
   return (
     <Item size="sm" className={cn('flex-wrap', !model.enabled && 'opacity-60')}>
       <ItemContent className="min-w-0">
         <ItemTitle className="w-full min-w-0">
+          {labLogo && <ProviderLogo logo={labLogo} className="size-4" />}
           <button
             type="button"
             className="min-w-0 truncate rounded-sm text-left font-mono focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
@@ -68,10 +86,18 @@ export function ModelRow({
             {model.api_model}
           </button>
           <Badge variant="outline" title={t('settings.contextTokens', { count: context })}>
-            {compactCount(context, localeTag())}
+            {compactCount(context, locale)}
           </Badge>
           {model.input_modalities.includes('image') && (
             <Badge variant="outline">{t('settings.vision')}</Badge>
+          )}
+          {catalogModel?.reasoning && (
+            <Badge variant="outline">{t('settings.reasoningCap')}</Badge>
+          )}
+          {catalogModel?.release_date && (
+            <span className="text-xs text-muted-foreground tabular-nums">
+              {catalogModel.release_date}
+            </span>
           )}
         </ItemTitle>
       </ItemContent>
@@ -163,6 +189,32 @@ export function ModelRow({
             <dt className="text-muted-foreground">{t('settings.apiName')}</dt>
             <dd className="font-mono break-all text-foreground">{model.api_model}</dd>
 
+            {catalogModel?.lab && (
+              <>
+                <dt className="text-muted-foreground">{t('settings.creatorLab')}</dt>
+                <dd className="flex items-center gap-1.5 text-foreground">
+                  {catalogModel.lab_logo && (
+                    <ProviderLogo logo={catalogModel.lab_logo} className="size-3.5" />
+                  )}
+                  <span>{catalogModel.lab}</span>
+                </dd>
+              </>
+            )}
+
+            {providerName && (
+              <>
+                <dt className="text-muted-foreground">{t('settings.servingProvider')}</dt>
+                <dd className="text-foreground">{providerName}</dd>
+              </>
+            )}
+
+            {catalogModel?.release_date && (
+              <>
+                <dt className="text-muted-foreground">{t('settings.releaseDate')}</dt>
+                <dd className="text-foreground tabular-nums">{catalogModel.release_date}</dd>
+              </>
+            )}
+
             <dt className="text-muted-foreground">{t('settings.maximumInput')}</dt>
             <dd className="text-foreground tabular-nums">{formatTokens(model.max_input_tokens)}</dd>
 
@@ -172,6 +224,13 @@ export function ModelRow({
             <dt className="text-muted-foreground">{t('settings.acceptedInputs')}</dt>
             <dd className="text-foreground">{formatModalities(model.input_modalities)}</dd>
 
+            {capabilities.length > 0 && (
+              <>
+                <dt className="text-muted-foreground">{t('settings.capabilities')}</dt>
+                <dd className="text-foreground">{capabilities.join(', ')}</dd>
+              </>
+            )}
+
             <dt className="text-muted-foreground">{t('settings.reasoningLevels')}</dt>
             <dd className="text-foreground">
               {model.profiles.length === 0
@@ -180,7 +239,7 @@ export function ModelRow({
             </dd>
 
             <dt className="text-muted-foreground">{t('settings.costPerMtok')}</dt>
-            <dd className="text-foreground tabular-nums">
+            <dd className="flex flex-wrap items-center gap-2 text-foreground tabular-nums">
               {model.pricing
                 ? t('settings.inputOutputCache', {
                     input: formatPrice(model.pricing.input),
@@ -188,6 +247,13 @@ export function ModelRow({
                     cacheRead: formatPrice(model.pricing.cache_read),
                   })
                 : t('settings.notProvided')}
+              {catalogModel?.pricing?.cache_write && (
+                <span className="text-muted-foreground">
+                  {t('settings.cacheWritePrice', {
+                    price: formatPrice(catalogModel.pricing.cache_write),
+                  })}
+                </span>
+              )}
             </dd>
           </dl>
         </ItemFooter>

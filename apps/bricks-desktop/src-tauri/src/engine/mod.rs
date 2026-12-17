@@ -25,6 +25,7 @@ use crate::services::error;
 use crate::services::paths::check_folder;
 use crate::services::prefs::PrefsStore;
 use crate::services::projects::ProjectStore;
+use crate::services::provider_catalog::CatalogStore;
 use crate::services::run_labels::RunLabelStore;
 use crate::services::run_records::RunRecordStore;
 use crate::services::skills::SkillsCatalogStore;
@@ -48,6 +49,8 @@ pub struct AppState {
     /// The model catalog every session reads: the provider registry, swapped
     /// when `config.json` changes.
     pub(crate) catalog: Arc<DesktopCatalog>,
+    /// Curated models.dev catalog cache (`<bricks_home>/catalog-cache.json`).
+    pub(crate) catalog_store: Arc<CatalogStore>,
     /// The providers file the registry is read from.
     pub(crate) providers_path: PathBuf,
     /// Serialises the edits of the providers file (check, write, reload).
@@ -124,11 +127,13 @@ impl AppState {
         let prefs = Arc::new(PrefsStore::at(home.join("config.json")));
         let journal = Arc::new(ChangeJournal::at(desktop.join("changes")));
         let catalog = DesktopCatalog::new(registry);
+        let catalog_store = Arc::new(CatalogStore::in_home(&home));
         let memory = Arc::new(bricks_config::MemoryService::in_home(&home));
         let hub = Arc::new(Hub::new(journal));
         let browser = BrowserService::new(Arc::clone(&hub), desktop.join("browser-profile"));
         Self {
             catalog,
+            catalog_store,
             providers_path,
             providers_lock: Arc::new(parking_lot::Mutex::new(())),
             permissions: PermissionStore::in_home(&home),
@@ -289,6 +294,13 @@ pub fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // Computer Use starts in the background when it was left on.
     let computer_use = Arc::clone(&state.computer_use);
     tauri::async_runtime::spawn(async move { computer_use.resume().await });
+    // Refresh models.dev cache in the background when missing or stale (non-blocking).
+    let catalog_store = Arc::clone(&state.catalog_store);
+    tauri::async_runtime::spawn(async move {
+        if catalog_store.needs_background_refresh() {
+            let _ = catalog_store.refresh().await;
+        }
+    });
     state.browser.attach_app(app.handle().clone());
     state.browser.apply_preferences(&state.prefs.get().browser);
     let _ = state.app.set(app.handle().clone());

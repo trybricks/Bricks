@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Commit 277 (2026/12/17)
+
+- Extend `provider_catalog.rs` into an offline-ready local `models.dev` catalog backed by an embedded curated snapshot (`catalog_snapshot.json`), atomic `<bricks_home>/catalog-cache.json` persistence, non-blocking background and manual refreshes (`catalog_state`, `catalog_refresh`), 11 ordered native templates (`openai`, `anthropic`, `deepseek`, `zai`, `minimax`, `moonshotai`, `alibaba`, `mistral`, `opencode`, `opencode-go`, `openrouter`), strict active-model curation and allowlists, and partial/incremental model selection (`provider_create_from_template`, `provider_add_catalog_models`) preserving `~/.bricks/config.json` compatibility.
+- Bundle 16 monochrome `models.dev` SVG marks in `src/assets/provider-icons/` (`ProviderLogo.tsx`) with theme-aware CSS masking and Lucide fallback, upgrade `ProviderTemplatePicker`, `ProviderDetail`, `ModelRow`, `ModelSettings`, and replace `ModelSelect` with a scrollable `Popover` supporting search, creator-lab vs aggregator-provider badges, and click-to-expand per-model reasoning levels.
+
 ### Commit 276 (2026/12/17)
 
 - Redesign `apps/bricks-desktop` around a unified four-route router (`home`, `sessions`, `session`, `settings`), a borderless top bar with history navigation and a local `cmdk` `Omnibox` pill (`Cmd+L`), a `@react-bits` WebGL2 `Galaxy` home page with four reflected icon tiles, a four-column `SessionsPage` with inline rename and native folder reveal, a wider `56rem` `SessionPage` with project and model composer docks, a compact-tabbed collapsible `RightSidebar`, and a scrollable icon-rail `SettingsPage`.

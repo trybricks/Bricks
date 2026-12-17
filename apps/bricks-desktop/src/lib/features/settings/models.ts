@@ -514,7 +514,18 @@ export function providerStatusLabel(provider: ProviderView): string {
 	return t('settings.providerReady');
 }
 
-const BRANDS: Record<string, string> = { opencode: 'OpenCode' };
+const BRANDS: Record<string, string> = {
+	openai: 'OpenAI',
+	anthropic: 'Anthropic',
+	deepseek: 'DeepSeek',
+	zai: 'Z.AI',
+	minimax: 'MiniMax',
+	moonshotai: 'Moonshot AI',
+	alibaba: 'Alibaba',
+	mistral: 'Mistral',
+	opencode: 'OpenCode',
+	openrouter: 'OpenRouter'
+};
 
 export interface ProviderGroup {
 	/** A brand's logo key, or `custom`. */
@@ -559,10 +570,49 @@ export function providerFieldPatch(fields: Partial<ProviderPatch>): ProviderPatc
 }
 
 /** Where to create a key for a provider of a known brand. */
-export const KEY_URLS: Record<string, string> = { opencode: 'https://opencode.ai/auth' };
+export const KEY_URLS: Record<string, string> = {
+	openai: 'https://platform.openai.com/api-keys',
+	anthropic: 'https://console.anthropic.com/settings/keys',
+	deepseek: 'https://platform.deepseek.com/api_keys',
+	zai: 'https://z.ai/manage-apikey/apikey-list',
+	minimax: 'https://platform.minimax.io/user-center/basic-information/interface-key',
+	moonshotai: 'https://platform.moonshot.ai/console/api-keys',
+	alibaba: 'https://modelstudio.console.alibabacloud.com/?tab=api#/api',
+	mistral: 'https://console.mistral.ai/api-keys/',
+	opencode: 'https://opencode.ai/auth',
+	openrouter: 'https://openrouter.ai/settings/keys'
+};
 
 /** Why a pasted key cannot be one, or null: a key never holds a space or a line break. */
 export function keyProblem(key: string): string | null {
 	return /\s/.test(key.trim()) ? t('settings.keyHasSpaces') : null;
+}
+
+export function findCatalogProviderForView(
+	catalogProviders: import('$lib/ipc/bindings/CatalogProviderView').CatalogProviderView[] | undefined,
+	provider: ProviderView,
+): import('$lib/ipc/bindings/CatalogProviderView').CatalogProviderView | null {
+	if (!catalogProviders || catalogProviders.length === 0) return null;
+	if (provider.endpoint.includes('opencode.ai/inference/go')) {
+		return catalogProviders.find((p) => p.id === 'opencode-go') ?? null;
+	}
+	if (provider.endpoint.includes('opencode.ai/inference')) {
+		return catalogProviders.find((p) => p.id === 'opencode') ?? null;
+	}
+	if (provider.logo) {
+		const byLogo = catalogProviders.find((p) => p.logo === provider.logo);
+		if (byLogo) return byLogo;
+	}
+	return catalogProviders.find((p) => p.id === provider.id) ?? null;
+}
+
+export function findCatalogModelForView(
+	catalogProvider: import('$lib/ipc/bindings/CatalogProviderView').CatalogProviderView | null | undefined,
+	model: ModelView,
+): import('$lib/ipc/bindings/CatalogModelView').CatalogModelView | null {
+	if (!catalogProvider) return null;
+	return (
+		catalogProvider.models.find((m) => m.id === model.api_model || m.id === model.id) ?? null
+	);
 }
 

@@ -352,6 +352,10 @@ export type * from './bindings/PermissionsDefault'
 export type * from './bindings/ProvidersFile'
 export type * from './bindings/ProviderView'
 export type * from './bindings/ProviderTemplate'
+export type * from './bindings/CatalogStateView'
+export type * from './bindings/CatalogProviderView'
+export type * from './bindings/CatalogModelView'
+export type * from './bindings/CatalogPricingView'
 export type * from './bindings/UsageStats'
 export type * from './bindings/UsageRow'
 export type * from './bindings/GoQuota'
@@ -362,6 +366,7 @@ export type * from './bindings/ProviderPatch'
 export type * from './bindings/ModelPatch'
 export type * from './bindings/PricingView'
 export type * from './bindings/PricingEdit'
+import type { CatalogStateView } from './bindings/CatalogStateView'
 import type { ProvidersFile } from './bindings/ProvidersFile'
 import type { ProviderTemplate } from './bindings/ProviderTemplate'
 import type { UsageStats } from './bindings/UsageStats'
@@ -389,11 +394,38 @@ export const modelCreate = (providerId: string, modelId: string, patch: ModelPat
 /** Writes 0 for every missing input, output and cache-read price, in one edit. */
 export const providersFillMissingPrices = (revision: string) =>
   call<ProvidersFile>('providers_fill_missing_prices', { revision })
-/** The providers Bricks adds in one step (OpenCode Go and Zen, one API each). */
+/** Curated models.dev snapshot + local cache state. */
+export const catalogState = () => call<CatalogStateView>('catalog_state')
+/** Manually refreshes models.dev into `<bricks_home>/catalog-cache.json`. */
+export const catalogRefresh = () => call<CatalogStateView>('catalog_refresh')
+/** The native provider templates in display order. */
 export const providerTemplates = () => call<ProviderTemplate[]>('provider_templates')
-/** Adds a template's provider with its current models (read from models.dev) and the key. */
-export const providerCreateFromTemplate = (templateId: string, apiKey: string | null, revision: string) =>
-  call<ProvidersFile>('provider_create_from_template', { templateId, apiKey, revision })
+/** Adds a template's provider with its selected (or all curated) models and the key. */
+export const providerCreateFromTemplate = (
+  templateId: string,
+  apiKey: string | null,
+  revision: string,
+  selectedModelIds?: string[] | null,
+) =>
+  call<ProvidersFile>('provider_create_from_template', {
+    templateId,
+    apiKey,
+    selectedModelIds: selectedModelIds ?? null,
+    revision,
+  })
+/** Appends selected curated models from a native template to an existing provider. */
+export const providerAddCatalogModels = (
+  providerId: string,
+  templateId: string,
+  selectedModelIds: string[],
+  revision: string,
+) =>
+  call<ProvidersFile>('provider_add_catalog_models', {
+    providerId,
+    templateId,
+    selectedModelIds,
+    revision,
+  })
 /** Daily usage per provider and model, from the usage ledger. */
 export const usageStats = () => call<UsageStats>('usage_stats')
 /** How much of OpenCode Go's limits the provider's key has used; null when unknown. */
