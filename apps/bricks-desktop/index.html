@@ -10,7 +10,7 @@
     <script>
       try {
         var saved = localStorage.getItem('bricks.lastTheme');
-        var dark = saved === 'dark' || (saved !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
+        var dark = saved !== 'light';
         if (dark) document.documentElement.classList.add('dark');
       } catch {}
     </script>

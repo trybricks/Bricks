@@ -171,16 +171,22 @@ describe('Composer `+` menu, `/` palette + skills, and bold skills indicator', (
 		document.body.innerHTML = '';
 	});
 
-	it('updates AttachMenu, SkillPicker, and MentionPalette styling and removes Skills from AttachMenu', () => {
+	it('updates AttachMenu, SkillPicker, and MentionPalette styling with browser, @mention, skills, and /commands triggers', () => {
 		const attachSrc = readSrc('lib/features/composer/AttachMenu.tsx');
 		expect(attachSrc).toContain('min-w-52 rounded-xl p-1.5 shadow-float');
 		expect(attachSrc).toContain('sideOffset={8}');
 		expect(attachSrc).toContain('h-9 gap-2.5 rounded-lg px-2.5 text-ui');
 		expect(attachSrc).toContain('DropdownMenuSeparator');
 		expect(attachSrc).toContain('GlobeIcon');
+		expect(attachSrc).toContain('AtSignIcon');
+		expect(attachSrc).toContain('SparklesIcon');
+		expect(attachSrc).toContain('SlashIcon');
 		expect(attachSrc).toContain('onBrowser');
-		expect(attachSrc).not.toContain('onSkills');
-		expect(attachSrc).not.toContain("t('composer.skills')");
+		expect(attachSrc).toContain('onInsertToken');
+		expect(attachSrc).toContain('onOpenSkills');
+		expect(attachSrc).toContain("t('composer.mentionFile')");
+		expect(attachSrc).toContain("t('composer.useSkill')");
+		expect(attachSrc).toContain("t('composer.runCommand')");
 
 		const skillPickerSrc = readSrc('lib/features/composer/SkillPicker.tsx');
 		expect(skillPickerSrc).toContain('rounded-xl border bg-popover');
@@ -257,6 +263,9 @@ describe('Composer `+` menu, `/` palette + skills, and bold skills indicator', (
 			t('composer.files'),
 			t('composer.folder'),
 			t('common.browser'),
+			t('composer.mentionFile'),
+			t('composer.useSkill'),
+			t('composer.runCommand'),
 		]);
 
 		const browserItem = menuItems.find((el) => el.textContent?.trim() === t('common.browser')) as HTMLElement | undefined;

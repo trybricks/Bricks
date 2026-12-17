@@ -28,10 +28,12 @@ export interface ShellLayout {
  * Spread it onto <TopBar {...controls} />.
  */
 export interface ShellControls {
-	leftPressed: boolean;
+	/** @deprecated Left panel removed; always false when emitted by AppShell. */
+	leftPressed?: boolean;
 	rightPressed: boolean;
 	/** Live inline pixel width of the right pane (0 when closed or overlay), used to align top-bar tabs. */
 	rightPaneWidth?: number;
+	/** @deprecated Left panel removed; undefined when emitted by AppShell. */
 	onToggleLeft?: () => void;
 	onToggleRight?: () => void;
 }

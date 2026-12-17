@@ -37,9 +37,9 @@ const EMPTY_SESSIONS: SessionItem[] = []
 const EMPTY_ITEMS: readonly TimelineItem[] = []
 
 export const DEFAULT_PREFERENCES: Preferences = {
-  theme: 'system',
-  left_open: true,
-  right_open: true,
+  theme: 'dark',
+  left_open: false,
+  right_open: false,
   left_width: 250,
   right_width: 560,
   terminal_open: false,
@@ -185,6 +185,41 @@ class AppStore extends ObservableStore {
   /** The conversations of a project, most recent first (as loaded). */
   sessionsOf(projectId: string): SessionItem[] {
     return this.sessionsByProject.get(projectId) ?? EMPTY_SESSIONS
+  }
+
+  /** All non-side-question sessions across every project, most recently updated first. */
+  get allSessions(): SessionItem[] {
+    const out: SessionItem[] = []
+    for (const list of this.sessionsByProject.values()) {
+      for (const s of list) {
+        if (!s.side_question) out.push(s)
+      }
+    }
+    return out.sort((a, b) => (b.updated_at || b.created_at) - (a.updated_at || a.created_at))
+  }
+
+  /** The session referenced by `prefs.last_session_id` if it still exists in loaded projects. */
+  get resumableSession(): SessionItem | null {
+    const sid = this.prefs.last_session_id
+    if (!sid) return null
+    for (const list of this.sessionsByProject.values()) {
+      const hit = list.find((s) => s.id === sid && !s.side_question)
+      if (hit) return hit
+    }
+    return null
+  }
+
+  /** Reopens `prefs.last_session_id` in its project if still valid. */
+  async resumeLastSession(): Promise<boolean> {
+    const target = this.resumableSession
+    if (!target) return false
+    const pid = target.project_id ?? this.projectOf(target.id)
+    if (pid && pid !== this.currentProjectId) {
+      await this.selectProject(pid)
+    }
+    if (pid && this.requireFolder(pid, () => this.resumeLastSession())) return false
+    const conv = await this.openSession(target.id)
+    return conv !== null
   }
 
   /** The pinned conversations that still exist, most recently pinned first. */
@@ -464,8 +499,6 @@ class AppStore extends ObservableStore {
         projects.find((p) => p.id === prefs.last_project_id && !p.missing) ?? projects.find((p) => p.chats)
       if (last) {
         await this.selectProject(last.id)
-        const sid = prefs.last_session_id
-        if (sid && this.sessions.some((s) => s.id === sid)) await this.openSession(sid)
       }
     } catch (e) {
       this.startError = ipc.errorMessage(e)
@@ -737,7 +770,6 @@ class AppStore extends ObservableStore {
     }
     this.ensureDraft(projectId)
     this.setCurrentSessionId(null)
-    this.setPrefs({ last_session_id: null })
     this.composerFocus += 1
     this.emit()
   }
@@ -967,6 +999,7 @@ class AppStore extends ObservableStore {
       nextConversations.delete(sessionId)
       this.conversations = nextConversations
       if (this.currentSessionId === sessionId) this.setCurrentSessionId(null)
+    if (this.prefs.last_session_id === sessionId) this.setPrefs({ last_session_id: null })
       this.emit()
     } catch (e) {
       this.fail(e)
@@ -1195,6 +1228,7 @@ class AppStore extends ObservableStore {
     }
     this.sessionsByProject = nextSessions
     if (this.currentSessionId === sessionId) this.setCurrentSessionId(null)
+    if (this.prefs.last_session_id === sessionId) this.setPrefs({ last_session_id: null })
     if (this.activeSideQuestionId === sessionId) {
       this.activeSideQuestionId = null
       this.openSideViews = this.openSideViews.filter((v) => v !== 'side-question')

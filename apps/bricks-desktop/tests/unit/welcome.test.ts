@@ -80,16 +80,10 @@ describe('the welcome view', () => {
 		expect(html).toContain('alt=""');
 	});
 
-	it('is shown only for a project with no open conversation, and the provider message stays', () => {
-		const app = source('App.tsx');
-		expect(app).toMatch(/!hasProviders\s*\?[^]*app\.noProviderConfigured[^]*currentProject\s*\?\s*\(\s*<WelcomeView onPick=\{pickStarter\}[^>]*\/>/);
-	});
-
-	it('picking a suggestion fills the composer and focuses it, without sending', () => {
-		const app = source('App.tsx');
-		const pick = app.slice(app.indexOf('const pickStarter'), app.indexOf('const toggleReader'));
-		expect(pick).toContain('prefillDraft(draft, text)');
-		expect(pick).toContain('app.bumpComposerFocus()');
-		expect(pick).not.toMatch(/send|newConversation/);
+	it('SessionPage shows the provider setup prompt when no provider is configured', () => {
+		const sessionPage = source('lib/features/conversation/SessionPage.tsx');
+		expect(sessionPage).toContain('!hasProviders');
+		expect(sessionPage).toContain("t('app.noProviderConfigured')");
+		expect(sessionPage).toContain("router.openSettings('models')");
 	});
 });

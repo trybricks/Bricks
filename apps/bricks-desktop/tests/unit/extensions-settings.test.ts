@@ -233,7 +233,8 @@ describe('the grants read again when the window comes back', () => {
 
 describe('the Extensions section of the settings', () => {
 	const page = src('lib/features/settings/SettingsPage.tsx');
-	const agentGroup = page.slice(page.indexOf("t('settings.groupAgent')"), page.indexOf("t('settings.groupData')"));
+	const sectionsStart = page.indexOf('const SECTIONS: Section[] = [');
+	const agentGroup = page.slice(page.indexOf("id: 'profiles'", sectionsStart), page.indexOf("id: 'usage'", sectionsStart));
 
 	it('is a section named Extensions, showing ExtensionsSettings', () => {
 		expect(page).toContain(

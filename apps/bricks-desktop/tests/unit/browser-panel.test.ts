@@ -248,7 +248,9 @@ describe('TopBar redesigned right controls', () => {
     expect(iconList).toContain('panel-right-close')
     expect(iconList).not.toContain('globe')
     expect(html).toContain('aria-pressed="true"')
-    expect(visible(html)).toBe('')
+    const groupMatch = html.match(/<div[^>]*role="group"[^>]*>([\s\S]*?)<\/div><\/header>/)
+    expect(groupMatch).not.toBeNull()
+    expect(visible(groupMatch![1])).toBe('')
   })
 })
 

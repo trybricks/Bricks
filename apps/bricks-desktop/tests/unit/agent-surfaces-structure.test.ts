@@ -14,6 +14,7 @@ const src = (path: string) => readFileSync(join(SRC, path), 'utf8');
 const LINE = 'lib/features/conversation/timeline/AgentLine.tsx';
 const BRANCH = 'lib/features/agents/AgentBranch.tsx';
 const TITLE = 'lib/features/conversation/ConversationTitle.tsx';
+const SESSION_PAGE = 'lib/features/conversation/SessionPage.tsx';
 const APP = 'App.tsx';
 const DISPATCH = 'lib/features/commands/dispatch.ts';
 
@@ -113,30 +114,33 @@ describe('the title bar in a branch (ConversationTitle.tsx)', () => {
 	});
 });
 
-describe('App.tsx: the branch is mounted in the centre', () => {
-	const text = src(APP);
+describe('SessionPage.tsx & App.tsx: the branch is mounted in the centre', () => {
+	const page = src(SESSION_PAGE);
+	const app = src(APP);
 
 	it('mounts AgentBranch for the agent of the open branch, above the conversation', () => {
-		expect(text).toContain("import AgentBranch from '$lib/features/agents/AgentBranch'");
-		const branch = text.indexOf('{current && branchAgent && (');
+		expect(page).toContain("import AgentBranch from '$lib/features/agents/AgentBranch'");
+		const branch = page.indexOf('{current && branchAgent && (');
 		expect(branch).toBeGreaterThan(-1);
-		expect(text.indexOf('<AgentBranch key={branchAgent.id} conversation={current} agent={branchAgent} />')).toBeGreaterThan(branch);
+		expect(page.indexOf('<AgentBranch key={branchAgent.id} conversation={current} agent={branchAgent} />')).toBeGreaterThan(branch);
+		expect(app).toContain("import SessionPage from '$lib/features/conversation/SessionPage'");
+		expect(app).toContain('<SessionPage />');
 	});
 
 	it('keeps the conversation mounted but hidden while a branch is open', () => {
-		expect(text).toContain("branchAgent ? 'hidden' : ''");
-		expect(text).toContain('Kept mounted under a branch');
-		const branch = text.indexOf('<AgentBranch');
-		expect(text.indexOf("branchAgent ? 'hidden' : ''")).toBeGreaterThan(branch);
+		expect(page).toContain("branchAgent && 'hidden'");
+		expect(page).toContain('Kept mounted under a branch');
+		const branch = page.indexOf('<AgentBranch');
+		expect(page.indexOf("branchAgent && 'hidden'")).toBeGreaterThan(branch);
 	});
 
 	it('closes the branch when the session changes', () => {
-		expect(text).toContain('if (id !== branchSessionRef.current) {');
-		expect(text).toContain('ui.closeAgent()');
+		expect(app).toContain('if (id !== branchSessionRef.current) {');
+		expect(app).toContain('ui.closeAgent()');
 	});
 
 	it('no longer mounts the inspector host', () => {
-		expect(text).not.toContain('AgentInspectorHost');
+		expect(app).not.toContain('AgentInspectorHost');
 	});
 });
 

@@ -94,25 +94,25 @@ describe('appearance: bundled Google Sans fonts', () => {
 	});
 });
 
-describe('header: controls, then the title, then the actions', () => {
-	it('TopBar is one draggable row: fixed controls, a title that takes the rest, fixed actions', () => {
+describe('header: history controls, then the Omnibox, then the actions', () => {
+	it('TopBar is one draggable row: history controls, centered Omnibox that takes the rest, fixed actions', () => {
 		const text = src('lib/layout/TopBar.tsx');
 		const left = text.indexOf('<div data-tauri-drag-region className="flex shrink-0 items-center gap-0.5">');
-		const centre = text.indexOf('<div data-tauri-drag-region className="ml-3 flex min-w-0 flex-1 items-center">');
-		const right = text.indexOf(`<div data-tauri-drag-region role="group" aria-label={t('layout.view')} className="flex shrink-0 items-center gap-1">`);
+		const centre = text.indexOf('<div data-tauri-drag-region className="flex min-w-0 flex-1 items-center justify-center px-2">');
+		const right = text.indexOf('role="group"');
 		expect(left).toBeGreaterThan(0);
 		expect(centre).toBeGreaterThan(left);
 		expect(right).toBeGreaterThan(centre);
 	});
 
-	it('the title sits in the middle group, the view toggles and the trailing menu in the last, one evenly spaced row', () => {
+	it('the Omnibox sits in the middle group, the view toggles and the trailing menu in the last, one evenly spaced row', () => {
 		const text = src('lib/layout/TopBar.tsx');
-		const centre = text.indexOf('flex min-w-0 flex-1 items-center');
-		expect(text.indexOf('{title}', centre)).toBeGreaterThan(centre);
-		const right = text.indexOf(`<div data-tauri-drag-region role="group" aria-label={t('layout.view')} className="flex shrink-0 items-center gap-1">`);
+		const centre = text.indexOf('flex min-w-0 flex-1 items-center justify-center px-2');
+		expect(text.indexOf('<Omnibox', centre)).toBeGreaterThan(centre);
+		const right = text.indexOf('role="group"');
 		expect(right).toBeGreaterThan(centre);
-		expect(text.indexOf('{onToggleRight && (', right)).toBeGreaterThan(right);
 		expect(text.indexOf('{trailing}', right)).toBeGreaterThan(right);
+		expect(text.indexOf('{onToggleRight && (', right)).toBeGreaterThan(right);
 	});
 });
 

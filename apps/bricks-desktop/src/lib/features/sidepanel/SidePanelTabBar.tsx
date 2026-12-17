@@ -123,10 +123,10 @@ export function SidePanelTabBar({ onNewTab }: SidePanelTabBarProps) {
               <div
                 key={`browser:${tab.id}`}
                 className={cn(
-                  'group flex max-w-44 min-w-20 shrink items-center rounded-full border border-transparent text-ui transition-colors',
+                  'group flex max-w-44 min-w-20 shrink items-center rounded-lg border border-transparent text-ui transition-colors',
                   selected
-                    ? 'border-border/60 bg-element-selected text-foreground shadow-2xs'
-                    : 'text-muted-foreground hover:bg-element-hover',
+                    ? 'border-border/80 bg-card text-foreground shadow-2xs'
+                    : 'text-muted-foreground hover:bg-element-hover hover:text-foreground',
                 )}
               >
                 <Button
@@ -176,10 +176,10 @@ export function SidePanelTabBar({ onNewTab }: SidePanelTabBarProps) {
                   <div
                     key={`terminal:${session.id}`}
                     className={cn(
-                      'group flex max-w-44 min-w-20 shrink items-center rounded-full border border-transparent text-ui transition-colors',
+                      'group flex max-w-44 min-w-20 shrink items-center rounded-lg border border-transparent text-ui transition-colors',
                       selected
-                        ? 'border-border/60 bg-element-selected text-foreground shadow-2xs'
-                        : 'text-muted-foreground hover:bg-element-hover',
+                        ? 'border-border/80 bg-card text-foreground shadow-2xs'
+                        : 'text-muted-foreground hover:bg-element-hover hover:text-foreground',
                     )}
                   >
                     <Button
@@ -220,10 +220,10 @@ export function SidePanelTabBar({ onNewTab }: SidePanelTabBarProps) {
               <div
                 key={`view:${view}`}
                 className={cn(
-                  'group flex max-w-44 min-w-20 shrink items-center rounded-full border border-transparent text-ui transition-colors',
+                  'group flex max-w-44 min-w-20 shrink items-center rounded-lg border border-transparent text-ui transition-colors',
                   selected
-                    ? 'border-border/60 bg-element-selected text-foreground shadow-2xs'
-                    : 'text-muted-foreground hover:bg-element-hover',
+                    ? 'border-border/80 bg-card text-foreground shadow-2xs'
+                    : 'text-muted-foreground hover:bg-element-hover hover:text-foreground',
                 )}
               >
                 <Button

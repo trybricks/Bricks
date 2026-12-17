@@ -1,7 +1,6 @@
 // The shell redesign: pinned conversations in the app store (order, removal, missing ids, the
-// debounced save, a deleted conversation unpinned), the navigation and title markup, the streaming
-// caret removed, the message rail's grains, and the theme cross-fade (only
-// when the look changes and reduced motion is not asked for).
+// debounced save, a deleted conversation unpinned), the streaming caret removed, the message rail's
+// grains, and the theme cross-fade (only when the look changes and reduced motion is not asked for).
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -110,32 +109,6 @@ describe('pinned conversations', () => {
 		expect(app.prefs.pinned_sessions).toEqual(['s_2']);
 		vi.advanceTimersByTime(300);
 		expect(ipc.prefsSet.mock.calls.at(-1)?.[0].pinned_sessions).toEqual(['s_2']);
-	});
-});
-
-describe('navigation and title markup', () => {
-	it('the new-project button is an icon labelled by its name, beside the Projects heading', () => {
-		const nav = source('lib/features/navigation/NavigationPanel.tsx');
-		expect(nav).toContain("aria-label={t('navigation.newProject')}");
-		expect(nav).not.toMatch(/>\s*\{t\('navigation\.newProject'\)\}/);
-		expect(nav.indexOf("t('navigation.projects')")).toBeLessThan(nav.lastIndexOf('<PlusIcon'));
-	});
-
-	it('the pinned section comes before the projects', () => {
-		const nav = source('lib/features/navigation/NavigationPanel.tsx');
-		expect(nav.indexOf('pinnedSessions.length > 0')).toBeGreaterThan(-1);
-		expect(nav.indexOf('pinnedSessions.length > 0')).toBeLessThan(nav.indexOf("t('navigation.projects')"));
-	});
-
-	it('the settings footer has no top border', () => {
-		const nav = source('lib/features/navigation/NavigationPanel.tsx');
-		const footer = nav.slice(nav.indexOf('</ScrollArea>'));
-		expect(footer).toContain('ui.setSettingsOpen(true)');
-		expect(footer).not.toContain('border-t');
-	});
-
-	it('the project name in the title opens a new conversation in that project', () => {
-		expect(source('lib/features/conversation/ConversationTitle.tsx')).toContain('app.newConversation(project.id)');
 	});
 });
 

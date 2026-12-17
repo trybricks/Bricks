@@ -3,6 +3,7 @@
 // reads the same figures as the card. Same approach as removed-texts.test.ts.
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { fr } from '../../src/lib/i18n/messages/fr';
 import { bound, call, tkey } from './french-keys';
 
 const src = (path: string) => readFileSync(new URL(`../../src/${path}`, import.meta.url), 'utf8');
@@ -14,7 +15,8 @@ describe('context card: compact, one share, one meter, no session block', () => 
 	const card = src(CARD);
 
 	it('keeps the title and reads the share from contextGauge and the figures from formatShort', () => {
-		expect(card).toContain(`<SectionCard ${bound('title', 'Contexte')}>`);
+		expect(fr['common.context']).toBe('Contexte');
+		expect(card).toContain(`<SectionCard title={t('common.context')}>`);
 		expect(card).toContain('const status = useConversation(conversation, (c) => c.context) ?? null');
 		expect(card).toContain('const stale = useConversation(conversation, (c) => c.contextStale) ?? false');
 		expect(card).toContain('const gauge = contextGauge(status, stale)');

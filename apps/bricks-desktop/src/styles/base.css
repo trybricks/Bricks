@@ -82,7 +82,7 @@
 	vertical-align: middle;
 }
 
-/* Theme changes cross-fade (see `fade` in theme.svelte.ts); nothing moves with reduced motion. */
+/* Theme changes cross-fade; nothing moves with reduced motion. */
 ::view-transition-old(root),
 ::view-transition-new(root) {
 	animation-duration: 220ms;
@@ -98,30 +98,93 @@
 }
 
 /*
- * Elevation, restrained as in ZCode: layers come first from background contrast and borders;
- * shadows stay soft. xs and sm for controls and rows, md for menus, popovers and dialogs, lg for
- * toasts and rare emphasised cards, the composer its own. Dark mode uses deeper shadows (a light
- * one vanishes) with a hairline highlight on top, so raised surfaces still read.
+ * Architectural elevation, layout widths, and diffuse luminous halos.
+ * Light mode uses crisp slate shadows and frosted surface contrast;
+ * Dark mode pairs deep obsidian grounds with hairline top highlights and soft white ambient halos.
  */
 :root {
+	--conversation-max-width: 56rem;
 	--elevation-xs: 0 1px 2px rgb(0 0 0 / 0.04);
-	--elevation-sm: 0 1px 2px rgb(0 0 0 / 0.04), 0 2px 6px rgb(0 0 0 / 0.04);
-	--elevation-md: 0 2px 4px rgb(0 0 0 / 0.04), 0 8px 24px -6px rgb(0 0 0 / 0.12);
-	--elevation-lg: 0 4px 8px rgb(0 0 0 / 0.05), 0 18px 40px -12px rgb(0 0 0 / 0.2);
-	--elevation-composer: 0 1px 3px rgb(0 0 0 / 0.04), 0 6px 18px rgb(0 0 0 / 0.04);
-	--elevation-float: 0 1px 2px rgb(0 0 0 / 0.04), 0 10px 28px -14px rgb(0 0 0 / 0.2);
-}
-.dark {
-	--elevation-xs: 0 1px 2px rgb(0 0 0 / 0.3);
-	--elevation-sm: inset 0 1px 0 rgb(255 255 255 / 0.03), 0 1px 2px rgb(0 0 0 / 0.3), 0 2px 6px rgb(0 0 0 / 0.25);
-	--elevation-md: inset 0 1px 0 rgb(255 255 255 / 0.04), 0 2px 4px rgb(0 0 0 / 0.3), 0 10px 28px -8px rgb(0 0 0 / 0.55);
-	--elevation-lg: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 4px 8px rgb(0 0 0 / 0.35), 0 22px 48px -12px rgb(0 0 0 / 0.7);
-	--elevation-composer: inset 0 1px 0 rgb(255 255 255 / 0.03), 0 1px 3px rgb(0 0 0 / 0.3), 0 8px 22px rgb(0 0 0 / 0.3);
-	--elevation-float: 0 1px 2px rgb(0 0 0 / 0.3), 0 12px 32px -12px rgb(0 0 0 / 0.6);
+	--elevation-sm: 0 1px 2px rgb(0 0 0 / 0.05), 0 3px 8px rgb(0 0 0 / 0.04);
+	--elevation-md: 0 2px 6px rgb(0 0 0 / 0.05), 0 10px 28px -6px rgb(0 0 0 / 0.12);
+	--elevation-lg: 0 4px 10px rgb(0 0 0 / 0.06), 0 20px 44px -12px rgb(0 0 0 / 0.18);
+	--elevation-composer:
+		0 1px 2px rgb(0 0 0 / 0.04),
+		0 8px 26px -6px rgb(0 0 0 / 0.08),
+		0 0 0 1px rgb(15 15 20 / 0.04);
+	--elevation-float: 0 2px 4px rgb(0 0 0 / 0.05), 0 12px 32px -12px rgb(0 0 0 / 0.18);
+	--halo-omnibox:
+		0 1px 3px rgb(0 0 0 / 0.05),
+		0 10px 28px -10px rgb(0 0 0 / 0.12);
+	--halo-tile:
+		0 1px 2px rgb(0 0 0 / 0.05),
+		0 14px 32px -12px rgb(0 0 0 / 0.14);
+	--halo-tile-hover:
+		0 2px 6px rgb(0 0 0 / 0.07),
+		0 22px 44px -12px rgb(0 0 0 / 0.2);
 }
 
-/* Side panels open and close like shadcn's sidebar: their width (flex-grow) moves
-   over 200 ms, linear. Only right after a toggle, so dragging and window resizes stay immediate. */
+.dark {
+	--elevation-xs: 0 1px 2px rgb(0 0 0 / 0.35);
+	--elevation-sm: inset 0 1px 0 rgb(255 255 255 / 0.04), 0 2px 6px rgb(0 0 0 / 0.35);
+	--elevation-md: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 10px 30px -8px rgb(0 0 0 / 0.6);
+	--elevation-lg: inset 0 1px 0 rgb(255 255 255 / 0.06), 0 24px 52px -12px rgb(0 0 0 / 0.75);
+	--elevation-composer:
+		inset 0 1px 0 rgb(255 255 255 / 0.06),
+		0 10px 34px -10px rgb(0 0 0 / 0.72),
+		0 0 28px -10px rgb(255 255 255 / 0.08);
+	--elevation-float: inset 0 1px 0 rgb(255 255 255 / 0.04), 0 14px 36px -12px rgb(0 0 0 / 0.68);
+	--halo-omnibox:
+		inset 0 1px 0 rgb(255 255 255 / 0.08),
+		0 8px 26px -8px rgb(0 0 0 / 0.7),
+		0 0 24px -8px rgb(255 255 255 / 0.1);
+	--halo-tile:
+		inset 0 1px 0 rgb(255 255 255 / 0.08),
+		0 18px 40px -14px rgb(0 0 0 / 0.8),
+		0 14px 30px -16px rgb(255 255 255 / 0.12);
+	--halo-tile-hover:
+		inset 0 1px 0 rgb(255 255 255 / 0.14),
+		0 24px 48px -12px rgb(0 0 0 / 0.85),
+		0 18px 38px -14px rgb(255 255 255 / 0.2);
+}
+
+/* Soft floor reflection beneath Home tiles */
+.tile-reflection {
+	position: relative;
+}
+.tile-reflection::after {
+	content: '';
+	pointer-events: none;
+	position: absolute;
+	left: 16%;
+	right: 16%;
+	bottom: -14px;
+	height: 14px;
+	border-radius: 9999px;
+	background: radial-gradient(ellipse at center, rgb(0 0 0 / 0.18) 0%, transparent 72%);
+	filter: blur(8px);
+	opacity: 0.7;
+	transition: opacity 200ms ease, transform 200ms ease;
+}
+.dark .tile-reflection::after {
+	background: radial-gradient(ellipse at center, rgb(255 255 255 / 0.22) 0%, transparent 72%);
+}
+.tile-reflection:hover::after,
+.tile-reflection:focus-visible::after {
+	opacity: 1;
+	transform: scaleX(1.08);
+}
+@media (prefers-reduced-motion: reduce) {
+	.tile-reflection::after {
+		transition: none;
+	}
+	.tile-reflection:hover::after,
+	.tile-reflection:focus-visible::after {
+		transform: none;
+	}
+}
+
+/* Side panels open and close smoothly over 200 ms, linear, only right after a toggle. */
 [data-pane-group][data-animating] > [data-pane],
 [data-group][data-animating] > [data-panel] {
 	transition: flex-grow 200ms linear;
@@ -150,8 +213,7 @@
 	}
 }
 
-/* The few native scrollbars left (text fields, code blocks written as HTML, CodeBlock) look like
-   ScrollArea's: a rounded thumb that darkens on hover, no track. */
+/* Native scrollbars (text fields, code blocks, CodeBlock) */
 :is(textarea, .md pre, [data-slot='code-block-content'])::-webkit-scrollbar {
 	width: 10px;
 	height: 10px;

@@ -103,9 +103,9 @@ describe('the theme state starts on the theme last shown', () => {
 		expect(theme.resolved).toBe('dark');
 	});
 
-	it('starts on the system theme when nothing was kept', async () => {
+	it('starts on the dark theme when nothing was kept', async () => {
 		vi.stubGlobal('localStorage', memoryStorage());
 		const { theme } = await import('../../src/lib/theme/theme');
-		expect(theme.mode).toBe('system');
+		expect(theme.mode).toBe('dark');
 	});
 });

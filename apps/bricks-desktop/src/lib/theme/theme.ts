@@ -35,7 +35,7 @@ function systemPrefersDark(): boolean {
 }
 
 class ThemeState extends ObservableStore {
-  #mode: ThemeMode = readLastTheme() ?? 'system'
+  #mode: ThemeMode = readLastTheme() ?? 'dark'
   #systemDark = systemPrefersDark()
 
   get mode(): ThemeMode {

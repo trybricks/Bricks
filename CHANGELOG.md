@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Commit 276 (2026/12/17)
+
+- Redesign `apps/bricks-desktop` around a unified four-route router (`home`, `sessions`, `session`, `settings`), a borderless top bar with history navigation and a local `cmdk` `Omnibox` pill (`Cmd+L`), a `@react-bits` WebGL2 `Galaxy` home page with four reflected icon tiles, a four-column `SessionsPage` with inline rename and native folder reveal, a wider `56rem` `SessionPage` with project and model composer docks, a compact-tabbed collapsible `RightSidebar`, and a scrollable icon-rail `SettingsPage`.
+- Update design tokens (`tokens.json`, dark mode by default, light mode parity, halo and elevation variables), i18n catalogues (`en.ts`, `fr.ts`), and Vitest suites (`156` files, `2054` tests passing), and remove the legacy left sidebar components.
+
 ### Commit 275 (2026/12/14)
 
 - Update long-lived background job integration tests (`bash_run_lifetime.rs`, `projects.rs`, `agents_runtime.rs`) to pass `"is_daemon": true` so session-owned daemon fixtures outlive runs and complete turns immediately under reactive job waiting.
