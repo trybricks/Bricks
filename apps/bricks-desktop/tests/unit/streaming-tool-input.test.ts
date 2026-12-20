@@ -231,7 +231,7 @@ describe('ToolRow live streaming indicator', () => {
 			);
 		});
 
-		expect(plain(target.textContent ?? '')).toContain('Modifie hello.ts');
+		expect(plain(target.textContent ?? '')).toContain('Write');
 		expect(plain(target.textContent ?? '')).toContain('3 lignes · 42 o');
 
 		flushReact(() => {
@@ -245,7 +245,7 @@ describe('ToolRow live streaming indicator', () => {
 			);
 		});
 
-		expect(plain(target.textContent ?? '')).toContain('Modifie hello.ts');
+		expect(plain(target.textContent ?? '')).toContain('Write');
 		expect(plain(target.textContent ?? '')).not.toContain('3 lignes · 42 o');
 	});
 });

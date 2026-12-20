@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Commit 280 (2026/12/20)
+
+- Add pure timeline activity classification and grouping modules (`classifyShell.ts`, `classifyTool.ts`, `groupActivities.ts`) covering exploration, edit (with deduplicated `DiffStat` totals and binary/history fallbacks), computer/browser use, and verification (with aggregated test counts and zero durations on group headers).
+- Add `ActivityGroup.tsx` with `Trace.Collapsible` rendering, auto-open on `running`/`error`, folded state on `ok`/`interrupted`, disambiguated `activityCommandsFailed` label when `testCounts` are shown, and wire grouping into `WorkBlock.tsx` while keeping interleaved thinking-only blocks bridged and trailing thinking visible.
+- Simplify `ToolRow.tsx` to display the raw tool name only when collapsed (with optional `compact` styling) and make every tool row expandable to show its full `Command`/`Input` and `Output` in `CodeBlock`s; update `en.ts`, `fr.ts`, and unit tests.
+- Fix session reload misalignment caused by appended `<project_instructions>` and `<git_status_delta>` blocks on stored user messages: ignore engine context notes in `run_labels.rs` (`user_index_of`) and `conversation.ts` (`loadHistory`), with Rust and TypeScript regression tests.
+
 ### Commit 279 (2026/12/20)
 
 - Align core types in `bricks-types` with AI SDK 7: introduce `FilePart`/`FileData` for mutually exclusive multimodal sources (`Data`, `Url`, `Reference`), upgrade `Usage` with `input_token_details` and `output_token_details` plus `billable_non_cache_tokens()` and `total_with_cache_tokens()`, replace `StreamEvent` with canonical `StreamPart` carrying explicit per-part `id`s, and separate `ModelMessage` from `UIMessage` (`UIMessage::from_model_messages`).

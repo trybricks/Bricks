@@ -98,7 +98,7 @@ describe('AgentBranch: the branch of a finished sub-agent', () => {
 		const workToggle = target.querySelector<HTMLButtonElement>('[data-slot="collapsible-trigger"]');
 		expect(workToggle).not.toBeNull();
 		flushReact(() => workToggle!.click());
-		expect(text()).toContain('A lu a.ts');
+		expect(text()).toContain('Read');
 	});
 
 	it('has no field and no form to write to', () => {

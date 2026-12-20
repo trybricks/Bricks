@@ -13,15 +13,17 @@ import {
   type QuestionItem,
   type ToolItem,
 } from '$lib/state/conversation'
-import { formatBytes, formatToolName, summarizeInput } from '../format'
+import { formatBytes, formatToolName, isRecord, prettyJson } from '../format'
+import { isShellTool } from '../operations'
 import EditRow from './EditRow'
 import ToolImage from './ToolImage'
-import { TOOL_LINE_LABEL, toolLineState, toolTitle } from './toolLine'
+import { TOOL_LINE_LABEL, toolLineState } from './toolLine'
 import { toolIcon } from './toolIcons'
 
 export interface ToolRowProps {
   item: ToolItem
   conversation: Conversation
+  compact?: boolean
 }
 
 /** Lines of output shown at most; the rest stays in the reader and the context. */
@@ -35,6 +37,40 @@ const MCP_IMAGE = /\[image image\/(?:png|jpeg|gif|webp), \d+ bytes\]/
 const EMPTY_EDITS: readonly EditItem[] = []
 const EMPTY_QUESTIONS: readonly QuestionItem[] = []
 
+function clipLines(text: string): string {
+  const trimmed = text.replace(/\n+$/, '')
+  if (!trimmed.trim()) return ''
+  const lines = trimmed.split('\n')
+  return lines.length > MAX_LINES ? `${lines.slice(0, MAX_LINES).join('\n')}\n…` : trimmed
+}
+
+function detailInputFor(
+  name: string,
+  input: unknown,
+  streamingInput?: string,
+): { labelKey: 'conversation.toolCommand' | 'conversation.toolInput'; code: string } | null {
+  if (name === 'Agent') return null
+  if (isShellTool(name) && isRecord(input) && typeof input.command === 'string') {
+    const command = clipLines(input.command)
+    if (command) return { labelKey: 'conversation.toolCommand', code: command }
+  }
+  if (typeof input === 'string') {
+    const code = clipLines(input)
+    if (code) return { labelKey: 'conversation.toolInput', code }
+  } else if (isRecord(input) && Object.keys(input).length > 0) {
+    const code = clipLines(prettyJson(input))
+    if (code) return { labelKey: 'conversation.toolInput', code }
+  } else if (Array.isArray(input) && input.length > 0) {
+    const code = clipLines(prettyJson(input))
+    if (code) return { labelKey: 'conversation.toolInput', code }
+  }
+  if (streamingInput) {
+    const code = clipLines(streamingInput)
+    if (code) return { labelKey: 'conversation.toolInput', code }
+  }
+  return null
+}
+
 function sameArray<T>(a: readonly T[], b: readonly T[]): boolean {
   if (a === b) return true
   if (a.length !== b.length) return false
@@ -44,7 +80,7 @@ function sameArray<T>(a: readonly T[], b: readonly T[]): boolean {
   return true
 }
 
-export function ToolRow({ item, conversation }: ToolRowProps) {
+export function ToolRow({ item, conversation, compact = false }: ToolRowProps) {
   useLanguage()
   const liveConversation =
     conversation && typeof conversation.subscribe === 'function' ? conversation : null
@@ -121,7 +157,7 @@ export function ToolRow({ item, conversation }: ToolRowProps) {
   const status =
     lineState === 'running' ? 'running' : lineState === 'failed' ? 'error' : undefined
   const Icon = toolIcon(currentItem.name)
-  const title = toolTitle(currentItem.name, currentItem.input, lineState, currentItem.streamingInput)
+  const title = formatToolName(currentItem.name)
   const streamingBytes = currentItem.streamingBytes ?? 0
   const streamingSize = streamingBytes > 0 ? formatBytes(streamingBytes) : t('catalog.b', { n: 0 })
   const showsImage =
@@ -129,27 +165,20 @@ export function ToolRow({ item, conversation }: ToolRowProps) {
     (currentItem.name === 'ViewImage' ||
       (currentItem.name === 'Read' && READ_IMAGE.test(currentItem.output ?? '')) ||
       (currentItem.name.startsWith('mcp__') && MCP_IMAGE.test(currentItem.output ?? '')))
-  const computerUseHint = currentItem.name.startsWith('mcp__computer-use__')
-    ? summarizeInput(currentItem.name, currentItem.input)
-    : ''
-  const rawOutput = (currentItem.output ?? '').replace(/\n+$/, '')
-  const output = (() => {
-    if (currentItem.name === 'Agent' || !rawOutput.trim() || showsImage) return ''
-    const lines = rawOutput.split('\n')
-    return lines.length > MAX_LINES ? `${lines.slice(0, MAX_LINES).join('\n')}\n…` : rawOutput
-  })()
+  const detailInput = detailInputFor(currentItem.name, currentItem.input, currentItem.streamingInput)
+  const output = currentItem.name === 'Agent' || showsImage ? '' : clipLines(currentItem.output ?? '')
+  const hasDetail = detailInput !== null || output !== ''
 
   const line = (
-    <Trace.Line status={status}>
-      <Trace.Icon>
+    <Trace.Line status={status} className={compact ? 'gap-1.5 text-xs' : undefined}>
+      <Trace.Icon
+        className={compact ? 'size-3.5 [&_svg:not([class*="size-"])]:size-3.5' : undefined}
+      >
         <Icon />
       </Trace.Icon>
-      <Trace.Title
-        title={formatToolName(currentItem.name) !== currentItem.name ? currentItem.name : undefined}
-      >
+      <Trace.Title title={title !== currentItem.name ? currentItem.name : undefined}>
         {title}
       </Trace.Title>
-      {computerUseHint && <span className="min-w-0 truncate">{computerUseHint}</span>}
       {currentItem.inputStreaming && lineState === 'running' && (
         <Trace.Description>
           {t('conversation.toolStreamingStats', {
@@ -177,16 +206,35 @@ export function ToolRow({ item, conversation }: ToolRowProps) {
   return (
     <>
       <div className="flex min-w-0 flex-col gap-1">
-        {output ? (
+        {hasDetail ? (
           <Trace.Collapsible open={open} onOpenChange={setOpen}>
             <Trace.CollapsibleTrigger>{line}</Trace.CollapsibleTrigger>
-            <Trace.CollapsibleContent>
-              <CodeBlock.Root
-                size="sm"
-                variant={lineState === 'failed' ? 'destructive' : 'default'}
-              >
-                <CodeBlock.Content wrap className="max-h-64" code={output} />
-              </CodeBlock.Root>
+            <Trace.CollapsibleContent className="flex min-w-0 flex-col gap-2">
+              {detailInput && (
+                <div className="flex min-w-0 flex-col gap-1">
+                  <span className="text-[11px] font-medium text-muted-foreground">
+                    {t(detailInput.labelKey)}
+                  </span>
+                  <CodeBlock.Root size="sm">
+                    <CodeBlock.Content wrap className="max-h-64" code={detailInput.code} />
+                  </CodeBlock.Root>
+                </div>
+              )}
+              {output && (
+                <div className="flex min-w-0 flex-col gap-1">
+                  {detailInput && (
+                    <span className="text-[11px] font-medium text-muted-foreground">
+                      {t('conversation.toolOutput')}
+                    </span>
+                  )}
+                  <CodeBlock.Root
+                    size="sm"
+                    variant={lineState === 'failed' ? 'destructive' : 'default'}
+                  >
+                    <CodeBlock.Content wrap className="max-h-64" code={output} />
+                  </CodeBlock.Root>
+                </div>
+              )}
             </Trace.CollapsibleContent>
           </Trace.Collapsible>
         ) : (

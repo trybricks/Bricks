@@ -10,11 +10,10 @@
 //! refused for good by this process, so a run still draining its events
 //! cannot recreate the file.
 
-use super::conversations::message_text;
 use super::{error, invalid, io_error};
 use crate::contract::{IpcErrorCode, IpcResult, RunLabel};
 use crate::i18n::{msg, tr};
-use bricks_types::{Message, Role};
+use bricks_types::{ContentBlock, Message, MessageContent, Role};
 use parking_lot::Mutex;
 use std::collections::HashSet;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -34,6 +33,32 @@ pub fn user_count(history: &[Message]) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
 
+/// A per-turn context note the engine appends onto a user message so the
+/// system prompt keeps its KV cache (`crates/bricks-agent` `runner.rs`,
+/// `instruction_files.rs`, `request_env.rs`).
+fn is_engine_context_note(text: &str) -> bool {
+    let t = text.trim();
+    ((t.starts_with("<project_instructions>") || t.starts_with("<project_instructions "))
+        && t.ends_with("</project_instructions>"))
+        || (t.starts_with("<git_status_delta>") && t.ends_with("</git_status_delta>"))
+}
+
+fn user_prompt_text(m: &Message) -> String {
+    match &m.content {
+        MessageContent::Text(t) => t.clone(),
+        MessageContent::Blocks(blocks) => blocks
+            .iter()
+            .filter_map(|b| match b {
+                ContentBlock::Text { text } if !is_engine_context_note(text) => {
+                    Some(text.as_str())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+    }
+}
+
 /// The index, among the user-role messages of `history`, of the message a run
 /// added: the first one from `base` (the user messages before the run) whose
 /// text is `prompt`. Only the few messages the engine puts before the prompt
@@ -47,7 +72,7 @@ pub fn user_index_of(history: &[Message], base: u32, prompt: &str) -> Option<u32
         .enumerate()
         .skip(base as usize)
         .take(PROMPT_WINDOW)
-        .find(|(_, m)| message_text(m) == prompt)
+        .find(|(_, m)| user_prompt_text(m) == prompt)
         .map(|(i, _)| u32::try_from(i).unwrap_or(u32::MAX))
 }
 
@@ -348,6 +373,34 @@ mod tests {
         let history = vec![user("autre")];
         assert_eq!(user_index_of(&history, 0, "absent"), None);
         assert_eq!(user_count(&[]), 0);
+    }
+
+    #[test]
+    fn appended_engine_context_notes_do_not_break_prompt_matching() {
+        let mut with_instructions = Message::user("Explique ce module");
+        with_instructions.content = MessageContent::Blocks(vec![
+            ContentBlock::Text {
+                text: "Explique ce module".into(),
+            },
+            ContentBlock::Text {
+                text: "<project_instructions>\n<instruction_file path=\"AGENTS.md\">rules</instruction_file>\n</project_instructions>".into(),
+            },
+        ]);
+        let mut with_delta = Message::user("Relance les tests");
+        with_delta.content = MessageContent::Blocks(vec![
+            ContentBlock::Text {
+                text: "Relance les tests".into(),
+            },
+            ContentBlock::Text {
+                text: "<project_instructions delta=\"true\">\nupdated\n</project_instructions>".into(),
+            },
+            ContentBlock::Text {
+                text: "<git_status_delta>\nM src/lib.rs\n</git_status_delta>".into(),
+            },
+        ]);
+        let history = vec![with_instructions, with_delta];
+        assert_eq!(user_index_of(&history, 0, "Explique ce module"), Some(0));
+        assert_eq!(user_index_of(&history, 1, "Relance les tests"), Some(1));
     }
 
     #[test]

@@ -553,6 +553,20 @@ export function isTeamDelivery(text: string): boolean {
   return /^\[Messagent m\d{4} from /.test(t) || /^\[sub_\d{4} · .+ ended: /.test(t) || t.startsWith('[Messagent] ')
 }
 
+/**
+ * A per-turn context note the engine appends onto a user message so the
+ * system prompt keeps its KV cache (crates/bricks-agent `runner.rs`,
+ * `instruction_files.rs`, `request_env.rs`). The person did not type it.
+ */
+function isEngineContextNote(text: string): boolean {
+  const t = text.trim()
+  return (
+    ((t.startsWith('<project_instructions>') || t.startsWith('<project_instructions ')) &&
+      t.endsWith('</project_instructions>')) ||
+    (t.startsWith('<git_status_delta>') && t.endsWith('</git_status_delta>'))
+  )
+}
+
 /** The cost of a stored run, from its record; `null` for a record written before usage was kept. */
 function usageOfRecord(usage: NonNullable<RunRecord['usage']> | null): RunUsageView | null {
   if (!usage) return null
@@ -1134,7 +1148,13 @@ export class Conversation extends ObservableStore {
           case 'text':
             if (!block.text.trim()) break
             // Only user text: an assistant text is never hidden, whatever it contains.
-            if (msg.role === 'user' && (isEngineSkillActivation(block.text) || isTeamDelivery(block.text))) break
+            if (
+              msg.role === 'user' &&
+              (isEngineSkillActivation(block.text) ||
+                isTeamDelivery(block.text) ||
+                isEngineContextNote(block.text))
+            )
+              break
             if (msg.role === 'user') {
               const item: UserItem = { kind: 'user', id: localId('u'), text: block.text, attachments: [] }
               items.push(item)
