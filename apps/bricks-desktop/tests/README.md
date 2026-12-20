@@ -20,8 +20,6 @@ Rust tests use temporary folders (`tempfile`, a temporary Bricks home); none rea
   theme and colours, context line, tool lines, run summary, terminals (with fake xterm/PTY ports).
 - `src-tauri/tests/`: Rust integration tests: slash command mapping, provider and profile editing,
   preferences, skills prompt, run labels.
-- `tests/e2e/`: WebdriverIO + `tauri-driver` specs. Tauri WebDriver runs on Linux and Windows only
-  (no WKWebView driver on macOS); the WebdriverIO dependencies are not installed by default.
 
 ## Manual checks on macOS
 

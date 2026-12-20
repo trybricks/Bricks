@@ -1,19 +1,16 @@
 //! The rename from `cersei` to `bricks` stays done: no workspace package
 //! keeps an old name, and no code or manifest imports or paths an old crate
 //! (`cersei_*`, `cersei::`). External identities stay on purpose and are not
-//! searched for: the `CERSEI_*` variables, the `cersei-envd` binary, the
-//! docker labels and images, the user agent, and frozen captured fixtures.
-//! Docs and wiki are not scanned.
+//! searched for: the `CERSEI_*` variables, the docker labels and images, the
+//! user agent, and frozen captured fixtures. Docs and wiki are not scanned.
 
 use std::path::{Path, PathBuf};
 
 /// Files that keep an old spelling for a reason the rename does not change:
-/// a frozen captured output, and the source file name of the `cersei-envd`
-/// binary (its binary name is the external identity, see Cargo.toml).
+/// frozen captured outputs.
 const ALLOWED: &[&str] = &[
     "crates/bricks-compression/tests/support/cases.rs",
     "crates/bricks-compression/tests/fixtures/",
-    "crates/bricks-vms/Cargo.toml",
 ];
 
 fn repo_root() -> PathBuf {
@@ -139,11 +136,7 @@ fn no_active_import_or_path_of_an_old_crate_name() {
 }
 
 #[test]
-fn the_external_identities_are_the_only_old_spellings_kept() {
-    // The binary name is the identity that stays.
-    let root = repo_root();
-    let vms = std::fs::read_to_string(root.join("crates/bricks-vms/Cargo.toml")).unwrap();
-    assert!(vms.contains("name = \"cersei-envd\""), "{vms}");
+fn old_path_matcher_ignores_renamed_and_env_spellings() {
     assert!(old_paths("use cersei_envd;").len() == 1);
     assert!(old_paths("bricks_cersei_x").is_empty());
     assert!(old_paths("CERSEI_TEST_VAR").is_empty());

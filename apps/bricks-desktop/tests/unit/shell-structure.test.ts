@@ -43,7 +43,6 @@ function icons(html: string): string[] {
 
 describe('TopBar: the controls reflect the unified Omnibox and right-panel architecture', () => {
 	const base = {
-		onToggleContext: () => {},
 		onToggleRight: () => {},
 	};
 
@@ -68,9 +67,9 @@ describe('TopBar: the controls reflect the unified Omnibox and right-panel archi
 		expect(shown).toContain('panel-right-close');
 	});
 
-	it('shows the context icon and optional maximize/minimize toggle, without old per-tool toggles', () => {
+	it('shows the optional maximize/minimize toggle, without old per-tool or context toggles', () => {
 		const collapsed = icons(renderHtml(TopBar, { ...base, rightPressed: false }));
-		expect(collapsed).toContain('file-text');
+		expect(collapsed).not.toContain('file-text');
 		expect(collapsed).not.toContain('terminal');
 		expect(collapsed).not.toContain('git-compare');
 		expect(collapsed).not.toContain('book-open');

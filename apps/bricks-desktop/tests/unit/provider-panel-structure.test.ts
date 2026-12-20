@@ -74,7 +74,7 @@ describe('the App: the settings page replaces the dialog', () => {
 
 	it('mounts it as a center route when route === settings', () => {
 		expect(app).toContain("route === 'settings' ? (");
-		expect(app).toContain('<SettingsPage systemButtons={systemButtons} />');
+		expect(app).toContain('<SettingsPage />');
 	});
 
 	it('hides the right sidebar outside session routes', () => {

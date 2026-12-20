@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Commit 281 (2026/12/20)
+
+- Remove 6 orphan Rust crates (`bricks-tbench`, `bricks-agentrl`, `bricks-agentlang`, `bricks-workflows`, `bricks-vms`, `bricks-lsp`), drop dead modules and unused features/deps in `crates/bricks-tools`, remove `bricks_hooks::ShellHook` and `bricks_config::Projects::registry`, and prune unused Cargo dependencies across the workspace.
+- Clean up `apps/bricks-desktop/src-tauri`: remove unused `image` dep, dead IPC commands (`pty_list`, `attachment_save`, `discard_draft`, `browser_debug_tool`) and handlers, `ripgrep::locate_binary`, unused frontend ACL permissions in `capabilities/default.json`, stale `desktop-schema 2.json`, and 11 unused Store/MSIX icons (updating `desktop_png_icons_match_expected_dimensions_and_variants`).
+- Delete obsolete root scripts and bench data (`sync_cargo.sh`, `scripts/test_sync_cargo.sh`, `scripts/check_publish_order.py`, `scripts/run_tests.sh`, `bench/semantic/`).
+- Purge dead frontend code in `apps/bricks-desktop`: uninstall `zustand`, `recharts`, and `@types/dompurify`; remove unreferenced components/hooks/CSS/assets/scripts (`MentionDeck.tsx`, `RewriteDiff.*`, `ui/chart.tsx`, `ui/sidebar.tsx`, `ui/breadcrumb.tsx`, `ui/bubble/bubble-{group,reactions}.tsx`, `ui/input-group.tsx`, `AdvancedSettings.tsx`, `use-mobile.ts`, `is-mobile.ts`, `welcome/*`, `ConversationTitle.tsx`, `design.html`, `src/design/`, `public/icons.svg`, `scripts/embed-cua-driver.sh`, `tests/e2e/`, `src/lib/layout/README.md`); trim `dotmatrix-core.tsx`, `dotmatrix-hooks.ts`, `dotmatrix-loader.css`, and `MentionDeck.css`; drop unused exports and `@deprecated` layout/settings shims.
+
 ### Commit 280 (2026/12/20)
 
 - Add pure timeline activity classification and grouping modules (`classifyShell.ts`, `classifyTool.ts`, `groupActivities.ts`) covering exploration, edit (with deduplicated `DiffStat` totals and binary/history fallbacks), computer/browser use, and verification (with aggregated test counts and zero durations on group headers).

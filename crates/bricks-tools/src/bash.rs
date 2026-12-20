@@ -325,21 +325,6 @@ impl Tool for BashTool {
             .min(max_cap);
         let want_background = parsed.background == Some(true) || parsed.is_daemon;
 
-        #[cfg(feature = "vms")]
-        if let Some(sandbox) = ctx
-            .extensions
-            .get::<std::sync::Arc<dyn bricks_vms::Sandbox>>()
-        {
-            if want_background || parsed.ready_pattern.is_some() {
-                return ToolResult::error(
-                    "`background`, `is_daemon`, and `ready_pattern` are not available in a \
-                     sandbox: each command runs there on its own and nothing stays supervised. \
-                     Run it without them.",
-                );
-            }
-            return run_in_sandbox(&sandbox, ctx, &parsed.command, timeout).await;
-        }
-
         #[cfg(unix)]
         {
             // What was described for an approval must still be what runs.
@@ -957,68 +942,6 @@ fn launch_failure(e: std::io::Error, started: std::time::Instant) -> ToolResult 
     ToolResult::from_report(report)
 }
 
-#[cfg(feature = "vms")]
-async fn run_in_sandbox(
-    sandbox: &std::sync::Arc<dyn bricks_vms::Sandbox>,
-    ctx: &ToolContext,
-    command: &str,
-    timeout: Duration,
-) -> ToolResult {
-    // A sandbox runs each command on its own: no persistent state.
-    let cancel = ctx
-        .extensions
-        .get::<crate::RunCancel>()
-        .map(|c| c.0.clone());
-    if cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
-        return cancelled_result(Duration::ZERO);
-    }
-    let started = std::time::Instant::now();
-    let req = bricks_vms::RunRequest::new(command.to_string()).timeout(timeout);
-    let commands = sandbox.commands();
-    let res = tokio::select! {
-        r = commands.run(req) => r,
-        _ = async {
-            match &cancel {
-                Some(token) => token.cancelled().await,
-                None => std::future::pending::<()>().await,
-            }
-        } => {
-            return cancelled_result(started.elapsed());
-        }
-    };
-    match res {
-        Ok(out) => {
-            let rg_no_match = !out.timed_out && is_rg_no_match(command, out.exit_code, &out.stderr);
-            let status = if out.timed_out {
-                ToolStatus::TimedOut
-            } else if out.exit_code == 0 || rg_no_match {
-                ToolStatus::Success
-            } else {
-                ToolStatus::Failure
-            };
-            let mut report = ToolReport::new(
-                status,
-                ToolBody::Streams {
-                    stdout: out.stdout,
-                    stderr: out.stderr,
-                },
-            );
-            report.exit_code = (!out.timed_out).then_some(out.exit_code);
-            report.timeout = out.timed_out.then_some(timeout);
-            report.duration = Some(started.elapsed());
-            if rg_no_match {
-                report.notes.push(RG_NO_MATCH_NOTE.to_string());
-            }
-            report.notes.push(format!(
-                "ran in sandbox {} (no state kept between commands)",
-                sandbox.id()
-            ));
-            ToolResult::from_report(report)
-        }
-        Err(e) => ToolResult::error(format!("Sandbox exec failed: {e}")),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1466,98 +1389,5 @@ mod tests {
         }
 
         crate::shell::close_session(&c.session_id).await;
-    }
-
-    #[cfg(all(unix, feature = "vms"))]
-    #[tokio::test]
-    async fn run_in_sandbox_scopes_workdir_avoids_host_prepend_path_and_handles_rg_exit_1() {
-        use bricks_vms::prelude::*;
-
-        let host_dir = tempfile::tempdir().unwrap();
-        std::fs::write(host_dir.path().join("host_only.txt"), "HOST_SECRET\n").unwrap();
-
-        let host_bin = tempfile::tempdir().unwrap();
-        write_fake_bin(host_bin.path(), "bricks-host-only-cmd", "echo host-leaked");
-
-        let vm_root = tempfile::tempdir().unwrap();
-        let rt = LocalProcessRuntime::with_root(vm_root.path()).unwrap();
-        let sb = rt
-            .create(SandboxOpts::image("local").with_workdir("/work"))
-            .await
-            .unwrap();
-        sb.filesystem()
-            .write("/work/sandbox_only.txt", b"SANDBOX_DATA\n")
-            .await
-            .unwrap();
-
-        let c = ctx(host_dir.path());
-        c.extensions.insert(Arc::clone(&sb) as Arc<dyn Sandbox>);
-        c.extensions.insert(ShellConfig {
-            prepend_path: vec![host_bin.path().to_path_buf()],
-            extra_path: vec![host_bin.path().to_path_buf()],
-            ..ShellConfig::default()
-        });
-        let bash = BashTool::default();
-
-        // Workdir isolation: sandbox sees `sandbox_only.txt`, not `host_only.txt`.
-        let ls = bash
-            .execute(serde_json::json!({ "command": "ls" }), &c)
-            .await;
-        assert!(!ls.is_error, "{}", ls.content);
-        assert!(ls.content.contains("sandbox_only.txt"), "{}", ls.content);
-        assert!(!ls.content.contains("host_only.txt"), "{}", ls.content);
-
-        // Host ShellConfig prepend_path/extra_path does not leak into sandbox RunRequest.
-        let leaked = bash
-            .execute(serde_json::json!({ "command": "bricks-host-only-cmd" }), &c)
-            .await;
-        assert!(leaked.is_error, "{}", leaked.content);
-        assert!(
-            !leaked.content.contains("host-leaked"),
-            "{}",
-            leaked.content
-        );
-
-        // `rg` exit code 1 in `run_in_sandbox` -> Success (via a sandbox-local bin).
-        let sb_bin = tempfile::tempdir().unwrap();
-        write_fake_bin(
-            sb_bin.path(),
-            "rg",
-            "case \"$*\" in\n*--bad*) echo err >&2; exit 2 ;;\n*) exit 1 ;;\nesac",
-        );
-        let sb_rg = rt
-            .create(SandboxOpts::image("local").with_workdir("/work").with_env(
-                "PATH",
-                format!(
-                    "{}:{}",
-                    sb_bin.path().display(),
-                    std::env::var("PATH").unwrap_or_default()
-                ),
-            ))
-            .await
-            .unwrap();
-        let c_rg = ctx(host_dir.path());
-        c_rg.extensions.insert(sb_rg as Arc<dyn Sandbox>);
-
-        let ok1 = bash
-            .execute(serde_json::json!({ "command": "rg NOMATCH" }), &c_rg)
-            .await;
-        assert!(!ok1.is_error, "{}", ok1.content);
-        let rep = ok1.report.as_ref().unwrap();
-        assert_eq!(rep.status, ToolStatus::Success);
-        assert_eq!(rep.exit_code, Some(1));
-        assert!(
-            rep.notes
-                .iter()
-                .any(|n| n.contains("ripgrep found no matches")),
-            "{:?}",
-            rep.notes
-        );
-
-        let fail2 = bash
-            .execute(serde_json::json!({ "command": "rg --bad" }), &c_rg)
-            .await;
-        assert!(fail2.is_error, "{}", fail2.content);
-        assert_eq!(fail2.report.as_ref().unwrap().exit_code, Some(2));
     }
 }

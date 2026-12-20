@@ -18,8 +18,6 @@ export interface KeyRevealProps {
   label?: string
   /** Hold with pointer/Enter/Space or toggle for a timed reveal. */
   mode?: KeyRevealMode
-  /** Alias for `mode` kept for compatibility with existing callers. */
-  revealMode?: KeyRevealMode
   /** Maximum time in milliseconds to keep characters visible. */
   hideAfter?: number
   /** Number of leading characters kept visible while masked. */
@@ -75,7 +73,6 @@ export const KeyReveal = React.forwardRef<HTMLInputElement, KeyRevealProps>(func
     value = '',
     label,
     mode,
-    revealMode,
     hideAfter = 5000,
     prefix = 3,
     suffix = 4,
@@ -107,7 +104,7 @@ export const KeyReveal = React.forwardRef<HTMLInputElement, KeyRevealProps>(func
 ) {
   useLanguage()
   const reduce = useReducedMotion()
-  const activeMode: KeyRevealMode = mode ?? revealMode ?? 'hold'
+  const activeMode: KeyRevealMode = mode ?? 'hold'
   const editable = Boolean(onChange)
   const resolvedLabel = label ?? t('settings.apiKey')
 

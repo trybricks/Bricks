@@ -8,7 +8,7 @@ use super::AppState;
 use super::live::{OpenSession, files_dir};
 use crate::contract::{
     AttachmentPreview, AttachmentRef, AttachmentScope, ImportedAttachment, IpcErrorCode, IpcResult,
-    ResolvedAttachment, SavedAttachment,
+    ResolvedAttachment,
 };
 use crate::i18n::{msg, tr};
 use crate::services::attachment_runs;
@@ -77,25 +77,6 @@ impl AppState {
         blocking(move || store::import_path(&drafts, draft_id.as_deref(), &path)).await
     }
 
-    /// Pasted bytes as the first version of the command returned them: a new
-    /// draft's copy, by its absolute path.
-    pub async fn save_pasted(
-        &self,
-        name: String,
-        data_base64: String,
-    ) -> IpcResult<SavedAttachment> {
-        let imported = self
-            .import_attachment_bytes(None, name, data_base64)
-            .await?;
-        let dir = store::draft_attachments(self.drafts_dir(), &imported.draft_id);
-        let path = store::copy_path(&dir, &imported.attachment.id, &imported.attachment.name);
-        Ok(SavedAttachment {
-            path: path.display().to_string(),
-            media_type: imported.attachment.mime,
-            bytes: imported.attachment.size,
-        })
-    }
-
     /// Frees the copy of a draft. Idempotent.
     pub async fn discard_draft_attachment(
         &self,
@@ -128,13 +109,6 @@ impl AppState {
             store::remove_copy(&store::session_attachments(&files), &attachment_id)
         })
         .await
-    }
-
-    /// Removes a draft and its copies. Idempotent.
-    pub async fn discard_draft(&self, draft_id: String) -> IpcResult<()> {
-        check_owner(&draft_id, "brouillon")?;
-        let drafts = self.drafts_dir().to_path_buf();
-        blocking(move || store::discard_draft(&drafts, &draft_id)).await
     }
 
     /// Moves a draft's copies into a session, before its submit. Returns the
@@ -441,7 +415,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_draft_is_discarded_with_its_copies_and_a_bad_owner_is_refused() {
+    async fn a_draft_attachment_is_discarded_and_a_bad_owner_is_refused() {
         let home = tempfile::tempdir().unwrap();
         let st = state(home.path());
         let first = st
@@ -451,8 +425,6 @@ mod tests {
         st.discard_draft_attachment(first.draft_id.clone(), first.attachment.id.clone())
             .await
             .unwrap();
-        st.discard_draft(first.draft_id.clone()).await.unwrap();
-        assert!(!st.drafts_dir().join(&first.draft_id).exists());
         // An owner that is not an opaque id never reaches the disk.
         let err = st
             .discard_draft_attachment("../../x".into(), first.attachment.id.clone())
@@ -468,23 +440,6 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.code, IpcErrorCode::Invalid);
-    }
-
-    #[tokio::test]
-    async fn the_legacy_save_stores_a_draft_copy_by_its_path() {
-        let home = tempfile::tempdir().unwrap();
-        let st = state(home.path());
-        let saved = st
-            .save_pasted("capture.png".into(), b64(b"pas une image"))
-            .await
-            .unwrap();
-        assert!(saved.path.ends_with("-capture.png"), "{}", saved.path);
-        assert_eq!(
-            saved.media_type, "text/plain",
-            "the type comes from the content"
-        );
-        assert!(Path::new(&saved.path).is_file());
-        assert!(Path::new(&saved.path).starts_with(st.drafts_dir()));
     }
 
     fn valid_wide_rgba_png(w: u32, h: u32) -> Vec<u8> {

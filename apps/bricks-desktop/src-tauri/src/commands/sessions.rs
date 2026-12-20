@@ -128,17 +128,3 @@ pub async fn session_snapshot(
 ) -> IpcResult<serde_json::Value> {
     state.snapshot(&session_id)
 }
-
-/// Compatibility: pasted bytes become a draft's copy, returned by its absolute
-/// path. The declared type is not trusted (the content decides) and the import
-/// limits apply. New callers use `attachment_import_bytes`.
-#[tauri::command]
-pub async fn attachment_save(
-    state: State<'_, AppState>,
-    name: String,
-    media_type: String,
-    data_base64: String,
-) -> IpcResult<SavedAttachment> {
-    let _ = media_type;
-    state.save_pasted(name, data_base64).await
-}

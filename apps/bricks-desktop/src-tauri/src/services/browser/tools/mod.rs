@@ -343,23 +343,6 @@ impl Tool for BrowserTool {
     }
 }
 
-/// Shared execution entrypoint used by `commands::browser::browser_debug_tool`.
-#[cfg(debug_assertions)]
-pub async fn execute_debug_tool(
-    browser: &Arc<BrowserService>,
-    _name: &str,
-    input: Value,
-) -> Result<Value, String> {
-    let working_dir = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    let res = execute_browser_action(browser, &input, "browser-debug", &working_dir).await;
-    Ok(json!({
-        "content": res.content,
-        "is_error": res.is_error,
-        "metadata": res.metadata,
-        "has_images": !res.images.is_empty(),
-    }))
-}
-
 fn str_field<'a>(clean: &'a Value, keys: &[&str]) -> Option<&'a str> {
     for key in keys {
         if let Some(s) = clean.get(*key).and_then(Value::as_str) {

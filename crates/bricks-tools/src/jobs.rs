@@ -1046,14 +1046,6 @@ impl Tool for JobTool {
             Ok(r) => r,
             Err(e) => return crate::tool_feedback::invalid_input(self, &input, e),
         };
-        #[cfg(feature = "vms")]
-        if ctx
-            .extensions
-            .get::<std::sync::Arc<dyn bricks_vms::Sandbox>>()
-            .is_some()
-        {
-            return ToolResult::error("background job actions are not available in a sandbox.");
-        }
         let Some(registry) = &self.jobs else {
             return ToolResult::error(NO_REGISTRY_JOB);
         };

@@ -6,14 +6,13 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { bound, call } from './french-keys';
+import { call } from './french-keys';
 
 const SRC = fileURLToPath(new URL('../../src/', import.meta.url));
 const src = (path: string) => readFileSync(join(SRC, path), 'utf8');
 
 const LINE = 'lib/features/conversation/timeline/AgentLine.tsx';
 const BRANCH = 'lib/features/agents/AgentBranch.tsx';
-const TITLE = 'lib/features/conversation/ConversationTitle.tsx';
 const SESSION_PAGE = 'lib/features/conversation/SessionPage.tsx';
 const APP = 'App.tsx';
 const DISPATCH = 'lib/features/commands/dispatch.ts';
@@ -83,34 +82,6 @@ describe('the branch of a sub-agent (AgentBranch.tsx)', () => {
 		expect(text).not.toContain('<textarea');
 		expect(text).not.toContain('<form');
 		expect(text).not.toContain('control(');
-	});
-});
-
-describe('the title bar in a branch (ConversationTitle.tsx)', () => {
-	const text = src(TITLE);
-
-	it('reads the agent of the open branch, and names it after the conversation title', () => {
-		expect(text).toContain("import { agentName } from '$lib/features/agents/branch'");
-		expect(text).toContain('useConversation(conversation, (c) => (agentId ? (c.agents.get(agentId) ?? null) : null)) ?? null');
-		expect(text).toContain('{agentName(branch)}');
-	});
-
-	it('leads back to the conversation: its title is a button that closes the branch, then a slash', () => {
-		expect(text).toMatch(/onClick=\{\(\) => ui\.closeAgent\(\)\}>\s*\{title\}\s*<\/button/);
-		const SLASH = '<BreadcrumbSeparator className="text-muted-foreground/60">/</BreadcrumbSeparator>';
-		const back = text.indexOf('onClick={() => ui.closeAgent()}');
-		const slash = text.indexOf(SLASH, back);
-		const name = text.indexOf('{agentName(branch)}');
-		expect(back).toBeGreaterThan(-1);
-		expect(slash).toBeGreaterThan(back);
-		expect(name).toBeGreaterThan(slash);
-	});
-
-	it('hides the rename pencil in a branch, and the running dot follows the branch', () => {
-		const pencil = text.indexOf(bound('aria-label', 'Modifier le titre'));
-		expect(pencil).toBeGreaterThan(-1);
-		expect(text.slice(0, pencil)).toContain('{conversation && !editing && !branch && (');
-		expect(text).toContain('{(branch ? !branch.endedAt : convRunning) && <StatusDot');
 	});
 });
 

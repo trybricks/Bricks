@@ -4,7 +4,6 @@
 //! and can block, modify, or inject messages.
 
 use async_trait::async_trait;
-use bricks_types::process::NoWindowExt;
 use bricks_types::{Message, ToolChoice};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -86,86 +85,6 @@ pub enum HookAction {
     InjectMessage(Box<Message>),
     /// Adjust active tools, tool choice, or instructions for the upcoming model turn.
     AdjustTurn(TurnAdjustment),
-}
-
-// ─── Shell hook (compat with cc-core HookEntry) ──────────────────────────────
-
-/// A hook that runs a shell command from settings.json configuration.
-pub struct ShellHook {
-    pub command: String,
-    pub hook_events: Vec<HookEvent>,
-    pub blocking: bool,
-    hook_name: String,
-}
-
-impl ShellHook {
-    pub fn new(command: impl Into<String>, events: &[HookEvent], blocking: bool) -> Self {
-        let cmd = command.into();
-        let name = format!("shell:{}", cmd.chars().take(40).collect::<String>());
-        Self {
-            command: cmd,
-            hook_events: events.to_vec(),
-            blocking,
-            hook_name: name,
-        }
-    }
-}
-
-#[async_trait]
-impl Hook for ShellHook {
-    fn events(&self) -> &[HookEvent] {
-        &self.hook_events
-    }
-
-    fn name(&self) -> &str {
-        &self.hook_name
-    }
-
-    async fn on_event(&self, ctx: &HookContext) -> HookAction {
-        let sh = if cfg!(windows) { "cmd" } else { "sh" };
-        let flag = if cfg!(windows) { "/C" } else { "-c" };
-
-        let ctx_json = serde_json::to_string(&serde_json::json!({
-            "event": format!("{:?}", ctx.event),
-            "tool_name": ctx.tool_name,
-            "turn": ctx.turn,
-        }))
-        .unwrap_or_default();
-
-        let mut cmd = std::process::Command::new(sh);
-        cmd.args([flag, &self.command])
-            .env("CERSEI_HOOK_CONTEXT", &ctx_json)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .no_window();
-        let output = match cmd.output() {
-            Ok(o) => o,
-            Err(e) => {
-                tracing::warn!(command = %self.command, error = %e, "Shell hook failed to spawn");
-                return HookAction::Continue;
-            }
-        };
-
-        if output.status.success() {
-            return HookAction::Continue;
-        }
-
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let body = if !stderr.trim().is_empty() {
-            stderr.to_string()
-        } else {
-            stdout.to_string()
-        };
-
-        if self.blocking {
-            HookAction::Block(format!("Hook '{}' failed: {}", self.command, body.trim()))
-        } else {
-            tracing::warn!(command = %self.command, body = %body.trim(), "Shell hook returned non-zero");
-            HookAction::Continue
-        }
-    }
 }
 
 // ─── Hook runner ─────────────────────────────────────────────────────────────

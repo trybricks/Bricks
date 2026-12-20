@@ -277,7 +277,7 @@ export function App() {
     ) : route === 'sessions' ? (
       <SessionsPage />
     ) : route === 'settings' ? (
-      <SettingsPage systemButtons={systemButtons} />
+      <SettingsPage />
     ) : (
       <SessionPage />
     )

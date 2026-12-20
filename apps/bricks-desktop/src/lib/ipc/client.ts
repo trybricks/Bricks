@@ -26,7 +26,6 @@ import type { Project } from './bindings/Project'
 import type { PtyEvent } from './bindings/PtyEvent'
 import type { PtyInfo } from './bindings/PtyInfo'
 import type { PtyOpenRequest } from './bindings/PtyOpenRequest'
-import type { SavedAttachment } from './bindings/SavedAttachment'
 import type { AttachmentScope } from './bindings/AttachmentScope'
 import type { AttachmentRef } from './bindings/AttachmentRef'
 import type { AttachmentPreview } from './bindings/AttachmentPreview'
@@ -235,9 +234,6 @@ export const sessionCommand = (sessionId: string, command: Command, display: str
   call<void>('session_command', { sessionId, command, display })
 export const sessionSnapshot = (sessionId: string) =>
   call<Snapshot>('session_snapshot', { sessionId })
-/** Compatibility: pasted bytes as a draft copy, by its absolute path. Use `attachmentImportBytes`. */
-export const attachmentSave = (name: string, mediaType: string, dataBase64: string) =>
-  call<SavedAttachment>('attachment_save', { name, mediaType, dataBase64 })
 
 // ─── Attachment copies (drafts, sessions) ────────────────────────────────────
 // The desktop copies each attachment at import and keeps the copy under an
@@ -256,12 +252,9 @@ export const discardDraftAttachment = (draftId: string, attachmentId: string) =>
 /** Removes a copy of a session, refused when a sent message refers to it. */
 export const discardSessionAttachment = (sessionId: string, attachmentId: string) =>
   call<void>('discard_session_attachment', { sessionId, attachmentId })
-/** Removes a draft and its copies. */
-export const discardDraft = (draftId: string) => call<void>('discard_draft', { draftId })
 /** Moves a draft's copies into the session, before its submit. */
 export const promoteDraft = (draftId: string, sessionId: string) =>
   call<AttachmentRef[]>('promote_draft', { draftId, sessionId })
-/** Absolute paths of a session's copies, in the order given: what a submit sends. */
 /** The image a tool call showed the model, as a data URL; null when it showed none. */
 export const sessionToolImage = (sessionId: string, toolCallId: string) =>
   call<string | null>('session_tool_image', { sessionId, toolCallId })

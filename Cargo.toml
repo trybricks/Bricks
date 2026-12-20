@@ -12,14 +12,8 @@ members = [
     "crates/bricks-memory",
     "crates/bricks-hooks",
     "crates/bricks-mcp",
-    "crates/bricks-lsp",
     "crates/bricks-compression",
     "crates/bricks-skills",
-    "crates/bricks-vms",
-    "crates/bricks-agentlang",
-    "crates/bricks-agentrl",
-    "crates/bricks-workflows",
-    "crates/bricks-tbench",
     "crates/bricks-web",
     "crates/bricks-testkit",
     "crates/bricks-config",
@@ -40,7 +34,6 @@ categories = ["development-tools", "command-line-utilities"]
 [workspace.dependencies]
 # Async runtime
 tokio = { version = "1.44", features = ["full"] }
-tokio-stream = "0.1"
 tokio-util = { version = "0.7", features = ["codec", "rt"] }
 futures = "0.3"
 async-trait = "0.1"
@@ -69,7 +62,6 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", features = ["serde"] }
 regex = "1"
-walkdir = "2"
 ignore = "0.4.26"
 kodestats = { version = "0.3.1", default-features = false }
 grep = "0.4.1"
@@ -111,13 +103,8 @@ bricks-agent = { path = "crates/bricks-agent", version = "2026.12.14" }
 bricks-memory = { path = "crates/bricks-memory", version = "2026.12.14" }
 bricks-hooks = { path = "crates/bricks-hooks", version = "2026.12.14" }
 bricks-mcp = { path = "crates/bricks-mcp", version = "2026.12.14" }
-bricks-lsp = { path = "crates/bricks-lsp", version = "2026.12.14" }
 bricks-compression = { path = "crates/bricks-compression", version = "2026.12.14" }
 bricks-skills = { path = "crates/bricks-skills", version = "2026.12.14" }
-bricks-vms = { path = "crates/bricks-vms", version = "2026.12.14" }
-bricks-agentlang = { path = "crates/bricks-agentlang", version = "2026.12.14" }
-bricks-agentrl = { path = "crates/bricks-agentrl", version = "2026.12.14" }
-bricks-workflows = { path = "crates/bricks-workflows", version = "2026.12.14" }
 bricks-web = { path = "crates/bricks-web", version = "2026.12.14" }
 bricks-testkit = { path = "crates/bricks-testkit" }
 bricks-config = { path = "crates/bricks-config", version = "2026.12.14" }

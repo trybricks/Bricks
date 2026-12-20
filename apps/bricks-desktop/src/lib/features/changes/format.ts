@@ -9,9 +9,6 @@ const DATE_TIME = dateTimeFormat({
   minute: '2-digit',
 })
 
-/** What the edit counts are: sums of edit operations, not a Git diff. */
-export const editSumLabel = (): string => t('changes.sumOfEditOperationsNotA')
-
 export function formatDateTime(ms: number): string {
   return DATE_TIME.format(new Date(ms))
 }

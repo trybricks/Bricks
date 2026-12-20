@@ -62,12 +62,6 @@ pub async fn discard_session_attachment(
         .await
 }
 
-/// Removes a draft and every copy it holds. Idempotent.
-#[tauri::command]
-pub async fn discard_draft(state: State<'_, AppState>, draft_id: String) -> IpcResult<()> {
-    state.discard_draft(draft_id).await
-}
-
 /// Moves a draft's copies into the session, before its submit. Returns the
 /// copies as the session holds them; nothing when the draft is empty.
 #[tauri::command]

@@ -141,10 +141,8 @@ describe('text direction and links', () => {
 			.sort();
 		// Message blocks come from the Markdown document (sanitizeMarkdown/sanitizeKatex);
 		// highlighted source lines escape every character with escapeHtml;
-		// shadcn ChartStyle renders CSS variables inside <style>;
 		// diagrams use a sanitized SVG inside an opaque, scriptless iframe.
 		expect(withHtml).toEqual([
-			'lib/components/ui/chart.tsx',
 			'lib/features/conversation/markdown/MarkdownView.tsx',
 			'lib/features/reader/ReaderPanel.tsx',
 		]);
@@ -156,7 +154,6 @@ describe('text direction and links', () => {
 		expect(src('lib/features/conversation/markdown/svg-viewer.ts')).toContain("script-src 'none'");
 		expect(src('lib/code-highlight.ts')).toContain('escapeHtml(');
 		expect(src('lib/features/reader/ReaderPanel.tsx')).toContain('highlightLines(');
-		expect(src('lib/components/ui/chart.tsx')).toMatch(/<style\s+dangerouslySetInnerHTML=/);
 	});
 
 	it('user message formatting is rendered as React elements instead of raw HTML', () => {

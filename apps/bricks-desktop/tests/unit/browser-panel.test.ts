@@ -225,11 +225,8 @@ describe('BrowserStore', () => {
 })
 
 describe('TopBar redesigned right controls', () => {
-  it('renders only context, side panel, and conditional fullscreen toggles with zero visible text', () => {
+  it('renders only side panel and conditional fullscreen toggles with zero visible text', () => {
     const html = renderHtml(TopBar, {
-      onToggleLeft: () => {},
-      onToggleContext: () => {},
-      contextPressed: false,
       onToggleSideExpand: () => {},
       sideExpanded: false,
       onToggleRight: () => {},
@@ -237,11 +234,11 @@ describe('TopBar redesigned right controls', () => {
     })
 
     const iconList = icons(html)
-    expect(iconList).toContain('file-text')
     expect(iconList).toContain('maximize')
     expect(iconList).not.toContain('maximize-2')
     expect(iconList).toContain('panel-right-close')
     expect(iconList).not.toContain('globe')
+    expect(iconList).not.toContain('file-text')
     expect(html).toContain('aria-pressed="true"')
     const groupMatch = html.match(/<div[^>]*role="group"[^>]*>([\s\S]*?)<\/div><\/header>/)
     expect(groupMatch).not.toBeNull()

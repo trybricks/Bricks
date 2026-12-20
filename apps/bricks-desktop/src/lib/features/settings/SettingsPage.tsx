@@ -73,12 +73,7 @@ const SECTIONS: Section[] = [
   { id: 'usage', get label() { return t('common.usage') }, icon: ChartColumnIcon, content: UsageSettings, groupBreakBefore: true },
 ]
 
-export interface SettingsPageProps {
-  /** Kept for compatibility with callers passing the window button offset prop. */
-  systemButtons?: boolean
-}
-
-export function SettingsPage({ systemButtons: _systemButtons = false }: SettingsPageProps) {
+export function SettingsPage() {
   useLanguage()
   const settingsSection = useUi((s) => s.settingsSection)
   const railRef = useRef<HTMLElement | null>(null)

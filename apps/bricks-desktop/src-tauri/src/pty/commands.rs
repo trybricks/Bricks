@@ -60,11 +60,3 @@ pub async fn pty_kill(manager: State<'_, PtyManager>, pty_id: String) -> IpcResu
     manager.kill(&pty_id);
     Ok(())
 }
-
-#[tauri::command]
-pub async fn pty_list(
-    manager: State<'_, PtyManager>,
-    project_id: Option<String>,
-) -> IpcResult<Vec<PtyInfo>> {
-    Ok(manager.list(project_id.as_deref()))
-}

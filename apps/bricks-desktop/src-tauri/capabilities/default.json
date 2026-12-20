@@ -7,15 +7,11 @@
     "core:default",
     "core:dialog:default",
     "core:opener:default",
-    "core:notification:default",
-    "core:window-state:default",
-    "core:updater:default",
     "core:window:allow-start-dragging",
     "core:window:allow-show",
     "core:window:allow-minimize",
     "core:window:allow-toggle-maximize",
     "core:window:allow-is-maximized",
-    "core:window:allow-close",
-    "core:window:allow-request-user-attention"
+    "core:window:allow-close"
   ]
 }

@@ -140,13 +140,11 @@ pub fn run() {
             commands::sessions::session_fork_side_question,
             commands::sessions::session_command,
             commands::sessions::session_snapshot,
-            commands::sessions::attachment_save,
             // Attachment copies: drafts, promotion into a session, paths, preview (Sprint 14.7 Lot C)
             commands::attachments::attachment_import_bytes,
             commands::attachments::attachment_import_path,
             commands::attachments::discard_draft_attachment,
             commands::attachments::discard_session_attachment,
-            commands::attachments::discard_draft,
             commands::attachments::promote_draft,
             commands::attachments::session_attachment_paths,
             commands::attachments::attachment_preview,
@@ -164,7 +162,6 @@ pub fn run() {
             pty::commands::pty_write,
             pty::commands::pty_resize,
             pty::commands::pty_kill,
-            pty::commands::pty_list,
             // Paths (orchestrator)
             paths::path_kind,
             // Slash commands
@@ -230,7 +227,6 @@ pub fn run() {
             commands::browser::browser_agent_resume,
             commands::browser::browser_default_download_dir,
             commands::browser::browser_pick_download_dir,
-            commands::browser::browser_debug_tool,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Bricks")

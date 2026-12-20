@@ -118,46 +118,6 @@ export interface Usage {
   billing?: Billing | null
 }
 
-export type FileData =
-  | { type: 'data'; value: string }
-  | { type: 'url'; value: string }
-  | { type: 'reference'; value: string }
-
-export interface FilePart {
-  media_type?: string | null
-  data: FileData
-  filename?: string | null
-}
-
-export type UIToolState =
-  | 'input_streaming'
-  | 'input_available'
-  | 'output_available'
-  | 'output_error'
-
-export type UIMessagePart =
-  | { type: 'text'; text: string }
-  | { type: 'reasoning'; text: string }
-  | {
-      type: 'tool'
-      tool_name: string
-      tool_call_id: string
-      state: UIToolState
-      input?: unknown
-      output?: unknown
-      error?: string | null
-      approval?: string | null
-    }
-  | { type: 'file'; file: FilePart }
-  | { type: 'data'; name: string; payload: unknown }
-
-export interface UIMessage {
-  id: string
-  role: 'user' | 'assistant' | 'system'
-  metadata?: unknown
-  parts: UIMessagePart[]
-}
-
 export interface ContextUsed {
   tokens: number
   upper_bound: number
@@ -659,8 +619,6 @@ export type Event =
   | { type: 'skills_trust_requested'; project: string; sources: SkillSourceInfo[] }
   | { type: 'skills_trust_resolved'; project: string; allowed: boolean; by: string }
   | { type: 'command_rejected'; command: string; reason: string }
-
-export type EventType = Event['type']
 
 /** One delivered event: identifiers are flattened next to the event. */
 export type Envelope = Event & {

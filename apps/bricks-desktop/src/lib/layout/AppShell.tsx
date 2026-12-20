@@ -33,18 +33,12 @@ import { cn } from '$lib/utils'
 const SIDE_ANIMATION_MS = 200
 
 export interface AppShellProps {
-  /** @deprecated Left navigation column removed; kept optional for Wave 1 compat. */
-  left?: ReactNode
   /** Main viewport column. Always mounted, so its state survives right-panel toggles. */
   center: ReactNode
   /** Right side panel column (inline at >= 1200px, Sheet overlay below). */
   right?: ReactNode
   /** Top bar. Receives the toggle controls; defaults to a plain TopBar with those toggles. */
   topbar?: (controls: ShellControls) => ReactNode
-  /** @deprecated Left panel removed; kept optional for Wave 1 compat. */
-  leftOpen?: boolean
-  /** @deprecated Left panel removed; kept optional for Wave 1 compat. */
-  onLeftOpenChange?: (open: boolean) => void
   /** User preference for right side panel visibility. Automatic collapses never change this. */
   rightOpen?: boolean
   onRightOpenChange?: (open: boolean) => void
@@ -55,10 +49,6 @@ export interface AppShellProps {
   rightExpanded?: boolean
   /** When false, hides the visible 1px vertical divider between center and right panel. */
   rightDivider?: boolean
-  /** @deprecated Left panel removed; kept optional for Wave 1 compat. */
-  leftWidth?: number
-  /** @deprecated Left panel removed; kept optional for Wave 1 compat. */
-  onLeftWidthChange?: (width: number) => void
   /** Preferred inline width of the right panel, in px. */
   rightWidth?: number
   onRightWidthChange?: (width: number) => void
@@ -90,14 +80,12 @@ export function AppShell({
   center,
   right,
   topbar,
-  leftOpen: leftOpenProp = false,
   rightOpen: rightOpenProp,
   onRightOpenChange,
   rightOverlayOpen: rightOverlayOpenProp,
   onRightOverlayOpenChange,
   rightExpanded = false,
   rightDivider = true,
-  leftWidth: leftWidthProp = LAYOUT_DEFAULTS.leftWidth,
   rightWidth: rightWidthProp,
   onRightWidthChange,
   rightMaxWidth = LAYOUT_LIMITS.rightMax,
@@ -264,18 +252,14 @@ export function AppShell({
 
   // Latest layout state ref for debounced change emission.
   const latestLayoutRef = useRef<ShellLayout>({
-    leftOpen: leftOpenProp,
     rightOpen,
     terminalOpen: false,
-    leftWidth: leftWidthProp,
     rightWidth,
     terminalRatio: TERMINAL_RATIO.fallback,
   })
   latestLayoutRef.current = {
-    leftOpen: leftOpenProp,
     rightOpen,
     terminalOpen: false,
-    leftWidth: leftWidthProp,
     rightWidth,
     terminalRatio: TERMINAL_RATIO.fallback,
   }
@@ -345,21 +329,12 @@ export function AppShell({
     }
   }, [rightIsOverlay, rightOpen, setRightOpen, setRightOverlay, scheduleEmit])
 
-  const rightPaneWidth = expandedRight
-    ? Math.max(0, bodyWidth)
-    : rightInline
-      ? (sides.right ?? rightWidth)
-      : 0
-
   const controls: ShellControls = useMemo(
     () => ({
-      leftPressed: false,
       rightPressed: rightIsOverlay ? rightOverlay : rightOpen,
-      rightPaneWidth: rightPaneWidth > 0 ? Math.round(rightPaneWidth) : 0,
-      onToggleLeft: undefined,
       onToggleRight: right ? toggleRight : undefined,
     }),
-    [rightIsOverlay, rightOverlay, rightOpen, rightPaneWidth, right, toggleRight],
+    [rightIsOverlay, rightOverlay, rightOpen, right, toggleRight],
   )
 
   return (

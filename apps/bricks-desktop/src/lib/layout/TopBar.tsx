@@ -4,7 +4,6 @@ import {
   ArrowDownCircleIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
-  FileTextIcon,
   LoaderCircleIcon,
   MaximizeIcon,
   MinimizeIcon,
@@ -28,10 +27,6 @@ import type { IconComponent } from './types'
 import { cn } from '$lib/utils'
 
 export interface TopBarProps {
-  /** @deprecated Legacy center title slot; replaced by Omnibox. Kept optional for Wave 1 compat. */
-  title?: ReactNode
-  /** @deprecated Legacy search dialog slot; replaced by Omnibox. Kept optional for Wave 1 compat. */
-  search?: ReactNode
   /** History navigation. Defaults to `router.back()` / `router.forward()` via `useRouter()`. */
   onBack?: () => void
   onForward?: () => void
@@ -41,17 +36,6 @@ export interface TopBarProps {
   actions?: ReactNode
   /** Overflow menu rendered at the left of the right-side control group (defaults to `<PlusMenu />`). */
   trailing?: ReactNode
-  /** Optional global side-panel tab strip (kept optional for Wave 1 compat). */
-  rightTabs?: ReactNode
-  /** @deprecated Live inline pixel width of the right pane (kept optional for Wave 1 compat). */
-  rightPaneWidth?: number
-  /** @deprecated Left panel was removed; kept optional for Wave 1 compat. */
-  leftPressed?: boolean
-  /** @deprecated Left panel was removed; kept optional for Wave 1 compat. */
-  onToggleLeft?: () => void
-  /** Optional context toggle (kept optional for Wave 1 compat). */
-  contextPressed?: boolean
-  onToggleContext?: () => void
   /** Expanded fullscreen state for the active side panel view. Shown only when onToggleSideExpand is set. */
   sideExpanded?: boolean
   onToggleSideExpand?: () => void
@@ -105,9 +89,6 @@ export function TopBar({
   canGoForward,
   actions,
   trailing = <PlusMenu />,
-  rightTabs,
-  contextPressed = false,
-  onToggleContext,
   sideExpanded = false,
   onToggleSideExpand,
   rightPressed = false,
@@ -213,17 +194,6 @@ export function TopBar({
       >
         {actions}
         {trailing}
-        {rightTabs && <div className="hidden min-w-0 max-w-64 shrink items-center lg:flex">{rightTabs}</div>}
-        {onToggleContext && (
-          <PanelToggle
-            ariaLabel={contextPressed ? t('layout.hideContext') : t('layout.showContext')}
-            tooltipShow={t('layout.showContext')}
-            tooltipHide={t('layout.hideContext')}
-            pressed={contextPressed}
-            icon={FileTextIcon}
-            onclick={onToggleContext}
-          />
-        )}
         {onToggleSideExpand && (
           <PanelToggle
             ariaLabel={sideExpanded ? t('layout.restoreSidePanel') : t('layout.expandSidePanel')}
