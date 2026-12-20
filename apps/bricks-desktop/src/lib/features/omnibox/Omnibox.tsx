@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import {
+  BotIcon,
   FolderIcon,
   FolderPlusIcon,
   HomeIcon,
@@ -9,7 +10,7 @@ import {
   SearchIcon,
   SettingsIcon,
 } from 'lucide-react'
-import { t, useLanguage } from '$lib/i18n/i18n'
+import { currentLanguage, t, useLanguage } from '$lib/i18n/i18n'
 import { Button } from '$lib/components/ui/button'
 import {
   Command,
@@ -23,11 +24,24 @@ import {
 import { Popover, PopoverAnchor, PopoverContent } from '$lib/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '$lib/components/ui/tooltip'
 import { app, useApp } from '$lib/state/app'
-import { useConversation } from '$lib/state/conversation'
+import { useConversation, type AgentInfo } from '$lib/state/conversation'
 import { router, useRouter } from '$lib/state/router'
+import { ui, useUi } from '$lib/state/ui'
+import { agentName } from '$lib/features/agents/branch'
+import StatusDot from '$lib/layout/StatusDot'
 import { cn } from '$lib/utils'
 
 const MAX_SESSION_RESULTS = 30
+const EMPTY_AGENTS: readonly AgentInfo[] = []
+
+function sameAgentRefs(
+  a: readonly AgentInfo[] | undefined,
+  b: readonly AgentInfo[] | undefined,
+): boolean {
+  if (a === b) return true
+  if (!a || !b || a.length !== b.length) return false
+  return a.every((item, idx) => item === b[idx])
+}
 
 interface QuickAction {
   id: string
@@ -36,6 +50,28 @@ interface QuickAction {
   icon: typeof HomeIcon
   keywords: string
   run: () => void
+}
+
+function compactSessionAge(timestampMs: number, now: number = Date.now()): string {
+  if (!Number.isFinite(timestampMs) || timestampMs <= 0) return ''
+  const fr = currentLanguage() === 'fr'
+  const startOfDay = (ms: number) => {
+    const d = new Date(ms)
+    return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
+  }
+  const days = Math.max(0, Math.round((startOfDay(now) - startOfDay(timestampMs)) / 86_400_000))
+  if (days === 0) return fr ? 'auj.' : 'today'
+  if (days < 7) return fr ? `${days}j` : `${days}d`
+  if (days < 30) {
+    const weeks = Math.floor(days / 7)
+    return fr ? `${weeks} sem` : `${weeks}w`
+  }
+  if (days < 365) {
+    const months = Math.floor(days / 30)
+    return fr ? `${months} mois` : `${months}mo`
+  }
+  const years = Math.floor(days / 365)
+  return fr ? `${years} an${years > 1 ? 's' : ''}` : `${years}y`
 }
 
 function matchesTerms(haystack: string, terms: string[]): boolean {
@@ -58,8 +94,18 @@ export function Omnibox({ className }: OmniboxProps) {
   const sessionsByProject = useApp((s) => s.sessionsByProject)
   const resumableSession = useApp((s) => s.resumableSession)
 
+  const agentId = useUi((s) => s.agentId)
+
   const convProjectId = useConversation(current, (c) => c.projectId) ?? null
   const convTitle = useConversation(current, (c) => c.title) ?? ''
+  const branch =
+    useConversation(current, (c) => (agentId ? (c.agents.get(agentId) ?? null) : null)) ?? null
+  const convAgents =
+    useConversation(
+      current,
+      (c) => (c.agents.size > 0 ? Array.from(c.agents.values()) : EMPTY_AGENTS),
+      sameAgentRefs,
+    ) ?? EMPTY_AGENTS
 
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
@@ -197,12 +243,24 @@ export function Omnibox({ className }: OmniboxProps) {
       const project = s.project_id ? projectsById.get(s.project_id) : undefined
       const projectName = project && !project.chats ? project.name : t('sessions.chats')
       if (matchesTerms(`${title} ${projectName} ${s.id}`, terms)) {
-        matched.push({ session: s, title, projectName, shortId: s.id.slice(0, 8) })
+        matched.push({
+          session: s,
+          title,
+          projectName,
+          age: compactSessionAge(s.updated_at || s.created_at),
+        })
         if (matched.length >= MAX_SESSION_RESULTS) break
       }
     }
     return matched
   }, [open, allSessions, projectsById, terms])
+
+  const filteredAgents = useMemo(() => {
+    if (!open || !current || convAgents.length === 0) return []
+    return convAgents.filter((agent) =>
+      matchesTerms(`${agentName(agent)} ${agent.spawn.profile} ${agent.id}`, terms),
+    )
+  }, [open, current, convAgents, terms])
 
   const filteredProjects = useMemo(() => {
     if (!open) return []
@@ -281,27 +339,67 @@ export function Omnibox({ className }: OmniboxProps) {
 
             <span className="mx-0.5 h-3.5 w-px shrink-0 bg-border-subtle/80" aria-hidden="true" />
 
-            <button
-              ref={triggerRef}
-              type="button"
-              aria-label={t('omnibox.ariaLabel')}
-              aria-haspopup="dialog"
-              aria-expanded={open}
-              onClick={openOmnibox}
-              className="flex h-6 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-full px-2.5 text-ui outline-none transition-colors hover:bg-element-hover/60 focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              {destinationParts.prefix && (
-                <>
-                  <span className="min-w-0 max-w-[38%] truncate text-muted-foreground">
-                    {destinationParts.prefix}
-                  </span>
-                  <span className="shrink-0 text-muted-foreground/50" aria-hidden="true">
-                    /
-                  </span>
-                </>
-              )}
-              <span className="min-w-0 truncate font-medium text-foreground">{destinationParts.title}</span>
-            </button>
+            {branch ? (
+              <div className="flex h-6 min-w-0 flex-1 items-center justify-center gap-1 px-1.5 text-ui">
+                {destinationParts.prefix && (
+                  <>
+                    <span className="min-w-0 truncate text-muted-foreground">
+                      {destinationParts.prefix}
+                    </span>
+                    <span className="shrink-0 text-muted-foreground/50" aria-hidden="true">
+                      /
+                    </span>
+                  </>
+                )}
+                <button
+                  type="button"
+                  title={destinationParts.title}
+                  onClick={() => ui.closeAgent()}
+                  className="min-w-0 truncate rounded-full px-1.5 py-0.5 text-muted-foreground outline-none transition-colors hover:bg-element-hover/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  {destinationParts.title}
+                </button>
+                <span className="shrink-0 text-muted-foreground/50" aria-hidden="true">
+                  /
+                </span>
+                <button
+                  ref={triggerRef}
+                  type="button"
+                  aria-label={t('omnibox.ariaLabel')}
+                  aria-haspopup="dialog"
+                  aria-expanded={open}
+                  onClick={openOmnibox}
+                  className="flex min-w-0 items-center gap-1.5 rounded-full px-1.5 py-0.5 font-medium text-foreground outline-none transition-colors hover:bg-element-hover/60 focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <span className="min-w-0 truncate">{agentName(branch)}</span>
+                  {!branch.endedAt && (
+                    <StatusDot status="running" label={t('common.running')} className="shrink-0" />
+                  )}
+                </button>
+              </div>
+            ) : (
+              <button
+                ref={triggerRef}
+                type="button"
+                aria-label={t('omnibox.ariaLabel')}
+                aria-haspopup="dialog"
+                aria-expanded={open}
+                onClick={openOmnibox}
+                className="flex h-6 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-full px-2.5 text-ui outline-none transition-colors hover:bg-element-hover/60 focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {destinationParts.prefix && (
+                  <>
+                    <span className="min-w-0 truncate text-muted-foreground">
+                      {destinationParts.prefix}
+                    </span>
+                    <span className="shrink-0 text-muted-foreground/50" aria-hidden="true">
+                      /
+                    </span>
+                  </>
+                )}
+                <span className="min-w-0 truncate font-medium text-foreground">{destinationParts.title}</span>
+              </button>
+            )}
 
             <Tooltip>
               <TooltipTrigger asChild>
@@ -332,7 +430,7 @@ export function Omnibox({ className }: OmniboxProps) {
             inputRef.current?.focus()
           }}
           onCloseAutoFocus={handleCloseAutoFocus}
-          className="w-[max(var(--radix-popover-trigger-width),420px)] max-w-[min(92vw,560px)] overflow-hidden p-0"
+          className="w-[max(var(--radix-popover-trigger-width),420px)] max-w-[min(92vw,720px)] overflow-hidden p-0"
         >
           <Command shouldFilter={false} loop className="bg-transparent">
             <CommandInput
@@ -371,13 +469,39 @@ export function Omnibox({ className }: OmniboxProps) {
                 </CommandGroup>
               )}
 
-              {quickActions.length > 0 && (filteredSessions.length > 0 || filteredProjects.length > 0) && (
+              {quickActions.length > 0 &&
+                (filteredAgents.length > 0 || filteredSessions.length > 0 || filteredProjects.length > 0) && (
+                  <CommandSeparator />
+                )}
+
+              {filteredAgents.length > 0 && (
+                <CommandGroup heading={t('omnibox.groupAgents')}>
+                  {filteredAgents.map((agent) => (
+                    <CommandItem
+                      key={agent.id}
+                      value={`agent:${agent.id}`}
+                      onSelect={() => runAction(() => ui.openAgent(agent.id))}
+                    >
+                      <BotIcon aria-hidden="true" />
+                      <span className="min-w-0 flex-1 truncate">{agentName(agent)}</span>
+                      <span className="ml-auto flex shrink-0 items-center gap-1.5 text-caption text-muted-foreground">
+                        {agent.spawn.profile && <span className="max-w-28 truncate">{agent.spawn.profile}</span>}
+                        {!agent.endedAt && (
+                          <StatusDot status="running" label={t('common.running')} className="shrink-0" />
+                        )}
+                      </span>
+                    </CommandItem>
+                  ))}
+                </CommandGroup>
+              )}
+
+              {filteredAgents.length > 0 && (filteredSessions.length > 0 || filteredProjects.length > 0) && (
                 <CommandSeparator />
               )}
 
               {filteredSessions.length > 0 && (
                 <CommandGroup heading={t('omnibox.groupSessions')}>
-                  {filteredSessions.map(({ session, title, projectName, shortId }) => (
+                  {filteredSessions.map(({ session, title, projectName, age }) => (
                     <CommandItem
                       key={session.id}
                       value={`session:${session.id}`}
@@ -385,9 +509,9 @@ export function Omnibox({ className }: OmniboxProps) {
                     >
                       <MessageSquareIcon aria-hidden="true" />
                       <span className="min-w-0 flex-1 truncate">{title}</span>
-                      <span className="ml-auto flex shrink-0 items-center gap-1.5 text-caption text-muted-foreground">
+                      <span className="ml-auto flex shrink-0 items-center gap-2 text-caption text-muted-foreground">
                         <span className="max-w-28 truncate">{projectName}</span>
-                        <span className="font-mono text-muted-foreground/75">{shortId}</span>
+                        {age && <span className="tabular-nums text-muted-foreground/75">{age}</span>}
                       </span>
                     </CommandItem>
                   ))}

@@ -233,8 +233,8 @@ export function SkillsSettings() {
   const diagnostics = listing?.diagnostics ?? []
 
   return (
-    <div className="flex flex-col gap-5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+    <div className="flex flex-col gap-6">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-1">
         <div className="flex items-center gap-2 text-ui text-muted-foreground tabular-nums" aria-live="polite">
           <span>
             {catalog ? skillCountLabel(total) : t('settings.readingSkills')}
@@ -286,7 +286,7 @@ export function SkillsSettings() {
             showCloseButton={!busy}
             className="flex max-h-[85vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-lg"
           >
-            <DialogHeader className="shrink-0 border-b border-border-subtle px-5 py-3.5 pr-12">
+            <DialogHeader className="shrink-0 border-b border-border-subtle/70 px-5 py-3.5 pr-12">
               <DialogTitle>{t('settings.newSkill')}</DialogTitle>
               <DialogDescription className="sr-only">{t('settings.newSkill')}</DialogDescription>
             </DialogHeader>
@@ -358,7 +358,7 @@ export function SkillsSettings() {
                 )}
                 </div>
               </ScrollArea>
-              <DialogFooter className="shrink-0 border-t border-border-subtle px-5 py-3">
+              <DialogFooter className="shrink-0 border-t border-border-subtle/70 px-5 py-3">
                 <Button type="button" variant="outline" size="compact" onClick={cancelAdding} disabled={busy}>
                   {t('common.cancel')}
                 </Button>
@@ -372,7 +372,7 @@ export function SkillsSettings() {
       )}
 
       {problem && (
-        <Alert variant="destructive">
+        <Alert variant="destructive" className="rounded-2xl">
           <TriangleAlertIcon aria-hidden="true" />
           <AlertDescription className="flex w-full items-center justify-between gap-3">
             <span>{problem}</span>
@@ -384,7 +384,7 @@ export function SkillsSettings() {
       )}
 
       {error ? (
-        <Alert variant="destructive">
+        <Alert variant="destructive" className="rounded-2xl">
           <TriangleAlertIcon aria-hidden="true" />
           <AlertDescription className="flex flex-col items-start gap-3">
             <p>{t('settings.couldNotReadTheSkills', { error })}</p>
@@ -403,8 +403,8 @@ export function SkillsSettings() {
         </Alert>
       ) : !catalog ? null : (
         <>
-          <div className="overflow-hidden rounded-xl border border-border-subtle">
-            <div className="relative flex items-center border-b border-border-subtle pr-3 transition-colors has-[input:focus-visible]:bg-muted/20 has-[input:focus-visible]:ring-1 has-[input:focus-visible]:ring-inset has-[input:focus-visible]:ring-ring/40">
+          <div className="overflow-hidden rounded-2xl border border-border bg-card/75 text-foreground shadow-xs">
+            <div className="relative flex items-center border-b border-border-subtle/70 pr-3 transition-colors has-[input:focus-visible]:bg-muted/20 has-[input:focus-visible]:ring-1 has-[input:focus-visible]:ring-inset has-[input:focus-visible]:ring-ring/40">
               <SearchIcon
                 className="pointer-events-none absolute top-1/2 left-4 size-3.5 -translate-y-1/2 text-muted-foreground"
                 aria-hidden="true"
@@ -448,12 +448,12 @@ export function SkillsSettings() {
             </div>
 
             {entries.length === 0 ? (
-              <p className="px-4 py-6 text-ui text-muted-foreground">
+              <p className="px-4 py-8 text-center text-ui text-muted-foreground">
                 {applied ? t('common.noSkillMatches', { query: applied }) : t('settings.noSkills')}
               </p>
             ) : (
               <ul
-                className="flex flex-col divide-y divide-border-subtle"
+                className="flex flex-col divide-y divide-border-subtle/70"
                 aria-label={t('common.skills')}
                 aria-busy={loading}
               >
@@ -475,7 +475,7 @@ export function SkillsSettings() {
                   return (
                     <li
                       key={`${entry.source}:${entry.name}`}
-                      className="flex min-w-0 items-start justify-between gap-3 px-4 py-3 transition-colors hover:bg-element-hover"
+                      className="flex min-w-0 items-start justify-between gap-3 px-4 py-3 transition-colors hover:bg-element-hover/50"
                     >
                       <div className="flex min-w-0 flex-1 flex-col gap-1">
                         <div className="flex min-w-0 items-baseline justify-between gap-3">
@@ -558,11 +558,11 @@ export function SkillsSettings() {
           </div>
 
           {diagnostics.length > 0 && (
-            <details className="text-ui">
-              <summary className="cursor-pointer text-caption text-muted-foreground hover:text-foreground">
+            <details className="rounded-2xl border border-border bg-card/75 px-4 py-3 text-ui shadow-xs">
+              <summary className="cursor-pointer text-caption font-medium text-muted-foreground hover:text-foreground">
                 {t('settings.diagnostics', { value: diagnostics.length })}
               </summary>
-              <ul className="mt-2 flex list-disc flex-col gap-1 pl-5 text-xs text-muted-foreground">
+              <ul className="mt-2.5 flex list-disc flex-col gap-1 border-t border-border-subtle/70 pt-2.5 pl-5 text-xs text-muted-foreground">
                 {diagnostics.map((line, i) => (
                   <li key={i} className="break-words">
                     {line}

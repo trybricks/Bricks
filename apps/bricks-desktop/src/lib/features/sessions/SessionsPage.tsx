@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { revealItemInDir } from '@tauri-apps/api/opener'
 import {
   ArrowUpDownIcon,
   ArrowUpRightIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
   EllipsisVerticalIcon,
   FolderIcon,
   GitForkIcon,
@@ -57,7 +59,16 @@ import { useConversation, type Conversation } from '$lib/state/conversation'
 import { router } from '$lib/state/router'
 import { cn } from '$lib/utils'
 
-type SortOption = 'opened_desc' | 'opened_asc' | 'created_desc' | 'created_asc' | 'title_asc'
+type SortColumn = 'title' | 'project' | 'created' | 'opened'
+type SortOption =
+  | 'opened_desc'
+  | 'opened_asc'
+  | 'created_desc'
+  | 'created_asc'
+  | 'title_asc'
+  | 'title_desc'
+  | 'project_asc'
+  | 'project_desc'
 
 const cellDateFormatter = dateTimeFormat({ dateStyle: 'medium', timeStyle: 'short' })
 const fullDateFormatter = dateTimeFormat({ dateStyle: 'full', timeStyle: 'medium' })
@@ -68,8 +79,16 @@ function isSortOption(value: string): value is SortOption {
     value === 'opened_asc' ||
     value === 'created_desc' ||
     value === 'created_asc' ||
-    value === 'title_asc'
+    value === 'title_asc' ||
+    value === 'title_desc' ||
+    value === 'project_asc' ||
+    value === 'project_desc'
   )
+}
+
+function projectLabelFor(project: Project | undefined): string {
+  if (!project) return t('common.unknownProject')
+  return project.chats ? t('sessions.chats') : project.name
 }
 
 function sessionDisplayTitle(session: SessionItem): string {
@@ -335,18 +354,60 @@ export function SessionsPage() {
     { value: 'created_desc', label: t('sessions.sortCreatedDesc') },
     { value: 'created_asc', label: t('sessions.sortCreatedAsc') },
     { value: 'title_asc', label: t('sessions.sortTitleAsc') },
+    { value: 'title_desc', label: t('sessions.sortTitleDesc') },
+    { value: 'project_asc', label: t('sessions.sortProjectAsc') },
+    { value: 'project_desc', label: t('sessions.sortProjectDesc') },
   ]
+
+  function toggleColumnSort(column: SortColumn) {
+    setSortBy((prev) => {
+      switch (column) {
+        case 'title':
+          return prev === 'title_asc' ? 'title_desc' : 'title_asc'
+        case 'project':
+          return prev === 'project_asc' ? 'project_desc' : 'project_asc'
+        case 'created':
+          return prev === 'created_desc' ? 'created_asc' : 'created_desc'
+        case 'opened':
+          return prev === 'opened_desc' ? 'opened_asc' : 'opened_desc'
+      }
+    })
+  }
+
+  function renderSortHeader(column: SortColumn, label: string) {
+    const active = sortBy.startsWith(`${column}_`)
+    const asc = sortBy.endsWith('_asc')
+    const Icon = active ? (asc ? ChevronUpIcon : ChevronDownIcon) : ChevronDownIcon
+    return (
+      <button
+        type="button"
+        onClick={() => toggleColumnSort(column)}
+        aria-pressed={active}
+        className={cn(
+          'inline-flex cursor-pointer items-center gap-1 rounded-sm tracking-wide uppercase transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none',
+          active && 'text-foreground',
+        )}
+      >
+        <span>{label}</span>
+        <Icon
+          className={cn(
+            'size-3.5 shrink-0 transition-opacity',
+            active ? 'opacity-100' : 'opacity-35',
+          )}
+          aria-hidden="true"
+        />
+      </button>
+    )
+  }
+
+  const isProjectSort = sortBy === 'project_asc' || sortBy === 'project_desc'
 
   const visibleSessions = useMemo(() => {
     const needle = query.trim().toLowerCase()
     const filtered = needle
       ? sessions.filter((s) => {
           const project = s.project_id ? projectsById.get(s.project_id) : undefined
-          const projectLabel = project
-            ? project.chats
-              ? t('sessions.chats')
-              : project.name
-            : t('common.unknownProject')
+          const projectLabel = projectLabelFor(project)
           const display = sessionDisplayTitle(s)
           return (
             s.title.toLowerCase().includes(needle) ||
@@ -372,9 +433,41 @@ export function SessionsPage() {
           return sessionDisplayTitle(a).localeCompare(sessionDisplayTitle(b), tag, {
             sensitivity: 'base',
           })
+        case 'title_desc':
+          return sessionDisplayTitle(b).localeCompare(sessionDisplayTitle(a), tag, {
+            sensitivity: 'base',
+          })
+        case 'project_asc':
+        case 'project_desc': {
+          const projA = a.project_id ? projectsById.get(a.project_id) : undefined
+          const projB = b.project_id ? projectsById.get(b.project_id) : undefined
+          const isChatsA = Boolean(projA?.chats)
+          const isChatsB = Boolean(projB?.chats)
+          if (isChatsA !== isChatsB) return isChatsA ? 1 : -1
+          const pa = projectLabelFor(projA)
+          const pb = projectLabelFor(projB)
+          const cmp = pa.localeCompare(pb, tag, { sensitivity: 'base' })
+          if (cmp !== 0) return sortBy === 'project_asc' ? cmp : -cmp
+          return (b.updated_at || b.created_at) - (a.updated_at || a.created_at)
+        }
       }
     })
   }, [sessions, projectsById, query, sortBy, language])
+
+  const projectGroups = useMemo(() => {
+    if (!isProjectSort) return []
+    const groups: Array<{ key: string; label: string; isChats: boolean; items: SessionItem[] }> = []
+    for (const session of visibleSessions) {
+      const project = session.project_id ? projectsById.get(session.project_id) : undefined
+      const key = project ? project.id : '__unknown__'
+      const label = projectLabelFor(project)
+      const isChats = Boolean(project?.chats)
+      const last = groups[groups.length - 1]
+      if (last && last.key === key) last.items.push(session)
+      else groups.push({ key, label, isChats, items: [session] })
+    }
+    return groups
+  }, [isProjectSort, visibleSessions, projectsById])
 
   function startRename(session: SessionItem) {
     renamingIdRef.current = session.id
@@ -497,41 +590,89 @@ export function SessionsPage() {
               <EmptyState icon={SearchIcon} title={t('sessions.noMatches')} />
             </div>
           ) : (
-            <ScrollArea className="min-h-0 flex-1">
+            <ScrollArea
+              className="min-h-0 flex-1 overflow-hidden"
+              viewportClass="[&_[data-slot=table-container]]:overflow-visible"
+            >
               <Table className="table-fixed">
                 <TableHeader className="sticky top-0 z-10 bg-card/95 backdrop-blur-sm">
                   <TableRow className="border-border hover:bg-transparent">
                     <TableHead className="pl-4 text-caption font-medium tracking-wide text-muted-foreground uppercase">
-                      {t('sessions.columnConversation')}
+                      {renderSortHeader('title', t('sessions.columnConversation'))}
                     </TableHead>
                     <TableHead className="w-48 text-caption font-medium tracking-wide text-muted-foreground uppercase">
-                      {t('sessions.columnProject')}
+                      {renderSortHeader('project', t('sessions.columnProject'))}
                     </TableHead>
                     <TableHead className="w-44 text-caption font-medium tracking-wide text-muted-foreground uppercase">
-                      {t('sessions.columnCreated')}
+                      {renderSortHeader('created', t('sessions.columnCreated'))}
                     </TableHead>
                     <TableHead className="w-56 pr-3 text-caption font-medium tracking-wide text-muted-foreground uppercase">
-                      {t('sessions.columnOpened')}
+                      {renderSortHeader('opened', t('sessions.columnOpened'))}
                     </TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {visibleSessions.map((session) => (
-                    <SessionRow
-                      key={session.id}
-                      session={session}
-                      project={session.project_id ? projectsById.get(session.project_id) : undefined}
-                      conversation={conversations.get(session.id)}
-                      isEditing={editingId === session.id}
-                      draft={draft}
-                      onDraftChange={setDraft}
-                      onStartRename={startRename}
-                      onCommitRename={commitRename}
-                      onCancelRename={cancelRename}
-                      onAskDelete={askDelete}
-                      renameInputRef={renameInputRef}
-                    />
-                  ))}
+                  {isProjectSort
+                    ? projectGroups.map((group, groupIndex) => (
+                        <Fragment key={group.key}>
+                          <TableRow
+                            className={cn(
+                              'bg-muted/35 hover:bg-muted/35',
+                              groupIndex > 0 && 'border-t-2 border-border',
+                            )}
+                          >
+                            <TableCell
+                              colSpan={4}
+                              className="py-1.5 pl-4 text-caption font-semibold text-foreground"
+                            >
+                              <div className="flex items-center gap-2">
+                                {!group.isChats && (
+                                  <FolderIcon
+                                    className="size-3.5 shrink-0 text-muted-foreground"
+                                    aria-hidden="true"
+                                  />
+                                )}
+                                <span className="truncate">{group.label}</span>
+                                <span className="font-mono text-xs font-normal text-muted-foreground tabular-nums">
+                                  {group.items.length}
+                                </span>
+                              </div>
+                            </TableCell>
+                          </TableRow>
+                          {group.items.map((session) => (
+                            <SessionRow
+                              key={session.id}
+                              session={session}
+                              project={session.project_id ? projectsById.get(session.project_id) : undefined}
+                              conversation={conversations.get(session.id)}
+                              isEditing={editingId === session.id}
+                              draft={draft}
+                              onDraftChange={setDraft}
+                              onStartRename={startRename}
+                              onCommitRename={commitRename}
+                              onCancelRename={cancelRename}
+                              onAskDelete={askDelete}
+                              renameInputRef={renameInputRef}
+                            />
+                          ))}
+                        </Fragment>
+                      ))
+                    : visibleSessions.map((session) => (
+                        <SessionRow
+                          key={session.id}
+                          session={session}
+                          project={session.project_id ? projectsById.get(session.project_id) : undefined}
+                          conversation={conversations.get(session.id)}
+                          isEditing={editingId === session.id}
+                          draft={draft}
+                          onDraftChange={setDraft}
+                          onStartRename={startRename}
+                          onCommitRename={commitRename}
+                          onCancelRename={cancelRename}
+                          onAskDelete={askDelete}
+                          renameInputRef={renameInputRef}
+                        />
+                      ))}
                 </TableBody>
               </Table>
             </ScrollArea>

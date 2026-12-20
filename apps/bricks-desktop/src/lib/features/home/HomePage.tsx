@@ -134,6 +134,15 @@ export function HomePage() {
           </HomeTile>
 
           <HomeTile
+            label={resumeLabel}
+            tooltip={resumeTooltip}
+            disabled={!canResume}
+            onClick={() => void router.resumeLastSession()}
+          >
+            <RotateCcwIcon className="size-7 sm:size-8" strokeWidth={1.65} aria-hidden="true" />
+          </HomeTile>
+
+          <HomeTile
             label={t('home.tileSessions')}
             tooltip={t('home.tileSessions')}
             onClick={() => router.openSessions()}
@@ -147,15 +156,6 @@ export function HomePage() {
             onClick={() => router.openSettings()}
           >
             <SettingsIcon className="size-7 sm:size-8" strokeWidth={1.65} aria-hidden="true" />
-          </HomeTile>
-
-          <HomeTile
-            label={resumeLabel}
-            tooltip={resumeTooltip}
-            disabled={!canResume}
-            onClick={() => void router.resumeLastSession()}
-          >
-            <RotateCcwIcon className="size-7 sm:size-8" strokeWidth={1.65} aria-hidden="true" />
           </HomeTile>
         </nav>
       </TooltipProvider>

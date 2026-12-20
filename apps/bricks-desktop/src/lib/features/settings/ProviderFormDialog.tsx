@@ -5,18 +5,12 @@ import { Button } from '$lib/components/ui/button'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '$lib/components/ui/dialog'
 import { Field, FieldError, FieldLabel } from '$lib/components/ui/field'
 import { Input } from '$lib/components/ui/input'
-import {
-  PasswordInput,
-  PasswordInputGroup,
-  PasswordInputInput,
-  PasswordInputTrigger,
-} from '$lib/components/ui/password-input'
+import { KeyReveal } from '$lib/components/react-bits/KeyReveal'
 import { ScrollArea } from '$lib/components/ui/scroll-area'
 import { Select, SelectContent, SelectItem, SelectTrigger } from '$lib/components/ui/select'
 import { t, useLanguage } from '$lib/i18n/i18n'
 import type { ProviderPatch } from '$lib/ipc/bindings/ProviderPatch'
 import type { ProviderView } from '$lib/ipc/bindings/ProviderView'
-import { cn } from '$lib/utils'
 import {
   AUTH_OPTIONS,
   PROTOCOL_OPTIONS,
@@ -195,19 +189,18 @@ export function ProviderFormDialog({
             {needsKey && (
               <Field data-invalid={shown.apiKey ? 'true' : undefined}>
                 <FieldLabel htmlFor={`${uid}-key`}>{t('settings.apiKey')}</FieldLabel>
-                <PasswordInput visible={revealed} onVisibleChange={setRevealed}>
-                  <PasswordInputGroup>
-                    <PasswordInputInput
-                      id={`${uid}-key`}
-                      value={form.apiKey}
-                      onChange={(e) => setForm((prev) => ({ ...prev, apiKey: e.target.value }))}
-                      className={cn('text-sm', !revealed && 'text-muted-foreground')}
-                      aria-invalid={shown.apiKey ? 'true' : undefined}
-                      aria-describedby={shown.apiKey ? `${uid}-key-error` : undefined}
-                    />
-                    <PasswordInputTrigger />
-                  </PasswordInputGroup>
-                </PasswordInput>
+                <KeyReveal
+                  id={`${uid}-key`}
+                  revealed={revealed}
+                  onRevealedChange={setRevealed}
+                  copyable
+                  hideAfter={15000}
+                  value={form.apiKey}
+                  onChange={(e) => setForm((prev) => ({ ...prev, apiKey: e.target.value }))}
+                  className="text-sm"
+                  aria-invalid={shown.apiKey ? 'true' : undefined}
+                  aria-describedby={shown.apiKey ? `${uid}-key-error` : undefined}
+                />
                 {shown.apiKey && (
                   <FieldError id={`${uid}-key-error`}>{shown.apiKey}</FieldError>
                 )}

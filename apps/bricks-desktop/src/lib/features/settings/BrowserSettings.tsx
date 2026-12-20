@@ -67,7 +67,7 @@ export function BrowserSettings() {
   return (
     <div className="flex flex-col gap-6">
       <SettingsGroup title={t('settings.browser')} description={t('settings.browserDescription')}>
-        <div className="flex items-center justify-between gap-4 p-3">
+        <div className="flex items-center justify-between gap-4 px-4 py-3">
           <div className="flex flex-col gap-0.5">
             <span id={linkLabelId} className="text-ui font-medium text-foreground">
               {t('settings.browserOpenLinksIn')}
@@ -75,7 +75,7 @@ export function BrowserSettings() {
             <p className="text-xs text-muted-foreground">{t('settings.browserOpenLinksInHint')}</p>
           </div>
           <Select value={browserPrefs.open_links_in} onValueChange={chooseLinkTarget}>
-            <SelectTrigger aria-labelledby={linkLabelId} className="w-48 shrink-0">
+            <SelectTrigger aria-labelledby={linkLabelId} className="w-48 shrink-0 rounded-xl">
               {linkOptions.find((opt) => opt.value === browserPrefs.open_links_in)?.label}
             </SelectTrigger>
             <SelectContent>
@@ -88,7 +88,7 @@ export function BrowserSettings() {
           </Select>
         </div>
 
-        <div className="flex flex-col gap-2 p-3">
+        <div className="flex flex-col gap-2 px-4 py-3.5">
           <div className="flex flex-col gap-0.5">
             <label htmlFor={downloadLabelId} className="text-ui font-medium text-foreground">
               {t('settings.browserDownloadLocation')}
@@ -100,7 +100,7 @@ export function BrowserSettings() {
               id={downloadLabelId}
               readOnly
               value={displayedDownloadDir}
-              className="h-8 min-w-0 flex-1 border-border-subtle bg-surface font-mono text-xs text-muted-foreground"
+              className="h-8 min-w-0 flex-1 rounded-xl border-border-subtle bg-background/50 font-mono text-xs text-muted-foreground"
             />
             <Button
               type="button"
@@ -126,7 +126,7 @@ export function BrowserSettings() {
           </div>
         </div>
 
-        <label className="flex items-center justify-between gap-4 p-3">
+        <label className="flex cursor-pointer items-center justify-between gap-4 px-4 py-3 transition-colors hover:bg-element-hover/40">
           <span className="flex flex-col gap-0.5">
             <span className="text-ui font-medium text-foreground">
               {t('settings.browserKeepHistory')}

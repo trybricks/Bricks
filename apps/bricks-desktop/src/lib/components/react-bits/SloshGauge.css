@@ -1,0 +1,70 @@
+@layer components {
+  .slosh-gauge {
+    position: relative;
+    display: inline-block;
+    box-sizing: border-box;
+    width: var(--sg-w);
+    height: var(--sg-h);
+    border-radius: var(--sg-r);
+    overflow: clip;
+    isolation: isolate;
+    background: var(--sg-glass);
+    color: var(--sg-on-glass);
+    font-size: var(--sg-font);
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+    outline: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .slosh-gauge[data-interactive='true'] {
+    cursor: ns-resize;
+    touch-action: none;
+    -webkit-touch-callout: none;
+  }
+
+  .slosh-gauge[data-disabled='true'] {
+    opacity: 0.5;
+    cursor: not-allowed;
+  }
+
+  .slosh-gauge__value {
+    position: absolute;
+    bottom: var(--sg-inset);
+    left: var(--sg-inset);
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0.08em;
+    letter-spacing: -0.05em;
+    color: var(--sg-ink);
+    pointer-events: none;
+  }
+
+  .slosh-gauge__canvas,
+  .slosh-gauge__fallback,
+  .slosh-gauge__scale {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+  }
+
+  .slosh-gauge__fallback {
+    background: var(--sg-liquid);
+    clip-path: inset(var(--sg-initial) 0 0);
+  }
+
+  .slosh-gauge__scale {
+    color: var(--sg-on-liquid);
+    clip-path: inset(var(--sg-level) 0 0);
+  }
+
+  .slosh-gauge:focus-visible {
+    outline: 1px solid color-mix(in srgb, currentColor 50%, transparent);
+    outline-offset: 4px;
+  }
+}

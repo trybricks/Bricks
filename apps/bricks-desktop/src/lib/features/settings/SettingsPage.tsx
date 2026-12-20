@@ -128,7 +128,7 @@ export function SettingsPage({ systemButtons: _systemButtons = false }: Settings
           aria-label={t('settings.railLabel')}
           className="flex h-full min-h-0 w-[68px] shrink-0 flex-col overflow-hidden rounded-2xl border border-border bg-card/60 shadow-sm"
         >
-          <ScrollArea className="min-h-0 flex-1">
+          <ScrollArea className="min-h-0 flex-1 overflow-hidden">
             <div className="flex flex-col items-center gap-1.5 px-2 py-3">
               {SECTIONS.map((item) => {
                 const Icon = item.icon
@@ -170,9 +170,9 @@ export function SettingsPage({ systemButtons: _systemButtons = false }: Settings
       </TooltipProvider>
 
       <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border bg-card/60 shadow-sm">
-        <ScrollArea className="min-h-0 flex-1">
-          <div className="mx-auto flex w-full max-w-5xl flex-col gap-8 px-10 py-8 pb-16">
-            <h1 className="text-3xl font-semibold tracking-tight text-foreground">
+        <ScrollArea className="min-h-0 flex-1 overflow-hidden">
+          <div className="mx-auto flex w-full max-w-4xl flex-col gap-6 px-8 py-7 pb-14">
+            <h1 className="text-2xl font-semibold tracking-tight text-foreground">
               {current.label}
             </h1>
             <CurrentContent key={current.id} />

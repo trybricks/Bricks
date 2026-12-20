@@ -37,27 +37,29 @@ export function ApplicationSettings() {
   return (
     <div className="flex flex-col gap-6">
       {!info ? (
-        <p className="text-ui text-muted-foreground">{t('settings.informationUnavailable')}</p>
+        <p className="rounded-2xl border border-border bg-card/75 px-4 py-3.5 text-ui text-muted-foreground shadow-xs">
+          {t('settings.informationUnavailable')}
+        </p>
       ) : (
         <>
           <SettingsGroup title="Bricks">
-            <dl className="divide-y divide-border-subtle text-ui">
-              <div className="flex items-baseline justify-between gap-4 px-3 py-2.5">
+            <dl className="divide-y divide-border-subtle/70 text-ui">
+              <div className="flex items-baseline justify-between gap-4 px-4 py-3">
                 <dt className="text-muted-foreground">{t('settings.name')}</dt>
-                <dd className="text-foreground">Bricks</dd>
+                <dd className="font-medium text-foreground">Bricks</dd>
               </div>
-              <div className="flex items-baseline justify-between gap-4 px-3 py-2.5">
+              <div className="flex items-baseline justify-between gap-4 px-4 py-3">
                 <dt className="text-muted-foreground">{t('settings.version')}</dt>
-                <dd className="text-foreground tabular-nums" title={info.version}>
+                <dd className="font-medium text-foreground tabular-nums" title={info.version}>
                   {versionLabel(info.version)}
                 </dd>
               </div>
-              <div className="flex items-baseline justify-between gap-4 px-3 py-2.5">
+              <div className="flex items-baseline justify-between gap-4 px-4 py-3">
                 <dt className="text-muted-foreground">{t('settings.platform')}</dt>
-                <dd className="text-foreground">{platformLabel(info.platform)}</dd>
+                <dd className="font-medium text-foreground">{platformLabel(info.platform)}</dd>
               </div>
             </dl>
-            <div className="flex items-center justify-between gap-3 p-3">
+            <div className="flex items-center justify-between gap-4 px-4 py-3">
               <span className="min-w-0 truncate text-ui text-muted-foreground">{statusLine}</span>
               <Button
                 variant="outline"
@@ -83,8 +85,8 @@ export function ApplicationSettings() {
           </SettingsGroup>
 
           <SettingsGroup title={t('settings.folders')}>
-            <div className="flex flex-col gap-2 p-3">
-              <span className="text-ui text-muted-foreground" id="settings-bricks-home-label">
+            <div className="flex flex-col gap-2 px-4 py-3.5">
+              <span className="text-ui font-medium text-foreground" id="settings-bricks-home-label">
                 {t('settings.bricksFolder')}
               </span>
               <div className="flex min-w-0 items-center gap-2" role="group" aria-labelledby="settings-bricks-home-label">
@@ -97,8 +99,8 @@ export function ApplicationSettings() {
                 />
               </div>
             </div>
-            <div className="flex flex-col gap-2 p-3">
-              <span className="text-ui text-muted-foreground" id="settings-sessions-label">
+            <div className="flex flex-col gap-2 px-4 py-3.5">
+              <span className="text-ui font-medium text-foreground" id="settings-sessions-label">
                 {t('settings.conversationsFolder')}
               </span>
               <div className="flex min-w-0 items-center gap-2" role="group" aria-labelledby="settings-sessions-label">

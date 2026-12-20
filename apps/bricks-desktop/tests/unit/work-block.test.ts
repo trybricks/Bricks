@@ -153,7 +153,7 @@ describe('WorkBlock while the run works', () => {
 		expect(expanded()).toBe('true');
 		toggle();
 		expect(expanded()).toBe('false');
-		expect(text()).toContain('Lancer les tests');
+		expect(text()).toContain('Une commande attend votre approbation.');
 		// The steps stay folded: the finished call is not on screen.
 		expect(text()).not.toContain('A lu a.ts');
 
@@ -162,7 +162,7 @@ describe('WorkBlock while the run works', () => {
 				feed.next({ type: 'approval_resolved', approval_id: 'ap-1', tool_call_id: 'tc-9', decision: 'allow', by: 'user' }),
 			);
 		});
-		expect(text()).not.toContain('Lancer les tests');
+		expect(text()).not.toContain('Une commande attend votre approbation.');
 	});
 });
 

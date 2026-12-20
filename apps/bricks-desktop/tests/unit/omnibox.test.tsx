@@ -6,8 +6,9 @@ import Omnibox from '../../src/lib/features/omnibox/Omnibox';
 import { setLanguage, t } from '../../src/lib/i18n/i18n';
 import type { Project, SessionItem } from '../../src/lib/ipc/client';
 import { DEFAULT_PREFERENCES, app } from '../../src/lib/state/app';
-import { Conversation } from '../../src/lib/state/conversation';
+import { Conversation, type AgentInfo } from '../../src/lib/state/conversation';
 import { router } from '../../src/lib/state/router';
+import { ui } from '../../src/lib/state/ui';
 import { PROJECT_ID, T0, openedSession } from './fixtures';
 
 const ipc = vi.hoisted(() => ({ invoke: vi.fn() }));
@@ -87,6 +88,7 @@ beforeEach(() => {
 	]);
 	app.prefs = { ...DEFAULT_PREFERENCES, last_project_id: PROJECT_ID, last_session_id: 'sess-alpha-1111' };
 	app.currentSessionId = null;
+	ui.closeAgent();
 	router.reset();
 
 	target = document.createElement('div');
@@ -198,11 +200,13 @@ describe('Omnibox', () => {
 			input!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
 		});
 		await tickReact();
+		await tickReact();
 		expect(document.body.querySelector('input[cmdk-input]')).toBeNull();
 
 		flushReact(() => {
 			window.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', ctrlKey: true, bubbles: true }));
 		});
+		await tickReact();
 		await tickReact();
 		input = document.body.querySelector<HTMLInputElement>('input[cmdk-input]')!;
 		expect(input).not.toBeNull();
@@ -238,5 +242,102 @@ describe('Omnibox', () => {
 		await setFilter('paramètres');
 		expect(itemTexts().some((txt) => txt.includes(t('omnibox.openSettings')))).toBe(true);
 		expect(itemTexts().some((txt) => txt.includes('Database schema migration'))).toBe(false);
+	});
+
+	it('renders non-nested sub-agent breadcrumbs, closes the branch on conversation click, and lists sub-agents in Cmd+L', async () => {
+		const base = openedSession();
+		const conv = new Conversation(
+			{
+				...base,
+				session: { ...base.session, id: 'sess-alpha-1111', title: 'Refactor auth flow' },
+				snapshot: { ...base.snapshot, session_id: 'sess-alpha-1111', title: 'Refactor auth flow' },
+			},
+			PROJECT_ID,
+		);
+		const runningAgent: AgentInfo = {
+			id: 'agent-explorer-1',
+			spawn: {
+				agent_id: 'agent-explorer-1',
+				root_run_id: 'run-1',
+				profile: 'explore',
+				profile_source: 'builtin',
+				profile_revision: '1',
+				description: 'Audit auth middleware',
+				task: 'Inspect auth middleware',
+				workspace: '/work/alpha',
+				isolation: 'shared',
+				model: { requested: 'anthropic/claude-test', applied: 'anthropic/claude-test' },
+				reasoning: { requested: 'auto', applied: 'auto' },
+				created_at: new Date(T0).toISOString(),
+				background: false,
+				depth: 1,
+			},
+			state: 'running',
+			spawnedAt: T0,
+			tools: [],
+			execution: 1,
+			log: [],
+		};
+		const doneAgent: AgentInfo = {
+			id: 'agent-worker-2',
+			spawn: {
+				agent_id: 'agent-worker-2',
+				root_run_id: 'run-1',
+				profile: 'worker',
+				profile_source: 'builtin',
+				profile_revision: '1',
+				description: 'Write unit tests',
+				task: 'Add unit tests',
+				workspace: '/work/alpha',
+				isolation: 'shared',
+				model: { requested: 'anthropic/claude-test', applied: 'anthropic/claude-test' },
+				reasoning: { requested: 'auto', applied: 'auto' },
+				created_at: new Date(T0).toISOString(),
+				background: false,
+				depth: 1,
+			},
+			state: 'completed',
+			spawnedAt: T0,
+			endedAt: T0 + 1000,
+			tools: [],
+			execution: 1,
+			log: [],
+		};
+		conv.agents.set(runningAgent.id, runningAgent);
+		conv.agents.set(doneAgent.id, doneAgent);
+		app.conversations.set(conv.sessionId, conv);
+		await act(async () => {
+			await router.openSession('sess-alpha-1111');
+		});
+		flushReact(() => ui.openAgent(runningAgent.id));
+
+		mountOmnibox();
+
+		// Project / Conversation / Sub-agent segments with no nested buttons.
+		expect(target.textContent).toContain('Alpha Repo');
+		expect(target.textContent).toContain('Refactor auth flow');
+		expect(target.textContent).toContain('Audit auth middleware');
+		expect(target.querySelector('button button')).toBeNull();
+
+		// Open Cmd+L and verify popover width ceiling and sub-agents group.
+		flushReact(() => triggerButton().click());
+		await tickReact();
+
+		const popover = document.body.querySelector<HTMLElement>('[data-slot="popover-content"]');
+		expect(popover?.className).toContain('max-w-[min(92vw,720px)]');
+
+		const items = Array.from(document.body.querySelectorAll<HTMLElement>('[cmdk-item]'));
+		expect(items.some((el) => el.textContent?.includes('Audit auth middleware'))).toBe(true);
+		const workerItem = items.find((el) => el.textContent?.includes('Write unit tests'));
+		expect(workerItem).toBeDefined();
+
+		// Clicking the conversation breadcrumb segment closes the sub-agent branch.
+		const closeSpy = vi.spyOn(ui, 'closeAgent');
+		const convBreadcrumbBtn = Array.from(target.querySelectorAll<HTMLButtonElement>('button')).find(
+			(btn) => btn.textContent?.trim() === 'Refactor auth flow',
+		);
+		expect(convBreadcrumbBtn).toBeDefined();
+		flushReact(() => convBreadcrumbBtn!.click());
+		expect(closeSpy).toHaveBeenCalledTimes(1);
 	});
 });

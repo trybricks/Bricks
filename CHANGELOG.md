@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Commit 278 (2026/12/20)
+
+- Add React Bits components ported to TypeScript with `lucide-react` and theme tokens in `apps/bricks-desktop/src/lib/components/react-bits/` (`ActivityRibbon`, `AgentGate`, `BranchedMenu`, `ContextMeter`, `KeyReveal`, `MentionDeck`, `RewriteDiff`, `SloshGauge`, `SquishSwitch`).
+- Wire `SquishSwitch` into `switch.tsx`, `KeyReveal` into API key fields, `ActivityRibbon` into `UsageSettings`, `SloshGauge` (`#e2efff`, non-interactive) into `ContextCard`, hover `ContextMeter` (`showRemaining={false}`, 200ms close delay) into `ContextGauge`, `AgentGate` into `ApprovalCard` (with real tool icon and concise command prompt), `PendingApprovals`, and matching `QuestionCard`, `MentionDeck` styling into compact full-width `/` and `@` palettes plus sent user message chips, `BranchedMenu` into `ConversationChanges` and grouped `HistoryChanges`, and extend `Artifact` for `CodeFence`.
+- Update `TopBar` (discrete update icon button, fluid Omnibox width in sub-agent branches), `Omnibox` (sub-agent breadcrumbs and group, compact relative age instead of 8-char ID prefix), `UpdateDialog` (theme logo, calendar date, new version title), `QuitDialog` (native OS dialogs via `@tauri-apps/api/dialog`), `HomePage` tile order, `SessionsPage` (sortable column chevrons, sticky header scroll fix, project grouping with Chats sorted last), `UserMessage` (undo loop icon, compact confirm modal, rewind-to-composer with `pendingRevision` rollback, relative timestamp), `ChangesPanel` alignment, and Settings visual harmonization across all categories except Models.
+- Update i18n catalogues (`en.ts`, `fr.ts`) and affected unit tests (`approval-render`, `code-fence`, `composer-palette-menu`, `layout-structure`, `omnibox`, `provider-detail-structure`, `quit-dialog`, `work-block`).
+
 ### Commit 277 (2026/12/17)
 
 - Extend `provider_catalog.rs` into an offline-ready local `models.dev` catalog backed by an embedded curated snapshot (`catalog_snapshot.json`), atomic `<bricks_home>/catalog-cache.json` persistence, non-blocking background and manual refreshes (`catalog_state`, `catalog_refresh`), 11 ordered native templates (`openai`, `anthropic`, `deepseek`, `zai`, `minimax`, `moonshotai`, `alibaba`, `mistral`, `opencode`, `opencode-go`, `openrouter`), strict active-model curation and allowlists, and partial/incremental model selection (`provider_create_from_template`, `provider_add_catalog_models`) preserving `~/.bricks/config.json` compatibility.

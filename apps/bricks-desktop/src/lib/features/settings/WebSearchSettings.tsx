@@ -2,12 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useState } from 'react';
 import { Badge } from '$lib/components/ui/badge';
 import { Field, FieldError, FieldLabel } from '$lib/components/ui/field';
 import { Input } from '$lib/components/ui/input';
-import {
-	PasswordInput,
-	PasswordInputGroup,
-	PasswordInputInput,
-	PasswordInputTrigger,
-} from '$lib/components/ui/password-input';
+import { KeyReveal } from '$lib/components/react-bits/KeyReveal';
 import {
 	Select,
 	SelectContent,
@@ -165,7 +160,12 @@ export default function WebSearchSettings() {
 
 	if (!view) {
 		return error ? (
-			<p className="text-sm text-destructive">{error}</p>
+			<p
+				role="alert"
+				className="rounded-xl border border-destructive/30 bg-destructive/10 px-4 py-3 text-ui text-pretty text-destructive"
+			>
+				{error}
+			</p>
 		) : null;
 	}
 
@@ -287,17 +287,20 @@ export default function WebSearchSettings() {
 	};
 
 	return (
-		<div className="space-y-6">
+		<div className="flex flex-col gap-6">
 			{error && (
-				<div className="rounded-md border border-destructive/50 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+				<div
+					role="alert"
+					className="rounded-xl border border-destructive/30 bg-destructive/10 px-4 py-3 text-ui text-pretty text-destructive"
+				>
 					{error}
 				</div>
 			)}
 
 			<SettingsGroup title={t('settings.webSearchNativeGroup')}>
 				<div className="flex items-start justify-between gap-4 px-4 py-3">
-					<div className="space-y-1">
-						<p id={nativeLabelId} className="text-sm font-medium text-foreground">
+					<div className="flex flex-col gap-0.5">
+						<p id={nativeLabelId} className="text-ui font-medium text-foreground">
 							{t('settings.webSearchNativeLabel')}
 						</p>
 						<p id={nativeHintId} className="text-xs text-muted-foreground">
@@ -317,10 +320,10 @@ export default function WebSearchSettings() {
 			</SettingsGroup>
 
 			<SettingsGroup title={t('settings.webSearchEnginesGroup')}>
-				<div className="space-y-3 px-4 py-3">
-					<div className="flex flex-wrap items-center justify-between gap-3">
-						<div className="space-y-0.5">
-							<p className="text-sm font-medium text-foreground">
+				<div className="flex flex-col gap-3 px-4 py-3.5">
+					<div className="flex flex-wrap items-center justify-between gap-4">
+						<div className="flex flex-col gap-0.5">
+							<p className="text-ui font-medium text-foreground">
 								{t('settings.webSearchPrimaryProvider')}
 							</p>
 							<p className="text-xs text-muted-foreground">
@@ -332,7 +335,10 @@ export default function WebSearchSettings() {
 							disabled={saving}
 							onValueChange={handlePrimaryChange}
 						>
-							<SelectTrigger className="w-48" aria-label={t('settings.webSearchPrimaryProvider')}>
+							<SelectTrigger
+								className="w-48 shrink-0 rounded-xl"
+								aria-label={t('settings.webSearchPrimaryProvider')}
+							>
 								<SelectValue />
 							</SelectTrigger>
 							<SelectContent>
@@ -348,7 +354,7 @@ export default function WebSearchSettings() {
 					{activeEntry?.needs_key && (
 						<Field className="gap-1.5 pt-1" data-invalid={Boolean(keyError) || undefined}>
 							<div className="flex items-center justify-between gap-2">
-								<FieldLabel htmlFor="web-search-api-key">
+								<FieldLabel htmlFor="web-search-api-key" className="text-ui font-medium text-foreground">
 									{t('settings.webSearchApiKeyLabel')}
 								</FieldLabel>
 								{activeEntry.api_key_env && (
@@ -357,39 +363,36 @@ export default function WebSearchSettings() {
 									</Badge>
 								)}
 							</div>
-							<PasswordInput>
-								<PasswordInputGroup>
-									<PasswordInputInput
-										id="web-search-api-key"
-										value={keyDraft}
-										disabled={saving}
-										aria-invalid={Boolean(keyError)}
-										placeholder={t('settings.webSearchNewKeyPlaceholder')}
-										onChange={(e) => {
-											setKeyDraft(e.target.value);
-											if (e.target.value.trim()) {
-												setKeyError(null);
-											}
-										}}
-										onBlur={() => {
-											void commitKey();
-										}}
-										onKeyDown={(e) => {
-											if (e.key === 'Enter') {
-												e.currentTarget.blur();
-											}
-										}}
-									/>
-									<PasswordInputTrigger />
-								</PasswordInputGroup>
-							</PasswordInput>
+							<KeyReveal
+								id="web-search-api-key"
+								value={keyDraft}
+								disabled={saving}
+								copyable
+								hideAfter={15000}
+								aria-invalid={Boolean(keyError)}
+								placeholder={t('settings.webSearchNewKeyPlaceholder')}
+								onChange={(e) => {
+									setKeyDraft(e.target.value);
+									if (e.target.value.trim()) {
+										setKeyError(null);
+									}
+								}}
+								onBlur={() => {
+									void commitKey();
+								}}
+								onKeyDown={(e) => {
+									if (e.key === 'Enter') {
+										e.currentTarget.blur();
+									}
+								}}
+							/>
 							{keyError && <FieldError>{keyError}</FieldError>}
 						</Field>
 					)}
 
 					{selectedProvider === 'searxng' && (
 						<Field className="gap-1.5 pt-1">
-							<FieldLabel htmlFor="web-search-endpoint">
+							<FieldLabel htmlFor="web-search-endpoint" className="text-ui font-medium text-foreground">
 								{t('settings.webSearchEndpointLabel')}
 							</FieldLabel>
 							<Input
@@ -397,6 +400,7 @@ export default function WebSearchSettings() {
 								type="url"
 								value={endpointDraft}
 								disabled={saving}
+								className="rounded-xl"
 								onChange={(e) => setEndpointDraft(e.target.value)}
 								onBlur={() => {
 									void commitEndpoint();
@@ -412,9 +416,9 @@ export default function WebSearchSettings() {
 					)}
 				</div>
 
-				<div className="space-y-3 px-4 py-3">
-					<div className="space-y-0.5">
-						<p className="text-sm font-medium text-foreground">
+				<div className="flex flex-col gap-3 px-4 py-3.5">
+					<div className="flex flex-col gap-0.5">
+						<p className="text-ui font-medium text-foreground">
 							{t('settings.webSearchFallbacks')}
 						</p>
 						<p className="text-xs text-muted-foreground">

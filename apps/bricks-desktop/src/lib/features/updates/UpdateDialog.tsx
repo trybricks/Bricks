@@ -2,10 +2,14 @@ import { useState } from 'react'
 import { ScrollArea } from '$lib/components/ui/scroll-area'
 import { toast } from 'sonner'
 import {
+  CalendarIcon,
   CheckCircle2Icon,
   RotateCcwIcon,
   TriangleAlertIcon,
 } from 'lucide-react'
+import darkTile from '../../../assets/brand/app-dark.png'
+import lightTile from '../../../assets/brand/app-light.png'
+import { useTheme } from '$lib/theme/theme'
 import { DownloadIcon, useIconHover, type DownloadIconHandle } from '$lib/components/icons'
 import { Alert, AlertDescription } from '$lib/components/ui/alert'
 import { Button } from '$lib/components/ui/button'
@@ -31,6 +35,8 @@ export interface UpdateDialogProps {
 
 export function UpdateDialog({ open, onOpenChange }: UpdateDialogProps) {
   useLanguage()
+  const { resolved: resolvedTheme } = useTheme()
+  const logoSrc = resolvedTheme === 'dark' ? lightTile : darkTile
   const status = useApp((s) => s.updateStatus)
   const hasActiveRuns = useApp((s) => s.hasActiveRuns)
   const infoVersion = useApp((s) => s.info?.version ?? '')
@@ -132,14 +138,26 @@ export function UpdateDialog({ open, onOpenChange }: UpdateDialogProps) {
       <DialogContent className="flex max-h-[85vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-md">
         {status.phase === 'downloading' && meta ? (
           <>
-            <DialogHeader className="shrink-0 border-b border-border-subtle px-5 py-3.5 pr-12">
-              <DialogTitle>{t('updates.downloadingTitle', { version: meta.version })}</DialogTitle>
-              <DialogDescription className="text-xs">
-                {t('updates.versionTransition', {
-                  current: meta.current_version,
-                  next: meta.version,
-                })}
-              </DialogDescription>
+            <DialogHeader className="shrink-0 border-b border-border-subtle px-5 py-4 pr-12">
+              <div className="flex items-center gap-3.5 text-left">
+                <img
+                  src={logoSrc}
+                  alt=""
+                  width={40}
+                  height={40}
+                  draggable={false}
+                  className="size-10 shrink-0 rounded-xl select-none"
+                />
+                <div className="min-w-0">
+                  <DialogTitle>{t('updates.downloadingTitle', { version: meta.version })}</DialogTitle>
+                  <DialogDescription className="text-xs">
+                    {t('updates.versionTransition', {
+                      current: meta.current_version,
+                      next: meta.version,
+                    })}
+                  </DialogDescription>
+                </div>
+              </div>
             </DialogHeader>
             <div className="flex flex-col gap-2.5 px-5 py-4">
               <Progress
@@ -162,14 +180,26 @@ export function UpdateDialog({ open, onOpenChange }: UpdateDialogProps) {
           </>
         ) : status.phase === 'ready' && meta ? (
           <>
-            <DialogHeader className="shrink-0 border-b border-border-subtle px-5 py-3.5 pr-12">
-              <DialogTitle>{t('updates.readyTitle', { version: meta.version })}</DialogTitle>
-              <DialogDescription className="text-xs">
-                {t('updates.versionTransition', {
-                  current: meta.current_version,
-                  next: meta.version,
-                })}
-              </DialogDescription>
+            <DialogHeader className="shrink-0 border-b border-border-subtle px-5 py-4 pr-12">
+              <div className="flex items-center gap-3.5 text-left">
+                <img
+                  src={logoSrc}
+                  alt=""
+                  width={40}
+                  height={40}
+                  draggable={false}
+                  className="size-10 shrink-0 rounded-xl select-none"
+                />
+                <div className="min-w-0">
+                  <DialogTitle>{t('updates.readyTitle', { version: meta.version })}</DialogTitle>
+                  <DialogDescription className="text-xs">
+                    {t('updates.versionTransition', {
+                      current: meta.current_version,
+                      next: meta.version,
+                    })}
+                  </DialogDescription>
+                </div>
+              </div>
             </DialogHeader>
             <div className="flex flex-col gap-3 px-5 py-4">
               <p className="text-ui text-foreground">{t('updates.readyPrompt', { version: meta.version })}</p>
@@ -202,20 +232,35 @@ export function UpdateDialog({ open, onOpenChange }: UpdateDialogProps) {
           </>
         ) : meta ? (
           <>
-            <DialogHeader className="shrink-0 border-b border-border-subtle px-5 py-3.5 pr-12">
-              <DialogTitle>{t('updates.title')}</DialogTitle>
-              <DialogDescription className="text-xs">
-                {t('updates.versionTransition', {
-                  current: meta.current_version,
-                  next: meta.version,
-                })}
-              </DialogDescription>
+            <DialogHeader className="shrink-0 border-b border-border-subtle px-5 py-4 pr-12">
+              <div className="flex items-center gap-3.5 text-left">
+                <img
+                  src={logoSrc}
+                  alt=""
+                  width={40}
+                  height={40}
+                  draggable={false}
+                  className="size-10 shrink-0 rounded-xl select-none"
+                />
+                <div className="min-w-0">
+                  <DialogTitle>{t('updates.newVersionTitle', { version: meta.version })}</DialogTitle>
+                  <DialogDescription className="text-xs">
+                    {t('updates.versionTransition', {
+                      current: meta.current_version,
+                      next: meta.version,
+                    })}
+                  </DialogDescription>
+                </div>
+              </div>
             </DialogHeader>
             <div className="flex min-h-0 flex-1 flex-col gap-3 px-5 py-4">
               {pubDate && (
-                <p className="text-caption text-muted-foreground">{t('updates.publishedOn', { date: pubDate })}</p>
+                <p className="flex items-center gap-1.5 text-caption text-muted-foreground">
+                  <CalendarIcon className="size-3.5 shrink-0" aria-hidden="true" />
+                  <span>{t('updates.publishedOn', { date: pubDate })}</span>
+                </p>
               )}
-              <ScrollArea className="rounded-xl border border-border-subtle bg-surface" viewportClass="max-h-56">
+              <ScrollArea className="rounded-xl border border-border-subtle bg-surface" viewportClass="max-h-60">
                 <div className="p-3.5 text-ui whitespace-pre-wrap text-foreground">
                   {meta.notes?.trim() || t('updates.noReleaseNotes')}
                 </div>
@@ -259,9 +304,21 @@ export function UpdateDialog({ open, onOpenChange }: UpdateDialogProps) {
           </>
         ) : status.phase === 'checking' ? (
           <>
-            <DialogHeader className="shrink-0 border-b border-border-subtle px-5 py-3.5 pr-12">
-              <DialogTitle>{t('updates.title')}</DialogTitle>
-              <DialogDescription className="text-xs">{t('updates.checkingHint')}</DialogDescription>
+            <DialogHeader className="shrink-0 border-b border-border-subtle px-5 py-4 pr-12">
+              <div className="flex items-center gap-3.5 text-left">
+                <img
+                  src={logoSrc}
+                  alt=""
+                  width={40}
+                  height={40}
+                  draggable={false}
+                  className="size-10 shrink-0 rounded-xl select-none"
+                />
+                <div className="min-w-0">
+                  <DialogTitle>{t('updates.title')}</DialogTitle>
+                  <DialogDescription className="text-xs">{t('updates.checkingHint')}</DialogDescription>
+                </div>
+              </div>
             </DialogHeader>
             <div className="flex items-center gap-2.5 px-5 py-4 text-ui text-muted-foreground">
               <Spinner />
@@ -275,9 +332,21 @@ export function UpdateDialog({ open, onOpenChange }: UpdateDialogProps) {
           </>
         ) : status.phase === 'error' ? (
           <>
-            <DialogHeader className="shrink-0 border-b border-border-subtle px-5 py-3.5 pr-12">
-              <DialogTitle>{t('updates.title')}</DialogTitle>
-              <DialogDescription className="sr-only">{t('updates.title')}</DialogDescription>
+            <DialogHeader className="shrink-0 border-b border-border-subtle px-5 py-4 pr-12">
+              <div className="flex items-center gap-3.5 text-left">
+                <img
+                  src={logoSrc}
+                  alt=""
+                  width={40}
+                  height={40}
+                  draggable={false}
+                  className="size-10 shrink-0 rounded-xl select-none"
+                />
+                <div className="min-w-0">
+                  <DialogTitle>{t('updates.title')}</DialogTitle>
+                  <DialogDescription className="sr-only">{t('updates.title')}</DialogDescription>
+                </div>
+              </div>
             </DialogHeader>
             <div className="px-5 py-4">
               <Alert variant="destructive">
@@ -296,9 +365,21 @@ export function UpdateDialog({ open, onOpenChange }: UpdateDialogProps) {
           </>
         ) : (
           <>
-            <DialogHeader className="shrink-0 border-b border-border-subtle px-5 py-3.5 pr-12">
-              <DialogTitle>{t('updates.title')}</DialogTitle>
-              <DialogDescription className="text-xs">{t('updates.currentVersionHint', { version: infoVersion })}</DialogDescription>
+            <DialogHeader className="shrink-0 border-b border-border-subtle px-5 py-4 pr-12">
+              <div className="flex items-center gap-3.5 text-left">
+                <img
+                  src={logoSrc}
+                  alt=""
+                  width={40}
+                  height={40}
+                  draggable={false}
+                  className="size-10 shrink-0 rounded-xl select-none"
+                />
+                <div className="min-w-0">
+                  <DialogTitle>{t('updates.title')}</DialogTitle>
+                  <DialogDescription className="text-xs">{t('updates.currentVersionHint', { version: infoVersion })}</DialogDescription>
+                </div>
+              </div>
             </DialogHeader>
             <div className="flex items-center gap-2 px-5 py-4 text-ui text-foreground">
               <CheckCircle2Icon aria-hidden="true" className="size-4 text-muted-foreground" />

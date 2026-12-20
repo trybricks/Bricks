@@ -192,7 +192,7 @@ describe('Composer `+` menu, `/` palette + skills, and bold skills indicator', (
 		expect(skillPickerSrc).toContain('rounded-xl border bg-popover');
 
 		const mentionPaletteSrc = readSrc('lib/features/composer/MentionPalette.tsx');
-		expect(mentionPaletteSrc).toContain('rounded-xl border bg-popover');
+		expect(mentionPaletteSrc).toContain('mention-deck__menu');
 		expect(mentionPaletteSrc).not.toContain('font-mono');
 	});
 
@@ -220,21 +220,19 @@ describe('Composer `+` menu, `/` palette + skills, and bold skills indicator', (
 		});
 
 		const wrapper = container.firstElementChild as HTMLElement;
-		expect(wrapper.className).toContain('rounded-xl');
-		expect(wrapper.className).toContain('p-1.5');
-		expect(wrapper.className).toContain('shadow-float');
+		expect(wrapper.className).toContain('mention-deck__menu');
 
 		const options = container.querySelectorAll('[role="option"]');
 		expect(options).toHaveLength(3);
-		expect(options[0].classList.contains('min-h-7')).toBe(true);
+		expect(options[0].classList.contains('mention-deck__option')).toBe(true);
 		expect(options[0].textContent).toContain('browser');
 		expect(options[0].textContent).toContain('Invoke the browser agent for web tasks');
 		expect(options[0].textContent).not.toContain('[task]');
 		expect(options[1].textContent).not.toContain('[provider/model');
 		expect(options[1].textContent).not.toContain('alias:');
 		expect(container.querySelector('.font-mono')).toBeNull();
-		expect(options[0].querySelector('svg')?.getAttribute('class')).toContain('text-foreground');
-		expect(options[2].querySelector('svg')?.getAttribute('class')).toContain('text-foreground');
+		expect(options[0].querySelector('.mention-deck__badge svg')).not.toBeNull();
+		expect(options[2].querySelector('.mention-deck__badge svg')).not.toBeNull();
 		expect(Array.from(options[2].querySelectorAll('mark'), (part) => part.textContent)).toEqual(['pdf', 'PDF']);
 		expect(options[2].textContent).toContain('…');
 		expect(options[2].textContent).toContain(t('settings.personal'));

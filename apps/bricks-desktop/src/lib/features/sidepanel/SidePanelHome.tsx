@@ -99,7 +99,7 @@ export function SidePanelHome() {
     () => [
       {
         id: 'review',
-        label: t('sidePanel.review'),
+        label: t('common.changes'),
         icon: FileDiffIcon,
         run: () => app.setRightView('changes'),
       },
@@ -140,7 +140,7 @@ export function SidePanelHome() {
     ],
     // Recompute when language updates via useLanguage() above.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [t('sidePanel.review')],
+    [t('common.changes')],
   )
 
   const agents = conv ? Array.from(conv.agents.values()).reverse() : []

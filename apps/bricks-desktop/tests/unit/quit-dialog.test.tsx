@@ -23,7 +23,16 @@ vi.mock('@tauri-apps/api/core', () => {
   return { Channel, invoke: (cmd: string, args?: unknown) => ipc.invoke(cmd, args) }
 })
 
-vi.mock('@tauri-apps/api/dialog', () => ({ open: vi.fn() }))
+const dialogMocks = vi.hoisted(() => ({
+  confirm: vi.fn(async (_message: string, _options?: unknown) => false),
+  message: vi.fn(async (_message: string, _options?: unknown) => undefined),
+}))
+
+vi.mock('@tauri-apps/api/dialog', () => ({
+  open: vi.fn(),
+  confirm: (msg: string, opts?: unknown) => dialogMocks.confirm(msg, opts),
+  message: (msg: string, opts?: unknown) => dialogMocks.message(msg, opts),
+}))
 
 type AppModule = typeof import('../../src/lib/state/app')
 type QuitDialogModule = typeof import('../../src/lib/features/commands/QuitDialog')
@@ -106,6 +115,10 @@ describe('QuitDialog rendering and actions', () => {
     vi.resetModules()
     ipc.invoke.mockReset()
     ipc.invoke.mockImplementation(defaultInvoke)
+    dialogMocks.confirm.mockReset()
+    dialogMocks.confirm.mockResolvedValue(false)
+    dialogMocks.message.mockReset()
+    dialogMocks.message.mockResolvedValue(undefined)
     ;({ setLanguage } = await import('$lib/i18n/i18n'))
     setLanguage('en')
     ;({ app } = await import('../../src/lib/state/app'))
@@ -121,101 +134,150 @@ describe('QuitDialog rendering and actions', () => {
     setLanguage('fr')
   })
 
-  it('renders nothing in dialog when prompt is null', () => {
+  it('opens no native dialog when prompt is null', async () => {
     mounted = mountReact(QuitDialog, { target, props: { prompt: null, onClose: () => {} } })
+    await tickReact()
+    expect(dialogMocks.confirm).not.toHaveBeenCalled()
+    expect(dialogMocks.message).not.toHaveBeenCalled()
     expect(document.body.querySelector('[role="alertdialog"]')).toBeNull()
   })
 
-  it('renders active runs only as a concise notice without listing conversation titles', () => {
+  it('opens native confirm for active runs in English and French', async () => {
+    const onClose = vi.fn()
     mounted = mountReact(QuitDialog, {
       target,
-      props: { prompt: { runs: ['Refactor UI', ''], activeTerminals: 0, updating: false }, onClose: () => {} },
+      props: { prompt: { runs: ['Refactor UI', ''], activeTerminals: 0, updating: false }, onClose },
     })
-    const dialog = document.body.querySelector('[role="alertdialog"]')
-    expect(dialog).not.toBeNull()
-    expect(dialog?.textContent).toContain('Quit Bricks?')
-    expect(dialog?.textContent).toContain('A generation is running.')
-    expect(dialog?.querySelector('ul')).toBeNull()
+    await tickReact()
+    expect(dialogMocks.confirm).toHaveBeenCalledWith(
+      'A generation is running.',
+      expect.objectContaining({ title: 'Quit Bricks?', kind: 'warning', okLabel: 'Quit', cancelLabel: 'Stay' }),
+    )
+    expect(onClose).toHaveBeenCalledTimes(1)
 
-    flushReact(() => setLanguage('fr'))
-    expect(dialog?.textContent).toContain('Quitter Bricks ?')
-    expect(dialog?.textContent).toContain('Une génération est en cours.')
+    mounted.unmount()
+    dialogMocks.confirm.mockClear()
+    setLanguage('fr')
+    mounted = mountReact(QuitDialog, {
+      target,
+      props: { prompt: { runs: ['Refactor UI'], activeTerminals: 0, updating: false }, onClose },
+    })
+    await tickReact()
+    expect(dialogMocks.confirm).toHaveBeenCalledWith(
+      'Une génération est en cours.',
+      expect.objectContaining({ title: 'Quitter Bricks ?', kind: 'warning', okLabel: 'Quitter', cancelLabel: 'Rester' }),
+    )
   })
 
-  it('renders singular and plural open terminals alone in English and French', () => {
+  it('uses singular and plural messages for open terminals alone', async () => {
     mounted = mountReact(QuitDialog, {
       target,
       props: { prompt: { runs: [], activeTerminals: 1, updating: false }, onClose: () => {} },
     })
-    expect(document.body.querySelector('[role="alertdialog"]')?.textContent).toContain('1 terminal is still open.')
-    expect(document.body.querySelector('[role="alertdialog"] ul')).toBeNull()
+    await tickReact()
+    expect(dialogMocks.confirm).toHaveBeenLastCalledWith(
+      '1 terminal is still open.',
+      expect.objectContaining({ title: 'Quit Bricks?' }),
+    )
 
-    mounted.rerender({ prompt: { runs: [], activeTerminals: 3, updating: false } })
-    expect(document.body.querySelector('[role="alertdialog"]')?.textContent).toContain('3 terminals are still open.')
+    mounted.unmount()
+    mounted = mountReact(QuitDialog, {
+      target,
+      props: { prompt: { runs: [], activeTerminals: 3, updating: false }, onClose: () => {} },
+    })
+    await tickReact()
+    expect(dialogMocks.confirm).toHaveBeenLastCalledWith(
+      '3 terminals are still open.',
+      expect.objectContaining({ title: 'Quit Bricks?' }),
+    )
 
-    flushReact(() => setLanguage('fr'))
-    expect(document.body.querySelector('[role="alertdialog"]')?.textContent).toContain('Quitter Bricks ?')
-    expect(document.body.querySelector('[role="alertdialog"]')?.textContent).toContain('3 terminaux sont encore ouverts.')
+    mounted.unmount()
+    setLanguage('fr')
+    mounted = mountReact(QuitDialog, {
+      target,
+      props: { prompt: { runs: [], activeTerminals: 3, updating: false }, onClose: () => {} },
+    })
+    await tickReact()
+    expect(dialogMocks.confirm).toHaveBeenLastCalledWith(
+      '3 terminaux sont encore ouverts.',
+      expect.objectContaining({ title: 'Quitter Bricks ?' }),
+    )
 
-    mounted.rerender({ prompt: { runs: [], activeTerminals: 1, updating: false } })
-    expect(document.body.querySelector('[role="alertdialog"]')?.textContent).toContain('1 terminal est encore ouvert.')
+    mounted.unmount()
+    mounted = mountReact(QuitDialog, {
+      target,
+      props: { prompt: { runs: [], activeTerminals: 1, updating: false }, onClose: () => {} },
+    })
+    await tickReact()
+    expect(dialogMocks.confirm).toHaveBeenLastCalledWith(
+      '1 terminal est encore ouvert.',
+      expect.objectContaining({ title: 'Quitter Bricks ?' }),
+    )
   })
 
-  it('renders combined runs and open terminals in English and French', () => {
+  it('combines runs and open terminals in English and French', async () => {
     mounted = mountReact(QuitDialog, {
       target,
       props: { prompt: { runs: ['Agent task'], activeTerminals: 2, updating: false }, onClose: () => {} },
     })
-    const dialog = document.body.querySelector('[role="alertdialog"]')
-    expect(dialog?.textContent).toContain('A generation is running, and 2 terminals are still open.')
-    expect(dialog?.querySelector('ul')).toBeNull()
+    await tickReact()
+    expect(dialogMocks.confirm).toHaveBeenLastCalledWith(
+      'A generation is running, and 2 terminals are still open.',
+      expect.objectContaining({ title: 'Quit Bricks?' }),
+    )
 
-    flushReact(() => setLanguage('fr'))
-    expect(dialog?.textContent).toContain(
+    mounted.unmount()
+    setLanguage('fr')
+    mounted = mountReact(QuitDialog, {
+      target,
+      props: { prompt: { runs: ['Agent task'], activeTerminals: 2, updating: false }, onClose: () => {} },
+    })
+    await tickReact()
+    expect(dialogMocks.confirm).toHaveBeenLastCalledWith(
       'Une génération est en cours, et 2 terminaux sont encore ouverts.',
+      expect.objectContaining({ title: 'Quitter Bricks ?' }),
     )
   })
 
-  it('renders update-in-progress notice without Quit action in English and French', () => {
+  it('opens blocking native message without Quit action when updating', async () => {
     const onClose = vi.fn()
     mounted = mountReact(QuitDialog, {
       target,
       props: { prompt: { runs: [], activeTerminals: 0, updating: true }, onClose },
     })
-    const dialog = document.body.querySelector('[role="alertdialog"]')
-    expect(dialog?.textContent).toContain('An update is currently being installed.')
-    const buttons = [...document.body.querySelectorAll('[role="alertdialog"] button')]
-    expect(buttons.map((b) => b.textContent)).toEqual(['Stay'])
-
-    flushReact(() => setLanguage('fr'))
-    expect(dialog?.textContent).toContain('Une mise à jour est en cours d’installation.')
-    expect(buttons.map((b) => b.textContent)).toEqual(['Rester'])
-
-    flushReact(() => (buttons[0] as HTMLButtonElement).click())
+    await tickReact()
+    expect(dialogMocks.confirm).not.toHaveBeenCalled()
+    expect(dialogMocks.message).toHaveBeenCalledWith(
+      'An update is currently being installed. Please wait until it finishes before quitting.',
+      expect.objectContaining({ title: 'Quit Bricks?', kind: 'warning', okLabel: 'Stay' }),
+    )
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 
-  it('calls appQuit on Quit button click and onClose on Stay button click', async () => {
+  it('calls appQuit only when native confirm returns true and closes afterward', async () => {
+    dialogMocks.confirm.mockResolvedValueOnce(false)
     const onClose = vi.fn()
     mounted = mountReact(QuitDialog, {
       target,
       props: { prompt: { runs: [], activeTerminals: 1, updating: false }, onClose },
     })
-    const buttons = [...document.body.querySelectorAll('[role="alertdialog"] button')]
-    const stayButton = buttons.find((b) => b.textContent === 'Stay') as HTMLButtonElement
-    const quitButton = buttons.find((b) => b.textContent === 'Quit') as HTMLButtonElement
-    expect(stayButton).toBeDefined()
-    expect(quitButton).toBeDefined()
-
-    flushReact(() => stayButton.click())
+    await tickReact()
+    expect(ipc.invoke).not.toHaveBeenCalledWith('app_quit', undefined)
     expect(onClose).toHaveBeenCalledTimes(1)
 
-    flushReact(() => quitButton.click())
+    mounted.unmount()
+    dialogMocks.confirm.mockResolvedValueOnce(true)
+    mounted = mountReact(QuitDialog, {
+      target,
+      props: { prompt: { runs: [], activeTerminals: 1, updating: false }, onClose },
+    })
     await tickReact()
     expect(ipc.invoke).toHaveBeenCalledWith('app_quit', undefined)
+    expect(onClose).toHaveBeenCalledTimes(2)
   })
 
   it('reports error and closes when appQuit fails', async () => {
+    dialogMocks.confirm.mockResolvedValueOnce(true)
     ipc.invoke.mockImplementation(async (cmd: string) => {
       if (cmd === 'app_quit') throw { code: 'io', message: 'quit failed' }
       return defaultInvoke(cmd)
@@ -225,10 +287,6 @@ describe('QuitDialog rendering and actions', () => {
       target,
       props: { prompt: { runs: ['Run 1'], activeTerminals: 0, updating: false }, onClose },
     })
-    const buttons = [...document.body.querySelectorAll('[role="alertdialog"] button')]
-    const quitButton = buttons.find((b) => b.textContent === 'Quit') as HTMLButtonElement
-
-    flushReact(() => quitButton.click())
     await tickReact()
     expect(app.lastError?.message).toBe('quit failed')
     expect(onClose).toHaveBeenCalled()

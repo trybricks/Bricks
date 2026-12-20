@@ -1,21 +1,26 @@
 import type { ReactNode } from 'react'
 import { t, useLanguage } from '$lib/i18n/i18n'
 import {
+  ArrowDownCircleIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   FileTextIcon,
+  LoaderCircleIcon,
   MaximizeIcon,
   MinimizeIcon,
   PanelRightCloseIcon,
   PanelRightOpenIcon,
+  RotateCcwIcon,
 } from 'lucide-react'
 import { Button } from '$lib/components/ui/button'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '$lib/components/ui/tooltip'
 import Omnibox from '$lib/features/omnibox/Omnibox'
 import PlusMenu from '$lib/features/context/PlusMenu'
+import { hasActionableUpdate, updateTooltipLabel } from '$lib/features/updates/updates'
 import { useApp } from '$lib/state/app'
+import { useConversation } from '$lib/state/conversation'
 import { router, useRouter } from '$lib/state/router'
-import { useUi } from '$lib/state/ui'
+import { ui, useUi } from '$lib/state/ui'
 import PanelToggle from './PanelToggle'
 import WindowControls from './WindowControls'
 import { TOP_BAR } from './constants'
@@ -114,7 +119,19 @@ export function TopBar({
   useLanguage()
   const routerStore = useRouter()
   const platform = useApp((s) => s.info?.platform)
+  const updateStatus = useApp((s) => s.updateStatus)
+  const current = useApp((s) => s.current)
   const rightAttention = useUi((s) => s.rightAttention)
+  const agentId = useUi((s) => s.agentId)
+  const inAgentBranch = useConversation(current, (c) => (agentId ? c.agents.has(agentId) : false)) ?? false
+  const showUpdate = hasActionableUpdate(updateStatus)
+  const updateLabel = showUpdate ? updateTooltipLabel(updateStatus) : ''
+  const UpdateIcon =
+    updateStatus.phase === 'downloading'
+      ? LoaderCircleIcon
+      : updateStatus.phase === 'ready'
+        ? RotateCcwIcon
+        : ArrowDownCircleIcon
 
   const resolvedCanGoBack = canGoBack ?? routerStore.canGoBack
   const resolvedCanGoForward = canGoForward ?? routerStore.canGoForward
@@ -153,7 +170,38 @@ export function TopBar({
       </div>
 
       <div data-tauri-drag-region className="flex min-w-0 flex-1 items-center justify-center px-2">
-        <Omnibox className="w-full max-w-[460px]" />
+        <div className="flex w-full min-w-0 items-center justify-center gap-1.5">
+          {showUpdate && (
+            <TooltipProvider delayDuration={400}>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    className="shrink-0 rounded-full text-muted-foreground hover:text-foreground"
+                    aria-label={updateLabel}
+                    onClick={() => ui.setUpdateDialogOpen(true)}
+                  >
+                    <UpdateIcon
+                      className={cn('size-3.5', updateStatus.phase === 'downloading' && 'animate-spin')}
+                      aria-hidden="true"
+                    />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent side="bottom" sideOffset={6}>
+                  {updateLabel}
+                </TooltipContent>
+              </Tooltip>
+            </TooltipProvider>
+          )}
+          <Omnibox
+            className={cn(
+              'w-full transition-[max-width] duration-200 ease-out',
+              inAgentBranch ? 'max-w-[min(720px,100%)]' : 'max-w-[460px]',
+            )}
+          />
+        </div>
       </div>
 
       {/* Right controls: PlusMenu, optional side controls, right sidebar toggle, and Windows window controls. */}

@@ -61,7 +61,7 @@ describe('project overview card: Review, Git branch, and ⋮ actions menu', () =
 
 	it('titles the card Aperçu and exposes Review and Git rows without project name, path, or dirty counts', () => {
 		expect(env).toContain("title={t('context.overview')}");
-		expect(env).toContain("t('sidePanel.review')");
+		expect(env).toContain("t('common.changes')");
 		expect(env).toContain("app.setRightView('changes')");
 		expect(env).toContain('GitBranchIcon');
 		expect(env).not.toContain('FolderKanbanIcon');

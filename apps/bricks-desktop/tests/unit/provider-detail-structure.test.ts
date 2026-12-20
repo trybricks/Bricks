@@ -20,8 +20,8 @@ describe('provider detail: shared UI parts, the model test and the field patch',
 		expect(detail).toContain('Field,');
 		expect(detail).toContain('FieldGroup,');
 		expect(detail).toContain('FieldLabel');
-		expect(detail).toContain("from '$lib/components/ui/password-input'");
-		expect(detail).toContain('PasswordInputGroup,');
+		expect(detail).toContain("from '$lib/components/react-bits/KeyReveal'");
+		expect(detail).toContain('KeyReveal');
 		expect(detail).toContain("from '$lib/components/ui/select'");
 		expect(detail).toContain('Select,');
 		expect(detail).toContain("from '$lib/components/ui/dropdown-menu'");

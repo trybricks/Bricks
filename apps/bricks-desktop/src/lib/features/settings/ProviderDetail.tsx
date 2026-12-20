@@ -31,12 +31,7 @@ import {
 } from '$lib/components/ui/dropdown-menu'
 import { Field, FieldError, FieldGroup, FieldLabel } from '$lib/components/ui/field'
 import { Input } from '$lib/components/ui/input'
-import {
-  PasswordInput,
-  PasswordInputGroup,
-  PasswordInputInput,
-  PasswordInputTrigger,
-} from '$lib/components/ui/password-input'
+import { KeyReveal } from '$lib/components/react-bits/KeyReveal'
 import { ItemGroup, ItemSeparator } from '$lib/components/ui/item'
 import { ScrollArea } from '$lib/components/ui/scroll-area'
 import {
@@ -283,21 +278,19 @@ export function ProviderDetail({
                 </Button>
               )}
             </div>
-            <PasswordInput visible={revealed} onVisibleChange={setRevealed}>
-              <PasswordInputGroup>
-                <PasswordInputInput
-                  id={`${uid}-key`}
-                  className={cn(!revealed && 'text-muted-foreground')}
-                  value={apiKey}
-                  onChange={(e) => setApiKey(e.target.value)}
-                  disabled={saving === 'key'}
-                  aria-invalid={fieldError?.field === 'key' ? 'true' : undefined}
-                  onBlur={saveKey}
-                  onKeyDown={(e) => onEnter(e, saveKey)}
-                />
-                <PasswordInputTrigger />
-              </PasswordInputGroup>
-            </PasswordInput>
+            <KeyReveal
+              id={`${uid}-key`}
+              revealed={revealed}
+              onRevealedChange={setRevealed}
+              copyable
+              hideAfter={15000}
+              value={apiKey}
+              onChange={(e) => setApiKey(e.target.value)}
+              disabled={saving === 'key'}
+              aria-invalid={fieldError?.field === 'key' ? 'true' : undefined}
+              onBlur={saveKey}
+              onKeyDown={(e) => onEnter(e, saveKey)}
+            />
             {fieldError?.field === 'key' && <FieldError>{fieldError.message}</FieldError>}
           </Field>
         )}

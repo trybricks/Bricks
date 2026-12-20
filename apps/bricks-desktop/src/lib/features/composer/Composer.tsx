@@ -945,11 +945,21 @@ export function Composer({ conversation }: ComposerProps) {
         return
       }
       const prompt = skills.length > 0 ? { blocks, skills } : { blocks }
-      const error = await app.command(target.sessionId, { type: 'submit', prompt })
+      const pending = target.pendingRevision
+      const error = pending
+        ? await app.command(target.sessionId, {
+            type: 'revise',
+            user_index: pending.userIndex,
+            original: pending.item.text,
+            prompt,
+          })
+        : await app.command(target.sessionId, { type: 'submit', prompt })
       if (error) {
         setRefusal(error)
+        if (pending) target.rollbackPendingRevision()
         return
       }
+      if (pending) target.pendingRevision = null
       spendProjectDraft()
       // A recalled entry was sent: the draft kept aside comes back once its run starts.
       const restore = cursor.end()
@@ -1812,6 +1822,14 @@ export function Composer({ conversation }: ComposerProps) {
     loading: '',
     empty: t('composer.noModelConfigured'),
   } : undefined
+
+  useEffect(() => {
+    const onFocusComposer = () => {
+      requestAnimationFrame(() => editorRef.current?.focus())
+    }
+    window.addEventListener('bricks:focus-composer', onFocusComposer)
+    return () => window.removeEventListener('bricks:focus-composer', onFocusComposer)
+  }, [])
 
   function insertTriggerToken(token: '@' | '/') {
     setSkillPickerOpen(false)

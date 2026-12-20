@@ -21,7 +21,7 @@ export function ChangesPanel({ onHome }: ChangesPanelProps = {}) {
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div className="flex items-center gap-1.5 px-3 pt-2.5 pb-2">
+      <div className="flex items-center gap-1.5 px-3 pt-1.5 pb-1.5">
         {onHome && (
           <Button
             variant="ghost"
@@ -29,14 +29,15 @@ export function ChangesPanel({ onHome }: ChangesPanelProps = {}) {
             onClick={onHome}
             aria-label={t('sidePanel.backHome')}
             title={t('sidePanel.backHome')}
+            className="text-muted-foreground hover:text-foreground"
           >
             <ArrowLeftIcon className="size-3.5" aria-hidden="true" />
           </Button>
         )}
-        <h2 className="text-ui font-medium">{t('common.changes')}</h2>
+        <h2 className="text-xs font-medium text-muted-foreground">{t('common.changes')}</h2>
       </div>
       <Tabs value={tab} onValueChange={setTab} className="flex min-h-0 flex-1 flex-col gap-0">
-        <TabsList className="mx-3 grid grid-cols-3">
+        <TabsList className="mx-3 grid w-[calc(100%-1.5rem)] grid-cols-3">
           <TabsTrigger value="conversation" className="min-w-0 truncate text-xs">
             {t('common.conversation')}
           </TabsTrigger>

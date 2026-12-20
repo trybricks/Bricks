@@ -5,12 +5,22 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "$lib/components/ui/tool
 import { t, useLanguage } from "$lib/i18n/i18n"
 import { cn } from "$lib/utils"
 
-function Artifact({ className, ...props }: React.ComponentProps<"div">) {
+function Artifact({
+  className,
+  variant = "default",
+  ...props
+}: React.ComponentProps<"div"> & {
+  variant?: "default" | "code"
+}) {
   return (
     <div
       data-slot="artifact"
+      data-variant={variant}
       className={cn(
-        "flex flex-col overflow-hidden rounded-lg border bg-background shadow-sm",
+        "flex flex-col overflow-hidden rounded-lg border",
+        variant === "code"
+          ? "border-border bg-code-bg text-code-foreground"
+          : "bg-background shadow-sm",
         className
       )}
       {...props}
@@ -18,12 +28,20 @@ function Artifact({ className, ...props }: React.ComponentProps<"div">) {
   )
 }
 
-function ArtifactHeader({ className, ...props }: React.ComponentProps<"div">) {
+function ArtifactHeader({
+  className,
+  size = "default",
+  ...props
+}: React.ComponentProps<"div"> & {
+  size?: "default" | "sm"
+}) {
   return (
     <div
       data-slot="artifact-header"
+      data-size={size}
       className={cn(
-        "flex items-center justify-between gap-2 border-b bg-muted/50 px-4 py-3",
+        "flex items-center justify-between gap-2 border-b bg-muted/50",
+        size === "sm" ? "px-2.5 py-1.5" : "px-4 py-3",
         className
       )}
       {...props}
@@ -51,6 +69,16 @@ function ArtifactDescription({ className, ...props }: React.ComponentProps<"p">)
   )
 }
 
+function ArtifactMeta({ className, ...props }: React.ComponentProps<"span">) {
+  return (
+    <span
+      data-slot="artifact-meta"
+      className={cn("shrink-0 text-xs text-muted-foreground/75 tabular-nums", className)}
+      {...props}
+    />
+  )
+}
+
 function ArtifactActions({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
@@ -66,6 +94,8 @@ function ArtifactAction({
   label,
   icon: Icon,
   children,
+  size = "icon-sm",
+  title,
   className,
   ...props
 }: React.ComponentProps<typeof Button> & {
@@ -78,8 +108,9 @@ function ArtifactAction({
       data-slot="artifact-action"
       type="button"
       variant="ghost"
-      size="icon-sm"
+      size={size}
       aria-label={label || tooltip}
+      title={tooltip ? undefined : title}
       className={cn("text-muted-foreground hover:text-foreground", className)}
       {...props}
     >
@@ -130,5 +161,6 @@ export {
   ArtifactContent,
   ArtifactDescription,
   ArtifactHeader,
+  ArtifactMeta,
   ArtifactTitle,
 }

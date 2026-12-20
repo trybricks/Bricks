@@ -1,25 +1,16 @@
-// A permission request: a card with Allow and Refuse while it waits, a shimmering line while the
-// decision travels, then one trace line with the decision.
+// A permission request: an AgentGate card with Allow and Refuse while it waits,
+// a shimmering line while the decision travels, then one trace line with the decision.
 import { useState } from 'react'
-import { ChevronDownIcon, ShieldCheckIcon, ShieldXIcon } from 'lucide-react'
+import { ShieldCheckIcon, ShieldXIcon } from 'lucide-react'
 import { t, useLanguage } from '$lib/i18n/i18n'
-import { Button } from '$lib/components/ui/button'
-import {
-  Item,
-  ItemActions,
-  ItemContent,
-  ItemDescription,
-  ItemFooter,
-  ItemMedia,
-  ItemTitle,
-} from '$lib/components/ui/item'
+import { AgentGate } from '$lib/components/react-bits/AgentGate'
 import * as Trace from '$lib/components/ui/trace'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '$lib/components/ui/collapsible'
 import DiffStat from '$lib/layout/DiffStat'
 import { app } from '$lib/state/app'
 import { useConversation, type Conversation } from '$lib/state/conversation'
 import type { ApprovalRequest, Command, DecidedBy, Decision } from '$lib/ipc/engine'
-import { CHANGE_KIND_LABEL, formatToolName, prettyJson, summarizeInput } from '../format'
+import { CHANGE_KIND_LABEL, formatToolName, summarizeInput } from '../format'
 import MonoBlock from './MonoBlock'
 import { approvalTrace } from './toolLine'
 import { toolIcon } from './toolIcons'
@@ -52,7 +43,6 @@ export function ApprovalCard({ approval, resolved, conversation }: ApprovalCardP
     : null
   const displayTool = formatToolName(approval.tool)
   const inputSummary = summarizeInput(approval.tool, approval.input)
-  const inputText = prettyJson(approval.input)
   const ToolIcon = toolIcon(approval.tool)
 
   async function decide(decision: Decision) {
@@ -100,115 +90,95 @@ export function ApprovalCard({ approval, resolved, conversation }: ApprovalCardP
     )
   }
 
+  const isCommand =
+    /^(bash|sh|shell|exec|command|terminal|run_command|powershell)$/i.test(displayTool) ||
+    /^(bash|sh|shell|exec|command|terminal|run_command|powershell)$/i.test(approval.tool)
+  const title = agentName ? `${displayTool} · ${t('conversation.agent', { agentName })}` : displayTool
+  const description = isCommand
+    ? t('conversation.approvalCommandWaiting')
+    : inputSummary || approval.description
+
   return (
     /* A pending request is a prompt, not activity: it sits outside Trace. */
-    <Item
-      variant="outline"
-      size="sm"
-      aria-label={t('conversation.approvalRequested2')}
-      className="border-warning/40 bg-card"
-    >
-      <ItemMedia variant="icon" className="text-warning">
-        <ToolIcon />
-      </ItemMedia>
-      <ItemContent className="min-w-0">
-        <p className="text-caption font-medium text-warning">{t('conversation.approvalRequested2')}</p>
-        <ItemTitle className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <span
-            className="font-mono"
-            title={displayTool !== approval.tool ? approval.tool : undefined}
-          >
-            {displayTool}
+    <div className="flex min-w-0 flex-col gap-2" aria-label={t('conversation.approvalRequested2')}>
+      <AgentGate
+        title={title}
+        description={description}
+        icon={
+          <span className="flex size-11 items-center justify-center rounded-xl border border-border bg-background text-foreground shadow-xs">
+            <ToolIcon className="size-5" aria-hidden="true" />
           </span>
-          {inputSummary && (
-            <span className="min-w-0 font-mono text-xs font-normal break-all text-muted-foreground">
-              {inputSummary}
-            </span>
+        }
+        showScope={false}
+        reversible={false}
+        disabled={sending !== null}
+        style={{ width: '100%' }}
+        className="w-full"
+        labels={{
+          allow: t('common.allow'),
+          deny: t('common.refuse'),
+        }}
+        onDecision={(decision) => {
+          if (decision === 'allow' || decision === 'deny') {
+            void decide(decision)
+          }
+        }}
+      />
+
+      {approval.preview && (
+        <div className="flex min-w-0 flex-col gap-2 px-1">
+          {approval.preview.refusal && (
+            <p className="text-xs break-words text-destructive">{approval.preview.refusal}</p>
           )}
-        </ItemTitle>
-        <ItemDescription className="line-clamp-none break-words">{approval.description}</ItemDescription>
-        <p className="text-xs text-muted-foreground">
-          {t('conversation.level', { level: approval.level })}
-          {agentName && <span> · {t('conversation.agent', { agentName })}</span>}
-        </p>
-      </ItemContent>
-      <ItemActions>
-        <Button size="sm" variant="outline" onClick={() => void decide('deny')}>
-          {t('common.refuse')}
-        </Button>
-        <Button size="sm" onClick={() => void decide('allow')}>
-          {t('common.allow')}
-        </Button>
-      </ItemActions>
-      <ItemFooter className="flex-col items-stretch gap-2">
-        <Collapsible>
-          <CollapsibleTrigger className="group inline-flex w-fit items-center gap-1 rounded-md text-xs text-muted-foreground hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none">
-            <ChevronDownIcon
-              className="size-3.5 transition-transform group-data-[state=open]:rotate-180"
-              aria-hidden="true"
-            />
-            {t('conversation.fullInput')}
-          </CollapsibleTrigger>
-          <CollapsibleContent className="mt-1.5">
-            <MonoBlock text={inputText} label={t('conversation.fullInputOf', { tool: displayTool })} />
-          </CollapsibleContent>
-        </Collapsible>
-
-        {approval.preview && (
-          <>
-            {approval.preview.refusal && (
-              <p className="text-xs break-words text-destructive">{approval.preview.refusal}</p>
-            )}
-            {approval.preview.files.length > 0 && (
-              <ul
-                className="flex flex-col gap-2 border-t border-border pt-2.5"
-                aria-label={t('conversation.filesInvolved')}
-              >
-                {approval.preview.files.map((file) => (
-                  <li key={file.absolute} className="flex flex-col gap-1.5">
-                    <Collapsible>
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-                        <span className="text-muted-foreground">{CHANGE_KIND_LABEL[file.kind]}</span>
-                        <span className="min-w-0 break-all">{file.path}</span>
-                        <DiffStat
-                          additions={file.added}
-                          deletions={file.removed}
-                          label={t('common.lines')}
-                        />
-                        {file.diff && (
-                          <CollapsibleTrigger
-                            aria-label={t('conversation.viewTheDiffOf', { path: file.path })}
-                            className="rounded-sm px-1 text-brand underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                          >
-                            {t('conversation.viewTheDiff')}
-                          </CollapsibleTrigger>
-                        )}
-                      </div>
+          {approval.preview.files.length > 0 && (
+            <ul
+              className="flex flex-col gap-2 border-t border-border pt-2"
+              aria-label={t('conversation.filesInvolved')}
+            >
+              {approval.preview.files.map((file) => (
+                <li key={file.absolute} className="flex flex-col gap-1.5">
+                  <Collapsible>
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+                      <span className="text-muted-foreground">{CHANGE_KIND_LABEL[file.kind]}</span>
+                      <span className="min-w-0 break-all">{file.path}</span>
+                      <DiffStat
+                        additions={file.added}
+                        deletions={file.removed}
+                        label={t('common.lines')}
+                      />
                       {file.diff && (
-                        <CollapsibleContent className="mt-1.5">
-                          <MonoBlock
-                            text={file.diff}
-                            label={t('conversation.diffOf', { path: file.path })}
-                            diff
-                            maxLines={Number.POSITIVE_INFINITY}
-                          />
-                        </CollapsibleContent>
+                        <CollapsibleTrigger
+                          aria-label={t('conversation.viewTheDiffOf', { path: file.path })}
+                          className="rounded-sm px-1 text-brand underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                        >
+                          {t('conversation.viewTheDiff')}
+                        </CollapsibleTrigger>
                       )}
-                    </Collapsible>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </>
-        )}
+                    </div>
+                    {file.diff && (
+                      <CollapsibleContent className="mt-1.5">
+                        <MonoBlock
+                          text={file.diff}
+                          label={t('conversation.diffOf', { path: file.path })}
+                          diff
+                          maxLines={Number.POSITIVE_INFINITY}
+                        />
+                      </CollapsibleContent>
+                    )}
+                  </Collapsible>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
 
-        {refusal && (
-          <p className="text-xs break-words text-destructive" role="alert">
-            {refusal}
-          </p>
-        )}
-      </ItemFooter>
-    </Item>
+      {refusal && (
+        <p role="alert" className="px-1 text-xs break-words text-destructive">
+          {refusal}
+        </p>
+      )}
+    </div>
   )
 }
 

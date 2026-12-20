@@ -199,7 +199,7 @@ export function ProjectEnvironment({ project }: ProjectEnvironmentProps) {
         >
           <span className="flex items-center gap-2 font-medium text-foreground">
             <FileDiffIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-            <span>{t('sidePanel.review')}</span>
+            <span>{t('common.changes')}</span>
           </span>
           <ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
         </button>

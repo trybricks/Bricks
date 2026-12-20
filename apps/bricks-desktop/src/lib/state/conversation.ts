@@ -694,6 +694,16 @@ export class Conversation extends ObservableStore {
   private userIndexes = new Map<string, number>()
   /** The user item a `revise` sent from this view replaces, until its `history_revised`. */
   revisingItemId: string | null = null
+  /** A message rewound into the composer waiting to be resent as `revise`. */
+  pendingRevision: {
+    item: UserItem
+    userIndex: number
+    removedItems: TimelineItem[]
+    removedRuns: Array<[string, RunInfo]>
+    removedRecordedRuns: string[]
+    removedStoredRuns: RunRecord[]
+    removedUserIndexes: Array<[string, number]>
+  } | null = null
   /** Runs whose summary (files, commands, time) comes from their record: events never add to it. */
   private recordedRuns = new Set<string>()
   /** Operation keys already counted, per run (see `operationKey`). */
@@ -838,6 +848,81 @@ export class Conversation extends ObservableStore {
       this.recordedRuns.delete(runId)
     }
     this.storedRuns = this.storedRuns.filter((r) => !removed.has(r.run_id))
+  }
+
+  /**
+   * Removes `item` and everything after it from the visible timeline and places
+   * `rawText` back into the composer. Returns `false` (leaving timeline intact)
+   * if the engine cannot resolve `item`'s `user_index`.
+   */
+  async rewindToDraft(item: UserItem, rawText: string): Promise<boolean> {
+    let userIndex: number | null = null
+    try {
+      userIndex = await this.userIndexOf(item)
+    } catch {
+      return false
+    }
+    if (userIndex === null) return false
+
+    const at = this.items.findIndex((i) => i.id === item.id)
+    const removedItems = at >= 0 ? this.items.slice(at) : []
+    const removedRunIds = new Set(
+      removedItems.flatMap((i) => ('runId' in i && i.runId ? [i.runId] : [])),
+    )
+    const removedRuns: Array<[string, RunInfo]> = []
+    const removedRecordedRuns: string[] = []
+    for (const runId of removedRunIds) {
+      const info = this.runs.get(runId)
+      if (info) removedRuns.push([runId, info])
+      if (this.recordedRuns.has(runId)) removedRecordedRuns.push(runId)
+    }
+    const removedStoredRuns = this.storedRuns.filter((r) => removedRunIds.has(r.run_id))
+    const removedUserIndexes: Array<[string, number]> = []
+    for (const [itemId, index] of this.userIndexes) {
+      if (index >= userIndex) removedUserIndexes.push([itemId, index])
+    }
+
+    if (at >= 0) {
+      this.items = this.items.slice(0, at)
+      for (const runId of removedRunIds) {
+        this.runs.delete(runId)
+        this.recordedRuns.delete(runId)
+      }
+      this.storedRuns = this.storedRuns.filter((r) => !removedRunIds.has(r.run_id))
+    }
+    for (const [itemId] of removedUserIndexes) this.userIndexes.delete(itemId)
+
+    this.pendingRevision = {
+      item,
+      userIndex,
+      removedItems,
+      removedRuns,
+      removedRecordedRuns,
+      removedStoredRuns,
+      removedUserIndexes,
+    }
+    this.draft = {
+      text: rawText,
+      attachments: [],
+      skills: [],
+      browser: false,
+      segments: undefined,
+    }
+    this.emit()
+    return true
+  }
+
+  /** Restores timeline items saved by `rewindToDraft` if a `revise` is rejected. */
+  rollbackPendingRevision() {
+    const backup = this.pendingRevision
+    if (!backup) return
+    this.pendingRevision = null
+    this.items = [...this.items, ...backup.removedItems]
+    for (const [runId, info] of backup.removedRuns) this.runs.set(runId, info)
+    for (const runId of backup.removedRecordedRuns) this.recordedRuns.add(runId)
+    this.storedRuns = [...this.storedRuns, ...backup.removedStoredRuns]
+    for (const [itemId, idx] of backup.removedUserIndexes) this.userIndexes.set(itemId, idx)
+    this.emit()
   }
 
   /** Run of a timeline item. */
@@ -2026,8 +2111,11 @@ export class Conversation extends ObservableStore {
         this.lastRejection = { command: env.command, reason: env.reason, at: env.at }
         // A refused submit starts no run: its label is not waiting for one.
         if (env.command === 'submit') this.pendingSubmitLabel = null
-        // A refused revision changed nothing: the message stays in the timeline.
-        if (env.command === 'revise') this.revisingItemId = null
+        // A refused revision changed nothing: restore the rewound message if needed.
+        if (env.command === 'revise') {
+          this.revisingItemId = null
+          this.rollbackPendingRevision()
+        }
         break
       default:
         break

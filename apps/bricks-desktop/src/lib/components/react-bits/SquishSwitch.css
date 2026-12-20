@@ -1,0 +1,80 @@
+.squish-switch {
+  --squish-track-w: 36px;
+  --squish-track-h: 20px;
+  --squish-pad: 2px;
+  --squish-thumb: 16px;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  width: var(--squish-track-w);
+  height: var(--squish-track-h);
+  padding: var(--squish-pad);
+  border-radius: 9999px;
+  border: 1px solid transparent;
+  background-color: var(--input);
+  box-shadow: inset 0 1px 2px color-mix(in oklch, var(--foreground) 8%, transparent);
+  cursor: pointer;
+  outline: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    background-color 180ms ease,
+    border-color 180ms ease,
+    box-shadow 180ms ease,
+    opacity 150ms ease;
+}
+
+.dark .squish-switch {
+  background-color: color-mix(in oklch, var(--input) 80%, transparent);
+  box-shadow: inset 0 1px 2px color-mix(in oklch, var(--background) 45%, transparent);
+}
+
+.squish-switch[data-size='sm'] {
+  --squish-track-w: 28px;
+  --squish-track-h: 16px;
+  --squish-pad: 2px;
+  --squish-thumb: 12px;
+}
+
+.squish-switch[data-state='checked'] {
+  background-color: var(--primary);
+}
+
+.squish-switch:focus-visible {
+  border-color: var(--ring);
+  box-shadow: 0 0 0 3px color-mix(in oklch, var(--ring) 45%, transparent);
+}
+
+.squish-switch:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.squish-switch-thumb {
+  position: relative;
+  display: block;
+  width: var(--squish-thumb);
+  height: var(--squish-thumb);
+  border-radius: 9999px;
+  background-color: var(--background);
+  box-shadow:
+    0 1px 2px color-mix(in oklch, var(--foreground) 18%, transparent),
+    0 0 0 0.5px color-mix(in oklch, var(--border) 60%, transparent);
+  pointer-events: none;
+  will-change: transform;
+}
+
+.dark .squish-switch[data-state='unchecked'] .squish-switch-thumb {
+  background-color: var(--foreground);
+}
+
+.dark .squish-switch[data-state='checked'] .squish-switch-thumb {
+  background-color: var(--primary-foreground);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .squish-switch {
+    transition: none;
+  }
+}

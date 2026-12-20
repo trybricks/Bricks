@@ -39,33 +39,39 @@ export function AskTimerSettings() {
 
   return (
     <SettingsGroup title={t('settings.questionTimer')}>
-      <label className="flex items-center justify-between gap-3 p-3 text-ui">
+      <label className="flex cursor-pointer items-center justify-between gap-4 px-4 py-3 text-ui font-medium text-foreground transition-colors hover:bg-element-hover/40">
         {t('settings.enableTheTimer')}
         <Switch checked={timer.enabled} onCheckedChange={(on) => update({ enabled: on })} />
       </label>
       {timer.enabled && (
-        <fieldset className="flex flex-wrap items-center gap-4 p-3 text-ui">
+        <fieldset className="flex flex-wrap items-center gap-3 px-4 py-3 text-ui">
           <legend className="sr-only">{t('settings.timerMode')}</legend>
-          {MODES.map((mode) => (
-            <label key={mode.value} className="flex items-center gap-2">
-              <input
-                type="radio"
-                name={`${uid}-mode`}
-                value={mode.value}
-                checked={timer.mode === mode.value}
-                onChange={() => update({ mode: mode.value })}
-              />
-              {mode.label}
-            </label>
-          ))}
+          <div className="flex items-center gap-2">
+            {MODES.map((mode) => (
+              <label
+                key={mode.value}
+                className="flex cursor-pointer items-center gap-2 rounded-xl border border-border-subtle bg-background/40 px-3.5 py-2 text-ui font-medium text-muted-foreground transition-colors hover:border-border hover:bg-element-hover hover:text-foreground has-[:checked]:border-border-strong has-[:checked]:bg-element-selected has-[:checked]:text-foreground has-[:checked]:shadow-2xs has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring"
+              >
+                <input
+                  type="radio"
+                  name={`${uid}-mode`}
+                  value={mode.value}
+                  className="sr-only"
+                  checked={timer.mode === mode.value}
+                  onChange={() => update({ mode: mode.value })}
+                />
+                {mode.label}
+              </label>
+            ))}
+          </div>
           {timer.mode === 'custom' && (
             <>
               <Field
                 orientation="horizontal"
-                className="w-auto"
+                className="ml-auto w-auto gap-2.5"
                 data-invalid={invalid ? 'true' : undefined}
               >
-                <FieldLabel htmlFor={`${uid}-seconds`} className="text-ui">
+                <FieldLabel htmlFor={`${uid}-seconds`} className="text-ui font-medium text-foreground">
                   {t('settings.durationS')}
                 </FieldLabel>
                 <Input
@@ -77,7 +83,7 @@ export function AskTimerSettings() {
                   value={seconds}
                   aria-invalid={invalid ? 'true' : undefined}
                   aria-describedby={invalid ? `${uid}-error` : undefined}
-                  className="h-8 w-24 text-ui"
+                  className="h-8 w-24 rounded-xl text-ui tabular-nums"
                   onChange={(event) => onSeconds(event.currentTarget.value)}
                 />
               </Field>

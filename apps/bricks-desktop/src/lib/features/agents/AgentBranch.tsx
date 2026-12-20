@@ -61,7 +61,7 @@ export function AgentBranch({ conversation, agent }: AgentBranchProps) {
         <ConversationTimeline conversation={branch} />
       </div>
       <section aria-label={t('common.messageInput')} className="shrink-0 px-4 pt-1 pb-3">
-        <p className="mx-auto mt-1 max-w-3xl rounded-2xl border bg-card px-4 py-3.5 text-ui text-muted-foreground shadow-float">
+        <p className="mx-auto mt-1 max-w-[var(--conversation-max-width)] rounded-2xl border bg-card px-4 py-3.5 text-ui text-muted-foreground shadow-float">
           {t('agents.youCantWriteToASub')}
         </p>
       </section>

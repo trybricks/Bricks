@@ -45,7 +45,7 @@ function browserTabLabel(tab: BrowserTabInfo): string {
 function toolViewMeta(view: ToolSideView, readerFile: string | null) {
   switch (view) {
     case 'changes':
-      return { icon: FileDiffIcon, label: t('sidePanel.review') }
+      return { icon: FileDiffIcon, label: t('common.changes') }
     case 'reader': {
       const name = readerFile ? readerFile.split(/[\\/]/).pop() || readerFile : t('sidePanel.openFile')
       return { icon: FileTextIcon, label: name }

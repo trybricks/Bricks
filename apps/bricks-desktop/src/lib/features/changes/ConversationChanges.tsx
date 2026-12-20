@@ -1,7 +1,9 @@
 import { useEffect } from 'react'
+import { FileDiffIcon } from 'lucide-react'
 import { t, useLanguage } from '$lib/i18n/i18n'
 import { changeLogDiff } from '$lib/ipc/client'
 import { Button } from '$lib/components/ui/button'
+import { BranchedMenu } from '$lib/components/react-bits/BranchedMenu'
 import EmptyState from '$lib/layout/EmptyState'
 import { useApp } from '$lib/state/app'
 import { useConversation } from '$lib/state/conversation'
@@ -9,7 +11,6 @@ import { useUi } from '$lib/state/ui'
 import { changesetIdsOf, changesetLinkLabel } from '$lib/features/catalog/changeset-links'
 import { conversationChanges, type FileView } from './conversation-changes'
 import FileChangeRow from './FileChangeRow'
-import ChangeTree from './ChangeTree'
 import { buildFileTree } from './tree'
 import { useSessionJournal } from './journal'
 import { formatDateTime, kindLabel, shortId } from './format'
@@ -82,7 +83,13 @@ export function ConversationChanges() {
     if (!journal?.loaded) {
       return <p className="px-3 py-6 text-center text-sm text-muted-foreground">{t('common.loading')}</p>
     }
-    return null
+    return (
+      <EmptyState
+        icon={FileDiffIcon}
+        title={t('changes.noConversationChanges')}
+        description={t('changes.noConversationChangesDescription')}
+      />
+    )
   }
 
   return (
@@ -100,9 +107,9 @@ export function ConversationChanges() {
             {group.startedAt ? <time className="shrink-0 tabular-nums">{formatDateTime(group.startedAt)}</time> : null}
           </header>
           <div className="rounded-lg border border-border bg-card p-1">
-            <ChangeTree
+            <BranchedMenu
               nodes={buildFileTree(group.files, (entry) => entry.path)}
-              file={(entry, name) => {
+              renderFile={(entry, name) => {
                 const ids = changesetIdsOf(entry.operations)
                 return (
                   <FileChangeRow

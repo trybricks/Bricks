@@ -220,7 +220,7 @@ export function RightSidebar({
                       )}
                     </Button>
                   </TooltipTrigger>
-                  <TooltipContent side="bottom" sideOffset={6}>
+                  <TooltipContent side="top" sideOffset={6}>
                     {tab.label}
                   </TooltipContent>
                 </Tooltip>

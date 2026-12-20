@@ -33,17 +33,17 @@ describe('ApprovalCard: pending request', () => {
 	it('offers the two decisions in French, in one labelled region, and no session grant', () => {
 		const body = renderHtml(ApprovalCard, { approval, conversation });
 		const shown = text(body);
-		expect(shown).toContain('Autorisation demandée');
 		expect(shown).toContain('Autoriser');
 		expect(shown).toContain('Refuser');
 		expect(shown).not.toContain('pour la session');
 		expect(body).toContain('aria-label="Autorisation demandée"');
 	});
 
-	it('shows the tool and its level, and says nothing about the outcome yet', () => {
+	it('shows the tool and its concise summary without the obsolete level label', () => {
 		const shown = text(renderHtml(ApprovalCard, { approval, conversation }));
 		expect(shown).toContain('Write');
-		expect(shown).toContain('Niveau : write');
+		expect(shown).not.toContain('Niveau :');
+		expect(shown).not.toContain('Entrée complète');
 		expect(shown).not.toMatch(/Autorisé ·|Refusé ·/);
 	});
 });
