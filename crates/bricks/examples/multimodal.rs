@@ -50,7 +50,8 @@ async fn main() -> anyhow::Result<()> {
     let request = CompletionRequest {
         model: model.to_string(),
         messages: vec![message],
-        system: Some("You are a careful visual analyst.".into()),
+        instructions: Some("You are a careful visual analyst.".into()),
+        allow_system_in_messages: true,
         tools: Vec::new(),
         max_tokens: 1024,
         temperature: None,

@@ -228,7 +228,7 @@ fn tool_result<'a>(evs: &'a [Envelope], id: &str) -> (bool, &'a str) {
 }
 
 fn system(r: &CompletionRequest) -> &str {
-    r.system.as_deref().unwrap_or("")
+    r.instructions.as_deref().unwrap_or("")
 }
 
 fn is_child(r: &CompletionRequest) -> bool {

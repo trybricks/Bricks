@@ -9,7 +9,7 @@ The implementation lives in `crates/bricks-memory/src/file_store.rs` (`MarkdownM
 
 1. **One `MEMORY.md` per scope.** Each configured scope stores a single freeform `MEMORY.md` file updated atomically (temp file + rename). Legacy `note_*.md` files from earlier versions are read-migrated into a bullet list if `MEMORY.md` does not exist yet.
 2. **Frozen prompt index.** At run start and after compaction, Bricks builds a bounded snapshot within `DEFAULT_MAX_INDEX_LINES` (200 lines per scope) and `DEFAULT_MAX_INDEX_TOKENS` (1,500 estimated tokens) and places it in the system prompt, keeping the prompt prefix stable for prompt caching.
-3. **Reactive mid-run updates.** During a run, `MemoryFilesState` tracks SHA-256 hashes of the `project` and `global` `MEMORY.md` files and injects a `<memory_update scope="...">` system message (`Role::System`) only when content actually changes, preserving prefix prompt caching.
+3. **Reactive mid-run updates.** During a run, `MemoryFilesState` tracks SHA-256 hashes of the `project` and `global` `MEMORY.md` files and injects a `<memory_update scope="...">` system message (`Role::System`) only when content actually changes, preserving prefix prompt caching. `CompletionRequest.allow_system_in_messages` defaults to `true`, so these mid-conversation system messages pass through in place without being hoisted into top-level `instructions`.
 4. **Direct file tools.** There are no dedicated `memory_*` tools. When memory is writable, the agent uses `Read`, `Edit`, and `Write` directly on the scope's `MEMORY.md` path.
 5. **No automatic capture.** Conversations are not automatically extracted into `MEMORY.md` (`record_turns` is a no-op). Updates come from the agent's file edits or from you in the desktop app.
 

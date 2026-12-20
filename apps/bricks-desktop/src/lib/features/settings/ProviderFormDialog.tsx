@@ -54,8 +54,6 @@ export function ProviderFormDialog({
   const [attempted, setAttempted] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  /** The key shows in clear while this is on. */
-  const [revealed, setRevealed] = useState(false)
 
   const needsKey = form.auth !== 'none'
   const errors = validateProviderForm(form)
@@ -191,13 +189,16 @@ export function ProviderFormDialog({
                 <FieldLabel htmlFor={`${uid}-key`}>{t('settings.apiKey')}</FieldLabel>
                 <KeyReveal
                   id={`${uid}-key`}
-                  revealed={revealed}
-                  onRevealedChange={setRevealed}
+                  label={t('settings.apiKey')}
+                  mode="hold"
                   copyable
-                  hideAfter={15000}
+                  hideAfter={5000}
+                  prefix={3}
+                  suffix={4}
+                  width="100%"
+                  radius={16}
                   value={form.apiKey}
                   onChange={(e) => setForm((prev) => ({ ...prev, apiKey: e.target.value }))}
-                  className="text-sm"
                   aria-invalid={shown.apiKey ? 'true' : undefined}
                   aria-describedby={shown.apiKey ? `${uid}-key-error` : undefined}
                 />

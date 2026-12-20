@@ -14,7 +14,7 @@ description: How a prompt becomes model requests, tool calls, events and a store
    add, such as recalled memory, the skills catalogue and the sub-agent profiles.
 3. Before a request, the context is checked: a request that would not fit is compacted first
    or not sent.
-4. The provider streams the model's answer: text and reasoning deltas, and tool calls.
+4. The provider streams the model's answer as canonical `StreamPart` items (text deltas, reasoning deltas, tool inputs, protocol items, step finish metadata, and usage snapshots) through any configured `LanguageModelMiddleware` pipeline.
 5. Each tool call goes through the session's permission policy, then the hooks, then the tool.
    Its result goes back into the history, after the tool-output compression.
 6. If the model made tool calls, the loop returns to step 3 with the results.
@@ -110,7 +110,11 @@ if let Some(mut events) = agent.subscribe() {
 adds a message to the run, and `cancel` stops it.
 
 The event stream is part of the library. Bricks Desktop and custom frontends use
-the versioned events of the command/event contract, `bricks_agent::control`.
+the versioned events of the command/event contract, `bricks_agent::control`
+(protocol `SCHEMA_VERSION = 11`). Internally, the engine keeps `ModelMessage`
+history (including internal `<plan>`, `<memory_update>`, and
+`<background_job_update>` notes) and derives display-facing `UIMessage` values
+via `UIMessage::from_model_messages` so those notes stay hidden from the UI.
 Sub-agent progress streams live via `Event::AgentTextDelta`,
 `Event::AgentThinkingDelta`, and `Event::AgentStreamRetry`, and main-agent
 mid-stream retries emit `Event::StreamRetry`.

@@ -32,22 +32,21 @@ struct Holding {
     stop: StopReason,
 }
 
-async fn tool_block(tx: &mpsc::Sender<StreamEvent>, index: usize, id: &str, n: u64) {
+async fn tool_block(tx: &mpsc::Sender<StreamPart>, _index: usize, id: &str, n: u64) {
     let _ = tx
-        .send(StreamEvent::ContentBlockStart {
-            index,
-            block_type: "tool_use".into(),
-            id: Some(id.into()),
-            name: Some("Probe".into()),
+        .send(StreamPart::ToolInputStart {
+            id: id.into(),
+            tool_name: "Probe".into(),
+            server_tool: false,
         })
         .await;
     let _ = tx
-        .send(StreamEvent::InputJsonDelta {
-            index,
-            partial_json: json!({ "n": n }).to_string(),
+        .send(StreamPart::ToolInputDelta {
+            id: id.into(),
+            delta: json!({ "n": n }).to_string(),
         })
         .await;
-    let _ = tx.send(StreamEvent::ContentBlockStop { index }).await;
+    let _ = tx.send(StreamPart::ToolInputEnd { id: id.into() }).await;
 }
 
 #[async_trait]
@@ -68,7 +67,7 @@ impl Provider for Holding {
         let (tx, rx) = mpsc::channel(32);
         tokio::spawn(async move {
             let _ = tx
-                .send(StreamEvent::MessageStart {
+                .send(StreamPart::StreamStart {
                     id: "m".into(),
                     model: "holding".into(),
                     usage: None,
@@ -86,24 +85,17 @@ impl Provider for Holding {
                     .store(shared.ran_flag.load(Ordering::SeqCst), Ordering::SeqCst);
                 tool_block(&tx, 1, "b", 2).await;
             } else {
+                let _ = tx.send(StreamPart::TextStart { id: "t0".into() }).await;
                 let _ = tx
-                    .send(StreamEvent::ContentBlockStart {
-                        index: 0,
-                        block_type: "text".into(),
-                        id: None,
-                        name: None,
+                    .send(StreamPart::TextDelta {
+                        id: "t0".into(),
+                        delta: "done".into(),
                     })
                     .await;
-                let _ = tx
-                    .send(StreamEvent::TextDelta {
-                        index: 0,
-                        text: "done".into(),
-                    })
-                    .await;
-                let _ = tx.send(StreamEvent::ContentBlockStop { index: 0 }).await;
+                let _ = tx.send(StreamPart::TextEnd { id: "t0".into() }).await;
             }
             let _ = tx
-                .send(StreamEvent::MessageDelta {
+                .send(StreamPart::StepFinish {
                     stop_reason: Some(if first { stop } else { StopReason::EndTurn }),
                     usage: Some(Usage {
                         input_tokens: 10,
@@ -112,7 +104,7 @@ impl Provider for Holding {
                     }),
                 })
                 .await;
-            let _ = tx.send(StreamEvent::MessageStop).await;
+            let _ = tx.send(StreamPart::Finish).await;
         });
         Ok(CompletionStream::new(rx))
     }
@@ -278,7 +270,7 @@ async fn hitting_concurrency_cap_during_stream_does_not_permanently_block_early_
             let (tx, rx) = mpsc::channel(32);
             tokio::spawn(async move {
                 let _ = tx
-                    .send(StreamEvent::MessageStart {
+                    .send(StreamPart::StreamStart {
                         id: "m".into(),
                         model: "cap-holding".into(),
                         usage: None,
@@ -315,24 +307,17 @@ async fn hitting_concurrency_cap_during_stream_does_not_permanently_block_early_
                         Ordering::SeqCst,
                     );
                 } else {
+                    let _ = tx.send(StreamPart::TextStart { id: "t0".into() }).await;
                     let _ = tx
-                        .send(StreamEvent::ContentBlockStart {
-                            index: 0,
-                            block_type: "text".into(),
-                            id: None,
-                            name: None,
+                        .send(StreamPart::TextDelta {
+                            id: "t0".into(),
+                            delta: "done".into(),
                         })
                         .await;
-                    let _ = tx
-                        .send(StreamEvent::TextDelta {
-                            index: 0,
-                            text: "done".into(),
-                        })
-                        .await;
-                    let _ = tx.send(StreamEvent::ContentBlockStop { index: 0 }).await;
+                    let _ = tx.send(StreamPart::TextEnd { id: "t0".into() }).await;
                 }
                 let _ = tx
-                    .send(StreamEvent::MessageDelta {
+                    .send(StreamPart::StepFinish {
                         stop_reason: Some(if first {
                             StopReason::ToolUse
                         } else {
@@ -345,7 +330,7 @@ async fn hitting_concurrency_cap_during_stream_does_not_permanently_block_early_
                         }),
                     })
                     .await;
-                let _ = tx.send(StreamEvent::MessageStop).await;
+                let _ = tx.send(StreamPart::Finish).await;
             });
             Ok(CompletionStream::new(rx))
         }

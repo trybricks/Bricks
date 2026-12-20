@@ -365,10 +365,16 @@ export default function WebSearchSettings() {
 							</div>
 							<KeyReveal
 								id="web-search-api-key"
+								label={t('settings.webSearchApiKeyLabel')}
+								mode="hold"
 								value={keyDraft}
 								disabled={saving}
 								copyable
-								hideAfter={15000}
+								hideAfter={5000}
+								prefix={3}
+								suffix={4}
+								width="100%"
+								radius={16}
 								aria-invalid={Boolean(keyError)}
 								placeholder={t('settings.webSearchNewKeyPlaceholder')}
 								onChange={(e) => {

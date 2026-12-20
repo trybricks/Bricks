@@ -53,7 +53,6 @@ export const en = {
 	'browser.emptyDescription': 'Open a tab to browse the web alongside your conversation.',
 	'browser.emptyTitle': 'No open tab',
 	'browser.forward': 'Forward',
-	'browser.handoffRequested': 'Human handoff',
 	'browser.loading': 'Loading',
 	'browser.newTab': 'New tab',
 	'browser.noDownloads': 'No downloads yet',

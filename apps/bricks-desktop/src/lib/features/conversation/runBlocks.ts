@@ -14,7 +14,17 @@ export interface WorkBlock {
   kind: 'work'
   key: string
   runId: string
-  /** The steps of the run, in order; never the answer, the user message or the end. */
+  /** 0-based index when a run is split into multiple segments by mid-run steering. */
+  segmentIndex?: number
+  /** True when the run contains steered user messages (more than one segment). */
+  segmented?: boolean
+  /** True only for the last segment while its run is actively working. */
+  active?: boolean
+  /** Segment start timestamp (ms) when known; falls back to the run's `startedAt`. */
+  startedAt?: number | null
+  /** Segment end timestamp (ms) when known; falls back to the run's `finishedAt`. */
+  finishedAt?: number | null
+  /** The steps of the run, in order; never a segment answer, the user message or the end. */
   items: TimelineItem[]
   /** The answer's own reasoning, shown with the steps while the answer is apart. */
   answerReasoning: AssistantItem | null
@@ -118,8 +128,17 @@ export function timelineBlocks(
     item.kind === 'run_end' || (item.kind === 'notice' && item.separator === true)
 
   // The steps of each run in the window, segmented around user items (initial or steered)
-  // so steps performed after mid-run steering stay below the steered bubble.
-  const segmentsByRun = new Map<string, { items: TimelineItem[]; hasAnswer: boolean }[]>()
+  // so steps performed after mid-run steering stay below the steered bubble, pre-steer
+  // answers remain visible instead of folding into the work block, and each segment tracks
+  // its own elapsed time bounds.
+  interface RunSegment {
+    items: TimelineItem[]
+    answer: AssistantItem | null
+    startedAt: number | null
+    finishedAt: number | null
+    hasAnswer: boolean
+  }
+  const segmentsByRun = new Map<string, RunSegment[]>()
   const currentSegmentIndex = new Map<string, number>()
 
   for (const item of visible) {
@@ -127,20 +146,57 @@ export function timelineBlocks(
     if (!runId || !runs.has(runId)) continue
     let list = segmentsByRun.get(runId)
     if (!list) {
-      list = [{ items: [], hasAnswer: false }]
+      const start = item.kind === 'user' && item.at !== undefined ? item.at : (runs.get(runId)?.startedAt ?? null)
+      list = [{ items: [], answer: null, startedAt: start, finishedAt: null, hasAnswer: false }]
       segmentsByRun.set(runId, list)
       currentSegmentIndex.set(runId, 0)
     } else if (item.kind === 'user') {
-      list.push({ items: [], hasAnswer: false })
+      const prev = list[list.length - 1]
+      if (item.at !== undefined && prev.finishedAt === null) {
+        prev.finishedAt = item.at
+      }
+      list.push({ items: [], answer: null, startedAt: item.at ?? null, finishedAt: null, hasAnswer: false })
       currentSegmentIndex.set(runId, list.length - 1)
     }
     if (item.kind === 'user' || isStandalone(item)) continue
     const seg = list[currentSegmentIndex.get(runId)!]
-    if (item === answers.get(runId)) {
-      seg.hasAnswer = true
-      continue
-    }
     seg.items.push(item)
+  }
+
+  // Finalize segment end timestamps and pull out each completed segment's last text answer.
+  const segmentAnswers = new Set<AssistantItem>()
+  for (const [runId, list] of segmentsByRun) {
+    const run = runs.get(runId)
+    const lastSeg = list[list.length - 1]
+    if (lastSeg && runId !== runningRunId && lastSeg.finishedAt === null && run?.finishedAt !== undefined) {
+      lastSeg.finishedAt = run.finishedAt
+    }
+    for (let i = 0; i < list.length; i++) {
+      const seg = list[i]
+      const isLast = i === list.length - 1
+      if (isLast && runId === runningRunId) continue
+      // For the final segment of an ended run, respect the full-history `answers` lookup
+      // (covers windows that end before the final answer).
+      let segAnswer: AssistantItem | null = null
+      if (isLast) {
+        const candidate = answers.get(runId) ?? null
+        if (candidate && seg.items.includes(candidate)) segAnswer = candidate
+      } else {
+        for (let j = seg.items.length - 1; j >= 0; j--) {
+          const cand = seg.items[j]
+          if (cand.kind === 'assistant' && cand.text.trim()) {
+            segAnswer = cand
+            break
+          }
+        }
+      }
+      if (segAnswer) {
+        seg.answer = segAnswer
+        seg.hasAnswer = true
+        seg.items = seg.items.filter((it) => it !== segAnswer)
+        segmentAnswers.add(segAnswer)
+      }
+    }
   }
 
   const blocks: TimelineBlock[] = []
@@ -151,15 +207,27 @@ export function timelineBlocks(
     if (segIdx >= list.length) return
     segmentCursor.set(runId, segIdx + 1)
     const seg = list[segIdx]
-    const final = answers.get(runId)
+    const segmented = list.length > 1
+    const final = seg.answer
     const reasoning =
       seg.hasAnswer && final && final.thinking.trim() && visible.includes(final) ? final : null
     const isLatestActive = runId === runningRunId && segIdx === list.length - 1
-    if (!forceInitial && seg.items.length === 0 && reasoning === null && !isLatestActive) {
+    if (!isLatestActive && seg.items.length === 0 && reasoning === null && (!forceInitial || segmented)) {
       return
     }
     const key = segIdx === 0 ? `work-${runId}` : `work-${runId}-${segIdx}`
-    blocks.push({ kind: 'work', key, runId, items: seg.items, answerReasoning: reasoning })
+    blocks.push({
+      kind: 'work',
+      key,
+      runId,
+      segmentIndex: segIdx,
+      segmented,
+      active: isLatestActive,
+      startedAt: seg.startedAt,
+      finishedAt: seg.finishedAt,
+      items: seg.items,
+      answerReasoning: reasoning,
+    })
   }
 
   for (const item of visible) {
@@ -179,7 +247,9 @@ export function timelineBlocks(
       pushWork(runId, true)
     }
     if (isStandalone(item)) blocks.push({ kind: 'item', key: item.id, item })
-    else if (item === answers.get(runId)) blocks.push({ kind: 'item', key: item.id, item, answer: true })
+    else if (item.kind === 'assistant' && segmentAnswers.has(item)) {
+      blocks.push({ kind: 'item', key: item.id, item, answer: true })
+    }
   }
   return blocks
 }

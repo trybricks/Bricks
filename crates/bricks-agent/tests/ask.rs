@@ -892,7 +892,7 @@ async fn a_custom_timer_sets_every_question_and_the_model_cannot_change_it() {
     assert!(
         env.script.requests()[0]
             .1
-            .system
+            .instructions
             .as_deref()
             .unwrap_or_default()
             .contains("A 45s timeout is enforced"),

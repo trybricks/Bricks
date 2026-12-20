@@ -83,6 +83,7 @@ TOOL-CALLING-RELIABILITY.md
 /.playwright-cli/
 /apps/bricks-desktop/.cua-driver/
 /apps/bricks-desktop/.ripgrep/
+/apps/bricks-desktop/.agent-browser/
 
 # Private sprint notes and walkthroughs stay local.
 /docs/sprint-*.md

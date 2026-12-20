@@ -450,8 +450,6 @@ mod cost_tests {
 
     fn priced(input: u64, cache_read: u64, usd: f64, partial: bool) -> Usage {
         Usage {
-            input_tokens: input,
-            cache_read_input_tokens: cache_read,
             cost_usd: Some(usd),
             cost_estimate: Some(CostEstimate {
                 amount_usd: usd,
@@ -459,7 +457,7 @@ mod cost_tests {
                 partial,
                 unpriced: vec![],
             }),
-            ..Default::default()
+            ..Usage::from_counts(input, 0, cache_read, 0, 0)
         }
     }
 
@@ -471,7 +469,7 @@ mod cost_tests {
         tracker.add(&priced(0, 1_000_000, 0.3, false));
         let cur = tracker.current();
         assert_eq!(cur.input_tokens, 1_000_000);
-        assert_eq!(cur.cache_read_input_tokens, 1_000_000);
+        assert_eq!(cur.cache_read_tokens(), 1_000_000);
         let est = cur.cost_estimate.expect("estimate carried");
         assert!((est.amount_usd - 3.3).abs() < 1e-9 && !est.partial);
     }

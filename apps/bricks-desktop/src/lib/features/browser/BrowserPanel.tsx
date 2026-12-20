@@ -14,7 +14,6 @@ import {
   ExternalLinkIcon,
   FolderOpenIcon,
   GlobeIcon,
-  HandIcon,
   PauseIcon,
   PlayIcon,
   PlusIcon,
@@ -24,7 +23,6 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { t, useLanguage } from '$lib/i18n/i18n'
-import { Alert, AlertDescription, AlertTitle } from '$lib/components/ui/alert'
 import { Badge } from '$lib/components/ui/badge'
 import { Button } from '$lib/components/ui/button'
 import {
@@ -103,9 +101,7 @@ export function BrowserPanel({ onHome: _onHome }: BrowserPanelProps = {}) {
   }, [activeTab?.id, activeTab?.url])
 
   const hasTabs = state.tabs.length > 0
-  const handoffReason =
-    state.handoff_reason && state.handoff_reason.trim().length > 0 ? state.handoff_reason : null
-  const showAgentBanner = Boolean(activeTab?.controlled_by_agent || state.agent_paused || handoffReason)
+  const showAgentBanner = Boolean(activeTab?.controlled_by_agent || state.agent_paused)
   const downloads = state.downloads ?? []
   const hasActiveDownloads = downloads.some((d) => d.status === 'downloading')
 
@@ -354,58 +350,33 @@ export function BrowserPanel({ onHome: _onHome }: BrowserPanelProps = {}) {
       {/* Agent-control banner (without raw agent ID) */}
       {showAgentBanner && (
         <>
-          {handoffReason ? (
-            <div className="shrink-0 bg-muted/20 px-2.5 py-2">
-              <Alert variant="warning" className="px-3 py-2.5">
-                <HandIcon aria-hidden="true" />
-                <AlertTitle className="line-clamp-none flex min-w-0 flex-wrap items-center justify-between gap-2">
-                  <Badge variant="outline" className="border-warning/40 text-foreground">
-                    {t('browser.handoffRequested')}
-                  </Badge>
-                  <Button
-                    type="button"
-                    variant="default"
-                    size="xs"
-                    onClick={() => void browser.resumeAgent()}
-                  >
-                    <PlayIcon aria-hidden="true" />
-                    {t('browser.resumeAgent')}
-                  </Button>
-                </AlertTitle>
-                <AlertDescription className="mt-1 min-w-0 text-xs text-foreground">
-                  <p className="w-full min-w-0 wrap-break-word">{handoffReason}</p>
-                </AlertDescription>
-              </Alert>
-            </div>
-          ) : (
-            <div className="flex shrink-0 items-center justify-between gap-2 bg-muted/40 px-2.5 py-1.5">
-              <Badge variant={state.agent_paused ? 'secondary' : 'default'}>
-                <BotIcon aria-hidden="true" />
-                <span>{state.agent_paused ? t('browser.agentPaused') : t('browser.controlledByAgent')}</span>
-              </Badge>
-              {state.agent_paused ? (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  onClick={() => void browser.resumeAgent()}
-                >
-                  <PlayIcon aria-hidden="true" />
-                  {t('browser.resumeAgent')}
-                </Button>
-              ) : (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="xs"
-                  onClick={() => void browser.pauseAgent()}
-                >
-                  <PauseIcon aria-hidden="true" />
-                  {t('browser.pauseAgent')}
-                </Button>
-              )}
-            </div>
-          )}
+          <div className="flex shrink-0 items-center justify-between gap-2 bg-muted/40 px-2.5 py-1.5">
+            <Badge variant={state.agent_paused ? 'secondary' : 'default'}>
+              <BotIcon aria-hidden="true" />
+              <span>{state.agent_paused ? t('browser.agentPaused') : t('browser.controlledByAgent')}</span>
+            </Badge>
+            {state.agent_paused ? (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                onClick={() => void browser.resumeAgent()}
+              >
+                <PlayIcon aria-hidden="true" />
+                {t('browser.resumeAgent')}
+              </Button>
+            ) : (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                onClick={() => void browser.pauseAgent()}
+              >
+                <PauseIcon aria-hidden="true" />
+                {t('browser.pauseAgent')}
+              </Button>
+            )}
+          </div>
           <Separator />
         </>
       )}

@@ -200,7 +200,11 @@ async fn run_once(selection: &str, level: CompressionLevel) -> anyhow::Result<Ru
 fn log_stats(label: &str, s: &RunStats) {
     eprintln!(
         "  {label}: input={}  output={}  total={}  tool_calls={}  turns={}",
-        s.usage.input_tokens, s.usage.output_tokens, s.usage.total_tokens, s.tool_calls, s.turns
+        s.usage.input_tokens,
+        s.usage.output_tokens,
+        s.usage.total_with_cache_tokens(),
+        s.tool_calls,
+        s.turns
     );
 }
 

@@ -259,9 +259,9 @@ describe('currentStep: what the run does now', () => {
 
 	it('formats MCP tool names in currentStep', () => {
 		const items: TimelineItem[] = [
-			{ kind: 'tool', id: 't', toolCallId: 'tc', name: 'mcp__computer-use__click', input: {}, status: 'running' },
+			{ kind: 'tool', id: 't', toolCallId: 'tc', name: 'mcp__computer-use__computer', input: {}, status: 'running' },
 		];
-		expect(currentStep(items)?.label).toBe('Computer Use · click');
+		expect(currentStep(items)?.label).toBe('Computer Use · computer');
 	});
 
 	it('is a sub-agent at work', () => {

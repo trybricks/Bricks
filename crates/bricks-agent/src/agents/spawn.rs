@@ -966,10 +966,11 @@ struct ParentCtx {
 #[derive(Clone)]
 pub struct SpawnerHandle(pub Arc<AgentSpawner>);
 
-/// Wraps a host [`crate::ToolLender`] under a sub-agent profile's
-/// [`ToolPolicy`]: filters active and deferred tools, and promotes allowed
-/// deferred tools into active upfront tools when the profile uses an explicit
-/// allowlist (`ToolPolicy::Allow`).
+/// Wraps a host [`crate::ToolLender`] under a sub-agent profile's [`ToolPolicy`].
+///
+/// Direct `Browser` control is exposed only to profiles that explicitly allow it
+/// (`ToolPolicy::Allow`), keeping `browser_use` as the delegation tool for general
+/// agents without needing `LoadTools`.
 struct ProfileFilteredLender {
     inner: Arc<dyn crate::ToolLender>,
     policy: ToolPolicy,
@@ -978,38 +979,21 @@ struct ProfileFilteredLender {
 
 impl crate::ToolLender for ProfileFilteredLender {
     fn tools(&self) -> Vec<Arc<dyn Tool>> {
+        let explicit_allow = matches!(self.policy, ToolPolicy::Allow(_));
         let mut seen = std::collections::HashSet::new();
         let mut out = Vec::new();
         for t in self.inner.tools() {
             if t.name() == "browser_use" && !self.allow_browser_delegation {
                 continue;
             }
+            if t.name() == "Browser" && !explicit_allow {
+                continue;
+            }
             if self.policy.allows_tool(t.name()) && seen.insert(t.name().to_string()) {
                 out.push(t);
             }
         }
-        if matches!(self.policy, ToolPolicy::Allow(_)) {
-            for t in self.inner.deferred_tools() {
-                if self.policy.allows_tool(t.name()) && seen.insert(t.name().to_string()) {
-                    out.push(t);
-                }
-            }
-        }
         out
-    }
-
-    fn deferred_tools(&self) -> Vec<Arc<dyn Tool>> {
-        if matches!(self.policy, ToolPolicy::Allow(_)) {
-            return Vec::new();
-        }
-        self.inner
-            .deferred_tools()
-            .into_iter()
-            .filter(|t| {
-                !(t.name() == "browser_use" && !self.allow_browser_delegation)
-                    && self.policy.allows_tool(t.name())
-            })
-            .collect()
     }
 
     fn mcp_instructions(&self) -> Vec<(String, String)> {
@@ -3168,17 +3152,12 @@ mod tests {
 
     struct StubToolLender {
         active: Vec<Arc<dyn Tool>>,
-        deferred: Vec<Arc<dyn Tool>>,
         instructions: Vec<(String, String)>,
     }
 
     impl crate::ToolLender for StubToolLender {
         fn tools(&self) -> Vec<Arc<dyn Tool>> {
             self.active.clone()
-        }
-
-        fn deferred_tools(&self) -> Vec<Arc<dyn Tool>> {
-            self.deferred.clone()
         }
 
         fn mcp_instructions(&self) -> Vec<(String, String)> {
@@ -3194,14 +3173,9 @@ mod tests {
         let inner: Arc<dyn crate::ToolLender> = Arc::new(StubToolLender {
             active: vec![
                 stub_tool("browser_use"),
+                stub_tool("Browser"),
                 stub_tool("mcp__demo__ping"),
                 stub_tool("ExtraActive"),
-            ],
-            deferred: vec![
-                stub_tool("Browser"),
-                stub_tool("ExtraDeferred"),
-                // Duplicate name across active + deferred should be deduplicated on promotion.
-                stub_tool("mcp__demo__ping"),
             ],
             instructions: vec![("demo".into(), "Use demo carefully.".into())],
         });
@@ -3210,7 +3184,7 @@ mod tests {
             tools.into_iter().map(|t| t.name().to_string()).collect()
         };
 
-        // Allow: filters active, promotes allowed deferred tools, clears deferred_tools().
+        // Allow: exposes explicitly allowed tools including `Browser`.
         let allow_lender = ProfileFilteredLender {
             inner: Arc::clone(&inner),
             policy: ToolPolicy::Allow(vec!["Browser".into(), "Read".into(), "mcp__*".into()]),
@@ -3218,34 +3192,25 @@ mod tests {
         };
         assert_eq!(
             names_of(allow_lender.tools()),
-            vec!["mcp__demo__ping", "Browser"]
+            vec!["Browser", "mcp__demo__ping"]
         );
-        assert!(allow_lender.deferred_tools().is_empty());
         assert_eq!(
             allow_lender.mcp_instructions(),
             vec![("demo".into(), "Use demo carefully.".into())]
         );
 
-        // Deny: filters both active and deferred tools without promoting deferred tools.
+        // Deny: filters out denied tools and hides direct `Browser`.
         let deny_lender = ProfileFilteredLender {
             inner: Arc::clone(&inner),
-            policy: ToolPolicy::Deny(vec!["ExtraActive".into(), "ExtraDeferred".into()]),
+            policy: ToolPolicy::Deny(vec!["ExtraActive".into()]),
             allow_browser_delegation: true,
         };
         assert_eq!(
             names_of(deny_lender.tools()),
             vec!["browser_use", "mcp__demo__ping"]
         );
-        assert_eq!(
-            names_of(deny_lender.deferred_tools()),
-            vec!["Browser", "mcp__demo__ping"]
-        );
-        assert_eq!(
-            deny_lender.mcp_instructions(),
-            vec![("demo".into(), "Use demo carefully.".into())]
-        );
 
-        // Inherit: passes through active and deferred tools without promoting deferred tools.
+        // Inherit: passes through active tools except direct `Browser`.
         let inherit_lender = ProfileFilteredLender {
             inner: Arc::clone(&inner),
             policy: ToolPolicy::Inherit,
@@ -3255,12 +3220,8 @@ mod tests {
             names_of(inherit_lender.tools()),
             vec!["browser_use", "mcp__demo__ping", "ExtraActive"]
         );
-        assert_eq!(
-            names_of(inherit_lender.deferred_tools()),
-            vec!["Browser", "ExtraDeferred", "mcp__demo__ping"]
-        );
 
-        // At max delegation depth, `browser_use` is withheld while `Browser` stays deferred.
+        // At max delegation depth, `browser_use` is withheld.
         let max_depth_lender = ProfileFilteredLender {
             inner: Arc::clone(&inner),
             policy: ToolPolicy::Inherit,
@@ -3270,19 +3231,14 @@ mod tests {
             names_of(max_depth_lender.tools()),
             vec!["mcp__demo__ping", "ExtraActive"]
         );
-        assert_eq!(
-            names_of(max_depth_lender.deferred_tools()),
-            vec!["Browser", "ExtraDeferred", "mcp__demo__ping"]
-        );
     }
 
     #[tokio::test]
-    async fn spawner_with_tool_lender_promotes_browser_for_browser_profile_and_keeps_browser_use_active_for_general()
+    async fn spawner_with_tool_lender_exposes_browser_for_browser_profile_and_browser_use_for_general()
      {
         let stub_tool = |name: &'static str| -> Arc<dyn Tool> { Arc::new(StubLendedTool { name }) };
         let lender: Arc<dyn crate::ToolLender> = Arc::new(StubToolLender {
-            active: vec![stub_tool("browser_use")],
-            deferred: vec![stub_tool("Browser")],
+            active: vec![stub_tool("browser_use"), stub_tool("Browser")],
             instructions: Vec::new(),
         });
 
@@ -3407,13 +3363,9 @@ mod tests {
             !browser_tools.contains(&"browser_use".to_string()),
             "browser profile must not expose browser_use: {browser_tools:?}"
         );
-        assert!(
-            !browser_tools.contains(&crate::deferred::LOAD_TOOLS.to_string()),
-            "browser profile should not have deferred LoadTools: {browser_tools:?}"
-        );
         assert!(browser_agent.extensions.get::<SpawnerHandle>().is_some());
 
-        // `general` profile at depth 1 (< max_depth 2): browser_use active, Browser deferred via LoadTools, SpawnerHandle present.
+        // `general` profile at depth 1 (< max_depth 2): browser_use active, Browser hidden, SpawnerHandle present.
         let general_depth1 = build_child_for("general", 1).await;
         let general_depth1_tools: Vec<String> = general_depth1
             .tool_list()
@@ -3424,9 +3376,10 @@ mod tests {
             general_depth1_tools.contains(&"browser_use".to_string()),
             "general profile below max_depth must expose browser_use upfront: {general_depth1_tools:?}"
         );
+        assert!(!general_depth1_tools.contains(&"Browser".to_string()));
         assert!(general_depth1.extensions.get::<SpawnerHandle>().is_some());
 
-        // `general` profile at depth 2 (== max_depth 2): browser_use withheld, Browser still deferred via LoadTools, no SpawnerHandle.
+        // `general` profile at depth 2 (== max_depth 2): browser_use withheld, Browser hidden, no SpawnerHandle.
         let general_agent = build_child_for("general", 2).await;
         let general_tools: Vec<String> = general_agent
             .tool_list()
@@ -3437,15 +3390,7 @@ mod tests {
             !general_tools.contains(&"browser_use".to_string()),
             "general profile at max_depth must not expose undelegatable browser_use: {general_tools:?}"
         );
-        assert!(
-            general_tools.contains(&crate::deferred::LOAD_TOOLS.to_string()),
-            "general profile must offer LoadTools for deferred Browser: {general_tools:?}"
-        );
-        assert!(
-            !general_tools.contains(&"Browser".to_string()),
-            "general profile must keep Browser deferred until loaded: {general_tools:?}"
-        );
-        assert!(general_agent.tool_by_name("Browser").is_some());
+        assert!(!general_tools.contains(&"Browser".to_string()));
         assert!(general_agent.extensions.get::<SpawnerHandle>().is_none());
     }
 }

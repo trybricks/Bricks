@@ -49,7 +49,14 @@ describe('CodeFence', () => {
 	});
 
 	it('names its language when no file is given, and « text » when there is none', () => {
-		expect(show({ source: 'ls', lang: 'bash', complete: true }).textContent).toContain('bash');
+		const root = show({ source: 'ls', lang: 'bash', complete: true });
+		const header = root.querySelector('[data-slot="artifact-header"]')!;
+		const title = header.querySelector('[data-slot="artifact-title"]')!;
+		expect(title.textContent).toBe('bash');
+		expect(title.className).toContain('font-sans');
+		expect(title.className).not.toContain('font-mono');
+		expect(header.querySelector('svg')).not.toBeNull();
+		expect(header.querySelector('img[src*="fmt-console"]')).toBeNull();
 		app?.unmount();
 		target?.remove();
 		expect(show({ source: 'x', lang: '', complete: true }).textContent).toContain('texte');

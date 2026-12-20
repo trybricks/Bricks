@@ -6,7 +6,6 @@ pub mod bricks_config;
 pub mod compact;
 pub mod context;
 pub mod control;
-pub mod deferred;
 pub mod events;
 pub mod instruction_files;
 pub mod memory_files;
@@ -196,6 +195,14 @@ impl Termination {
     }
 }
 
+/// Snapshot of the final model step executed during a run.
+#[derive(Debug, Clone, Default)]
+pub struct StepResult {
+    pub usage: Usage,
+    pub stop_reason: Option<StopReason>,
+    pub provider_metadata: serde_json::Value,
+}
+
 #[derive(Debug, Clone)]
 pub struct AgentOutput {
     pub message: Message,
@@ -207,6 +214,8 @@ pub struct AgentOutput {
     pub turns: u32,
     pub tool_calls: Vec<ToolCallRecord>,
     pub termination: Termination,
+    /// Details of the final model step executed during this run.
+    pub final_step: StepResult,
 }
 
 impl AgentOutput {
@@ -341,11 +350,6 @@ pub struct Agent {
     lender: Option<Arc<dyn ToolLender>>,
     lent: parking_lot::RwLock<Arc<Vec<Arc<dyn Tool>>>>,
     lent_instructions: parking_lot::RwLock<Vec<(String, String)>>,
-    /// The host's deferred tools, `LoadTools` when there are any, and the
-    /// names loaded in this session ([`deferred`]).
-    deferred: parking_lot::RwLock<Arc<Vec<Arc<dyn Tool>>>>,
-    load_tools: parking_lot::RwLock<Option<Arc<dyn Tool>>>,
-    loaded: deferred::Loaded,
     event_handler: Option<EventHandler>,
     broadcast_tx: Option<broadcast::Sender<AgentEvent>>,
     reporters: Vec<Arc<dyn Reporter>>,
@@ -546,7 +550,8 @@ impl Agent {
         let request = bricks_provider::CompletionRequest {
             model,
             messages: vec![Message::user(prompt.into())],
-            system: None,
+            instructions: None,
+            allow_system_in_messages: true,
             tools: Vec::new(),
             max_tokens: self.output_limit_for(&*provider),
             temperature: self.temperature,
@@ -594,19 +599,19 @@ impl Agent {
                         self.stream_idle_timeout.as_secs()
                     )));
                 }
-                event = rx.recv() => match event {
-                    Some(StreamEvent::Error { message, .. }) => {
+                part = rx.recv() => match part {
+                    Some(StreamPart::Error { message, .. }) => {
                         return Err(BricksError::Provider(format!(
                             "structured output stream failed: {message}"
                         )));
                     }
-                    Some(ev) => {
+                    Some(part) => {
                         if streaming {
                             idle_sleep
                                 .as_mut()
                                 .reset(tokio::time::Instant::now() + self.stream_idle_timeout);
                         }
-                        accumulator.process_event(ev);
+                        accumulator.process_part(part);
                     }
                     None => break,
                 }
@@ -1320,8 +1325,7 @@ impl Agent {
     }
 
     /// Built-in tools (in registration order), then sorted MCP tools, then
-    /// sorted lent tools, then `LoadTools`, followed by deferred tools strictly
-    /// in their activation order.
+    /// sorted lent tools.
     pub fn tool_list(&self) -> Vec<ToolRef<'_>> {
         let mut mcp = self
             .mcp
@@ -1331,49 +1335,19 @@ impl Agent {
         mcp.sort_by(|a, b| a.name().cmp(b.name()));
 
         let mut lent: Vec<Arc<dyn Tool>> = self.lent.read().as_ref().clone();
-        lent.sort_by(|a, b| {
-            (a.name() == deferred::LOAD_TOOLS)
-                .cmp(&(b.name() == deferred::LOAD_TOOLS))
-                .then_with(|| a.name().cmp(b.name()))
-        });
-
-        let load_tools = self.load_tools.read().clone();
-        let deferred = Arc::clone(&self.deferred.read());
-        let loaded_order = self.loaded.lock().as_slice().to_vec();
-        let deferred_loaded: Vec<ToolRef<'_>> = loaded_order
-            .iter()
-            .filter_map(|name| {
-                deferred
-                    .iter()
-                    .find(|t| t.name() == name.as_str())
-                    .map(|t| ToolRef::Lent(Arc::clone(t)))
-            })
-            .collect();
+        lent.sort_by(|a, b| a.name().cmp(b.name()));
 
         self.tools
             .iter()
             .map(|t| ToolRef::Own(t.as_ref()))
             .chain(mcp.into_iter().map(ToolRef::Lent))
             .chain(lent.into_iter().map(ToolRef::Lent))
-            .chain(load_tools.map(ToolRef::Lent))
-            .chain(deferred_loaded)
             .collect()
     }
 
-    /// A tool of [`Self::tool_list`], or a deferred one not loaded yet: a
-    /// call to it runs and loads it.
+    /// Looks up a tool in [`Self::tool_list`].
     pub fn tool_by_name(&self, name: &str) -> Option<ToolRef<'_>> {
-        if let Some(t) = self.tool_list().into_iter().find(|t| t.name() == name) {
-            return Some(t);
-        }
-        let tool = self
-            .deferred
-            .read()
-            .iter()
-            .find(|t| t.name() == name)
-            .cloned()?;
-        self.loaded.lock().insert(name.to_string());
-        Some(ToolRef::Lent(tool))
+        self.tool_list().into_iter().find(|t| t.name() == name)
     }
 
     /// Take the host's lent tools as they are now; they stay the same until
@@ -1397,29 +1371,8 @@ impl Agent {
             }))
             .collect();
         lent.retain(|t| taken.insert(t.name().to_string()));
-        lent.sort_by(|a, b| {
-            (a.name() == deferred::LOAD_TOOLS)
-                .cmp(&(b.name() == deferred::LOAD_TOOLS))
-                .then_with(|| a.name().cmp(b.name()))
-        });
+        lent.sort_by(|a, b| a.name().cmp(b.name()));
         *self.lent.write() = Arc::new(lent);
-
-        let mut deferred = lender.deferred_tools();
-        deferred.retain(|t| t.name() != deferred::LOAD_TOOLS && taken.insert(t.name().to_string()));
-        let deferred = Arc::new(deferred);
-        let load_tools =
-            (!deferred.is_empty() && !taken.contains(deferred::LOAD_TOOLS)).then(|| {
-                // A deferred tool already called in the conversation stays
-                // announced, so its calls in the history keep their definition.
-                let called = deferred::called(&self.messages.lock(), &deferred);
-                self.loaded.lock().extend(called);
-                Arc::new(deferred::LoadTools::new(
-                    Arc::clone(&deferred),
-                    Arc::clone(&self.loaded),
-                )) as Arc<dyn Tool>
-            });
-        *self.deferred.write() = deferred;
-        *self.load_tools.write() = load_tools;
         *self.lent_instructions.write() = lender.mcp_instructions();
     }
 }
@@ -1461,12 +1414,6 @@ impl Selection {
 /// at the start of each run and kept for the whole run.
 pub trait ToolLender: Send + Sync {
     fn tools(&self) -> Vec<Arc<dyn Tool>>;
-
-    /// Tools announced only once loaded through `LoadTools` ([`deferred`]):
-    /// the run offers their names, not their definitions.
-    fn deferred_tools(&self) -> Vec<Arc<dyn Tool>> {
-        Vec::new()
-    }
 
     /// MCP server instructions (`(server, instructions)`) lent with those
     /// tools, injected into the system prompt's `<mcp_instructions>` section.
@@ -2196,9 +2143,6 @@ impl AgentBuilder {
             lender: self.lender,
             lent: parking_lot::RwLock::new(Arc::new(Vec::new())),
             lent_instructions: parking_lot::RwLock::new(Vec::new()),
-            deferred: parking_lot::RwLock::new(Arc::new(Vec::new())),
-            load_tools: parking_lot::RwLock::new(None),
-            loaded: deferred::Loaded::default(),
             event_handler: self.event_handler,
             shell_session_id: session_for_store.clone(),
             retry_after_max_wait: std::time::Duration::from_millis(retry_after_max_wait_ms),
@@ -2420,12 +2364,7 @@ mod tests {
 
     #[test]
     fn seeded_cumulative_usage_is_restored() {
-        let seed = Usage {
-            input_tokens: 1234,
-            output_tokens: 567,
-            total_tokens: 1801,
-            ..Default::default()
-        };
+        let seed = Usage::from_counts(1234, 567, 0, 0, 0);
         let agent = Agent::builder()
             .provider(StubProvider)
             .with_cumulative_usage(seed.clone())
@@ -2434,7 +2373,7 @@ mod tests {
         let restored = agent.usage();
         assert_eq!(restored.input_tokens, 1234);
         assert_eq!(restored.output_tokens, 567);
-        assert_eq!(restored.total_tokens, 1801);
+        assert_eq!(restored.total(), 1801);
     }
 
     #[test]
@@ -2505,13 +2444,6 @@ mod tests {
             fn tools(&self) -> Vec<Arc<dyn Tool>> {
                 vec![Arc::new(NamedTool("LentZ")), Arc::new(NamedTool("LentA"))]
             }
-            fn deferred_tools(&self) -> Vec<Arc<dyn Tool>> {
-                vec![
-                    Arc::new(NamedTool("DefA")),
-                    Arc::new(NamedTool("DefC")),
-                    Arc::new(NamedTool("DefB")),
-                ]
-            }
         }
 
         let agent = Agent::builder()
@@ -2550,26 +2482,6 @@ mod tests {
                 "mcp__srv__z",
                 "LentA",
                 "LentZ",
-                "LoadTools",
-            ]
-        );
-
-        // Activate deferred tools in order DefC then DefA — must stay [DefC, DefA], never sorted ahead.
-        assert!(agent.tool_by_name("DefC").is_some());
-        assert!(agent.tool_by_name("DefA").is_some());
-        assert_eq!(
-            names(&agent),
-            vec![
-                "ZebraOwn",
-                "AlphaOwn",
-                "ReadSessionHistory",
-                "mcp__srv__a",
-                "mcp__srv__z",
-                "LentA",
-                "LentZ",
-                "LoadTools",
-                "DefC",
-                "DefA",
             ]
         );
         // Simulate compaction snapshot so ReadSessionHistory is offered too, and verify tool_definitions preserves exact order.

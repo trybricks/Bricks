@@ -10,6 +10,11 @@ use std::path::Path;
 /// How many characters of context a snippet keeps on each side of a match.
 const SNIPPET_CONTEXT: usize = 60;
 
+/// Stored model history projected to display-oriented UI messages.
+pub fn history_ui_messages(history: &[bricks_types::ModelMessage]) -> Vec<bricks_types::UIMessage> {
+    bricks_types::UIMessage::from_model_messages(history)
+}
+
 /// One stored message as the interface shows it.
 pub fn history_message(m: &Message) -> HistoryMessage {
     let role = match m.role {
@@ -61,7 +66,7 @@ fn history_block(b: &ContentBlock) -> Option<HistoryBlock> {
 pub fn tool_image(history: &[Message], tool_call_id: &str) -> Option<String> {
     let label = format!("{}{tool_call_id}]", bricks_tools::TOOL_IMAGE_MARK);
     let data_url = |b: &ContentBlock| match b {
-        ContentBlock::Image { source } => source.data.as_ref().map(|data| {
+        ContentBlock::Image { source } => source.as_data().map(|data| {
             let media = source.media_type.as_deref().unwrap_or("image/png");
             format!("data:{media};base64,{data}")
         }),
@@ -203,7 +208,7 @@ pub fn path_text(p: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bricks_types::ImageSource;
+    use bricks_types::FilePart;
 
     #[test]
     fn snippets_keep_the_match_and_its_context_on_character_boundaries() {
@@ -237,13 +242,7 @@ mod tests {
                     is_error: None,
                 },
                 ContentBlock::Image {
-                    source: ImageSource {
-                        source_type: "base64".into(),
-                        media_type: Some("image/png".into()),
-                        data: Some("AAAA".into()),
-                        url: None,
-                        file_id: None,
-                    },
+                    source: FilePart::from_data(Some("image/png".into()), "AAAA"),
                 },
             ]),
             id: None,
@@ -330,13 +329,7 @@ mod tests {
         let history = vec![turn(vec![
             label("v1"),
             ContentBlock::Image {
-                source: ImageSource {
-                    source_type: "base64".into(),
-                    media_type: None,
-                    data: Some("QUJD".into()),
-                    url: None,
-                    file_id: None,
-                },
+                source: FilePart::from_data(None, "QUJD"),
             },
         ])];
         assert_eq!(
@@ -401,5 +394,36 @@ mod tests {
         );
         assert_eq!(tool_image(&history, "unknown"), None);
         assert_eq!(tool_image(&[], "v1"), None);
+    }
+
+    #[test]
+    fn history_ui_messages_excludes_internal_system_notes() {
+        let sys = |text: &str| bricks_types::ModelMessage {
+            role: Role::System,
+            content: MessageContent::Text(text.into()),
+            id: None,
+            metadata: None,
+        };
+        let history = vec![
+            bricks_types::ModelMessage {
+                role: Role::User,
+                content: MessageContent::Text("Hello".into()),
+                id: Some("u1".into()),
+                metadata: None,
+            },
+            sys("<plan>internal plan</plan>"),
+            sys("<memory_update>saved note</memory_update>"),
+            sys("<background_job_update>job done</background_job_update>"),
+            bricks_types::ModelMessage {
+                role: Role::Assistant,
+                content: MessageContent::Text("Hi!".into()),
+                id: Some("a1".into()),
+                metadata: None,
+            },
+        ];
+        let ui = history_ui_messages(&history);
+        assert_eq!(ui.len(), 2);
+        assert_eq!(ui[0].id, "u1");
+        assert_eq!(ui[1].id, "a1");
     }
 }

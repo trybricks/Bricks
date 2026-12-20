@@ -5,8 +5,8 @@
 ```text
 apps/bricks-desktop   desktop application (CTauri v3 + CEF + React 19, macOS ARM64 & Windows x64)
 bricks-config         shared engine assembly for the desktop app and SDK consumers
-bricks-agent          runtime: agent loop, controller, permissions, microcompaction, compaction, ReadSessionHistory, sub-agents
-  bricks-provider     model registry and HTTP/SSE protocol clients (Anthropic cache_control breakpoints)
+bricks-agent          runtime: agent loop, modular runner/ (stop_when, prepare_step, context_handles, tool_approval), controller (protocol v11), permissions, microcompaction, compaction, ReadSessionHistory, sub-agents
+  bricks-provider     model registry, HTTP/SSE protocol clients (Anthropic cache_control breakpoints), and LanguageModelMiddleware (WrappedProvider, SecretRedactionMiddleware, WireTraceMiddleware, PricingMiddleware)
   bricks-tools        built-in tools (including DocBuild, extended Read, image_prep) and PermissionPolicy
   bricks-docs         pure-Rust document reader (PDF, DOCX, ODT, XLSX/XLS/XLSB/ODS, PPTX) and builder (XLSX, DOCX, PPTX with notesMaster, PDF)
   bricks-memory       session storage and long-term notes kept as Markdown
@@ -17,7 +17,7 @@ bricks-agent          runtime: agent loop, controller, permissions, microcompact
   bricks-compression  tool output compression (CompressionLevel::Minimal by default)
   bricks-web          web fetch and search runtime
   bricks-vms          sandboxed VM support (optional `vms` feature)
-bricks-types          shared types, BricksError, and shared HTTP client
+bricks-types          shared types (FilePart/FileData, Usage v7, StreamPart, ModelMessage/UIMessage), BricksError, and shared HTTP client
 ```
 
 The workspace in `Cargo.toml` has 22 members, including `bricks` (the facade crate), `bricks-docs`, `bricks-tools-derive` (`#[derive(Tool)]`), `bricks-agentlang`, `bricks-agentrl`, `bricks-workflows`, `bricks-tbench`, `bricks-testkit`, and the desktop's `apps/bricks-desktop/src-tauri`. There is no `bricks-cli` binary in the workspace. See `docs/content/docs/crate-map.mdx` for the full list.
@@ -82,16 +82,18 @@ Agent::run("prompt")
     v
 +-- AGENTIC LOOP ---------------------------------------+
 |                                                       |
-|  Build CompletionRequest                              |
+|  Build CompletionRequest (instructions + messages)    |
 |    |                                                  |
 |    v                                                  |
-|  Provider.complete(request) -> CompletionStream       |
+|  WrappedProvider -> Provider.complete(req)            |
+|    -> CompletionStream of StreamPart                  |
 |    |                                                  |
 |    v                                                  |
-|  StreamAccumulator collects events                    |
+|  StreamAccumulator collects StreamPart items          |
 |    +-- TextDelta -> emit to listeners                 |
-|    +-- ThinkingDelta -> emit                          |
-|    +-- ToolUse -> queue for dispatch                  |
+|    +-- ReasoningDelta -> emit                         |
+|    +-- ToolCall / ToolInput* -> queue for dispatch    |
+|    +-- StepFinish -> record usage & stop_reason       |
 |    |                                                  |
 |    v                                                  |
 |  CompletionResponse                                   |
@@ -118,7 +120,7 @@ Agent::run("prompt")
     +-- Capture turn to LongTermMemory (if configured)
     |
     v
-AgentOutput { message, usage, stop_reason, turns, tool_calls, termination }
+AgentOutput { message, usage, stop_reason, turns, tool_calls, termination, final_step }
 ```
 
 A denied call returns `Permission denied: <reason>` to the model as a tool error. A call stopped by a `PreToolUse` hook returns `Blocked by hook: <reason>`. `PostToolUse` is declared in `HookEvent` but is not fired by the current runner.
@@ -147,6 +149,7 @@ Agent loop emits AgentEvent
 1. **Trait-based components:** Core pieces are traits (`Provider`, `Tool`, `Memory`, `LongTermMemory`, `Hook`, `PermissionPolicy`, `Reporter`), so you can swap any part.
 2. **Builder pattern:** `AgentBuilder` uses `self -> Self` chaining and validates configuration at `build()` time.
 3. **Scoped session services:** Tools like `TodoWrite` write to a per-session `PlanService` (`plan.json` in the session files folder) rather than a global singleton. `ShellSessions` tracks shell state per session id and cleans up when the session closes.
-4. **Streaming-first:** Providers emit `StreamEvent` values; `StreamAccumulator` turns them into responses while listeners receive deltas right away.
-5. **Headless-first:** The SDK has no terminal UI dependency. Frontends (`apps/bricks-desktop` and custom SDK consumers) drive the engine and consume events.
-6. **Zero-cost defaults:** Hooks, memory, and broadcast channels are off until you configure them.
+4. **Streaming-first:** Providers emit canonical `StreamPart` items (optionally wrapped via `LanguageModelMiddleware` and `WrappedProvider<P>`); `StreamAccumulator` turns them into responses while listeners receive deltas right away.
+5. **Typed shared contracts:** `bricks-types` defines `FilePart`/`FileData` (mutually exclusive multimodal sources), `Usage` v7 (`input_token_details` and `output_token_details` with explicit `billable_non_cache_tokens()` and `total_with_cache_tokens()` helpers), and separate `ModelMessage` vs `UIMessage` representations (`UIMessage::from_model_messages` hides internal system notes).
+6. **Headless-first:** The SDK has no terminal UI dependency. Frontends (`apps/bricks-desktop` and custom SDK consumers) drive the engine over protocol schema v11 and consume events.
+7. **Zero-cost defaults:** Hooks, memory, and broadcast channels are off until you configure them.

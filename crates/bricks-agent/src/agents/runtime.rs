@@ -1547,11 +1547,7 @@ mod tests {
             Default::default(),
         ));
         let rt = AgentRuntime::new(limits(2, 2, 10, 4), ws, None);
-        let u = |i, o| Usage {
-            input_tokens: i,
-            output_tokens: o,
-            ..Default::default()
-        };
+        let u = |i, o| Usage::from_counts(i, o, 0, 0, 0);
         rt.add_usage("r", true, &u(100, 10));
         rt.add_usage("r", false, &u(7, 3)); // child
         rt.add_usage("r", false, &u(5, 1)); // grandchild

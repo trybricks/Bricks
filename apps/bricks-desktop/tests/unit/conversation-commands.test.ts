@@ -37,12 +37,22 @@ function forSession(env: Envelope, sessionId: string): Envelope {
 }
 
 function usage(input: number, output: number, extra: Partial<Usage> = {}): Usage {
+	const { input_token_details, output_token_details, ...rest } = extra;
 	return {
 		...ZERO_USAGE,
 		input_tokens: input,
 		output_tokens: output,
-		total_tokens: input + output,
-		...extra
+		input_token_details: {
+			...ZERO_USAGE.input_token_details,
+			no_cache_tokens: input,
+			...input_token_details
+		},
+		output_token_details: {
+			...ZERO_USAGE.output_token_details,
+			text_tokens: output,
+			...output_token_details
+		},
+		...rest
 	};
 }
 

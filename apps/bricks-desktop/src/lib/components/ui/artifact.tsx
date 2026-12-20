@@ -53,7 +53,7 @@ function ArtifactTitle({ className, ...props }: React.ComponentProps<"p">) {
   return (
     <p
       data-slot="artifact-title"
-      className={cn("truncate text-sm font-medium text-foreground", className)}
+      className={cn("m-0 truncate font-sans text-sm font-medium text-foreground", className)}
       {...props}
     />
   )
@@ -63,7 +63,7 @@ function ArtifactDescription({ className, ...props }: React.ComponentProps<"p">)
   return (
     <p
       data-slot="artifact-description"
-      className={cn("truncate text-sm text-muted-foreground", className)}
+      className={cn("m-0 truncate font-sans text-sm text-muted-foreground", className)}
       {...props}
     />
   )

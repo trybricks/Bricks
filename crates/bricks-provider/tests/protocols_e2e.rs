@@ -118,7 +118,7 @@ fn tools() -> Vec<ToolDefinition> {
 
 fn first_request(msgs: Vec<Message>, with_tools: bool) -> CompletionRequest {
     let mut r = CompletionRequest::new("ignored-local-id");
-    r.system = Some("You are helpful.".into());
+    r.instructions = Some("You are helpful.".into());
     r.messages = msgs;
     r.max_tokens = 1000;
     if with_tools {
@@ -253,9 +253,9 @@ async fn chat_completions_tool_exchange_over_two_turns() {
     assert_eq!(
         (
             r1.usage.input_tokens,
-            r1.usage.cache_read_input_tokens,
+            r1.usage.cache_read_tokens(),
             r1.usage.output_tokens,
-            r1.usage.reasoning_tokens
+            r1.usage.reasoning_tokens()
         ),
         (1000, 1000, 500, 200)
     );
@@ -347,7 +347,7 @@ async fn responses_tool_exchange_echoes_the_reasoning_item() {
         (id.as_str(), input.clone()),
         ("call_r1", json!({"path":"é🌍.txt"}))
     );
-    assert_eq!(r1.usage.reasoning_tokens, 10);
+    assert_eq!(r1.usage.reasoning_tokens(), 10);
 
     let r2 = run(
         &p,
@@ -445,8 +445,8 @@ async fn anthropic_tool_exchange_keeps_thinking_signature() {
     assert_eq!(
         (
             r1.usage.input_tokens,
-            r1.usage.cache_read_input_tokens,
-            r1.usage.cache_creation_input_tokens,
+            r1.usage.cache_read_tokens(),
+            r1.usage.cache_write_tokens(),
             r1.usage.output_tokens
         ),
         (100, 2000, 1000, 50)

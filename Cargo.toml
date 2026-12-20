@@ -124,6 +124,16 @@ bricks-config = { path = "crates/bricks-config", version = "2026.12.14" }
 clap = { version = "4.5", features = ["derive"] }
 nucleo-matcher = "0.3"
 
+# Temporary local patch for CTauri cdp-automation (Lot 1) until CTauri is pushed.
+[patch."https://github.com/AshlarAI/CTauri.git"]
+tauri = { path = "/Users/maximebuffet/dev/ctauri/crates/tauri" }
+tauri-build = { path = "/Users/maximebuffet/dev/ctauri/crates/tauri-build" }
+tauri-codegen = { path = "/Users/maximebuffet/dev/ctauri/crates/tauri-codegen" }
+tauri-macros = { path = "/Users/maximebuffet/dev/ctauri/crates/tauri-macros" }
+tauri-runtime = { path = "/Users/maximebuffet/dev/ctauri/crates/tauri-runtime" }
+tauri-runtime-cef = { path = "/Users/maximebuffet/dev/ctauri/crates/tauri-runtime-cef" }
+tauri-utils = { path = "/Users/maximebuffet/dev/ctauri/crates/tauri-utils" }
+
 [profile.release]
 strip = true
 lto = "thin"

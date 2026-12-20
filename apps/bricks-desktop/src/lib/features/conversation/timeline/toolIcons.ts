@@ -36,6 +36,8 @@ import type { IconComponent } from '$lib/layout/types'
 const COMPUTER_USE_PREFIX = 'mcp__computer-use__'
 
 const COMPUTER_USE_ICONS: Record<string, IconComponent> = {
+  apps: AppWindowIcon,
+  computer: SquareDashedMousePointerIcon,
   type_text: KeyboardIcon,
   press_key: KeyboardIcon,
   hotkey: KeyboardIcon,

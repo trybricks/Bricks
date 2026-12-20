@@ -11,7 +11,9 @@
 //! [`protocol_support`] and the matrix in `docs/providers.md`.
 
 use crate::config::{ModelConfig, Protocol};
-use bricks_types::{ContentBlock, Message, MessageContent, Modality, Role, ToolResultContent};
+use bricks_types::{
+    ContentBlock, FileData, FilePart, Message, MessageContent, Modality, Role, ToolResultContent,
+};
 use std::collections::BTreeSet;
 
 /// What an adapter can put on the wire for one protocol.
@@ -133,68 +135,21 @@ impl Capabilities {
     }
 }
 
-/// The payload fields shared by image, audio, video and document sources.
-pub(crate) struct SourceFields<'a> {
-    pub media_type: Option<&'a str>,
-    pub data: Option<&'a str>,
-    pub url: Option<&'a str>,
-    pub file_id: Option<&'a str>,
-}
-
-impl SourceFields<'_> {
-    pub fn kind(&self) -> Result<SourceKind, String> {
-        match (
-            self.data.is_some(),
-            self.url.is_some(),
-            self.file_id.is_some(),
-        ) {
-            (true, false, false) => Ok(SourceKind::Data),
-            (false, true, false) => Ok(SourceKind::Url),
-            (false, false, true) => Ok(SourceKind::FileId),
-            (false, false, false) => Err("has no data, url or file_id".into()),
-            _ => Err("has more than one of data, url and file_id".into()),
-        }
+/// Map a canonical [`FileData`] variant to its transport [`SourceKind`].
+pub(crate) fn source_kind(data: &FileData) -> SourceKind {
+    match data {
+        FileData::Data(_) => SourceKind::Data,
+        FileData::Url(_) => SourceKind::Url,
+        FileData::Reference(_) => SourceKind::FileId,
     }
 }
 
-pub(crate) fn source_fields(block: &ContentBlock) -> Option<(Modality, SourceFields<'_>)> {
+pub(crate) fn source_fields(block: &ContentBlock) -> Option<(Modality, &FilePart)> {
     match block {
-        ContentBlock::Image { source } => Some((
-            Modality::Image,
-            SourceFields {
-                media_type: source.media_type.as_deref(),
-                data: source.data.as_deref(),
-                url: source.url.as_deref(),
-                file_id: source.file_id.as_deref(),
-            },
-        )),
-        ContentBlock::Audio { source } => Some((
-            Modality::Audio,
-            SourceFields {
-                media_type: source.media_type.as_deref(),
-                data: source.data.as_deref(),
-                url: source.url.as_deref(),
-                file_id: source.file_id.as_deref(),
-            },
-        )),
-        ContentBlock::Video { source } => Some((
-            Modality::Video,
-            SourceFields {
-                media_type: source.media_type.as_deref(),
-                data: source.data.as_deref(),
-                url: source.url.as_deref(),
-                file_id: source.file_id.as_deref(),
-            },
-        )),
-        ContentBlock::Document { source, .. } => Some((
-            Modality::Document,
-            SourceFields {
-                media_type: source.media_type.as_deref(),
-                data: source.data.as_deref(),
-                url: source.url.as_deref(),
-                file_id: source.file_id.as_deref(),
-            },
-        )),
+        ContentBlock::Image { source } => Some((Modality::Image, source)),
+        ContentBlock::Audio { source } => Some((Modality::Audio, source)),
+        ContentBlock::Video { source } => Some((Modality::Video, source)),
+        ContentBlock::Document { source, .. } => Some((Modality::Document, source)),
         _ => None,
     }
 }
@@ -237,16 +192,14 @@ fn check_media_block(
              `{protocol}` adapter cannot transport it"
         ));
     }
-    let kind = src
-        .kind()
-        .map_err(|e| format!("{place}: the {modality} block {e}"))?;
+    let kind = source_kind(&src.data);
     if !supports_source(protocol, modality, kind) {
         return Err(format!(
             "{place}: the `{protocol}` protocol cannot carry {modality} as {kind}"
         ));
     }
     if modality == Modality::Document {
-        match src.media_type {
+        match src.media_type.as_deref() {
             Some(mime) => {
                 if !mime_allowed(&caps.document_mime_types, mime) {
                     return Err(format!(
@@ -277,6 +230,26 @@ fn check_media_block(
                 "video/mp4"
             }
         ));
+    }
+    Ok(())
+}
+
+/// Refuse mid-conversation `Role::System` messages when the request disallows
+/// them. System messages inside `messages` are never hoisted into `instructions`.
+pub fn validate_request_system_role(req: &crate::CompletionRequest) -> bricks_types::Result<()> {
+    if req.allow_system_in_messages {
+        return Ok(());
+    }
+    if let Some((idx, _)) = req
+        .messages
+        .iter()
+        .enumerate()
+        .find(|(_, m)| m.role == Role::System)
+    {
+        return Err(bricks_types::BricksError::Unsupported(format!(
+            "message {idx} (system): role `system` is not allowed inside `messages` when \
+             allow_system_in_messages is false; pass top-level instructions instead"
+        )));
     }
     Ok(())
 }
@@ -450,12 +423,10 @@ mod tests {
         assert!(validate_messages(&img_file, &[], &c, Protocol::Responses).is_ok());
         assert!(validate_messages(&img_file, &[], &c, Protocol::AnthropicMessages).is_ok());
         let doc_url = user(vec![ContentBlock::Document {
-            source: bricks_types::DocumentSource {
-                source_type: "url".into(),
+            source: FilePart {
                 media_type: Some("application/pdf".into()),
-                data: None,
-                url: Some("https://x/d.pdf".into()),
-                file_id: None,
+                data: FileData::Url("https://x/d.pdf".into()),
+                filename: None,
             },
             title: None,
             context: None,
@@ -543,22 +514,24 @@ mod tests {
     }
 
     #[test]
-    fn ambiguous_sources_are_refused() {
-        let c = caps(&[Text, Image], &[Text], &[]);
-        let both = user(vec![ContentBlock::Image {
-            source: bricks_types::ImageSource {
-                source_type: "base64".into(),
-                media_type: Some("image/png".into()),
-                data: Some("QQ==".into()),
-                url: Some("https://x".into()),
-                file_id: None,
-            },
-        }]);
-        assert!(
-            validate_messages(&both, &[], &c, Protocol::ChatCompletions)
-                .unwrap_err()
-                .contains("more than one")
-        );
+    fn file_data_is_exclusive_and_maps_to_source_kind() {
+        let data = FilePart::from_data(Some("image/png".into()), "QQ==");
+        assert_eq!(source_kind(&data.data), SourceKind::Data);
+        assert_eq!(data.as_data(), Some("QQ=="));
+        assert_eq!(data.as_url(), None);
+        assert_eq!(data.as_reference(), None);
+
+        let url = FilePart::from_url("https://x");
+        assert_eq!(source_kind(&url.data), SourceKind::Url);
+        assert_eq!(url.as_data(), None);
+        assert_eq!(url.as_url(), Some("https://x"));
+        assert_eq!(url.as_reference(), None);
+
+        let reference = FilePart::from_reference("file-1");
+        assert_eq!(source_kind(&reference.data), SourceKind::FileId);
+        assert_eq!(reference.as_data(), None);
+        assert_eq!(reference.as_url(), None);
+        assert_eq!(reference.as_reference(), Some("file-1"));
     }
 
     #[test]
@@ -593,5 +566,21 @@ mod tests {
             protocol_support(Protocol::AnthropicMessages).tool_result_media,
             &[Image, Document]
         );
+    }
+
+    #[test]
+    fn mid_conversation_system_role_respects_allow_flag() {
+        let mut req = crate::CompletionRequest::new("m");
+        req.messages.push(Message::user("hi"));
+        req.messages.push(Message::system("in-place note"));
+
+        assert!(req.allow_system_in_messages);
+        assert!(validate_request_system_role(&req).is_ok());
+
+        req.allow_system_in_messages = false;
+        let err = validate_request_system_role(&req).unwrap_err();
+        assert!(matches!(err, bricks_types::BricksError::Unsupported(_)));
+        assert!(err.to_string().contains("allow_system_in_messages"));
+        assert!(req.instructions.is_none());
     }
 }

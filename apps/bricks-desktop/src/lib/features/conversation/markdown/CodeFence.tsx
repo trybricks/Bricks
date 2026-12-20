@@ -2,7 +2,7 @@
 // collapse toggle for long blocks, wrap, download and copy, and its numbered lines
 // highlighted by Shiki. While it streams, only new lines are tokenized.
 import { useState } from 'react'
-import { ChevronsDownUpIcon, ChevronsUpDownIcon, DownloadIcon, FileCodeIcon, WrapTextIcon } from 'lucide-react'
+import { ChevronsDownUpIcon, ChevronsUpDownIcon, DownloadIcon, FileCodeIcon, TerminalIcon, WrapTextIcon } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   Artifact,
@@ -41,6 +41,9 @@ const EXTENSIONS: Record<string, string> = {
   typescript: 'ts', xml: 'xml', yaml: 'yml', yml: 'yml', zsh: 'sh',
 }
 
+/** Shell languages rendered with a monochrome Lucide terminal glyph instead of `fmt-console.svg`. */
+const SHELL_LANGUAGES = new Set(['bash', 'bat', 'cmd', 'console', 'fish', 'sh', 'shell', 'terminal', 'zsh'])
+
 /** The path a fence names (`ts src/a.ts`, or a path alone), or `null`. */
 function fencePath(info: string): string | null {
   const words = info.trim().split(/\s+/).filter(Boolean)
@@ -67,7 +70,10 @@ export function CodeFence({ source, lang, complete }: CodeFenceProps) {
     }
   }
 
-  const icon = hasIcon ? (
+  const isShell = path === null && SHELL_LANGUAGES.has(language)
+  const icon = isShell ? (
+    <TerminalIcon aria-hidden="true" />
+  ) : hasIcon ? (
     <FileIcon path={path} language={path ? null : language} />
   ) : (
     <FileCodeIcon aria-hidden="true" />
@@ -84,9 +90,9 @@ export function CodeFence({ source, lang, complete }: CodeFenceProps) {
       aria-busy={!complete}
     >
       <ArtifactHeader size="sm">
-        <div className="flex min-w-0 items-center gap-1.5 font-mono text-xs text-muted-foreground *:[svg]:size-3.5 *:[svg]:shrink-0">
+        <div className="flex min-w-0 items-center gap-1.5 font-sans text-xs text-muted-foreground *:[img]:size-3.5 *:[svg]:size-3.5 *:[svg]:shrink-0">
           {icon}
-          <ArtifactTitle className="font-mono text-xs font-normal text-muted-foreground">
+          <ArtifactTitle className="font-sans text-xs font-normal leading-none text-muted-foreground">
             {title}
           </ArtifactTitle>
           {isLong && (

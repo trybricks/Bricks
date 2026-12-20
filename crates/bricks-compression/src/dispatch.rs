@@ -785,7 +785,7 @@ fn p_is_filtered(a: &Analysis) -> bool {
 }
 
 fn is_protected_tool(tool: &str) -> bool {
-    matches!(tool, "skill" | "loadtools" | "load_tools")
+    matches!(tool, "skill")
 }
 
 fn is_skill_path(path: &str) -> bool {
@@ -1496,7 +1496,7 @@ mod tests {
         assert!(p_bricks.raw.is_none());
         assert_eq!(p_bricks.text, already_compressed);
 
-        // 3. Active <skill_activation> / <skill> / LoadTools / SKILL.md outputs are protected.
+        // 3. Active <skill_activation> / <skill> / SKILL.md outputs are protected.
         let skill_xml = format!(
             "<skill_activation id=\"sk1\" name=\"demo\">\n{}\n</skill_activation>",
             "step\n".repeat(600)
@@ -1514,28 +1514,6 @@ mod tests {
         );
         assert!(!p_skill.transformed);
         assert_eq!(p_skill.text, skill_xml);
-
-        let load_tools_json = format!(
-            "{{\"tools\":[{}]}}",
-            (0..500)
-                .map(|i| format!("{{\"name\":\"tool_{i}\",\"description\":\"desc\"}}"))
-                .collect::<Vec<_>>()
-                .join(",")
-        );
-        let p_load = c.process(
-            &ToolOutput {
-                tool: "LoadTools",
-                input: &json!({ "query": "tool" }),
-                content: &load_tools_json,
-                is_error: false,
-                call_id: "lt1",
-                exit_code: None,
-            },
-            CompressionLevel::Aggressive,
-        );
-        assert!(!p_load.transformed);
-        assert!(!p_load.partial_view);
-        assert_eq!(p_load.text, load_tools_json);
 
         let skill_md = format!("1 | {{\"skill\": \"{}\"}}\n", "a".repeat(5_000));
         let p_skill_md = c.process(

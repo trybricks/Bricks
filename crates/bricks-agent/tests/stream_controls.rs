@@ -91,7 +91,7 @@ async fn appended_prompt_reaches_each_request_once_including_without_base() {
     let (agent, script, _) = setup(vec![Reply::text("done")], None, false);
     agent.run("go").await.unwrap();
     assert_eq!(
-        script.requests()[0].1.system.as_deref(),
+        script.requests()[0].1.instructions.as_deref(),
         Some("BASE\n\nAPPEND-MARK")
     );
     let script = Script::new(vec![Reply::text("done")]);
@@ -102,7 +102,7 @@ async fn appended_prompt_reaches_each_request_once_including_without_base() {
         .unwrap();
     agent.run("go").await.unwrap();
     assert_eq!(
-        script.requests()[0].1.system.as_deref(),
+        script.requests()[0].1.instructions.as_deref(),
         Some("ONLY-APPEND")
     );
 }

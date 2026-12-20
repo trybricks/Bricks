@@ -1640,7 +1640,7 @@ export class Conversation extends ObservableStore {
         this.usageTotal = {
           input: env.total.input_tokens,
           output: env.total.output_tokens,
-          costUsd: env.total.cost_usd,
+          costUsd: env.total.cost_usd ?? undefined,
         }
         break
       case 'compaction':
@@ -1691,18 +1691,8 @@ export class Conversation extends ObservableStore {
         this.queuedMessages = this.queuedMessages.filter((m) => m.id !== env.id)
         break
       case 'message_injected':
-        if (env.id) {
-          this.consumedQueueIds.add(env.id)
-          this.queuedMessages = this.queuedMessages.filter((m) => m.id !== env.id)
-        } else {
-          const idx = this.queuedMessages.findIndex((m) => m.text === env.text)
-          if (idx >= 0) {
-            this.queuedMessages = [
-              ...this.queuedMessages.slice(0, idx),
-              ...this.queuedMessages.slice(idx + 1),
-            ]
-          }
-        }
+        this.consumedQueueIds.add(env.id)
+        this.queuedMessages = this.queuedMessages.filter((m) => m.id !== env.id)
         this.closeAssistant()
         if (this.lastRejection?.command === 'inject') this.lastRejection = null
         this.items.push({
@@ -1980,7 +1970,7 @@ export class Conversation extends ObservableStore {
             usage: {
               input: env.total.input_tokens,
               output: env.total.output_tokens,
-              cacheRead: env.total.cache_read_input_tokens,
+              cacheRead: env.total.input_token_details.cache_read_tokens,
               costUsd: env.total.cost_usd ?? null,
               partial: env.total.cost_estimate?.partial ?? false,
               final: env.final_total,

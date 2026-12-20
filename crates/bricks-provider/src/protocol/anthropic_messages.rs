@@ -13,10 +13,10 @@
 
 use super::*;
 use crate::CompletionRequest;
-use crate::pricing::CACHE_WRITE_BY_VARIANT;
 use base64::Engine;
-use bricks_types::{DocumentSource, ImageSource, Result, StopReason, StreamEvent, Usage};
-use serde_json::{Map, Value, json};
+use bricks_types::{FileData, FilePart, Result, StopReason, StreamPart, Usage};
+use serde_json::{Value, json};
+use std::collections::HashMap;
 
 // ─── Request ─────────────────────────────────────────────────────────────────
 
@@ -40,8 +40,8 @@ pub(crate) fn build_body(ctx: &BuildCtx, req: &CompletionRequest) -> Result<Valu
         "stream": ctx.stream,
     });
 
-    if let Some(system) = &req.system {
-        let blocks = system_blocks(system, ctx.compat.prompt_cache_markers);
+    if let Some(instructions) = &req.instructions {
+        let blocks = system_blocks(instructions, ctx.compat.prompt_cache_markers);
         if !blocks.is_empty() {
             body["system"] = Value::Array(blocks);
         }
@@ -254,50 +254,40 @@ fn convert_block(block: &ContentBlock) -> Result<Option<Value>> {
     }))
 }
 
-fn image_source(s: &ImageSource) -> Result<Value> {
-    if let Some(id) = &s.file_id {
-        return Ok(json!({ "type": "file", "file_id": id }));
-    }
-    if let Some(data) = &s.data {
-        return Ok(json!({
+fn image_source(s: &FilePart) -> Result<Value> {
+    match &s.data {
+        FileData::Reference(id) => Ok(json!({ "type": "file", "file_id": id })),
+        FileData::Data(data) => Ok(json!({
             "type": "base64",
             "media_type": s.media_type.as_deref().unwrap_or("image/png"),
             "data": data,
-        }));
+        })),
+        FileData::Url(url) => Ok(json!({ "type": "url", "url": url })),
     }
-    if let Some(url) = &s.url {
-        return Ok(json!({ "type": "url", "url": url }));
-    }
-    Err(unsupported("an image block has no data, url or file_id"))
 }
 
-fn document_source(s: &DocumentSource) -> Result<Value> {
-    if let Some(id) = &s.file_id {
-        return Ok(json!({ "type": "file", "file_id": id }));
-    }
-    if let Some(url) = &s.url {
-        return Ok(json!({ "type": "url", "url": url }));
-    }
-    let Some(data) = &s.data else {
-        return Err(unsupported("a document block has no data, url or file_id"));
-    };
-    match s.media_type.as_deref().unwrap_or("application/pdf") {
-        "application/pdf" => {
-            Ok(json!({ "type": "base64", "media_type": "application/pdf", "data": data }))
-        }
-        // Plain text documents travel as text, not base64.
-        "text/plain" => {
-            let bytes = base64::engine::general_purpose::STANDARD
-                .decode(data)
-                .map_err(|_| unsupported("a text/plain document is not valid base64"))?;
-            let text = String::from_utf8(bytes)
-                .map_err(|_| unsupported("a text/plain document is not valid UTF-8"))?;
-            Ok(json!({ "type": "text", "media_type": "text/plain", "data": text }))
-        }
-        other => Err(unsupported(format!(
-            "anthropic_messages carries inline documents as application/pdf or text/plain; `{other}` \
-             is neither (send it by URL or file id if the server supports it)"
-        ))),
+fn document_source(s: &FilePart) -> Result<Value> {
+    match &s.data {
+        FileData::Reference(id) => Ok(json!({ "type": "file", "file_id": id })),
+        FileData::Url(url) => Ok(json!({ "type": "url", "url": url })),
+        FileData::Data(data) => match s.media_type.as_deref().unwrap_or("application/pdf") {
+            "application/pdf" => {
+                Ok(json!({ "type": "base64", "media_type": "application/pdf", "data": data }))
+            }
+            // Plain text documents travel as text, not base64.
+            "text/plain" => {
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(data)
+                    .map_err(|_| unsupported("a text/plain document is not valid base64"))?;
+                let text = String::from_utf8(bytes)
+                    .map_err(|_| unsupported("a text/plain document is not valid UTF-8"))?;
+                Ok(json!({ "type": "text", "media_type": "text/plain", "data": text }))
+            }
+            other => Err(unsupported(format!(
+                "anthropic_messages carries inline documents as application/pdf or text/plain; `{other}` \
+                 is neither (send it by URL or file id if the server supports it)"
+            ))),
+        },
     }
 }
 
@@ -309,16 +299,15 @@ fn document_source(s: &DocumentSource) -> Result<Value> {
 /// are kept so each can be priced with its own price.
 pub(crate) fn parse_usage(u: &Value) -> Usage {
     let n = |v: &Value| v.as_u64().unwrap_or(0);
-    let mut usage = Usage {
-        input_tokens: n(&u["input_tokens"]),
-        output_tokens: n(&u["output_tokens"]),
-        cache_creation_input_tokens: n(&u["cache_creation_input_tokens"]),
-        cache_read_input_tokens: n(&u["cache_read_input_tokens"]),
-        billing: bricks_types::Billing::from_usage(u),
-        ..Default::default()
-    };
+    let mut usage = Usage::from_counts(
+        n(&u["input_tokens"]),
+        n(&u["output_tokens"]),
+        n(&u["cache_read_input_tokens"]),
+        n(&u["cache_creation_input_tokens"]),
+        0,
+    );
+    usage.billing = bricks_types::Billing::from_usage(u);
     if let Some(by_ttl) = u["cache_creation"].as_object() {
-        let mut variants = Map::new();
         for (key, val) in by_ttl {
             // `ephemeral_5m_input_tokens` -> `5m`
             if let Some(label) = key
@@ -326,11 +315,11 @@ pub(crate) fn parse_usage(u: &Value) -> Usage {
                 .and_then(|k| k.strip_suffix("_input_tokens"))
                 && let Some(tokens) = val.as_u64().filter(|t| *t > 0)
             {
-                variants.insert(label.to_string(), json!(tokens));
+                usage
+                    .input_token_details
+                    .cache_write_by_variant
+                    .insert(label.to_string(), tokens);
             }
-        }
-        if !variants.is_empty() {
-            usage.provider_usage = json!({ CACHE_WRITE_BY_VARIANT: Value::Object(variants) });
         }
     }
     usage
@@ -349,102 +338,172 @@ fn stop_reason(s: &str) -> Option<StopReason> {
 
 // ─── Stream ──────────────────────────────────────────────────────────────────
 
-/// Translate one SSE event (`event:` name + JSON `data`) into a stream event.
-pub(crate) fn parse_sse_event(event: Option<&str>, data: &str) -> Option<StreamEvent> {
-    let json: Value = serde_json::from_str(data).ok()?;
-    // The `event:` line and the payload's `type` always agree; prefer the
-    // payload so servers that omit `event:` still work.
-    let kind = json["type"].as_str().or(event).unwrap_or("");
-    let index = json["index"].as_u64().unwrap_or(0) as usize;
-    match kind {
-        "message_start" => {
-            let msg = &json["message"];
-            Some(StreamEvent::MessageStart {
-                id: msg["id"].as_str().unwrap_or("").to_string(),
-                model: msg["model"].as_str().unwrap_or("").to_string(),
-                usage: msg["usage"].is_object().then(|| parse_usage(&msg["usage"])),
-            })
-        }
-        "content_block_start" => {
-            let block = &json["content_block"];
-            let block_type = block["type"].as_str().unwrap_or("text").to_string();
-            // A redacted thinking block arrives complete, in the start event.
-            if block_type == "redacted_thinking" {
-                return Some(StreamEvent::ContentBlockStart {
-                    index,
-                    block_type,
-                    id: block["data"].as_str().map(String::from),
-                    name: None,
-                });
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BlockKind {
+    Text,
+    Thinking,
+    ToolInput,
+}
+
+/// Tracks Anthropic numeric block indexes and maps each open block to a
+/// canonical [`StreamPart`] id (`tool_use.id` for tool calls).
+#[derive(Default)]
+pub(crate) struct StreamState {
+    part_ids: HashMap<usize, String>,
+    block_kinds: HashMap<usize, BlockKind>,
+}
+
+impl StreamState {
+    /// Translate one SSE event (`event:` name + JSON `data`) into canonical stream parts.
+    pub fn on_event(&mut self, event: Option<&str>, data: &str) -> Vec<StreamPart> {
+        let Ok(json) = serde_json::from_str::<Value>(data) else {
+            return Vec::new();
+        };
+        // The `event:` line and the payload's `type` always agree; prefer the
+        // payload so servers that omit `event:` still work.
+        let kind = json["type"].as_str().or(event).unwrap_or("");
+        let index = json["index"].as_u64().unwrap_or(0) as usize;
+        match kind {
+            "message_start" => {
+                let msg = &json["message"];
+                vec![StreamPart::StreamStart {
+                    id: msg["id"].as_str().unwrap_or("").to_string(),
+                    model: msg["model"].as_str().unwrap_or("").to_string(),
+                    usage: msg["usage"].is_object().then(|| parse_usage(&msg["usage"])),
+                }]
             }
-            // Anthropic server-side web search results arrive whole inside content_block_start.
-            if block_type == "web_search_tool_result" {
-                return Some(StreamEvent::ProtocolItem {
-                    index,
-                    protocol: "anthropic_web_search".to_string(),
-                    item: block.clone(),
-                });
+            "content_block_start" => {
+                let block = &json["content_block"];
+                let block_type = block["type"].as_str().unwrap_or("text");
+                match block_type {
+                    "redacted_thinking" => {
+                        let id = format!("redacted_{index}");
+                        let data = block["data"].as_str().unwrap_or("").to_string();
+                        // Arrives complete on start; do not track for content_block_stop.
+                        vec![
+                            StreamPart::ReasoningStart {
+                                id: id.clone(),
+                                redacted_data: Some(data),
+                            },
+                            StreamPart::ReasoningEnd { id },
+                        ]
+                    }
+                    "web_search_tool_result" => {
+                        let id = block["tool_use_id"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .map(|s| format!("{s}_result"))
+                            .unwrap_or_else(|| format!("ws_{index}"));
+                        vec![StreamPart::ProtocolItem {
+                            id,
+                            protocol: "anthropic_web_search".to_string(),
+                            item: block.clone(),
+                        }]
+                    }
+                    "thinking" => {
+                        let id = format!("thinking_{index}");
+                        self.part_ids.insert(index, id.clone());
+                        self.block_kinds.insert(index, BlockKind::Thinking);
+                        vec![StreamPart::ReasoningStart {
+                            id,
+                            redacted_data: None,
+                        }]
+                    }
+                    "tool_use" | "server_tool_use" => {
+                        let id = block["id"]
+                            .as_str()
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                            .unwrap_or_else(|| format!("tool_{index}"));
+                        let tool_name = block["name"].as_str().unwrap_or("").to_string();
+                        let server_tool = block_type == "server_tool_use";
+                        self.part_ids.insert(index, id.clone());
+                        self.block_kinds.insert(index, BlockKind::ToolInput);
+                        vec![StreamPart::ToolInputStart {
+                            id,
+                            tool_name,
+                            server_tool,
+                        }]
+                    }
+                    _ => {
+                        let id = format!("text_{index}");
+                        self.part_ids.insert(index, id.clone());
+                        self.block_kinds.insert(index, BlockKind::Text);
+                        vec![StreamPart::TextStart { id }]
+                    }
+                }
             }
-            Some(StreamEvent::ContentBlockStart {
-                index,
-                block_type,
-                id: block["id"].as_str().map(String::from),
-                name: block["name"].as_str().map(String::from),
-            })
-        }
-        "content_block_delta" => {
-            let d = &json["delta"];
-            match d["type"].as_str().unwrap_or("") {
-                "text_delta" => Some(StreamEvent::TextDelta {
-                    index,
-                    text: d["text"].as_str().unwrap_or("").to_string(),
-                }),
-                "input_json_delta" => Some(StreamEvent::InputJsonDelta {
-                    index,
-                    partial_json: d["partial_json"].as_str().unwrap_or("").to_string(),
-                }),
-                "thinking_delta" => Some(StreamEvent::ThinkingDelta {
-                    index,
-                    thinking: d["thinking"].as_str().unwrap_or("").to_string(),
-                }),
-                // Must be captured and echoed back, or adaptive models reject
-                // the next turn.
-                "signature_delta" => Some(StreamEvent::SignatureDelta {
-                    index,
-                    signature: d["signature"].as_str().unwrap_or("").to_string(),
-                }),
-                _ => None,
+            "content_block_delta" => {
+                let d = &json["delta"];
+                let id = self
+                    .part_ids
+                    .get(&index)
+                    .cloned()
+                    .unwrap_or_else(|| format!("block_{index}"));
+                match d["type"].as_str().unwrap_or("") {
+                    "text_delta" => vec![StreamPart::TextDelta {
+                        id,
+                        delta: d["text"].as_str().unwrap_or("").to_string(),
+                    }],
+                    "input_json_delta" => vec![StreamPart::ToolInputDelta {
+                        id,
+                        delta: d["partial_json"].as_str().unwrap_or("").to_string(),
+                    }],
+                    "thinking_delta" => vec![StreamPart::ReasoningDelta {
+                        id,
+                        delta: d["thinking"].as_str().unwrap_or("").to_string(),
+                    }],
+                    // Must be captured and echoed back, or adaptive models reject
+                    // the next turn.
+                    "signature_delta" => vec![StreamPart::ReasoningSignatureDelta {
+                        id,
+                        signature: d["signature"].as_str().unwrap_or("").to_string(),
+                    }],
+                    _ => Vec::new(),
+                }
             }
+            "content_block_stop" => {
+                let (Some(id), Some(block_kind)) = (
+                    self.part_ids.remove(&index),
+                    self.block_kinds.remove(&index),
+                ) else {
+                    return Vec::new();
+                };
+                match block_kind {
+                    BlockKind::Text => vec![StreamPart::TextEnd { id }],
+                    BlockKind::Thinking => vec![StreamPart::ReasoningEnd { id }],
+                    BlockKind::ToolInput => vec![StreamPart::ToolInputEnd { id }],
+                }
+            }
+            "message_delta" => vec![StreamPart::StepFinish {
+                stop_reason: json["delta"]["stop_reason"].as_str().and_then(stop_reason),
+                usage: json["usage"]
+                    .is_object()
+                    .then(|| parse_usage(&json["usage"])),
+            }],
+            "message_stop" => vec![StreamPart::Finish],
+            "ping" => vec![StreamPart::Ping],
+            "error" => {
+                let err = &json["error"];
+                let message = err["message"]
+                    .as_str()
+                    .unwrap_or("Unknown error")
+                    .to_string();
+                let kind = super::classify_stream_error(
+                    err["type"].as_str(),
+                    err["code"].as_str(),
+                    &message,
+                    StreamErrorKind::Other,
+                );
+                vec![StreamPart::Error { message, kind }]
+            }
+            _ => Vec::new(),
         }
-        "content_block_stop" => Some(StreamEvent::ContentBlockStop { index }),
-        "message_delta" => Some(StreamEvent::MessageDelta {
-            stop_reason: json["delta"]["stop_reason"].as_str().and_then(stop_reason),
-            usage: json["usage"]
-                .is_object()
-                .then(|| parse_usage(&json["usage"])),
-        }),
-        "message_stop" => Some(StreamEvent::MessageStop),
-        "ping" => Some(StreamEvent::Ping),
-        "error" => {
-            let err = &json["error"];
-            let message = err["message"]
-                .as_str()
-                .unwrap_or("Unknown error")
-                .to_string();
-            let kind = super::classify_stream_error(
-                err["type"].as_str(),
-                err["code"].as_str(),
-                &message,
-                StreamErrorKind::Other,
-            );
-            Some(StreamEvent::Error { message, kind })
-        }
-        _ => None,
     }
 }
 
-/// Convert a complete (non-streamed) message into stream events.
-pub(crate) fn response_to_events(json: &Value) -> Result<Vec<StreamEvent>> {
+/// Convert a complete (non-streamed) message into canonical stream parts.
+pub(crate) fn response_to_parts(json: &Value) -> Result<Vec<StreamPart>> {
     if json["type"].as_str() == Some("error") {
         return Err(BricksError::Provider(
             json["error"]["message"]
@@ -453,7 +512,7 @@ pub(crate) fn response_to_events(json: &Value) -> Result<Vec<StreamEvent>> {
                 .to_string(),
         ));
     }
-    let mut out = vec![StreamEvent::MessageStart {
+    let mut out = vec![StreamPart::StreamStart {
         id: json["id"].as_str().unwrap_or("").to_string(),
         model: json["model"].as_str().unwrap_or("").to_string(),
         usage: None,
@@ -462,82 +521,87 @@ pub(crate) fn response_to_events(json: &Value) -> Result<Vec<StreamEvent>> {
         let kind = block["type"].as_str().unwrap_or("text");
         match kind {
             "text" => {
-                out.push(StreamEvent::ContentBlockStart {
-                    index: i,
-                    block_type: "text".into(),
-                    id: None,
-                    name: None,
+                let id = format!("text_{i}");
+                out.push(StreamPart::TextStart { id: id.clone() });
+                out.push(StreamPart::TextDelta {
+                    id: id.clone(),
+                    delta: block["text"].as_str().unwrap_or("").to_string(),
                 });
-                out.push(StreamEvent::TextDelta {
-                    index: i,
-                    text: block["text"].as_str().unwrap_or("").to_string(),
-                });
+                out.push(StreamPart::TextEnd { id });
             }
             "tool_use" => {
-                out.push(StreamEvent::ContentBlockStart {
-                    index: i,
-                    block_type: "tool_use".into(),
-                    id: block["id"].as_str().map(String::from),
-                    name: block["name"].as_str().map(String::from),
-                });
-                out.push(StreamEvent::InputJsonDelta {
-                    index: i,
-                    partial_json: block["input"].to_string(),
+                let id = block["id"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("tool_{i}"));
+                let tool_name = block["name"].as_str().unwrap_or("").to_string();
+                out.push(StreamPart::ToolCall {
+                    id,
+                    tool_name,
+                    input: block["input"].clone(),
                 });
             }
             "thinking" => {
-                out.push(StreamEvent::ContentBlockStart {
-                    index: i,
-                    block_type: "thinking".into(),
-                    id: None,
-                    name: None,
+                let id = format!("thinking_{i}");
+                out.push(StreamPart::ReasoningStart {
+                    id: id.clone(),
+                    redacted_data: None,
                 });
-                out.push(StreamEvent::ThinkingDelta {
-                    index: i,
-                    thinking: block["thinking"].as_str().unwrap_or("").to_string(),
+                out.push(StreamPart::ReasoningDelta {
+                    id: id.clone(),
+                    delta: block["thinking"].as_str().unwrap_or("").to_string(),
                 });
                 if let Some(sig) = block["signature"].as_str() {
-                    out.push(StreamEvent::SignatureDelta {
-                        index: i,
+                    out.push(StreamPart::ReasoningSignatureDelta {
+                        id: id.clone(),
                         signature: sig.to_string(),
                     });
                 }
+                out.push(StreamPart::ReasoningEnd { id });
             }
             "redacted_thinking" => {
-                out.push(StreamEvent::ContentBlockStart {
-                    index: i,
-                    block_type: "redacted_thinking".into(),
-                    id: block["data"].as_str().map(String::from),
-                    name: None,
+                let id = format!("redacted_{i}");
+                out.push(StreamPart::ReasoningStart {
+                    id: id.clone(),
+                    redacted_data: Some(block["data"].as_str().unwrap_or("").to_string()),
                 });
+                out.push(StreamPart::ReasoningEnd { id });
             }
             "server_tool_use" => {
-                out.push(StreamEvent::ProtocolItem {
-                    index: i,
+                let id = block["id"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("srv_{i}"));
+                out.push(StreamPart::ProtocolItem {
+                    id,
                     protocol: "anthropic_server_tool_use".into(),
                     item: block.clone(),
                 });
-                continue;
             }
             "web_search_tool_result" => {
-                out.push(StreamEvent::ProtocolItem {
-                    index: i,
+                let id = block["tool_use_id"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(|s| format!("{s}_result"))
+                    .unwrap_or_else(|| format!("ws_{i}"));
+                out.push(StreamPart::ProtocolItem {
+                    id,
                     protocol: "anthropic_web_search".into(),
                     item: block.clone(),
                 });
-                continue;
             }
-            _ => continue,
+            _ => {}
         }
-        out.push(StreamEvent::ContentBlockStop { index: i });
     }
-    out.push(StreamEvent::MessageDelta {
+    out.push(StreamPart::StepFinish {
         stop_reason: json["stop_reason"].as_str().and_then(stop_reason),
         usage: json["usage"]
             .is_object()
             .then(|| parse_usage(&json["usage"])),
     });
-    out.push(StreamEvent::MessageStop);
+    out.push(StreamPart::Finish);
     Ok(out)
 }
 
@@ -566,10 +630,11 @@ mod tests {
     }
 
     fn sse(pairs: &[(&str, Value)]) -> bricks_types::Result<crate::CompletionResponse> {
+        let mut state = StreamState::default();
         let mut acc = StreamAccumulator::new();
         for (ev, data) in pairs {
-            if let Some(e) = parse_sse_event(Some(ev), &data.to_string()) {
-                acc.process_event(e);
+            for part in state.on_event(Some(ev), &data.to_string()) {
+                acc.process_part(part);
             }
         }
         acc.into_response()
@@ -578,7 +643,7 @@ mod tests {
     #[test]
     fn request_basics_and_no_automatic_thinking() {
         let mut r = CompletionRequest::new("m");
-        r.system = Some("sys".into());
+        r.instructions = Some("sys".into());
         r.messages.push(Message::user("hello"));
         r.max_tokens = 99_999;
         r.temperature = Some(0.4);
@@ -603,7 +668,7 @@ mod tests {
     #[test]
     fn cache_markers_follow_the_boundary_and_the_compat_switch() {
         let mut r = CompletionRequest::new("m");
-        r.system = Some(format!("stable{}tail", SYSTEM_PROMPT_DYNAMIC_BOUNDARY));
+        r.instructions = Some(format!("stable{}tail", SYSTEM_PROMPT_DYNAMIC_BOUNDARY));
         r.tools.push(ToolDefinition {
             name: "a".into(),
             description: "d".into(),
@@ -638,7 +703,7 @@ mod tests {
     #[test]
     fn last_message_cache_marker_and_skip_cache_write() {
         let mut r = CompletionRequest::new("m");
-        r.system = Some("sys".into());
+        r.instructions = Some("sys".into());
         r.tools.push(ToolDefinition {
             name: "a".into(),
             description: "d".into(),
@@ -733,7 +798,7 @@ mod tests {
     #[test]
     fn mid_conversation_system_message_is_forwarded_at_exact_index() {
         let mut r = CompletionRequest::new("m");
-        r.system = Some("top-level system".into());
+        r.instructions = Some("top-level system".into());
         r.messages.push(Message::user("hello"));
         r.messages.push(Message::assistant("hi"));
         r.messages
@@ -760,7 +825,7 @@ mod tests {
     #[test]
     fn cache_breakpoints_apply_cleanly_with_role_system_present() {
         let mut r = CompletionRequest::new("m");
-        r.system = Some("top-level".into());
+        r.instructions = Some("top-level".into());
         r.tools.push(ToolDefinition {
             name: "a".into(),
             description: "d".into(),
@@ -805,7 +870,7 @@ mod tests {
         );
 
         let mut r_last_sys = CompletionRequest::new("m");
-        r_last_sys.system = Some("top-level".into());
+        r_last_sys.instructions = Some("top-level".into());
         r_last_sys.tools.push(ToolDefinition {
             name: "a".into(),
             description: "d".into(),
@@ -974,13 +1039,17 @@ mod tests {
             (
                 u.input_tokens,
                 u.output_tokens,
-                u.cache_creation_input_tokens,
-                u.cache_read_input_tokens
+                u.cache_write_tokens(),
+                u.cache_read_tokens()
             ),
             (50, 70, 300, 1000)
         );
-        let v = &u.provider_usage[CACHE_WRITE_BY_VARIANT];
-        assert_eq!((v["5m"].as_u64(), v["1h"].as_u64()), (Some(100), Some(200)));
+        let v = &u.input_token_details.cache_write_by_variant;
+        assert_eq!(
+            (v.get("5m").copied(), v.get("1h").copied()),
+            (Some(100), Some(200))
+        );
+        assert!(u.provider_usage.is_null());
         assert!(
             parse_usage(&json!({"input_tokens": 1, "output_tokens": 1}))
                 .provider_usage
@@ -1045,7 +1114,7 @@ mod tests {
         assert_eq!(
             (
                 r.usage.input_tokens,
-                r.usage.cache_read_input_tokens,
+                r.usage.cache_read_tokens(),
                 r.usage.output_tokens
             ),
             (40, 900, 55)
@@ -1095,8 +1164,8 @@ mod tests {
             "usage": {"input_tokens": 5, "output_tokens": 6, "cache_read_input_tokens": 7}
         });
         let mut acc = StreamAccumulator::new();
-        for e in response_to_events(&resp).unwrap() {
-            acc.process_event(e);
+        for p in response_to_parts(&resp).unwrap() {
+            acc.process_part(p);
         }
         let r = acc.into_response().unwrap();
         assert_eq!(r.stop_reason, StopReason::ToolUse);
@@ -1104,14 +1173,14 @@ mod tests {
             panic!()
         };
         assert!(matches!(&b[0], ContentBlock::Thinking { signature, .. } if signature == "S"));
-        assert_eq!(r.usage.cache_read_input_tokens, 7);
-        assert!(response_to_events(&json!({"type":"error","error":{"message":"bad"}})).is_err());
+        assert_eq!(r.usage.cache_read_tokens(), 7);
+        assert!(response_to_parts(&json!({"type":"error","error":{"message":"bad"}})).is_err());
     }
 
     #[test]
     fn native_web_search_request_and_sse_results() {
         let mut r = CompletionRequest::new("m");
-        r.system = Some("You are an assistant for performing a web search tool use.".into());
+        r.instructions = Some("You are an assistant for performing a web search tool use.".into());
         r.messages
             .push(Message::user("Perform a web search for the query: rust"));
         r.options.set(

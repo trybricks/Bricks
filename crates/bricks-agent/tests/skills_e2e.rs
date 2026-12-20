@@ -176,7 +176,7 @@ async fn submit(env: &mut Env, text: &str) -> Vec<Envelope> {
 
 /// Everything a request carries as text.
 fn text_of(r: &CompletionRequest) -> String {
-    let mut s = r.system.clone().unwrap_or_default();
+    let mut s = r.instructions.clone().unwrap_or_default();
     for m in &r.messages {
         for b in m.content_blocks() {
             match b {
@@ -196,7 +196,7 @@ fn text_of(r: &CompletionRequest) -> String {
 
 fn messages_text(r: &CompletionRequest) -> String {
     let mut r = r.clone();
-    r.system = None;
+    r.instructions = None;
     text_of(&r)
 }
 
@@ -268,7 +268,7 @@ async fn the_model_activates_through_the_real_tool_and_the_catalog_has_no_body()
     );
     let reqs = env.script.requests();
     let first = &reqs[0].1;
-    let sys = first.system.clone().unwrap();
+    let sys = first.instructions.clone().unwrap();
     assert!(sys.contains("<name>deploy</name>") && sys.contains("Procedure deploy."));
     assert!(!text_of(first).contains("DEPLOY-BODY-1"), "catalog only");
     assert!(first.tools.iter().any(|t| t.name == "Skill"));
@@ -380,7 +380,11 @@ async fn project_skills_stay_out_of_requests_until_a_person_allows_them() {
     until(&mut env.events, "skills_trust_resolved").await;
     submit(&mut env, "now").await;
     let last = env.script.requests().last().unwrap().1.clone();
-    assert!(last.system.unwrap().contains("<name>local-proc</name>"));
+    assert!(
+        last.instructions
+            .unwrap()
+            .contains("<name>local-proc</name>")
+    );
 }
 
 #[tokio::test]
@@ -1086,7 +1090,7 @@ async fn no_skills_configured_means_no_tool_and_a_clear_refusal() {
     assert!(
         !script.requests()[0]
             .1
-            .system
+            .instructions
             .clone()
             .unwrap_or_default()
             .contains("available_skills")

@@ -160,7 +160,7 @@ async fn until_finished(events: &mut EventStream) -> Vec<Envelope> {
 }
 
 fn is_child(r: &CompletionRequest) -> bool {
-    r.system
+    r.instructions
         .as_deref()
         .is_some_and(|s| s.contains("You are a sub-agent"))
 }
@@ -320,7 +320,7 @@ async fn a_profile_runs_in_parallel_with_a_fresh_context_and_a_compact_result() 
     assert_eq!(c.messages.len(), 1);
     let whole = format!(
         "{}{}",
-        c.system.clone().unwrap_or_default(),
+        c.instructions.clone().unwrap_or_default(),
         serde_json::to_string(&c.messages).unwrap()
     );
     assert!(
@@ -338,7 +338,12 @@ async fn a_profile_runs_in_parallel_with_a_fresh_context_and_a_compact_result() 
             .contains("Find where parse is defined.")
     );
     // The profile's instructions and the parent's tools.
-    assert!(c.system.as_deref().unwrap().contains("Profile `general`"));
+    assert!(
+        c.instructions
+            .as_deref()
+            .unwrap()
+            .contains("Profile `general`")
+    );
     let names: Vec<&str> = c.tools.iter().map(|t| t.name.as_str()).collect();
     assert!(names.contains(&"Read") && names.contains(&"Bash"));
     // With max_depth = 2, depth-1 `general` child gets delegation tools.

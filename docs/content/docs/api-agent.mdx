@@ -231,7 +231,14 @@ while let Some(event) = stream.next().await {
 Returned by `run()`, `run_with()`, and `AgentStream::collect()`.
 
 ```rust
-use bricks_agent::{Termination, ToolCallRecord};
+use bricks_agent::{StepResult, Termination, ToolCallRecord};
+
+pub struct StepResult {
+    pub usage: Usage,
+    pub stop_reason: Option<StopReason>,
+    pub provider_metadata: serde_json::Value,
+}
+
 pub struct AgentOutput {
     pub message: Message,
     pub usage: Usage,
@@ -239,6 +246,7 @@ pub struct AgentOutput {
     pub turns: u32,
     pub tool_calls: Vec<ToolCallRecord>,
     pub termination: Termination,
+    pub final_step: StepResult,
 }
 ```
 
@@ -274,6 +282,11 @@ pub struct AgentOutput {
       description: 'How the run ended: Completed, OutputTruncated, NoProgress, ContentFiltered, EmptyResponse. A stored end of another kind (for example `max_turns`, written before 0.4.8) is read as `Historical { kind }`: an incomplete end, never a success. No run produces it. Use is_complete() for a final answer.',
       required: true,
     },
+    final_step: {
+      type: 'StepResult',
+      description: 'Snapshot of the final model step executed during this run: its usage, stop_reason, and provider_metadata.',
+      required: true,
+    },
   }}
 />
 
@@ -286,6 +299,21 @@ for call in &output.tool_calls {
     println!("{}: {} ms (error: {})", call.name, call.duration.as_millis(), call.is_error);
 }
 ```
+
+---
+
+## Runner Structure
+
+The execution loop internals live in focused modules under `crates/bricks-agent/src/runner/`:
+
+| Module | Responsibility |
+| --- | --- |
+| `stop_when.rs` | Declarative `StopCondition` and `StopState` evaluation (`StepCount`, `NoProgress`, `MaxTokensContinuations`, `BenchmarkRetries`, `Cancelled`, `AnyOf`) plus repeated-round progress tracking. Cancellation is handled separately so runs return `Err(BricksError::Cancelled)` instead of a synthetic `Termination`. |
+| `prepare_step.rs` | Per-turn wrapper around `PreModelTurn` hooks returning `PrepareStepOutput`. `active_tools`, `tool_choice`, and `extra_instructions` apply only to the current turn (one-shot); `injected_messages` are appended persistently to conversation history. |
+| `context_handles.rs` | Typed run-scoped orchestration handles (`RuntimeContext`) installed into `agent.extensions` at run start, keeping existing extension lookups compatible for tools and sub-agents. |
+| `tool_approval.rs` | Declarative `ToolApprovalDecision` classification (`NotApplicable`, `Approved`, `Denied`, `UserApproval`) layered over `PermissionEngine`, `PermissionPolicy`, and `ApprovalBroker`. Approvals remain strictly per-call. |
+
+Supporting modules in the same directory handle per-attempt execution (`attempt.rs`), context budgeting and compaction (`context.rs`), tool dispatch (`dispatch.rs`), session history (`history.rs`), skill activation (`skills.rs`), streaming (`stream.rs`), and tool wiring (`tools.rs`).
 
 ---
 

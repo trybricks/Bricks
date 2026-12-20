@@ -7,7 +7,7 @@ description: Requirements, and how to run Bricks Desktop or add the Bricks ADK c
 
 - A recent stable Rust toolchain: edition 2024 and 1.88 or later (the code uses let chains).
 - A C++17 compiler. The vector index (USearch) is compiled with the engine, and `bricks-tools` depends on it.
-- For Bricks Desktop: Node.js with npm, Python 3 (for bundling Cua Driver `0.73.7` and `ripgrep 16.0.0`), and the CTauri v3 / CEF prerequisites for your platform.
+- For Bricks Desktop: Node.js with npm, Python 3 (for bundling Cua Driver `0.79.3`, `ripgrep 16.0.0`, and `agent-browser 0.45.1`), and the CTauri v3 / CEF prerequisites for your platform.
 - A model: a hosted API key, or a local server that speaks one of the supported protocols.
 
 Bricks Desktop targets macOS ARM64 and Windows x64.
@@ -18,7 +18,7 @@ Clone the repository from [github.com/AshlarAI/Bricks](https://github.com/Ashlar
 
 ## Bricks Desktop
 
-Bricks Desktop lives in `apps/bricks-desktop` and runs on CTauri v3 + CEF (targeting macOS ARM64 and Windows x64, with Cua Driver `0.73.7` and `ripgrep 16.0.0` bundled for computer use and fast shell search). There is no standalone `bricks-cli` binary in the workspace.
+Bricks Desktop lives in `apps/bricks-desktop` and runs on CTauri v3 + CEF (targeting macOS ARM64 and Windows x64, with Cua Driver `0.79.3`, `ripgrep 16.0.0`, and `agent-browser 0.45.1` bundled for computer use, fast shell search, and scoped browser automation). There is no standalone `bricks-cli` binary in the workspace.
 
 From a checkout, in the desktop application's folder:
 
@@ -28,7 +28,7 @@ npm ci
 npm run tauri dev
 ```
 
-`npm ci` installs the locked versions from `package-lock.json`. `npm run tauri dev` starts the CTauri desktop application and the Vite development server. To build a release bundle with Cua Driver `0.73.7` and `ripgrep 16.0.0` prepared:
+`npm ci` installs the locked versions from `package-lock.json`. `npm run tauri dev` starts the CTauri desktop application and the Vite development server. To build a release bundle with Cua Driver `0.79.3`, `ripgrep 16.0.0`, and `agent-browser 0.45.1` prepared:
 
 ```bash
 npm run build:app

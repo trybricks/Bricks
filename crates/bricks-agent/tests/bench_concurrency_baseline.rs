@@ -70,7 +70,7 @@ impl Provider for SpyProvider {
         let (tx, rx) = mpsc::channel(32);
         tokio::spawn(async move {
             let _ = tx
-                .send(StreamEvent::MessageStart {
+                .send(StreamPart::StreamStart {
                     id: "m".into(),
                     model: "spy".into(),
                     usage: None,
@@ -78,41 +78,34 @@ impl Provider for SpyProvider {
                 .await;
             let has_calls = !calls.is_empty();
             if !has_calls {
+                let _ = tx.send(StreamPart::TextStart { id: "t0".into() }).await;
                 let _ = tx
-                    .send(StreamEvent::ContentBlockStart {
-                        index: 0,
-                        block_type: "text".into(),
-                        id: None,
-                        name: None,
+                    .send(StreamPart::TextDelta {
+                        id: "t0".into(),
+                        delta: "done".into(),
                     })
                     .await;
-                let _ = tx
-                    .send(StreamEvent::TextDelta {
-                        index: 0,
-                        text: "done".into(),
-                    })
-                    .await;
-                let _ = tx.send(StreamEvent::ContentBlockStop { index: 0 }).await;
+                let _ = tx.send(StreamPart::TextEnd { id: "t0".into() }).await;
             }
-            for (index, (id, name, input)) in calls.into_iter().enumerate() {
+            for (id, name, input) in calls {
+                let id = id.to_string();
                 let _ = tx
-                    .send(StreamEvent::ContentBlockStart {
-                        index,
-                        block_type: "tool_use".into(),
-                        id: Some(id.into()),
-                        name: Some(name.into()),
+                    .send(StreamPart::ToolInputStart {
+                        id: id.clone(),
+                        tool_name: name.into(),
+                        server_tool: false,
                     })
                     .await;
                 let _ = tx
-                    .send(StreamEvent::InputJsonDelta {
-                        index,
-                        partial_json: input.to_string(),
+                    .send(StreamPart::ToolInputDelta {
+                        id: id.clone(),
+                        delta: input.to_string(),
                     })
                     .await;
-                let _ = tx.send(StreamEvent::ContentBlockStop { index }).await;
+                let _ = tx.send(StreamPart::ToolInputEnd { id }).await;
             }
             let _ = tx
-                .send(StreamEvent::MessageDelta {
+                .send(StreamPart::StepFinish {
                     stop_reason: Some(if has_calls {
                         StopReason::ToolUse
                     } else {
@@ -125,7 +118,7 @@ impl Provider for SpyProvider {
                     }),
                 })
                 .await;
-            let _ = tx.send(StreamEvent::MessageStop).await;
+            let _ = tx.send(StreamPart::Finish).await;
         });
         Ok(CompletionStream::new(rx))
     }

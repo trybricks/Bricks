@@ -23,15 +23,32 @@ export const T0 = 1_780_000_000_000;
 export const ZERO_USAGE: Usage = {
 	input_tokens: 0,
 	output_tokens: 0,
-	total_tokens: 0,
-	cache_creation_input_tokens: 0,
-	cache_read_input_tokens: 0,
-	reasoning_tokens: 0
+	input_token_details: {
+		no_cache_tokens: 0,
+		cache_read_tokens: 0,
+		cache_write_tokens: 0
+	},
+	output_token_details: {
+		text_tokens: 0,
+		reasoning_tokens: 0
+	}
 };
 
 /** A usage with the given counters; every other counter is zero and no price is known. */
 export function usageOf(overrides: Partial<Usage> = {}): Usage {
-	return { ...ZERO_USAGE, ...overrides };
+	const { input_token_details, output_token_details, ...rest } = overrides;
+	return {
+		...ZERO_USAGE,
+		...rest,
+		input_token_details: {
+			...ZERO_USAGE.input_token_details,
+			...input_token_details
+		},
+		output_token_details: {
+			...ZERO_USAGE.output_token_details,
+			...output_token_details
+		}
+	};
 }
 
 /** The usage of a stored run, as the desktop writes it: a final total with a price. */

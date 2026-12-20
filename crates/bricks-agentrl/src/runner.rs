@@ -465,53 +465,48 @@ mod bricks_config_tests {
             let (tx, rx) = tokio::sync::mpsc::channel(16);
             tokio::spawn(async move {
                 let _ = tx
-                    .send(StreamEvent::MessageStart {
+                    .send(StreamPart::StreamStart {
                         id: "m".into(),
                         model: "x".into(),
                         usage: None,
                     })
                     .await;
                 let stop = if first {
+                    let id = "t1".to_string();
                     let _ = tx
-                        .send(StreamEvent::ContentBlockStart {
-                            index: 0,
-                            block_type: "tool_use".into(),
-                            id: Some("t1".into()),
-                            name: Some("Bash".into()),
+                        .send(StreamPart::ToolInputStart {
+                            id: id.clone(),
+                            tool_name: "Bash".into(),
+                            server_tool: false,
                         })
                         .await;
                     let _ = tx
-                        .send(StreamEvent::InputJsonDelta {
-                            index: 0,
-                            partial_json: r#"{"command":"mytool run"}"#.into(),
+                        .send(StreamPart::ToolInputDelta {
+                            id: id.clone(),
+                            delta: r#"{"command":"mytool run"}"#.into(),
                         })
                         .await;
+                    let _ = tx.send(StreamPart::ToolInputEnd { id }).await;
                     StopReason::ToolUse
                 } else {
+                    let id = "text_0".to_string();
+                    let _ = tx.send(StreamPart::TextStart { id: id.clone() }).await;
                     let _ = tx
-                        .send(StreamEvent::ContentBlockStart {
-                            index: 0,
-                            block_type: "text".into(),
-                            id: None,
-                            name: None,
+                        .send(StreamPart::TextDelta {
+                            id: id.clone(),
+                            delta: "done".into(),
                         })
                         .await;
-                    let _ = tx
-                        .send(StreamEvent::TextDelta {
-                            index: 0,
-                            text: "done".into(),
-                        })
-                        .await;
+                    let _ = tx.send(StreamPart::TextEnd { id }).await;
                     StopReason::EndTurn
                 };
-                let _ = tx.send(StreamEvent::ContentBlockStop { index: 0 }).await;
                 let _ = tx
-                    .send(StreamEvent::MessageDelta {
+                    .send(StreamPart::StepFinish {
                         stop_reason: Some(stop),
                         usage: None,
                     })
                     .await;
-                let _ = tx.send(StreamEvent::MessageStop).await;
+                let _ = tx.send(StreamPart::Finish).await;
             });
             Ok(CompletionStream::new(rx))
         }
@@ -534,53 +529,48 @@ mod bricks_config_tests {
             let (tx, rx) = tokio::sync::mpsc::channel(16);
             tokio::spawn(async move {
                 let _ = tx
-                    .send(StreamEvent::MessageStart {
+                    .send(StreamPart::StreamStart {
                         id: "m".into(),
                         model: "x".into(),
                         usage: None,
                     })
                     .await;
                 let stop = if call {
+                    let id = format!("t{i}");
                     let _ = tx
-                        .send(StreamEvent::ContentBlockStart {
-                            index: 0,
-                            block_type: "tool_use".into(),
-                            id: Some(format!("t{i}")),
-                            name: Some("Bash".into()),
+                        .send(StreamPart::ToolInputStart {
+                            id: id.clone(),
+                            tool_name: "Bash".into(),
+                            server_tool: false,
                         })
                         .await;
                     let _ = tx
-                        .send(StreamEvent::InputJsonDelta {
-                            index: 0,
-                            partial_json: format!(r#"{{"command":"step {i}"}}"#),
+                        .send(StreamPart::ToolInputDelta {
+                            id: id.clone(),
+                            delta: format!(r#"{{"command":"step {i}"}}"#),
                         })
                         .await;
+                    let _ = tx.send(StreamPart::ToolInputEnd { id }).await;
                     StopReason::ToolUse
                 } else {
+                    let id = "text_0".to_string();
+                    let _ = tx.send(StreamPart::TextStart { id: id.clone() }).await;
                     let _ = tx
-                        .send(StreamEvent::ContentBlockStart {
-                            index: 0,
-                            block_type: "text".into(),
-                            id: None,
-                            name: None,
+                        .send(StreamPart::TextDelta {
+                            id: id.clone(),
+                            delta: "done".into(),
                         })
                         .await;
-                    let _ = tx
-                        .send(StreamEvent::TextDelta {
-                            index: 0,
-                            text: "done".into(),
-                        })
-                        .await;
+                    let _ = tx.send(StreamPart::TextEnd { id }).await;
                     StopReason::EndTurn
                 };
-                let _ = tx.send(StreamEvent::ContentBlockStop { index: 0 }).await;
                 let _ = tx
-                    .send(StreamEvent::MessageDelta {
+                    .send(StreamPart::StepFinish {
                         stop_reason: Some(stop),
                         usage: None,
                     })
                     .await;
-                let _ = tx.send(StreamEvent::MessageStop).await;
+                let _ = tx.send(StreamPart::Finish).await;
             });
             Ok(CompletionStream::new(rx))
         }

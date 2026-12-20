@@ -178,15 +178,10 @@ describe('BrowserStore', () => {
     active_tab_id: 'tab-1',
     visible: true,
     agent_paused: false,
-    handoff_reason: null,
     panel_requested: false,
     downloads: [],
     state_seq: 1,
     ...overrides,
-  })
-
-  it('defaults EMPTY_BROWSER_STATE handoff_reason to null', () => {
-    expect(EMPTY_BROWSER_STATE.handoff_reason).toBeNull()
   })
 
   it('applies state updates and resolves activeTab', () => {
@@ -288,7 +283,7 @@ describe('resolveOmniboxInput', () => {
   })
 })
 
-describe('BrowserPanel handoff and agent banner', () => {
+describe('BrowserPanel agent banner', () => {
   let target: HTMLDivElement
   let mounted: MountedComponent<object> | null = null
   const originalResizeObserver = globalThis.ResizeObserver
@@ -313,7 +308,6 @@ describe('BrowserPanel handoff and agent banner', () => {
     active_tab_id: 'tab-1',
     visible: true,
     agent_paused: false,
-    handoff_reason: null,
     panel_requested: false,
     downloads: [],
     state_seq: 100,
@@ -328,7 +322,6 @@ describe('BrowserPanel handoff and agent banner', () => {
       if (cmd === 'browser_agent_resume') {
         return makeState({
           agent_paused: false,
-          handoff_reason: null,
           state_seq: (browser.state.state_seq ?? 0) + 1,
         })
       }
@@ -354,55 +347,9 @@ describe('BrowserPanel handoff and agent banner', () => {
     globalThis.ResizeObserver = originalResizeObserver
   })
 
-  it('renders the handoff banner with reason and resume action when handoff_reason is set', async () => {
-    const reason = 'Complete two-factor authentication to continue'
-    browser.applyState(makeState({ handoff_reason: reason, agent_paused: true, state_seq: 101 }))
-
-    mounted = mountReact(BrowserPanelHarness, { target })
-    await tickReact()
-
-    const alert = target.querySelector('[data-slot="alert"]')
-    expect(alert).not.toBeNull()
-    expect(alert?.textContent).toContain('Human handoff')
-    expect(alert?.textContent).toContain(reason)
-
-    flushReact(() => setLanguage('fr'))
-    expect(alert?.textContent).toContain('Relais humain demandé')
-    expect(alert?.textContent).toContain('Reprendre l’agent')
-
-    const resumeButton = [...alert!.querySelectorAll('button')].find((b) =>
-      b.textContent?.includes('Reprendre l’agent'),
-    ) as HTMLButtonElement | undefined
-    expect(resumeButton).toBeDefined()
-
-    flushReact(() => resumeButton?.click())
-    await tickReact()
-    expect(ipcMocks.invoke).toHaveBeenCalledWith('browser_agent_resume', undefined)
-    expect(target.querySelector('[data-slot="alert"]')).toBeNull()
-  })
-
-  it('shows the handoff banner even when agent_paused is false and controlled_by_agent is null', async () => {
+  it('shows the compact agent banner when controlled_by_agent is set', async () => {
     browser.applyState(
       makeState({
-        handoff_reason: 'Solve the login prompt manually',
-        agent_paused: false,
-        state_seq: 102,
-      }),
-    )
-
-    mounted = mountReact(BrowserPanelHarness, { target })
-    await tickReact()
-
-    const alert = target.querySelector('[data-slot="alert"]')
-    expect(alert).not.toBeNull()
-    expect(alert?.textContent).toContain('Human handoff')
-    expect(alert?.textContent).toContain('Solve the login prompt manually')
-  })
-
-  it('preserves the compact agent banner when handoff_reason is null or empty', async () => {
-    browser.applyState(
-      makeState({
-        handoff_reason: '',
         agent_paused: false,
         tabs: [
           {
@@ -426,6 +373,19 @@ describe('BrowserPanel handoff and agent banner', () => {
     expect(target.querySelector('[data-slot="alert"]')).toBeNull()
     expect(target.textContent).toContain('Controlled by agent')
     expect(target.textContent).toContain('Pause agent')
-    expect(target.textContent).not.toContain('Human handoff')
+  })
+
+  it('shows resume control when agent_paused is true', async () => {
+    browser.applyState(makeState({ agent_paused: true, state_seq: 104 }))
+    mounted = mountReact(BrowserPanelHarness, { target })
+    await tickReact()
+
+    const resumeButton = [...target.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Resume agent'),
+    ) as HTMLButtonElement | undefined
+    expect(resumeButton).toBeDefined()
+    flushReact(() => resumeButton?.click())
+    await tickReact()
+    expect(ipcMocks.invoke).toHaveBeenCalledWith('browser_agent_resume', undefined)
   })
 })

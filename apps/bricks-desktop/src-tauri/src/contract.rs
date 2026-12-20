@@ -1571,8 +1571,6 @@ pub struct BrowserState {
     pub agent_paused: bool,
     pub panel_requested: bool,
     #[serde(default)]
-    pub handoff_reason: Option<String>,
-    #[serde(default)]
     pub downloads: Vec<BrowserDownload>,
     #[serde(default)]
     #[ts(type = "number")]

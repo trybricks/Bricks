@@ -10,7 +10,10 @@ Abstraction over LLM backends. A provider is one model declared in `~/.bricks/pr
 ## Provider Trait
 
 ```rust
-use bricks::provider::{CompletionResponse, CompletionStream, ImageTransport, ModelInfo, ProviderOptions, RequestIdentity};
+use bricks::provider::{
+    CompletionResponse, CompletionStream, ImageTransport, ModelInfo, ProviderOptions,
+    RequestIdentity, VideoTransport,
+};
 #[async_trait]
 pub trait Provider: Send + Sync {
     fn name(&self) -> &str;
@@ -18,6 +21,9 @@ pub trait Provider: Send + Sync {
     fn model_info(&self) -> Option<ModelInfo> { None }
     fn request_identity(&self, options: &ProviderOptions) -> Option<RequestIdentity> { None }
     fn image_transport(&self) -> ImageTransport { ImageTransport::None }
+    fn video_transport(&self) -> VideoTransport { VideoTransport::None }
+    fn async_tool_calls(&self) -> bool { false }
+    fn supports_native_web_search(&self) -> bool { false }
     async fn complete(&self, request: CompletionRequest) -> Result<CompletionStream>;
     async fn complete_blocking(&self, request: CompletionRequest) -> Result<CompletionResponse>; // default: complete + collect
     async fn count_request_tokens(&self, request: &CompletionRequest) -> Result<Option<u64>>;   // default: Ok(None)
@@ -28,7 +34,7 @@ pub trait Provider: Send + Sync {
 
 `request_identity` names what a request with these `ProviderOptions` is sent as: `api_model`, the model name in the request body, and the reasoning profile applied (`None` when there is none). A configured provider resolves it the way its request body is built; a custom provider returns `None` unless it overrides the method, and the prompt's model block then carries only the Bricks selection and profile. The server may still run another model behind an alias.
 
-`image_transport` says how an image a tool returns (`ToolResult::with_images`) can reach the model: `ImageTransport::ToolResult` (inside the tool result), `UserTurn` (after the results, in the same user turn) or `None` (not shown, the result says so). A configured provider derives it from the model's `input_modalities` and the protocol; the default is `None`. See [Multimodal Input](/docs/multimodal#images-returned-by-tools).
+`image_transport` says how an image a tool returns (`ToolResult::with_images`) can reach the model: `ImageTransport::ToolResult` (inside the tool result), `UserTurn` (after the results, in the same user turn) or `None` (not shown, the result says so). A configured provider derives it from the model's `input_modalities` and the protocol; the default is `None`. `video_transport` provides the same contract for videos (`VideoTransport::ToolResult`, `UserTurn`, or `None`). The blanket `impl Provider for Box<dyn Provider>` forwards every trait method, including `image_transport` and `video_transport`. See [Multimodal Input](/docs/multimodal#images-returned-by-tools).
 
 ## Configured Providers
 
@@ -90,7 +96,13 @@ The limits are declared in the configuration. They never change what the server 
 
 ## CompletionRequest
 
-A provider request. Its public fields are `model`, `messages`, `system`, `tools`, `max_tokens`, `temperature`, `stop_sequences`, `options` and `output_modalities` (empty means text only).
+A provider request. Its public fields are `model`, `messages`, `instructions`, `allow_system_in_messages`, `tools`, `max_tokens`, `temperature`, `stop_sequences`, `tool_choice`, `output_schema`, `trace`, `options`, and `output_modalities` (empty means text only).
+
+- `instructions`: system instructions sent separately from `messages`.
+- `allow_system_in_messages`: defaults to `true` in `CompletionRequest::new`. Allows in-place `Role::System` notes (such as `<plan>`, `<memory_update>`, and `<background_job_update>`) inside `messages` without hoisting them into `instructions`.
+- `tool_choice`: typed tool-selection policy (overrides `options["tool_choice"]`).
+- `output_schema`: optional structured JSON output schema enforced on the response.
+- `trace`: optional `WireTraceCapture` target for recording the raw exchange.
 
 ```rust
 use bricks::provider::CompletionRequest;
@@ -98,13 +110,44 @@ use bricks::provider::CompletionRequest;
 let request = CompletionRequest::new("vendor-flash"); // max_tokens defaults to 16384
 ```
 
-`ProviderOptions` carries the engine-level options an adapter understands: `tool_choice = "required"` (a forced tool call), `reasoning_profile` (the profile id for this call) and `session_id` (`SESSION_ID_OPTION`, the conversation the request belongs to). For an OpenCode endpoint, the engine sends the session id as the `x-opencode-session` header. Everything else a model needs is configuration, not a request option.
+`ProviderOptions` carries the engine-level options an adapter understands: `tool_choice = "required"` (a forced tool call), `reasoning_profile` (the profile id for this call), `session_id` (`SESSION_ID_OPTION`, the conversation the request belongs to), and `skip_cache_write` (skip message prompt-cache write markers). For an OpenCode endpoint, the engine sends the session id as the `x-opencode-session` header. Everything else a model needs is configuration, not a request option.
 
 ```rust
 let mut options = ProviderOptions::default();
 options.set("tool_choice", "required");
 options.set("reasoning_profile", "approfondi");
 ```
+
+## Middleware
+
+`bricks-provider` provides a composable middleware layer around `Provider::complete`:
+
+```rust
+use bricks::provider::{
+    LanguageModelMiddleware, PricingMiddleware, SecretRedactionMiddleware,
+    WireTraceMiddleware, WrappedProvider,
+};
+
+#[async_trait]
+pub trait LanguageModelMiddleware: Send + Sync {
+    fn transform_request(&self, request: CompletionRequest) -> Result<CompletionRequest> {
+        Ok(request)
+    }
+    fn redact_error(&self, text: &str) -> String {
+        text.to_string()
+    }
+    fn wrap_stream(&self, stream: CompletionStream) -> CompletionStream {
+        stream
+    }
+}
+```
+
+| Type | Role |
+| --- | --- |
+| `WrappedProvider<P>` | Wraps a `Provider` with an ordered list of `Arc<dyn LanguageModelMiddleware>`. Forwards every `Provider` method, including `image_transport`, `video_transport`, `model_info`, `request_identity`, `async_tool_calls`, `supports_native_web_search`, and `count_request_tokens`. |
+| `SecretRedactionMiddleware` | Replaces configured secrets (length >= 4) with `"***"` in error messages and streamed `StreamPart::Error` payloads. Build from raw values with `new` or from a model with `from_model`. |
+| `PricingMiddleware` | Merges cumulative usage from `StreamPart::StreamStart` and `StreamPart::StepFinish`, attaching gateway `billing` or configured tariff cost estimates on `StreamPart::StepFinish`. Keeps costs as `None` when no price or billing is known. |
+| `WireTraceMiddleware` | Records raw SSE chunks and accumulated response snapshots into a `WireTraceCapture` buffer, flushing on `StreamPart::Finish`, `StreamPart::Error`, or drop. |
 
 ## Custom Provider
 
@@ -124,7 +167,7 @@ impl Provider for MyProvider {
 }
 ```
 
-`complete_blocking`, `count_request_tokens` and `model_info` have default implementations. For a service that speaks one of the three protocols, a `providers.toml` entry is enough and no code is needed.
+`complete_blocking`, `count_request_tokens`, `model_info`, `request_identity`, `image_transport`, `video_transport`, `async_tool_calls`, and `supports_native_web_search` all have default implementations. For a service that speaks one of the three protocols, a `providers.toml` entry is enough and no code is needed.
 
 ## Removed API
 

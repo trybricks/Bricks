@@ -200,9 +200,36 @@ which bounds only the single rate-limit wait of a web-search provider.
 Two configurable timeouts in `[agent]` (bounds `1,000..=1,800,000` ms; out-of-bounds values fall back to defaults with a diagnostic) guard stalled requests:
 
 * `response_timeout_ms` (default `90000`): maximum wait for HTTP response headers (streaming) or the full response body (non-streaming).
-* `stream_idle_timeout_ms` (default `240000`): maximum silence between stream events (`StreamEvent::Ping` resets the timer).
+* `stream_idle_timeout_ms` (default `240000`): maximum silence between stream events (`StreamPart::Ping` resets the timer).
 
 When a streaming response fails mid-stream (`StreamErrorKind`: `Network`, `IdleTimeout`, `Server`, `RateLimited`, `Overloaded`) before any tool has run, the runner retries from the start up to 5 times (`stream_retry` / `agent_stream_retry`). If a failure cannot be retried or exhausts its budget, any partial text already received is kept with `interrupted: true` and `BricksError::StreamInterrupted` is reported.
+
+### Request fields and canonical stream (`StreamPart`)
+
+`CompletionRequest` carries top-level system instructions separately from conversation messages:
+
+* `instructions: Option<String>`: system prompt sent via the protocol's top-level system/instructions slot (`system` blocks on `anthropic_messages`, `instructions` on `responses`, leading system message on `chat_completions`).
+* `allow_system_in_messages: bool` (default `true`): allows Bricks' in-place `Role::System` context notes (`<plan>`, `<memory_update>`, `<background_job_update>`) inside `messages`. Mid-conversation system messages are never hoisted into `instructions`; if `allow_system_in_messages` is set to `false` and `messages` contains a system message, validation rejects the request.
+
+Providers emit canonical `StreamPart` items (`bricks_types::StreamPart`) with explicit per-part `id`s:
+
+* `StreamStart { id, model, usage }`: carries `usage` on stream open (for Anthropic `message_start` cache counters).
+* `TextStart`, `TextDelta`, `TextEnd`
+* `ReasoningStart { id, redacted_data }`, `ReasoningDelta`, `ReasoningSignatureDelta`, `ReasoningEnd`
+* `ToolInputStart { id, tool_name, server_tool }`, `ToolInputDelta`, `ToolInputEnd`, `ToolCall`
+* `ProtocolItem { id, protocol, item }`: opaque protocol payloads echoed verbatim (such as Responses reasoning items).
+* `StepFinish { stop_reason, usage }`, `Finish`, `Error { kind, message }`, `Ping`
+
+### Provider middleware (`LanguageModelMiddleware`)
+
+`bricks_provider::middleware` provides a composable middleware pipeline around any `Provider` via `WrappedProvider<P>`:
+
+* **`LanguageModelMiddleware` trait**: hook points for `transform_request`, `redact_error`, and `wrap_stream`.
+* **`SecretRedactionMiddleware`**: replaces configured secrets (length >= 4 bytes) with `"***"` in error messages and `StreamPart::Error` payloads.
+* **`WireTraceMiddleware`**: captures streamed `StreamPart` exchanges into a bounded `WireTraceCapture` buffer (`WireTraceBuffer`).
+* **`PricingMiddleware`**: merges cumulative usage from `StreamPart::StreamStart` and `StreamPart::StepFinish`, attaching gateway `billing` (taking precedence) or configured pricing estimates on `StepFinish`.
+
+Both `WrappedProvider<P>` and `Box<dyn Provider>` forward every `Provider` trait method, including `image_transport()`, `video_transport()`, `model_info()`, `request_identity()`, `async_tool_calls()`, `supports_native_web_search()`, and `count_request_tokens()`.
 
 **What a request is sent as.** A configured provider reports its request's
 identity (`Provider::request_identity`): the model name in the body (`api_model`)
@@ -291,9 +318,11 @@ only the former is represented, and only where the table says so.
 * `None`, `image` not declared: the result text ends with
   `[the image was not shown: the current model does not accept images]`.
 
-A provider that does not override `image_transport()` is `None`. The built-in
+A provider that does not override `image_transport()` is `None` (and `video_transport()` defaults similarly; both `Box<dyn Provider>` and `WrappedProvider<P>` forward these methods to the inner provider). The built-in
 `Read` tool is the only built-in tool that returns images (it shows image files); MCP image results
 stay text placeholders (`docs/mcp.md`).
+
+Multimodal image, document, audio, and video blocks share the canonical `FilePart` payload (`bricks_types::FilePart`: `media_type`, `data: FileData`, `filename`), where `FileData` is a tagged exclusive enum (`Data(String)`, `Url(String)`, or `Reference(String)`). This makes ambiguous multi-source payloads structurally impossible.
 
 **Desktop form.** The model form offers `text`, `image`, `audio`, `video` and
 `document`. Choosing `document` asks for the accepted types, with two presets: PDF
@@ -354,9 +383,9 @@ valid Anthropic history and is not sent.
   is reported. The result is an estimate under that tariff, not an invoice.
 * Counters are normalized per protocol so nothing is counted twice:
   `input_tokens` is always the **uncached** prompt (cached tokens are moved to
-  `cache_read_input_tokens`), `output_tokens` always **includes** reasoning
-  tokens (`reasoning_tokens` is an informational subset), and Anthropic cache
-  writes are kept per retention so each can be priced separately.
+  `input_token_details.cache_read_tokens`), `output_tokens` always **includes** reasoning
+  tokens (`output_token_details.reasoning_tokens` is an informational subset), and Anthropic cache
+  writes are kept per retention in `input_token_details.cache_write_by_variant` so each can be priced separately. See `docs/context.md` for `billable_non_cache_tokens()` vs `total_with_cache_tokens()`.
 * **Gateway billing.** OpenCode reports what it charged with each response. When that
   report is present, `Usage.billing` carries it: `source`, `charged_usd`, `list_usd`,
   `allowance_usd` and `estimated`. `cost_usd` is then the amount charged, not an estimate

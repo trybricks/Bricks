@@ -118,7 +118,7 @@ fn image_data(block: &ContentBlock) -> Option<(String, String)> {
     match block {
         ContentBlock::Image { source } => Some((
             source.media_type.clone().unwrap_or_default(),
-            source.data.clone().unwrap_or_default(),
+            source.as_data().unwrap_or_default().to_string(),
         )),
         _ => None,
     }

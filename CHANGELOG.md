@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Commit 279 (2026/12/20)
+
+- Align core types in `bricks-types` with AI SDK 7: introduce `FilePart`/`FileData` for mutually exclusive multimodal sources (`Data`, `Url`, `Reference`), upgrade `Usage` with `input_token_details` and `output_token_details` plus `billable_non_cache_tokens()` and `total_with_cache_tokens()`, replace `StreamEvent` with canonical `StreamPart` carrying explicit per-part `id`s, and separate `ModelMessage` from `UIMessage` (`UIMessage::from_model_messages`).
+- Add composable `LanguageModelMiddleware` and `WrappedProvider<P>` in `bricks-provider` with `SecretRedactionMiddleware`, `WireTraceMiddleware`, and `PricingMiddleware`; move top-level prompts to `CompletionRequest.instructions` with `allow_system_in_messages` (default `true`) and forward `image_transport()`/`video_transport()` through `Box<dyn Provider>` and `WrappedProvider<P>`.
+- Modularize `crates/bricks-agent/src/runner/` into `stop_when`, `prepare_step` (one-shot `active_tools`/`tool_choice`/`extra_instructions` vs persistent `injected_messages`), `context_handles` (`RuntimeContext`/`ToolsContext`), and `tool_approval` (declarative classification over `PermissionEngine`/`ApprovalBroker`), and add `final_step: StepResult` to `AgentOutput`.
+- Bump `bricks_agent::control::protocol::SCHEMA_VERSION` to `11` (requiring `message_injected.id` and round-tripping v7 `Usage` details) and update `docs/` and `wiki/` accordingly.
+- Fix `Artifact` header alignment and typography in `CodeFence`/`artifact.tsx`/`markdown-view.css`: prevent `.md p` margins from shifting artifact titles/descriptions, use Google Sans Flex (`font-sans`) in code artifact headers, and render shell languages with a monochrome Lucide `TerminalIcon`.
+- Fix mid-run steering segments in `runBlocks.ts`, `WorkBlock.tsx`, and `ConversationTimeline.tsx`: keep each completed segment's last text answer visible above the steered user message instead of folding it away, mark only the latest segment active while running, and compute per-segment elapsed durations instead of repeating the full run duration (with `areWorkBlockPropsEqual` updated).
+
 ### Commit 278 (2026/12/20)
 
 - Add React Bits components ported to TypeScript with `lucide-react` and theme tokens in `apps/bricks-desktop/src/lib/components/react-bits/` (`ActivityRibbon`, `AgentGate`, `BranchedMenu`, `ContextMeter`, `KeyReveal`, `MentionDeck`, `RewriteDiff`, `SloshGauge`, `SquishSwitch`).

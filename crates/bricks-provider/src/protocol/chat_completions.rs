@@ -12,26 +12,22 @@
 
 use super::*;
 use crate::CompletionRequest;
-use bricks_types::{
-    DocumentSource, ImageSource, MediaSource, Result, StopReason, StreamEvent, Usage,
-};
+use bricks_types::{FileData, FilePart, Result, StopReason, StreamPart, Usage};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 
 const PROTOCOL: &str = "chat_completions";
 
-// Block indexes: reasoning, then text, then one per tool-call slot.
-const THINKING_INDEX: usize = 0;
-const TEXT_INDEX: usize = 1;
-const TOOL_BASE_INDEX: usize = 2;
+const THINKING_ID: &str = "thinking_0";
+const TEXT_ID: &str = "text_0";
 
 // ─── Request ─────────────────────────────────────────────────────────────────
 
 pub(crate) fn build_body(ctx: &BuildCtx, req: &CompletionRequest) -> Result<Value> {
     let mut messages: Vec<Value> = Vec::new();
 
-    if let Some(system) = &req.system {
-        messages.push(json!({ "role": "system", "content": plain_system(system) }));
+    if let Some(instructions) = &req.instructions {
+        messages.push(json!({ "role": "system", "content": plain_system(instructions) }));
     }
 
     for msg in &req.messages {
@@ -154,11 +150,11 @@ fn push_user(out: &mut Vec<Value>, msg: &Message) -> Result<()> {
     Ok(())
 }
 
-fn image_part(s: &ImageSource) -> Result<Value> {
-    let url = match (&s.data, &s.url) {
-        (Some(data), _) => data_url(s.media_type.as_deref().unwrap_or("image/png"), data),
-        (None, Some(url)) => url.clone(),
-        _ => {
+fn image_part(s: &FilePart) -> Result<Value> {
+    let url = match &s.data {
+        FileData::Data(data) => data_url(s.media_type.as_deref().unwrap_or("image/png"), data),
+        FileData::Url(url) => url.clone(),
+        FileData::Reference(_) => {
             return Err(unsupported(
                 "chat_completions carries images only as data or URL",
             ));
@@ -167,16 +163,16 @@ fn image_part(s: &ImageSource) -> Result<Value> {
     Ok(json!({ "type": "image_url", "image_url": { "url": url } }))
 }
 
-fn video_part(s: &MediaSource) -> Result<Value> {
-    let url = match (&s.data, &s.url) {
-        (Some(data), _) => {
+fn video_part(s: &FilePart) -> Result<Value> {
+    let url = match &s.data {
+        FileData::Data(data) => {
             let mt = s.media_type.as_deref().ok_or_else(|| {
                 unsupported("chat_completions carries inline video only with a media_type")
             })?;
             data_url(mt, data)
         }
-        (None, Some(url)) => url.clone(),
-        _ => {
+        FileData::Url(url) => url.clone(),
+        FileData::Reference(_) => {
             return Err(unsupported(
                 "chat_completions carries video only as data or URL",
             ));
@@ -185,8 +181,8 @@ fn video_part(s: &MediaSource) -> Result<Value> {
     Ok(json!({ "type": "video_url", "video_url": { "url": url } }))
 }
 
-fn audio_part(s: &MediaSource) -> Result<Value> {
-    let (Some(data), Some(mt)) = (&s.data, s.media_type.as_deref()) else {
+fn audio_part(s: &FilePart) -> Result<Value> {
+    let (FileData::Data(data), Some(mt)) = (&s.data, s.media_type.as_deref()) else {
         return Err(unsupported(
             "chat_completions carries audio only as inline data with a media_type",
         ));
@@ -199,23 +195,23 @@ fn audio_part(s: &MediaSource) -> Result<Value> {
     Ok(json!({ "type": "input_audio", "input_audio": { "data": data, "format": format } }))
 }
 
-fn file_part(s: &DocumentSource, title: Option<&str>) -> Result<Value> {
-    if let Some(id) = &s.file_id {
-        return Ok(json!({ "type": "file", "file": { "file_id": id } }));
-    }
-    let Some(data) = &s.data else {
-        return Err(unsupported(
+fn file_part(s: &FilePart, title: Option<&str>) -> Result<Value> {
+    match &s.data {
+        FileData::Reference(id) => Ok(json!({ "type": "file", "file": { "file_id": id } })),
+        FileData::Data(data) => {
+            let mt = s.media_type.as_deref().unwrap_or("application/pdf");
+            Ok(json!({
+                "type": "file",
+                "file": {
+                    "filename": document_filename(title, Some(mt)),
+                    "file_data": data_url(mt, data),
+                },
+            }))
+        }
+        FileData::Url(_) => Err(unsupported(
             "chat_completions carries documents only as inline data or a file id",
-        ));
-    };
-    let mt = s.media_type.as_deref().unwrap_or("application/pdf");
-    Ok(json!({
-        "type": "file",
-        "file": {
-            "filename": document_filename(title, Some(mt)),
-            "file_data": data_url(mt, data),
-        },
-    }))
+        )),
+    }
 }
 
 fn push_assistant(out: &mut Vec<Value>, msg: &Message, ctx: &BuildCtx) {
@@ -290,15 +286,11 @@ pub(crate) fn parse_usage(u: &Value) -> Usage {
         Some(miss) => miss,
         None => prompt.saturating_sub(cached),
     };
-    Usage {
-        input_tokens: input,
-        output_tokens: completion,
-        cache_read_input_tokens: cached,
-        reasoning_tokens: n(&u["completion_tokens_details"]["reasoning_tokens"]),
-        provider_usage: u.clone(),
-        billing: bricks_types::Billing::from_usage(u),
-        ..Default::default()
-    }
+    let reasoning = n(&u["completion_tokens_details"]["reasoning_tokens"]);
+    let mut usage = Usage::from_counts(input, completion, cached, 0, reasoning);
+    usage.provider_usage = u.clone();
+    usage.billing = bricks_types::Billing::from_usage(u);
+    usage
 }
 
 fn stop_from_finish(reason: &str) -> Option<StopReason> {
@@ -336,8 +328,8 @@ impl StreamState {
         Self::default()
     }
 
-    /// Feed one SSE `data:` payload. Returns events to emit now.
-    pub fn on_data(&mut self, data: &str) -> Vec<StreamEvent> {
+    /// Feed one SSE `data:` payload. Returns canonical stream parts to emit now.
+    pub fn on_data(&mut self, data: &str) -> Vec<StreamPart> {
         let data = data.trim();
         if data == "[DONE]" {
             self.saw_done = true;
@@ -353,13 +345,13 @@ impl StreamState {
         self.saw_done
     }
 
-    fn on_chunk(&mut self, json: &Value) -> Vec<StreamEvent> {
+    fn on_chunk(&mut self, json: &Value) -> Vec<StreamPart> {
         let mut out = Vec::new();
         if !self.started {
             self.started = true;
             self.message_id = json["id"].as_str().unwrap_or("").to_string();
             self.model = json["model"].as_str().unwrap_or("").to_string();
-            out.push(StreamEvent::MessageStart {
+            out.push(StreamPart::StreamStart {
                 id: self.message_id.clone(),
                 model: self.model.clone(),
                 usage: None,
@@ -375,7 +367,7 @@ impl StreamState {
                 msg,
                 StreamErrorKind::Other,
             );
-            out.push(StreamEvent::Error {
+            out.push(StreamPart::Error {
                 message: msg.to_string(),
                 kind,
             });
@@ -398,32 +390,27 @@ impl StreamState {
         if let Some(text) = reasoning {
             if !self.thinking_started {
                 self.thinking_started = true;
-                out.push(StreamEvent::ContentBlockStart {
-                    index: THINKING_INDEX,
-                    block_type: "thinking".into(),
-                    id: None,
-                    name: None,
+                out.push(StreamPart::ReasoningStart {
+                    id: THINKING_ID.to_string(),
+                    redacted_data: None,
                 });
             }
-            out.push(StreamEvent::ThinkingDelta {
-                index: THINKING_INDEX,
-                thinking: text.to_string(),
+            out.push(StreamPart::ReasoningDelta {
+                id: THINKING_ID.to_string(),
+                delta: text.to_string(),
             });
         }
 
         if let Some(text) = delta["content"].as_str().filter(|s| !s.is_empty()) {
             if !self.text_started {
                 self.text_started = true;
-                out.push(StreamEvent::ContentBlockStart {
-                    index: TEXT_INDEX,
-                    block_type: "text".into(),
-                    id: None,
-                    name: None,
+                out.push(StreamPart::TextStart {
+                    id: TEXT_ID.to_string(),
                 });
             }
-            out.push(StreamEvent::TextDelta {
-                index: TEXT_INDEX,
-                text: text.to_string(),
+            out.push(StreamPart::TextDelta {
+                id: TEXT_ID.to_string(),
+                delta: text.to_string(),
             });
         }
 
@@ -456,7 +443,7 @@ impl StreamState {
     /// Emit the tool calls, once. A call the dispatcher cannot route would
     /// wedge the conversation (an empty id is echoed back as
     /// `"tool_call_id": ""` and rejected): it is counted as rejected instead.
-    fn emit_tools(&mut self, out: &mut Vec<StreamEvent>) {
+    fn emit_tools(&mut self, out: &mut Vec<StreamPart>) {
         let mut emitted = 0usize;
         let mut executable = 0usize;
         let mut rejected: Vec<String> = Vec::new();
@@ -467,18 +454,16 @@ impl StreamState {
                 ));
                 continue;
             }
-            let index = TOOL_BASE_INDEX + slot;
-            out.push(StreamEvent::ContentBlockStart {
-                index,
-                block_type: "tool_use".into(),
-                id: Some(id.clone()),
-                name: Some(name.clone()),
+            out.push(StreamPart::ToolInputStart {
+                id: id.clone(),
+                tool_name: name.clone(),
+                server_tool: false,
             });
-            out.push(StreamEvent::InputJsonDelta {
-                index,
-                partial_json: args.clone(),
+            out.push(StreamPart::ToolInputDelta {
+                id: id.clone(),
+                delta: args.clone(),
             });
-            out.push(StreamEvent::ContentBlockStop { index });
+            out.push(StreamPart::ToolInputEnd { id: id.clone() });
             emitted += 1;
             if args_are_executable(args) {
                 executable += 1;
@@ -523,10 +508,10 @@ impl StreamState {
     }
 
     /// Emit everything still pending. Runs on `[DONE]` and on plain EOF.
-    pub fn finish(&mut self) -> Vec<StreamEvent> {
+    pub fn finish(&mut self) -> Vec<StreamPart> {
         let mut out = Vec::new();
         if !self.started {
-            out.push(StreamEvent::MessageStart {
+            out.push(StreamPart::StreamStart {
                 id: String::new(),
                 model: String::new(),
                 usage: None,
@@ -538,7 +523,7 @@ impl StreamState {
         let (emitted, executable, rejected) = self.tools_emitted.clone().unwrap_or_default();
 
         // Report dropped calls in-band so valid siblings survive: an Error
-        // event would discard the whole turn.
+        // part would discard the whole turn.
         if !rejected.is_empty() && emitted > 0 {
             tracing::warn!(
                 rejected = rejected.len(),
@@ -555,26 +540,25 @@ impl StreamState {
             );
             if !self.text_started {
                 self.text_started = true;
-                out.push(StreamEvent::ContentBlockStart {
-                    index: TEXT_INDEX,
-                    block_type: "text".into(),
-                    id: None,
-                    name: None,
+                out.push(StreamPart::TextStart {
+                    id: TEXT_ID.to_string(),
                 });
             }
-            out.push(StreamEvent::TextDelta {
-                index: TEXT_INDEX,
-                text: note,
+            out.push(StreamPart::TextDelta {
+                id: TEXT_ID.to_string(),
+                delta: note,
             });
         }
 
         if self.thinking_started {
-            out.push(StreamEvent::ContentBlockStop {
-                index: THINKING_INDEX,
+            out.push(StreamPart::ReasoningEnd {
+                id: THINKING_ID.to_string(),
             });
         }
         if self.text_started {
-            out.push(StreamEvent::ContentBlockStop { index: TEXT_INDEX });
+            out.push(StreamPart::TextEnd {
+                id: TEXT_ID.to_string(),
+            });
         }
 
         // `finish_reason` says how generation ended, not what it produced.
@@ -587,13 +571,13 @@ impl StreamState {
             None if emitted > 0 => StopReason::ToolUse,
             None => StopReason::EndTurn,
         };
-        out.push(StreamEvent::MessageDelta {
+        out.push(StreamPart::StepFinish {
             stop_reason: Some(stop),
             usage: self.usage.take(),
         });
 
         if !rejected.is_empty() && emitted == 0 {
-            out.push(StreamEvent::Error {
+            out.push(StreamPart::Error {
                 message: format!(
                     "provider emitted {} unusable tool call(s) (empty id or name): {}",
                     rejected.len(),
@@ -604,18 +588,18 @@ impl StreamState {
         } else if !self.saw_done && emitted == 0 && !self.text_started && !self.thinking_started {
             // Cut short AND empty: without this the accumulator would report a
             // confident, empty EndTurn.
-            out.push(StreamEvent::Error {
+            out.push(StreamPart::Error {
                 message: "stream ended without [DONE] and produced no content".into(),
                 kind: StreamErrorKind::Network,
             });
         }
-        out.push(StreamEvent::MessageStop);
+        out.push(StreamPart::Finish);
         out
     }
 }
 
-/// Convert a complete (non-streamed) response body into the same events.
-pub(crate) fn response_to_events(json: &Value) -> Result<Vec<StreamEvent>> {
+/// Convert a complete (non-streamed) response body into the same stream parts.
+pub(crate) fn response_to_parts(json: &Value) -> Result<Vec<StreamPart>> {
     if let Some(msg) = json["error"]["message"].as_str() {
         return Err(BricksError::Provider(msg.to_string()));
     }
@@ -638,10 +622,10 @@ pub(crate) fn response_to_events(json: &Value) -> Result<Vec<StreamEvent>> {
         "usage": json["usage"],
     });
     let mut state = StreamState::new();
-    let mut events = state.on_chunk(&chunk);
+    let mut parts = state.on_chunk(&chunk);
     state.saw_done = true;
-    events.extend(state.finish());
-    Ok(events)
+    parts.extend(state.finish());
+    Ok(parts)
 }
 
 #[cfg(test)]
@@ -672,23 +656,23 @@ mod tests {
         let mut state = StreamState::new();
         let mut acc = StreamAccumulator::new();
         for c in chunks {
-            for e in state.on_data(c) {
-                acc.process_event(e);
+            for p in state.on_data(c) {
+                acc.process_part(p);
             }
         }
-        for e in state.finish() {
-            acc.process_event(e);
+        for p in state.finish() {
+            acc.process_part(p);
         }
         acc.into_response()
     }
 
-    /// Indexes of the tool blocks closed by these chunks, in order.
-    fn tool_stops(state: &mut StreamState, chunks: &[&str]) -> Vec<usize> {
+    /// IDs of the tool blocks closed by these chunks, in order.
+    fn tool_stops(state: &mut StreamState, chunks: &[&str]) -> Vec<String> {
         chunks
             .iter()
             .flat_map(|c| state.on_data(c))
-            .filter_map(|e| match e {
-                StreamEvent::ContentBlockStop { index } if index >= TOOL_BASE_INDEX => Some(index),
+            .filter_map(|p| match p {
+                StreamPart::ToolInputEnd { id } => Some(id),
                 _ => None,
             })
             .collect()
@@ -704,8 +688,8 @@ mod tests {
         );
         let end = r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#;
         assert_eq!(
-            tool_stops(&mut state, &[end]).len(),
-            2,
+            tool_stops(&mut state, &[end]),
+            vec!["a".to_string(), "b".to_string()],
             "both, with finish_reason"
         );
         let usage = r#"{"choices":[],"usage":{"prompt_tokens":1,"completion_tokens":1}}"#;
@@ -714,12 +698,12 @@ mod tests {
         assert!(
             !rest
                 .iter()
-                .any(|e| matches!(e, StreamEvent::ContentBlockStart { .. })),
+                .any(|p| matches!(p, StreamPart::ToolInputStart { .. })),
             "never emitted twice"
         );
-        assert!(rest.iter().any(|e| matches!(
-            e,
-            StreamEvent::MessageDelta {
+        assert!(rest.iter().any(|p| matches!(
+            p,
+            StreamPart::StepFinish {
                 stop_reason: Some(StopReason::ToolUse),
                 ..
             }
@@ -735,14 +719,14 @@ mod tests {
             state
                 .finish()
                 .iter()
-                .any(|e| matches!(e, StreamEvent::ContentBlockStop { .. }))
+                .any(|p| matches!(p, StreamPart::ToolInputEnd { .. }))
         );
     }
 
     #[test]
     fn body_basics_and_api_model() {
         let mut r = req();
-        r.system = Some(format!("stable{}dynamic", SYSTEM_PROMPT_DYNAMIC_BOUNDARY));
+        r.instructions = Some(format!("stable{}dynamic", SYSTEM_PROMPT_DYNAMIC_BOUNDARY));
         r.messages.push(Message::user("hi"));
         r.max_tokens = 100_000;
         r.temperature = Some(0.2);
@@ -1065,13 +1049,7 @@ mod tests {
     fn unsupported_media_is_an_error_not_a_drop() {
         for block in [
             ContentBlock::Video {
-                source: MediaSource {
-                    source_type: "file".into(),
-                    media_type: None,
-                    data: None,
-                    url: None,
-                    file_id: Some("vid_1".into()),
-                },
+                source: FilePart::from_reference("vid_1"),
             },
             ContentBlock::audio_url("https://x/a.wav"),
             ContentBlock::audio_base64("audio/ogg", "AA=="),
@@ -1105,29 +1083,25 @@ mod tests {
             "completion_tokens_details": {"reasoning_tokens": 120}
         }));
         assert_eq!(
-            (u.input_tokens, u.cache_read_input_tokens),
+            (u.input_tokens, u.cache_read_tokens()),
             (600, 400),
             "cached tokens leave the input counter"
         );
         assert_eq!(
-            (u.output_tokens, u.reasoning_tokens),
+            (u.output_tokens, u.reasoning_tokens()),
             (300, 120),
             "reasoning stays inside output"
         );
-        assert_eq!(u.input_tokens + u.cache_read_input_tokens, 1000);
+        assert_eq!(u.input_tokens + u.cache_read_tokens(), 1000);
         // DeepSeek-style cache counters.
         let d = parse_usage(
             &json!({"prompt_tokens": 100, "completion_tokens": 5, "prompt_cache_hit_tokens": 70, "prompt_cache_miss_tokens": 30}),
         );
-        assert_eq!((d.input_tokens, d.cache_read_input_tokens), (30, 70));
+        assert_eq!((d.input_tokens, d.cache_read_tokens()), (30, 70));
         // No details at all.
         let p = parse_usage(&json!({"prompt_tokens": 7, "completion_tokens": 2}));
         assert_eq!(
-            (
-                p.input_tokens,
-                p.cache_read_input_tokens,
-                p.reasoning_tokens
-            ),
+            (p.input_tokens, p.cache_read_tokens(), p.reasoning_tokens()),
             (7, 0, 0)
         );
     }
@@ -1300,19 +1274,19 @@ mod tests {
             "usage": {"prompt_tokens": 20, "completion_tokens": 8, "prompt_tokens_details": {"cached_tokens": 5}}
         });
         let mut acc = StreamAccumulator::new();
-        for e in response_to_events(&body).unwrap() {
-            acc.process_event(e);
+        for p in response_to_parts(&body).unwrap() {
+            acc.process_part(p);
         }
         let r = acc.into_response().unwrap();
         assert_eq!(r.stop_reason, StopReason::ToolUse);
         assert_eq!(r.message.get_all_text(), "ok");
-        assert_eq!(r.usage.cache_read_input_tokens, 5);
+        assert_eq!(r.usage.cache_read_tokens(), 5);
         assert_eq!(r.usage.input_tokens, 15);
         let MessageContent::Blocks(b) = &r.message.content else {
             panic!()
         };
         assert!(matches!(&b[0], ContentBlock::Thinking { thinking, .. } if thinking == "why"));
-        assert!(response_to_events(&json!({"error": {"message": "nope"}})).is_err());
+        assert!(response_to_parts(&json!({"error": {"message": "nope"}})).is_err());
     }
 
     #[test]

@@ -177,7 +177,7 @@ pub enum AgentEvent {
     MemoryMaintenanceFinished(std::result::Result<bricks_memory::MaintenanceReport, String>),
 
     // Approvals and changes
-    /// A tool call waits for a decision (see `control::ApprovalGate`).
+    /// A tool call waits for a decision (see `control::ApprovalBroker` / `control::BrokerApprover`).
     ApprovalRequested(crate::control::ApprovalRequest),
     /// The decision taken for it, and by whom.
     ApprovalResolved {

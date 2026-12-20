@@ -6072,6 +6072,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sha1"
+version = "0.10.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a978451301f4db1d02937a4ab3ccce137717b81826e79b7d49ffe3244a13c3b8"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.2.17",
+ "digest 0.10.7",
+]
+
+[[package]]
 name = "sha1_smol"
 version = "1.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6477,7 +6488,6 @@ checksum = "adb6935a6f5c20170eeceb1a3835a49e12e19d792f6dd344ccc76a985ca5a6ca"
 [[package]]
 name = "tauri"
 version = "3.0.0-alpha.6"
-source = "git+https://github.com/AshlarAI/CTauri.git?branch=ctauri#a3c798da27a479f65f457a2bed5b97579d4a9c4a"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -6534,7 +6544,6 @@ dependencies = [
 [[package]]
 name = "tauri-build"
 version = "3.0.0-alpha.4"
-source = "git+https://github.com/AshlarAI/CTauri.git?branch=ctauri#a3c798da27a479f65f457a2bed5b97579d4a9c4a"
 dependencies = [
  "anyhow",
  "cargo_toml",
@@ -6553,7 +6562,6 @@ dependencies = [
 [[package]]
 name = "tauri-codegen"
 version = "3.0.0-alpha.4"
-source = "git+https://github.com/AshlarAI/CTauri.git?branch=ctauri#a3c798da27a479f65f457a2bed5b97579d4a9c4a"
 dependencies = [
  "base64 0.23.1",
  "brotli",
@@ -6576,7 +6584,6 @@ dependencies = [
 [[package]]
 name = "tauri-macros"
 version = "3.0.0-alpha.4"
-source = "git+https://github.com/AshlarAI/CTauri.git?branch=ctauri#a3c798da27a479f65f457a2bed5b97579d4a9c4a"
 dependencies = [
  "heck",
  "proc-macro2",
@@ -6589,7 +6596,6 @@ dependencies = [
 [[package]]
 name = "tauri-runtime"
 version = "3.0.0-alpha.5"
-source = "git+https://github.com/AshlarAI/CTauri.git?branch=ctauri#a3c798da27a479f65f457a2bed5b97579d4a9c4a"
 dependencies = [
  "cookie",
  "dpi",
@@ -6609,7 +6615,6 @@ dependencies = [
 [[package]]
 name = "tauri-runtime-cef"
 version = "3.0.0-alpha.7"
-source = "git+https://github.com/AshlarAI/CTauri.git?branch=ctauri#a3c798da27a479f65f457a2bed5b97579d4a9c4a"
 dependencies = [
  "base64 0.22.1",
  "cef",
@@ -6637,6 +6642,7 @@ dependencies = [
  "tauri-runtime",
  "tauri-utils",
  "tauri-winit",
+ "tungstenite",
  "url",
  "windows",
  "x11-dl",
@@ -6645,7 +6651,6 @@ dependencies = [
 [[package]]
 name = "tauri-utils"
 version = "3.0.0-alpha.4"
-source = "git+https://github.com/AshlarAI/CTauri.git?branch=ctauri#a3c798da27a479f65f457a2bed5b97579d4a9c4a"
 dependencies = [
  "anyhow",
  "brotli",
@@ -6671,7 +6676,7 @@ dependencies = [
  "serde_with",
  "swift-rs",
  "thiserror 2.0.21",
- "toml 1.1.8+spec-1.1.0",
+ "toml 0.9.12+spec-1.1.0",
  "url",
  "uuid",
  "walkdir",
@@ -7371,6 +7376,22 @@ name = "ttf-parser"
 version = "0.19.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "49d64318d8311fc2668e48b63969f4343e0a85c4a109aa8460d6672e364b8bd1"
+
+[[package]]
+name = "tungstenite"
+version = "0.29.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c01152af293afb9c7c2a57e4b559c5620b421f6d133261c60dd2d0cdb38e6b8"
+dependencies = [
+ "bytes",
+ "data-encoding",
+ "http",
+ "httparse",
+ "log",
+ "rand 0.9.5",
+ "sha1",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "type1-encoding-parser"

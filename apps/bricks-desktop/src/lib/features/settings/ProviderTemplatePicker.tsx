@@ -18,12 +18,7 @@ import { Checkbox } from '$lib/components/ui/checkbox'
 import { Field, FieldLabel } from '$lib/components/ui/field'
 import { FieldError } from '$lib/components/ui/field'
 import { Input } from '$lib/components/ui/input'
-import {
-  PasswordInput,
-  PasswordInputGroup,
-  PasswordInputInput,
-  PasswordInputTrigger,
-} from '$lib/components/ui/password-input'
+import { KeyReveal } from '$lib/components/react-bits/KeyReveal'
 import { ScrollArea } from '$lib/components/ui/scroll-area'
 import { Spinner } from '$lib/components/ui/spinner'
 import { localeTag, t, useLanguage } from '$lib/i18n/i18n'
@@ -104,7 +99,6 @@ export function ProviderTemplatePicker({
 
   const [chosenId, setChosenId] = useState<string | null>(null)
   const [apiKey, setApiKey] = useState('')
-  const [revealed, setRevealed] = useState(false)
   const [busy, setBusy] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [keyError, setKeyError] = useState<string | null>(null)
@@ -146,7 +140,6 @@ export function ProviderTemplatePicker({
   function selectTemplate(template: ProviderTemplate) {
     setChosenId(template.id)
     setApiKey('')
-    setRevealed(false)
     setKeyError(null)
     setSubmitError(null)
     setSelectionError(null)
@@ -333,22 +326,25 @@ export function ProviderTemplatePicker({
             </Button>
           )}
         </div>
-        <PasswordInput visible={revealed} onVisibleChange={setRevealed}>
-          <PasswordInputGroup>
-            <PasswordInputInput
-              id={keyId}
-              value={apiKey}
-              placeholder={t('settings.optional')}
-              disabled={busy}
-              aria-invalid={keyError ? 'true' : undefined}
-              onChange={(e) => {
-                setApiKey(e.target.value)
-                if (keyError) setKeyError(null)
-              }}
-            />
-            <PasswordInputTrigger />
-          </PasswordInputGroup>
-        </PasswordInput>
+        <KeyReveal
+          id={keyId}
+          label={t('settings.apiKey')}
+          mode="hold"
+          copyable
+          hideAfter={5000}
+          prefix={3}
+          suffix={4}
+          width="100%"
+          radius={16}
+          value={apiKey}
+          placeholder={t('settings.optional')}
+          disabled={busy}
+          aria-invalid={keyError ? 'true' : undefined}
+          onChange={(e) => {
+            setApiKey(e.target.value)
+            if (keyError) setKeyError(null)
+          }}
+        />
         {keyError && <FieldError>{keyError}</FieldError>}
       </Field>
 

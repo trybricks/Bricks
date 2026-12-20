@@ -309,15 +309,15 @@ describe('MCP & Computer Use screenshots', () => {
 		return conv;
 	}
 
-	it('mounts <img> and calls sessionToolImage for mcp__computer-use__get_desktop_state', async () => {
+	it('mounts <img> and calls sessionToolImage for mcp__computer-use__computer', async () => {
 		ipc.sessionToolImage.mockResolvedValue(PNG_URL);
-		show(finishedMcp('mcp__computer-use__get_desktop_state', {}, '[image image/png, 803660 bytes]\nDisplay 1920x1080'));
+		show(finishedMcp('mcp__computer-use__computer', {}, '[image image/png, 803660 bytes]\nDisplay 1920x1080'));
 		await settle();
 		const img = picture()!;
 		expect(img).not.toBeNull();
 		expect(img.getAttribute('src')).toBe(PNG_URL);
-		expect(img.getAttribute('alt')).toBe('Computer Use · get_desktop_state');
-		expect(img.getAttribute('title')).toBe('Computer Use · get_desktop_state');
+		expect(img.getAttribute('alt')).toBe('Computer Use · computer');
+		expect(img.getAttribute('title')).toBe('Computer Use · computer');
 		expect(ipc.sessionToolImage).toHaveBeenCalledWith(SESSION_ID, CALL);
 	});
 

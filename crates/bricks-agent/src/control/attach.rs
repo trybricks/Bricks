@@ -15,7 +15,7 @@
 use super::protocol::{AttachmentInfo, Prompt, PromptBlock};
 use crate::UserInput;
 use base64::Engine as _;
-use bricks_types::{ContentBlock, ImageSource};
+use bricks_types::{ContentBlock, FilePart};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -276,13 +276,10 @@ pub fn convert(
                 }
                 let sha = bricks_tools::preview::sha256_hex(&bytes);
                 blocks.push(ContentBlock::Image {
-                    source: ImageSource {
-                        source_type: "base64".into(),
-                        media_type: Some(media.into()),
-                        data: Some(base64::engine::general_purpose::STANDARD.encode(&bytes)),
-                        url: None,
-                        file_id: None,
-                    },
+                    source: FilePart::from_data(
+                        Some(media.into()),
+                        base64::engine::general_purpose::STANDARD.encode(&bytes),
+                    ),
                 });
                 infos.push(AttachmentInfo {
                     kind: "image".into(),

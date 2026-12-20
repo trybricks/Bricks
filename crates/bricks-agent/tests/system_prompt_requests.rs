@@ -195,7 +195,7 @@ async fn run(agents: bool, replies: Vec<Reply>) -> Vec<CompletionRequest> {
 }
 
 fn system(r: &CompletionRequest) -> &str {
-    r.system.as_deref().unwrap_or("")
+    r.instructions.as_deref().unwrap_or("")
 }
 
 fn is_child(r: &CompletionRequest) -> bool {

@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 mod media;
@@ -64,7 +65,7 @@ pub enum ContentBlock {
         text: String,
     },
     Image {
-        source: ImageSource,
+        source: FilePart,
     },
     ToolUse {
         id: String,
@@ -91,7 +92,7 @@ pub enum ContentBlock {
         data: String,
     },
     Document {
-        source: DocumentSource,
+        source: FilePart,
         #[serde(skip_serializing_if = "Option::is_none")]
         title: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -101,11 +102,11 @@ pub enum ContentBlock {
     },
     /// Audio input. Kept as audio (never converted to text implicitly).
     Audio {
-        source: MediaSource,
+        source: FilePart,
     },
     /// Video input. Kept as video (never converted to text implicitly).
     Video {
-        source: MediaSource,
+        source: FilePart,
     },
     /// An item a wire protocol requires to be echoed back verbatim when the
     /// history is re-sent (e.g. a Responses-API `reasoning` item carrying
@@ -142,50 +143,75 @@ pub enum ToolResultContent {
     Blocks(Vec<ContentBlock>),
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ImageSource {
-    #[serde(rename = "type")]
-    pub source_type: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub media_type: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub data: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub url: Option<String>,
-    /// Identifier of a file already uploaded to the provider.
+/// Canonical multimodal file payload shared across image, document, audio, and
+/// video blocks. Using [`FileData`] makes ambiguous multi-source payloads
+/// structurally impossible.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FilePart {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub file_id: Option<String>,
+    pub media_type: Option<String>,
+    pub data: FileData,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filename: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DocumentSource {
-    #[serde(rename = "type")]
-    pub source_type: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub media_type: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub data: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub url: Option<String>,
+/// Exclusive source representation for a [`FilePart`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
+pub enum FileData {
+    /// Inline base64-encoded payload.
+    Data(String),
+    /// Remote HTTP/HTTPS URL.
+    Url(String),
     /// Identifier of a file already uploaded to the provider.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub file_id: Option<String>,
+    Reference(String),
 }
 
-/// Payload of an audio or video block: inline base64 data, a URL, or the id of
-/// a file already uploaded to the provider.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MediaSource {
-    #[serde(rename = "type")]
-    pub source_type: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub media_type: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub data: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub url: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub file_id: Option<String>,
+impl FilePart {
+    pub fn from_data(media_type: Option<String>, data: impl Into<String>) -> Self {
+        Self {
+            media_type,
+            data: FileData::Data(data.into()),
+            filename: None,
+        }
+    }
+
+    pub fn from_url(url: impl Into<String>) -> Self {
+        Self {
+            media_type: None,
+            data: FileData::Url(url.into()),
+            filename: None,
+        }
+    }
+
+    pub fn from_reference(file_id: impl Into<String>) -> Self {
+        Self {
+            media_type: None,
+            data: FileData::Reference(file_id.into()),
+            filename: None,
+        }
+    }
+
+    pub fn as_data(&self) -> Option<&str> {
+        match &self.data {
+            FileData::Data(s) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+
+    pub fn as_url(&self) -> Option<&str> {
+        match &self.data {
+            FileData::Url(s) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+
+    pub fn as_reference(&self) -> Option<&str> {
+        match &self.data {
+            FileData::Reference(s) => Some(s.as_str()),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -193,7 +219,12 @@ pub struct CitationsConfig {
     pub enabled: bool,
 }
 
-// ─── Messages ────────────────────────────────────────────────────────────────
+// ─── Messages (ModelMessage vs UIMessage) ───────────────────────────────────
+
+/// Model-facing conversation message sent to LLM providers. May include
+/// in-place `Role::System` notes such as `<plan>`, `<memory_update>`, and
+/// `<background_job_update>` when `allow_system_in_messages` is true.
+pub type ModelMessage = Message;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Message {
@@ -203,6 +234,199 @@ pub struct Message {
     pub id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metadata: Option<MessageMetadata>,
+}
+
+/// Display-oriented message derived from transcript history or live stream
+/// events. Internal context tags (`<plan>`, `<memory_update>`,
+/// `<background_job_update>`) stay strictly in [`ModelMessage`] and never leak
+/// into [`UIMessage`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct UIMessage {
+    pub id: String,
+    pub role: Role,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<Value>,
+    #[serde(default)]
+    pub parts: Vec<UIMessagePart>,
+}
+
+/// Typed display part inside a [`UIMessage`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum UIMessagePart {
+    Text {
+        text: String,
+    },
+    Reasoning {
+        text: String,
+    },
+    Tool {
+        tool_name: String,
+        tool_call_id: String,
+        state: UIToolState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        input: Option<Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        approval: Option<String>,
+    },
+    File {
+        file: FilePart,
+    },
+    Data {
+        name: String,
+        payload: Value,
+    },
+}
+
+/// Lifecycle state of a tool invocation part inside a [`UIMessage`].
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UIToolState {
+    InputStreaming,
+    InputAvailable,
+    OutputAvailable,
+    OutputError,
+}
+
+/// Returns true when `text` is an internal mid-conversation system note that
+/// must remain in [`ModelMessage`] only and be hidden from [`UIMessage`].
+pub fn is_internal_context_message(text: &str) -> bool {
+    let trimmed = text.trim_start();
+    trimmed.starts_with("<plan>")
+        || trimmed.starts_with("<plan ")
+        || trimmed.starts_with("<memory_update>")
+        || trimmed.starts_with("<memory_update ")
+        || trimmed.starts_with("<background_job_update>")
+        || trimmed.starts_with("<background_job_update ")
+}
+
+impl UIMessage {
+    /// Derive display-facing [`UIMessage`]s from stored [`ModelMessage`] history
+    /// without requiring a separate on-disk format. Internal system notes are
+    /// filtered out; tool results attach to matching tool parts by `tool_use_id`.
+    pub fn from_model_messages(messages: &[ModelMessage]) -> Vec<UIMessage> {
+        let mut out: Vec<UIMessage> = Vec::new();
+        let mut tool_locs: std::collections::HashMap<String, (usize, usize)> =
+            std::collections::HashMap::new();
+
+        for (idx, msg) in messages.iter().enumerate() {
+            if msg.role == Role::System {
+                let text = match &msg.content {
+                    MessageContent::Text(t) => Some(t.as_str()),
+                    MessageContent::Blocks(bs) => bs.iter().find_map(|b| match b {
+                        ContentBlock::Text { text } => Some(text.as_str()),
+                        _ => None,
+                    }),
+                };
+                if text.is_some_and(is_internal_context_message) {
+                    continue;
+                }
+            }
+
+            let id = msg.id.clone().unwrap_or_else(|| format!("msg_{idx}"));
+            let mut parts: Vec<UIMessagePart> = Vec::new();
+
+            match &msg.content {
+                MessageContent::Text(text) => {
+                    if !text.is_empty() {
+                        parts.push(UIMessagePart::Text { text: text.clone() });
+                    }
+                }
+                MessageContent::Blocks(blocks) => {
+                    for block in blocks {
+                        match block {
+                            ContentBlock::Text { text } => {
+                                if !text.is_empty() {
+                                    parts.push(UIMessagePart::Text { text: text.clone() });
+                                }
+                            }
+                            ContentBlock::Thinking { thinking, .. } => {
+                                if !thinking.is_empty() {
+                                    parts.push(UIMessagePart::Reasoning {
+                                        text: thinking.clone(),
+                                    });
+                                }
+                            }
+                            ContentBlock::ToolUse { id, name, input } => {
+                                let part_idx = parts.len();
+                                tool_locs.insert(id.clone(), (out.len(), part_idx));
+                                parts.push(UIMessagePart::Tool {
+                                    tool_name: name.clone(),
+                                    tool_call_id: id.clone(),
+                                    state: UIToolState::InputAvailable,
+                                    input: Some(input.clone()),
+                                    output: None,
+                                    error: None,
+                                    approval: None,
+                                });
+                            }
+                            ContentBlock::ToolResult {
+                                tool_use_id,
+                                content,
+                                is_error,
+                            } => {
+                                let val = match content {
+                                    ToolResultContent::Text(t) => Value::String(t.clone()),
+                                    ToolResultContent::Blocks(bs) => {
+                                        serde_json::to_value(bs).unwrap_or(Value::Null)
+                                    }
+                                };
+                                let failed = is_error.unwrap_or(false);
+                                if let Some(&(mi, pi)) = tool_locs.get(tool_use_id)
+                                    && let Some(UIMessagePart::Tool {
+                                        state,
+                                        output,
+                                        error,
+                                        ..
+                                    }) = out.get_mut(mi).and_then(|m| m.parts.get_mut(pi))
+                                {
+                                    if failed {
+                                        *state = UIToolState::OutputError;
+                                        *error = Some(match &val {
+                                            Value::String(s) => s.clone(),
+                                            other => other.to_string(),
+                                        });
+                                    } else {
+                                        *state = UIToolState::OutputAvailable;
+                                        *output = Some(val);
+                                    }
+                                }
+                            }
+                            ContentBlock::Image { source }
+                            | ContentBlock::Document { source, .. }
+                            | ContentBlock::Audio { source }
+                            | ContentBlock::Video { source } => {
+                                parts.push(UIMessagePart::File {
+                                    file: source.clone(),
+                                });
+                            }
+                            ContentBlock::RedactedThinking { .. }
+                            | ContentBlock::ProtocolItem { .. }
+                            | ContentBlock::Opaque => {}
+                        }
+                    }
+                }
+            }
+
+            if !parts.is_empty() {
+                out.push(UIMessage {
+                    id,
+                    role: msg.role,
+                    metadata: msg
+                        .metadata
+                        .as_ref()
+                        .and_then(|m| serde_json::to_value(m).ok()),
+                    parts,
+                });
+            }
+        }
+
+        out
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -345,27 +569,49 @@ pub const SYSTEM_PROMPT_DYNAMIC_BOUNDARY: &str = "__SYSTEM_PROMPT_DYNAMIC_BOUNDA
 
 // ─── Usage / Cost ────────────────────────────────────────────────────────────
 
+/// Structured prompt token breakdown aligned with AI SDK 7.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct InputTokenDetails {
+    /// Uncached prompt tokens billed at the full input rate.
+    #[serde(default)]
+    pub no_cache_tokens: u64,
+    /// Prompt tokens served from the provider's prompt cache.
+    #[serde(default)]
+    pub cache_read_tokens: u64,
+    /// Prompt tokens written to the provider's prompt cache.
+    #[serde(default)]
+    pub cache_write_tokens: u64,
+    /// Cache writes broken down by TTL variant (for example `5m` and `1h`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub cache_write_by_variant: BTreeMap<String, u64>,
+}
+
+/// Structured output token breakdown aligned with AI SDK 7.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct OutputTokenDetails {
+    /// Output tokens produced as visible text or tool calls.
+    #[serde(default)]
+    pub text_tokens: u64,
+    /// Reasoning ("thinking") tokens. Every supported protocol already counts
+    /// them inside `output_tokens`, so this is a subset and must never be added
+    /// to `output_tokens`.
+    #[serde(default)]
+    pub reasoning_tokens: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct Usage {
     /// Uncached prompt tokens billed at the full input rate. The total prompt
-    /// size is `input_tokens + cache_creation_input_tokens + cache_read_input_tokens`.
+    /// size is `input_tokens + input_token_details.cache_write_tokens + input_token_details.cache_read_tokens`.
     pub input_tokens: u64,
+    /// Total generated output tokens (includes reasoning tokens).
     pub output_tokens: u64,
+    /// Structured breakdown of prompt tokens.
     #[serde(default)]
-    pub total_tokens: u64,
-    /// Prompt tokens written to the provider's prompt cache this request
-    /// (Anthropic: billed at ~1.25x the input rate for the default 5m TTL).
+    pub input_token_details: InputTokenDetails,
+    /// Structured breakdown of output tokens.
     #[serde(default)]
-    pub cache_creation_input_tokens: u64,
-    /// Prompt tokens served from the provider's prompt cache this request
-    /// (Anthropic: billed at ~0.1x the input rate).
-    #[serde(default)]
-    pub cache_read_input_tokens: u64,
-    /// Reasoning ("thinking") tokens. Informational: every supported protocol
-    /// already counts them inside `output_tokens`, so this is a subset of
-    /// `output_tokens` and must never be added to it.
-    #[serde(default)]
-    pub reasoning_tokens: u64,
+    pub output_token_details: OutputTokenDetails,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cost_usd: Option<f64>,
     /// How `cost_usd` was estimated (tariff, partial or complete). `None` when
@@ -459,12 +705,65 @@ pub struct CostEstimate {
 }
 
 impl Usage {
-    fn has_tokens(&self) -> bool {
+    pub fn from_counts(
+        input_tokens: u64,
+        output_tokens: u64,
+        cache_read_tokens: u64,
+        cache_write_tokens: u64,
+        reasoning_tokens: u64,
+    ) -> Self {
+        Self {
+            input_tokens,
+            output_tokens,
+            input_token_details: InputTokenDetails {
+                no_cache_tokens: input_tokens,
+                cache_read_tokens,
+                cache_write_tokens,
+                cache_write_by_variant: BTreeMap::new(),
+            },
+            output_token_details: OutputTokenDetails {
+                text_tokens: output_tokens.saturating_sub(reasoning_tokens),
+                reasoning_tokens,
+            },
+            ..Default::default()
+        }
+    }
+
+    pub fn cache_read_tokens(&self) -> u64 {
+        self.input_token_details.cache_read_tokens
+    }
+
+    pub fn cache_write_tokens(&self) -> u64 {
+        self.input_token_details.cache_write_tokens
+    }
+
+    pub fn reasoning_tokens(&self) -> u64 {
+        self.output_token_details.reasoning_tokens
+    }
+
+    pub fn no_cache_tokens(&self) -> u64 {
+        self.input_token_details.no_cache_tokens
+    }
+
+    pub fn text_tokens(&self) -> u64 {
+        self.output_token_details.text_tokens
+    }
+
+    /// Non-cache prompt plus output tokens (`input_tokens + output_tokens`).
+    pub fn billable_non_cache_tokens(&self) -> u64 {
+        self.input_tokens + self.output_tokens
+    }
+
+    /// Full prompt (including cache reads and writes) plus output tokens.
+    pub fn total_with_cache_tokens(&self) -> u64 {
         self.input_tokens
+            + self.input_token_details.cache_read_tokens
+            + self.input_token_details.cache_write_tokens
             + self.output_tokens
-            + self.cache_creation_input_tokens
-            + self.cache_read_input_tokens
-            > 0
+    }
+
+    fn has_tokens(&self) -> bool {
+        self.total_with_cache_tokens() > 0
     }
 
     /// Accumulate a cost estimate across requests. An estimate that is
@@ -501,12 +800,11 @@ impl Usage {
         };
     }
 
+    /// Non-cache total (`input_tokens + output_tokens`). Use
+    /// [`Usage::total_with_cache_tokens`] when cache reads and writes must be
+    /// included.
     pub fn total(&self) -> u64 {
-        if self.total_tokens > 0 {
-            self.total_tokens
-        } else {
-            self.input_tokens + self.output_tokens
-        }
+        self.billable_non_cache_tokens()
     }
 
     /// Additive merge for accumulating usage ACROSS requests (session totals,
@@ -515,12 +813,20 @@ impl Usage {
     pub fn merge(&mut self, other: &Usage) {
         let self_had_tokens = self.has_tokens();
         self.merge_cost_across(other, self_had_tokens);
-        self.reasoning_tokens += other.reasoning_tokens;
         self.input_tokens += other.input_tokens;
         self.output_tokens += other.output_tokens;
-        self.cache_creation_input_tokens += other.cache_creation_input_tokens;
-        self.cache_read_input_tokens += other.cache_read_input_tokens;
-        self.total_tokens = self.input_tokens + self.output_tokens;
+        self.input_token_details.no_cache_tokens += other.input_token_details.no_cache_tokens;
+        self.input_token_details.cache_read_tokens += other.input_token_details.cache_read_tokens;
+        self.input_token_details.cache_write_tokens += other.input_token_details.cache_write_tokens;
+        for (variant, count) in &other.input_token_details.cache_write_by_variant {
+            *self
+                .input_token_details
+                .cache_write_by_variant
+                .entry(variant.clone())
+                .or_insert(0) += *count;
+        }
+        self.output_token_details.text_tokens += other.output_token_details.text_tokens;
+        self.output_token_details.reasoning_tokens += other.output_token_details.reasoning_tokens;
         if let (Some(a), Some(b)) = (self.cost_usd, other.cost_usd) {
             self.cost_usd = Some(a + b);
         } else if other.cost_usd.is_some() {
@@ -539,19 +845,39 @@ impl Usage {
     /// the final `message_delta` carries the cumulative output total. Adding
     /// them would double-count, so each field takes the larger snapshot.
     pub fn merge_cumulative(&mut self, other: &Usage) {
-        self.reasoning_tokens = self.reasoning_tokens.max(other.reasoning_tokens);
         if other.cost_estimate.is_some() {
             self.cost_estimate = other.cost_estimate.clone();
         }
         self.input_tokens = self.input_tokens.max(other.input_tokens);
         self.output_tokens = self.output_tokens.max(other.output_tokens);
-        self.cache_creation_input_tokens = self
-            .cache_creation_input_tokens
-            .max(other.cache_creation_input_tokens);
-        self.cache_read_input_tokens = self
-            .cache_read_input_tokens
-            .max(other.cache_read_input_tokens);
-        self.total_tokens = self.input_tokens + self.output_tokens;
+        self.input_token_details.no_cache_tokens = self
+            .input_token_details
+            .no_cache_tokens
+            .max(other.input_token_details.no_cache_tokens);
+        self.input_token_details.cache_read_tokens = self
+            .input_token_details
+            .cache_read_tokens
+            .max(other.input_token_details.cache_read_tokens);
+        self.input_token_details.cache_write_tokens = self
+            .input_token_details
+            .cache_write_tokens
+            .max(other.input_token_details.cache_write_tokens);
+        for (variant, count) in &other.input_token_details.cache_write_by_variant {
+            let entry = self
+                .input_token_details
+                .cache_write_by_variant
+                .entry(variant.clone())
+                .or_insert(0);
+            *entry = (*entry).max(*count);
+        }
+        self.output_token_details.text_tokens = self
+            .output_token_details
+            .text_tokens
+            .max(other.output_token_details.text_tokens);
+        self.output_token_details.reasoning_tokens = self
+            .output_token_details
+            .reasoning_tokens
+            .max(other.output_token_details.reasoning_tokens);
         if other.cost_usd.is_some() {
             self.cost_usd = other.cost_usd;
         }
@@ -604,66 +930,85 @@ pub struct OutputSchema {
     pub strict: bool,
 }
 
-// ─── Stream events ───────────────────────────────────────────────────────────
+// ─── Stream parts (canonical AI SDK 7-aligned stream model) ──────────────────
 
+/// Canonical provider-agnostic stream item with explicit per-part `id`s.
 #[derive(Debug, Clone)]
-pub enum StreamEvent {
-    MessageStart {
+pub enum StreamPart {
+    StreamStart {
         id: String,
         model: String,
-        /// Usage carried on the message-open event. Anthropic's `message_start`
-        /// is the ONLY event that reports `cache_creation_input_tokens` /
+        /// Usage carried on stream open. Anthropic's `message_start` is the
+        /// ONLY event that reports `cache_creation_input_tokens` /
         /// `cache_read_input_tokens`, so dropping this loses cache accounting.
         /// None for providers that report usage only at end of stream.
         usage: Option<Usage>,
     },
-    ContentBlockStart {
-        index: usize,
-        block_type: String,
-        /// For tool_use blocks: the tool use ID. Default: None.
-        id: Option<String>,
-        /// For tool_use blocks: the tool name. Default: None.
-        name: Option<String>,
+    TextStart {
+        id: String,
     },
     TextDelta {
-        index: usize,
-        text: String,
+        id: String,
+        delta: String,
     },
-    InputJsonDelta {
-        index: usize,
-        partial_json: String,
+    TextEnd {
+        id: String,
     },
-    ThinkingDelta {
-        index: usize,
-        thinking: String,
+    ReasoningStart {
+        id: String,
+        /// Opaque payload for redacted thinking blocks (Anthropic `redacted_thinking`).
+        redacted_data: Option<String>,
+    },
+    ReasoningDelta {
+        id: String,
+        delta: String,
     },
     /// Cryptographic signature for a thinking block (Anthropic
     /// `signature_delta`). Must be captured and echoed back verbatim in
-    /// multi-turn history — dropping it (the pre-fix behaviour) meant every
-    /// echoed thinking block carried an empty signature, which adaptive
-    /// models reject.
-    SignatureDelta {
-        index: usize,
+    /// multi-turn history.
+    ReasoningSignatureDelta {
+        id: String,
         signature: String,
     },
-    ContentBlockStop {
-        index: usize,
+    ReasoningEnd {
+        id: String,
+    },
+    ToolInputStart {
+        id: String,
+        tool_name: String,
+        /// True for provider-side server tools (`anthropic_server_tool_use`).
+        server_tool: bool,
+    },
+    ToolInputDelta {
+        id: String,
+        delta: String,
+    },
+    ToolInputEnd {
+        id: String,
+    },
+    /// A complete tool call emitted directly (or once input streaming closes).
+    ToolCall {
+        id: String,
+        tool_name: String,
+        input: Value,
     },
     /// A complete [`ContentBlock::ProtocolItem`] the protocol needs echoed back
-    /// verbatim (e.g. a Responses `reasoning` item). Placed at `index`.
+    /// verbatim (e.g. a Responses `reasoning` item or `anthropic_web_search`).
     ProtocolItem {
-        index: usize,
+        id: String,
         protocol: String,
         item: Value,
     },
-    MessageDelta {
+    /// Cumulative step finish metadata (stop reason + usage snapshot).
+    StepFinish {
         stop_reason: Option<StopReason>,
         usage: Option<Usage>,
     },
-    MessageStop,
+    /// Explicit stream terminal marker.
+    Finish,
     Error {
-        message: String,
         kind: StreamErrorKind,
+        message: String,
     },
     Ping,
 }
@@ -932,24 +1277,31 @@ mod usage_tests {
     /// cross-request accumulation (session totals, CostTracker).
     #[test]
     fn merge_sums_cache_fields_across_requests() {
-        let mut total = Usage {
-            input_tokens: 100,
-            output_tokens: 10,
-            cache_creation_input_tokens: 3815,
-            cache_read_input_tokens: 0,
-            ..Default::default()
-        };
-        total.merge(&Usage {
-            input_tokens: 50,
-            output_tokens: 20,
-            cache_creation_input_tokens: 0,
-            cache_read_input_tokens: 3815,
-            ..Default::default()
-        });
+        let mut total = Usage::from_counts(100, 10, 0, 3815, 0);
+        total
+            .input_token_details
+            .cache_write_by_variant
+            .insert("5m".into(), 3815);
+        let mut second = Usage::from_counts(50, 20, 3815, 0, 0);
+        second
+            .input_token_details
+            .cache_write_by_variant
+            .insert("5m".into(), 100);
+        total.merge(&second);
         assert_eq!(total.input_tokens, 150);
         assert_eq!(total.output_tokens, 30);
-        assert_eq!(total.cache_creation_input_tokens, 3815);
-        assert_eq!(total.cache_read_input_tokens, 3815);
+        assert_eq!(total.cache_write_tokens(), 3815);
+        assert_eq!(total.cache_read_tokens(), 3815);
+        assert_eq!(
+            total
+                .input_token_details
+                .cache_write_by_variant
+                .get("5m")
+                .copied(),
+            Some(3915)
+        );
+        assert_eq!(total.billable_non_cache_tokens(), 180);
+        assert_eq!(total.total_with_cache_tokens(), 7810);
     }
 
     /// Within one streamed message the usage events are cumulative snapshots
@@ -958,26 +1310,26 @@ mod usage_tests {
     /// the larger snapshot — adding would double-count.
     #[test]
     fn merge_cumulative_takes_snapshots_not_sums() {
-        let mut msg = Usage {
-            input_tokens: 3571,
-            output_tokens: 2,
-            cache_read_input_tokens: 6656,
-            ..Default::default()
-        };
-        msg.merge_cumulative(&Usage {
-            output_tokens: 727,
-            ..Default::default()
-        });
+        let mut msg = Usage::from_counts(3571, 2, 6656, 120, 0);
+        msg.input_token_details
+            .cache_write_by_variant
+            .insert("5m".into(), 120);
+        msg.merge_cumulative(&Usage::from_counts(0, 727, 0, 0, 0));
         assert_eq!(msg.input_tokens, 3571, "input snapshot must be kept");
         assert_eq!(msg.output_tokens, 727, "727, not 2 + 727");
-        assert_eq!(msg.cache_read_input_tokens, 6656);
+        assert_eq!(msg.cache_read_tokens(), 6656);
+        assert_eq!(
+            msg.input_token_details
+                .cache_write_by_variant
+                .get("5m")
+                .copied(),
+            Some(120),
+            "variant snapshot must survive message_delta"
+        );
 
         // Applying the same snapshot twice must not grow anything.
         let before = (msg.input_tokens, msg.output_tokens);
-        msg.merge_cumulative(&Usage {
-            output_tokens: 727,
-            ..Default::default()
-        });
+        msg.merge_cumulative(&Usage::from_counts(0, 727, 0, 0, 0));
         assert_eq!((msg.input_tokens, msg.output_tokens), before);
     }
 
@@ -1298,56 +1650,44 @@ mod modality_tests {
         }
         let v = serde_json::to_value(ContentBlock::video_url("u")).unwrap();
         assert_eq!(v["type"], "video");
-        assert_eq!(v["source"]["type"], "url");
+        assert_eq!(v["source"]["data"]["type"], "url");
+        assert_eq!(v["source"]["data"]["value"], "u");
     }
 
     #[test]
-    fn older_serialized_blocks_and_usage_still_load() {
-        // A session saved before `file_id` and the reasoning/cost fields existed.
+    fn canonical_file_part_and_usage_roundtrip() {
         let img: ContentBlock = serde_json::from_str(
-            r#"{"type":"image","source":{"type":"base64","media_type":"image/png","data":"QQ=="}}"#,
+            r#"{"type":"image","source":{"media_type":"image/png","data":{"type":"data","value":"QQ=="}}}"#,
         )
         .unwrap();
-        assert!(matches!(img, ContentBlock::Image { source } if source.file_id.is_none()));
+        assert!(matches!(
+            img,
+            ContentBlock::Image { source }
+                if source.media_type.as_deref() == Some("image/png")
+                    && matches!(source.data, FileData::Data(ref d) if d == "QQ==")
+        ));
         let usage: Usage = serde_json::from_str(r#"{"input_tokens":5,"output_tokens":2}"#).unwrap();
         assert_eq!(
-            (usage.reasoning_tokens, usage.cost_estimate.is_none()),
+            (usage.reasoning_tokens(), usage.cost_estimate.is_none()),
             (0, true)
         );
     }
 
     #[test]
     fn reasoning_tokens_are_a_subset_of_output_not_an_addend() {
-        let mut total = Usage {
-            output_tokens: 100,
-            reasoning_tokens: 60,
-            ..Default::default()
-        };
-        total.merge(&Usage {
-            output_tokens: 50,
-            reasoning_tokens: 10,
-            ..Default::default()
-        });
+        let mut total = Usage::from_counts(0, 100, 0, 0, 60);
+        total.merge(&Usage::from_counts(0, 50, 0, 0, 10));
         assert_eq!(total.output_tokens, 150);
-        assert_eq!(total.reasoning_tokens, 70);
+        assert_eq!(total.reasoning_tokens(), 70);
         assert_eq!(
             total.total(),
             150,
             "reasoning is already inside the output count"
         );
-        let mut snap = Usage {
-            reasoning_tokens: 3,
-            ..Default::default()
-        };
-        snap.merge_cumulative(&Usage {
-            reasoning_tokens: 9,
-            ..Default::default()
-        });
-        snap.merge_cumulative(&Usage {
-            reasoning_tokens: 9,
-            ..Default::default()
-        });
-        assert_eq!(snap.reasoning_tokens, 9);
+        let mut snap = Usage::from_counts(0, 0, 0, 0, 3);
+        snap.merge_cumulative(&Usage::from_counts(0, 0, 0, 0, 9));
+        snap.merge_cumulative(&Usage::from_counts(0, 0, 0, 0, 9));
+        assert_eq!(snap.reasoning_tokens(), 9);
     }
 }
 
@@ -1410,5 +1750,32 @@ mod tool_and_schema_types_tests {
         let encoded = serde_json::to_value(&schema).unwrap();
         let decoded: OutputSchema = serde_json::from_value(encoded).unwrap();
         assert_eq!(decoded, schema);
+    }
+
+    #[test]
+    fn ui_message_filters_internal_context_tags_with_or_without_attributes() {
+        assert!(is_internal_context_message("<plan>\n1. a\n</plan>"));
+        assert!(is_internal_context_message(
+            "\n<plan revision=\"3\" completed=\"1\" total=\"2\">\n1. a\n</plan>"
+        ));
+        assert!(is_internal_context_message(
+            "<memory_update scope=\"project\">\n- fact\n</memory_update>"
+        ));
+        assert!(is_internal_context_message(
+            "<background_job_update>\njob done\n</background_job_update>"
+        ));
+        assert!(!is_internal_context_message("normal system prompt"));
+
+        let msgs = vec![
+            Message::user("hello"),
+            Message::system("<plan revision=\"1\">\n1. step\n</plan>"),
+            Message::system("<memory_update scope=\"global\">\n- mem\n</memory_update>"),
+            Message::system("<background_job_update>\ndone\n</background_job_update>"),
+            Message::assistant("world"),
+        ];
+        let ui = UIMessage::from_model_messages(&msgs);
+        assert_eq!(ui.len(), 2);
+        assert_eq!(ui[0].role, Role::User);
+        assert_eq!(ui[1].role, Role::Assistant);
     }
 }

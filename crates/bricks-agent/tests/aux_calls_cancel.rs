@@ -110,18 +110,19 @@ impl Provider for SpyProvider {
                 let spy = self.0.clone();
                 tokio::spawn(async move {
                     let _ = tx
-                        .send(StreamEvent::MessageStart {
+                        .send(StreamPart::StreamStart {
                             id: "m".into(),
                             model: "spy".into(),
                             usage: None,
                         })
                         .await;
+                    let _ = tx.send(StreamPart::TextStart { id: "t0".into() }).await;
                     spy.entered.notify_one();
                     loop {
                         let sent = tx
-                            .send(StreamEvent::TextDelta {
-                                index: 0,
-                                text: "partial ".into(),
+                            .send(StreamPart::TextDelta {
+                                id: "t0".into(),
+                                delta: "partial ".into(),
                             })
                             .await;
                         if sent.is_err() {
@@ -142,27 +143,22 @@ impl Provider for SpyProvider {
             Answer::Text(text) => {
                 tokio::spawn(async move {
                     for ev in [
-                        StreamEvent::MessageStart {
+                        StreamPart::StreamStart {
                             id: "m".into(),
                             model: "spy".into(),
                             usage: None,
                         },
-                        StreamEvent::ContentBlockStart {
-                            index: 0,
-                            block_type: "text".into(),
-                            id: None,
-                            name: None,
+                        StreamPart::TextStart { id: "t0".into() },
+                        StreamPart::TextDelta {
+                            id: "t0".into(),
+                            delta: text.into(),
                         },
-                        StreamEvent::TextDelta {
-                            index: 0,
-                            text: text.into(),
-                        },
-                        StreamEvent::ContentBlockStop { index: 0 },
-                        StreamEvent::MessageDelta {
+                        StreamPart::TextEnd { id: "t0".into() },
+                        StreamPart::StepFinish {
                             stop_reason: Some(StopReason::EndTurn),
                             usage: Some(usage()),
                         },
-                        StreamEvent::MessageStop,
+                        StreamPart::Finish,
                     ] {
                         let _ = tx.send(ev).await;
                     }

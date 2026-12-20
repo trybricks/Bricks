@@ -52,7 +52,6 @@ export const fr: Record<MessageKey, Message> = {
 	'browser.emptyDescription': 'Ouvrez un onglet pour naviguer sur le Web à côté de votre conversation.',
 	'browser.emptyTitle': 'Aucun onglet ouvert',
 	'browser.forward': 'Suivant',
-	'browser.handoffRequested': 'Relais humain demandé',
 	'browser.loading': 'Chargement',
 	'browser.newTab': 'Nouvel onglet',
 	'browser.noDownloads': 'Aucun téléchargement',

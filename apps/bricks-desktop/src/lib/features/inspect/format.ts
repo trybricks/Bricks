@@ -57,7 +57,10 @@ export function shortText(text: string, max: number): string {
 export function consumedTokens(u: Usage | null | undefined): number {
 	if (!u) return 0;
 	return (
-		u.input_tokens + u.output_tokens + u.cache_creation_input_tokens + u.cache_read_input_tokens
+		u.input_tokens +
+		u.output_tokens +
+		u.input_token_details.cache_write_tokens +
+		u.input_token_details.cache_read_tokens
 	);
 }
 

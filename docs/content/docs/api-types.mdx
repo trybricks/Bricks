@@ -1,6 +1,6 @@
 ---
 title: Types (bricks-types)
-description: "Provider-agnostic core types: messages, content blocks, usage, errors, and stream events."
+description: "Provider-agnostic core types: messages, UI messages, content blocks, file payloads, usage, errors, and stream parts."
 ---
 
 # bricks-types
@@ -45,35 +45,84 @@ Message::user_with_media("Caption", vec![ContentBlock::from_path("a.png")?]);
 
 See [Multimodal Input](/docs/multimodal) for the full file-passing API.
 
+### ModelMessage vs UIMessage
+
+`ModelMessage` is a type alias for `Message` used for model-facing conversation history. It can contain in-place `Role::System` notes such as `<plan>`, `<memory_update>`, and `<background_job_update>` when `allow_system_in_messages` is enabled.
+
+`UIMessage` is the display-oriented message derived from transcript history or live stream events. Internal context notes stay strictly in `ModelMessage` and never leak into `UIMessage`:
+
+```rust
+pub type ModelMessage = Message;
+
+pub struct UIMessage {
+    pub id: String,
+    pub role: Role,
+    pub metadata: Option<Value>,
+    pub parts: Vec<UIMessagePart>,
+}
+
+pub enum UIMessagePart {
+    Text { text: String },
+    Reasoning { text: String },
+    Tool {
+        tool_name: String,
+        tool_call_id: String,
+        state: UIToolState,
+        input: Option<Value>,
+        output: Option<Value>,
+        error: Option<String>,
+        approval: Option<String>,
+    },
+    File { file: FilePart },
+    Data { name: String, payload: Value },
+}
+
+pub enum UIToolState {
+    InputStreaming,
+    InputAvailable,
+    OutputAvailable,
+    OutputError,
+}
+
+let ui_messages = UIMessage::from_model_messages(&messages);
+```
+
+`UIMessage::from_model_messages` filters out internal system notes and attaches tool results to matching tool parts by `tool_use_id`, so frontends need no separate on-disk format.
+
 ## ContentBlock
 
 ```rust
-use bricks::types::{CitationsConfig, MediaSource, ToolResultContent};
+use bricks::types::{CitationsConfig, FileData, FilePart, ToolResultContent};
 pub enum ContentBlock {
     Text { text: String },
-    Image { source: ImageSource },
+    Image { source: FilePart },
     ToolUse { id: String, name: String, input: Value },
     ToolResult { tool_use_id: String, content: ToolResultContent, is_error: Option<bool> },
     Thinking { thinking: String, signature: String },
     RedactedThinking { data: String },
-    Document { source: DocumentSource, title: Option<String>, context: Option<String>, citations: Option<CitationsConfig> },
-    Audio { source: MediaSource },
-    Video { source: MediaSource },
+    Document { source: FilePart, title: Option<String>, context: Option<String>, citations: Option<CitationsConfig> },
+    Audio { source: FilePart },
+    Video { source: FilePart },
     ProtocolItem { protocol: String, item: Value },  // an opaque item a protocol needs echoed back verbatim
     Opaque,
 }
 
-// Image, document, audio and video payloads carry inline base64, a URL, or a
-// file id from the provider's file store.
-pub struct ImageSource {
-    pub source_type: String,        // "base64" | "url" | "file"
+// Image, document, audio and video payloads share FilePart.
+// FileData makes ambiguous multi-source payloads impossible.
+pub struct FilePart {
     pub media_type: Option<String>, // e.g. "image/png"
-    pub data: Option<String>,       // base64 (when source_type = "base64")
-    pub url: Option<String>,        // remote URL (when source_type = "url")
-    pub file_id: Option<String>,    // provider file id
+    pub data: FileData,
+    pub filename: Option<String>,
 }
-// DocumentSource and MediaSource have the same shape.
+
+pub enum FileData {
+    Data(String),      // inline base64-encoded payload
+    Url(String),       // remote HTTP/HTTPS URL
+    Reference(String), // provider file id
+}
 ```
+
+`FilePart` also provides constructors (`FilePart::from_data`, `FilePart::from_url`, `FilePart::from_reference`) and accessors (`as_data`, `as_url`, `as_reference`).
 
 Build them with the high-level constructors instead of by hand:
 
@@ -88,19 +137,33 @@ A block a provider cannot carry is refused before the request is sent, with `Bri
 
 ## Usage
 
+`Usage` uses the v7 structured token breakdown:
+
 ```rust
-use bricks::types::{Billing, CostEstimate};
+use std::collections::BTreeMap;
+use bricks::types::{Billing, CostEstimate, InputTokenDetails, OutputTokenDetails};
+
+pub struct InputTokenDetails {
+    pub no_cache_tokens: u64,                         // uncached prompt tokens
+    pub cache_read_tokens: u64,                       // prompt tokens served from cache
+    pub cache_write_tokens: u64,                      // prompt tokens written to cache
+    pub cache_write_by_variant: BTreeMap<String, u64>, // cache writes by TTL variant (e.g. "5m", "1h")
+}
+
+pub struct OutputTokenDetails {
+    pub text_tokens: u64,      // visible text and tool call tokens
+    pub reasoning_tokens: u64, // informational subset of output_tokens
+}
+
 pub struct Usage {
-    pub input_tokens: u64,                      // uncached prompt tokens
-    pub output_tokens: u64,                     // includes reasoning tokens
-    pub total_tokens: u64,
-    pub cache_creation_input_tokens: u64,
-    pub cache_read_input_tokens: u64,
-    pub reasoning_tokens: u64,                  // informational subset of output_tokens
-    pub cost_usd: Option<f64>,                  // None when no price is known: unknown, never free
-    pub cost_estimate: Option<CostEstimate>,    // how the estimate was made (tariff, partial)
-    pub provider_usage: Value,                  // the provider's own usage object, as received
-    pub billing: Option<Billing>,               // what a gateway (OpenCode) charged, when it reports it
+    pub input_tokens: u64,                  // uncached prompt tokens
+    pub output_tokens: u64,                 // includes reasoning tokens
+    pub input_token_details: InputTokenDetails,
+    pub output_token_details: OutputTokenDetails,
+    pub cost_usd: Option<f64>,              // None when no price is known: unknown, never free
+    pub cost_estimate: Option<CostEstimate>, // how the estimate was made (tariff, partial)
+    pub provider_usage: Value,              // the provider's own usage object, as received
+    pub billing: Option<Billing>,           // what a gateway (OpenCode) charged, when it reports it
 }
 
 pub struct Billing {
@@ -112,10 +175,14 @@ pub struct Billing {
 }
 ```
 
-Supports merging:
+Total prompt size is `input_tokens + input_token_details.cache_write_tokens + input_token_details.cache_read_tokens`. Helpers cover totals and merging:
 
 ```rust
-usage.merge(&other_usage);
+let non_cache = usage.total();               // input_tokens + output_tokens
+let all_tokens = usage.total_with_cache_tokens();
+
+usage.merge(&other_usage);            // additive across requests (session totals)
+usage.merge_cumulative(&snapshot);    // max-snapshot within one streamed message
 ```
 
 ## StopReason
@@ -134,24 +201,29 @@ pub enum StopReason {
 
 The result of a whole run is `Termination` in `bricks-agent` (`Completed`, `OutputTruncated`, `NoProgress`, `ContentFiltered`, `EmptyResponse`; `Historical { kind }` reads a stored end whose kind this version does not know, such as `max_turns` written before 0.4.8. It is an incomplete end, never a success, and no run produces it; `crates/bricks-agent/src/lib.rs`).
 
-## StreamEvent
+## StreamPart
 
-Events emitted during streaming completion:
+Canonical provider-agnostic stream items with explicit per-part `id`s:
 
 ```rust
-pub enum StreamEvent {
-    MessageStart { id: String, model: String, usage: Option<Usage> },
-    ContentBlockStart { index: usize, block_type: String, id: Option<String>, name: Option<String> },
-    TextDelta { index: usize, text: String },
-    InputJsonDelta { index: usize, partial_json: String },
-    ThinkingDelta { index: usize, thinking: String },
-    SignatureDelta { index: usize, signature: String },  // must be echoed back verbatim
-    ProtocolItem { index: usize, protocol: String, item: Value },
-    ContentBlockStop { index: usize },
-    MessageDelta { stop_reason: Option<StopReason>, usage: Option<Usage> },
-    MessageStop,
+pub enum StreamPart {
+    StreamStart { id: String, model: String, usage: Option<Usage> },
+    TextStart { id: String },
+    TextDelta { id: String, delta: String },
+    TextEnd { id: String },
+    ReasoningStart { id: String, redacted_data: Option<String> },
+    ReasoningDelta { id: String, delta: String },
+    ReasoningSignatureDelta { id: String, signature: String }, // must be echoed back verbatim
+    ReasoningEnd { id: String },
+    ToolInputStart { id: String, tool_name: String, server_tool: bool },
+    ToolInputDelta { id: String, delta: String },
+    ToolInputEnd { id: String },
+    ToolCall { id: String, tool_name: String, input: Value },
+    ProtocolItem { id: String, protocol: String, item: Value },
+    StepFinish { stop_reason: Option<StopReason>, usage: Option<Usage> },
+    Finish,
+    Error { kind: StreamErrorKind, message: String },
     Ping,
-    Error { message: String, kind: StreamErrorKind },
 }
 ```
 

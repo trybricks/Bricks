@@ -569,6 +569,10 @@ export function ConversationTimeline({ conversation }: ConversationTimelineProps
                     items={block.items}
                     answerReasoning={block.answerReasoning}
                     showPlan={block.runId === planWorkRunId}
+                    active={block.active}
+                    segmented={block.segmented}
+                    startedAt={block.startedAt}
+                    finishedAt={block.finishedAt}
                   />
                 ) : (
                   <TimelineEntry item={block.item} conversation={conversation} answer={block.answer} />

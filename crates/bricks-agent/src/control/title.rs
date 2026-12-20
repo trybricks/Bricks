@@ -7,7 +7,7 @@
 use bricks_provider::{
     CompletionRequest, Provider, ProviderOptions, REASONING_PROFILE_OPTION, StreamAccumulator,
 };
-use bricks_types::{Message, StreamEvent};
+use bricks_types::{Message, StreamPart};
 use std::time::Duration;
 
 /// Absolute limit of the title call, from sending it to the end of its stream.
@@ -60,7 +60,8 @@ pub async fn generate(
         messages: vec![Message::user(format!(
             "<message>\n{excerpt}\n</message>\n\nTitle of this conversation:"
         ))],
-        system: Some(TITLE_SYSTEM_PROMPT.into()),
+        instructions: Some(TITLE_SYSTEM_PROMPT.into()),
+        allow_system_in_messages: true,
         tools: Vec::new(),
         max_tokens: TITLE_MAX_TOKENS,
         temperature: None,
@@ -75,11 +76,11 @@ pub async fn generate(
     let call = async {
         let mut rx = provider.complete(request).await.ok()?.into_receiver();
         let mut acc = StreamAccumulator::new();
-        while let Some(event) = rx.recv().await {
-            if matches!(event, StreamEvent::Error { .. }) {
+        while let Some(part) = rx.recv().await {
+            if matches!(part, StreamPart::Error { .. }) {
                 return None;
             }
-            acc.process_event(event);
+            acc.process_part(part);
         }
         acc.into_response().ok()
     };

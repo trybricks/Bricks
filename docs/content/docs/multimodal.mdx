@@ -22,7 +22,7 @@ Model-native output is text only. Media inside a tool result is carried by `anth
 
 ## Attach a file in one line
 
-`ContentBlock::from_path` reads the file, **detects its MIME type** from the leading bytes (with an extension fallback), base64-encodes it, and picks the right block type: an `Image` block for image/video/audio, a `Document` block for PDF/text.
+`ContentBlock::from_path` reads the file, **detects its MIME type** from the leading bytes (with an extension fallback), base64-encodes it, and picks the right block type (`Image`, `Audio`, `Video`, or `Document`). Every media block stores its payload in `source: FilePart`, whose `data: FileData` field is exclusively `FileData::Data(String)`, `FileData::Url(String)`, or `FileData::Reference(String)`.
 
 ```rust
 use bricks::prelude::*;
@@ -90,11 +90,15 @@ let provider = bricks::provider_from_config(None, "my-provider/my-vision-model")
 let request = CompletionRequest {
     model: provider.model().api_model.clone(),
     messages: vec![message],
-    system: Some("You are a careful visual analyst.".into()),
+    instructions: Some("You are a careful visual analyst.".into()),
+    allow_system_in_messages: true,
     tools: Vec::new(),
     max_tokens: 4096,
     temperature: None,
     stop_sequences: Vec::new(),
+    tool_choice: None,
+    output_schema: None,
+    trace: None,
     options: ProviderOptions::default(),
     output_modalities: Vec::new(), // empty: text only
 };
@@ -155,7 +159,7 @@ The agent sends each image as the model's `ImageTransport` allows, which `Provid
 | `UserTurn` | the model declares `image`, `chat_completions` or `responses` | the result stays text. The images of the round follow all its results, in the same user turn, each after a text label: `[image from tool call <id>] <path>, <type>, <n> bytes` |
 | `None` | the model does not declare `image` | nothing is attached; the result text ends with `[the image was not shown: the current model does not accept images]` |
 
-A provider that does not override `image_transport()` gets `None`.
+A provider that does not override `image_transport()` gets `None`. Videos returned by tools follow the same contract through `Provider::video_transport()` (`VideoTransport::ToolResult`, `UserTurn`, or `None`). Both `Box<dyn Provider>` and `WrappedProvider` forward `image_transport()` and `video_transport()`.
 
 In Bricks Desktop, a successful `Read` call on an image shows a thumbnail under its line. The thumbnail is read back from the open session's history (`session_tool_image`), so it is the image the model received, not the file as it is now.
 

@@ -15,13 +15,16 @@
 //! from every error message this module produces.
 
 use crate::config::{AuthMode, Secret};
-use crate::modality::validate_messages;
+use crate::middleware::{
+    PricingMiddleware, SecretRedactionMiddleware, TraceRecorder, redact_secrets,
+};
+use crate::modality::{validate_messages, validate_request_system_role};
 use crate::protocol::{self, BuildCtx, sse::SseDecoder};
 use crate::reasoning;
 use crate::registry::ResolvedModel;
 use crate::{CompletionRequest, CompletionStream, Provider};
 use async_trait::async_trait;
-use bricks_types::{BricksError, Modality, Result, StreamErrorKind, StreamEvent, Usage};
+use bricks_types::{BricksError, Modality, Result, StreamErrorKind, StreamPart, Usage};
 use futures::StreamExt;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use std::sync::Arc;
@@ -264,6 +267,8 @@ impl ConfiguredProvider {
     /// model's parameters and the selected reasoning profile applied.
     fn request_body(&self, request: &CompletionRequest, stream: bool) -> Result<serde_json::Value> {
         let m = &self.model;
+        validate_request_system_role(request)
+            .map_err(|e| BricksError::Unsupported(format!("{}: {e}", m.selection())))?;
         validate_messages(
             &request.messages,
             &request.output_modalities,
@@ -326,106 +331,29 @@ impl ConfiguredProvider {
     }
 }
 
-pub(crate) fn redact_secrets(text: &str, key: Option<&Secret>, model: &ResolvedModel) -> String {
-    let mut out = text.to_string();
-    let candidates = key
-        .into_iter()
-        .map(Secret::expose)
-        .chain(model.headers.values().map(Secret::expose));
-    for secret in candidates {
-        if secret.len() >= 4 {
-            out = out.replace(secret, "***");
-        }
-    }
-    out
-}
-
-/// Attaches cost estimates to the cumulative usage as events pass through.
-struct CostRelay {
-    cum: Usage,
-    model: Arc<ResolvedModel>,
-    tariff: Option<String>,
-    unmetered: Vec<Modality>,
-}
-
-impl CostRelay {
-    fn map(&mut self, event: StreamEvent) -> StreamEvent {
-        match event {
-            StreamEvent::MessageStart { id, model, usage } => {
-                if let Some(u) = &usage {
-                    self.absorb(u);
-                }
-                StreamEvent::MessageStart { id, model, usage }
-            }
-            StreamEvent::MessageDelta { stop_reason, usage } => {
-                if let Some(u) = &usage {
-                    self.absorb(u);
-                }
-                let usage = match (&self.cum.billing, &self.model.pricing) {
-                    // A gateway that says what it charged is the cost, not an estimate.
-                    (Some(billing), _) => {
-                        self.cum.cost_usd = Some(billing.charged_usd);
-                        self.cum.cost_estimate = Some(bricks_types::CostEstimate {
-                            amount_usd: billing.charged_usd,
-                            tariff: billing.source.clone(),
-                            partial: false,
-                            unpriced: Vec::new(),
-                        });
-                        Some(self.cum.clone())
-                    }
-                    (None, Some(pricing)) => {
-                        let est = pricing
-                            .estimate(&self.cum, self.tariff.as_deref(), &self.unmetered)
-                            .ok()
-                            .flatten();
-                        self.cum.cost_usd = est.as_ref().map(|e| e.amount_usd);
-                        self.cum.cost_estimate = est;
-                        Some(self.cum.clone())
-                    }
-                    (None, None) => usage,
-                };
-                StreamEvent::MessageDelta { stop_reason, usage }
-            }
-            other => other,
-        }
-    }
-
-    fn absorb(&mut self, u: &Usage) {
-        self.cum.merge_cumulative(u);
-        if !u.provider_usage.is_null() {
-            self.cum.provider_usage = u.provider_usage.clone();
-        }
-    }
-}
-
 enum Decoder {
     Chat(Box<protocol::chat_completions::StreamState>),
     Responses(Box<protocol::responses::StreamState>),
-    Anthropic,
+    Anthropic(Box<protocol::anthropic_messages::StreamState>),
 }
 
 impl Decoder {
-    fn on_event(&mut self, ev: protocol::sse::SseEvent) -> (Vec<StreamEvent>, bool) {
+    fn on_event(&mut self, ev: protocol::sse::SseEvent) -> (Vec<StreamPart>, bool) {
         match self {
             Decoder::Chat(s) => {
-                let events = s.on_data(&ev.data);
-                (events, s.saw_done())
+                let parts = s.on_data(&ev.data);
+                (parts, s.saw_done())
             }
             Decoder::Responses(s) => (s.on_data(&ev.data), false),
-            Decoder::Anthropic => (
-                protocol::anthropic_messages::parse_sse_event(ev.event.as_deref(), &ev.data)
-                    .into_iter()
-                    .collect(),
-                false,
-            ),
+            Decoder::Anthropic(s) => (s.on_event(ev.event.as_deref(), &ev.data), false),
         }
     }
 
-    fn finish(&mut self) -> Vec<StreamEvent> {
+    fn finish(&mut self) -> Vec<StreamPart> {
         match self {
             Decoder::Chat(s) => s.finish(),
             Decoder::Responses(s) => s.finish(),
-            Decoder::Anthropic => Vec::new(),
+            Decoder::Anthropic(_) => Vec::new(),
         }
     }
 }
@@ -666,30 +594,23 @@ impl Provider for ConfiguredProvider {
             .collect();
         unmetered.sort();
         unmetered.dedup();
-        let mut relay = CostRelay {
-            cum: Usage::default(),
-            model: Arc::clone(&self.model),
-            tariff: self.tariff.clone(),
-            unmetered,
-        };
+        let mut pricing =
+            PricingMiddleware::from_model(&self.model, self.tariff.clone(), unmetered);
+        let redactor = SecretRedactionMiddleware::from_model(self.key.as_ref(), &self.model);
 
-        let mut recorder = trace.map(|capture| TraceRecorder {
-            capture,
-            start,
-            timestamp_ms,
-            model: m.api_model.clone(),
-            protocol: m.protocol.as_str(),
-            http_status: status,
-            request_body: body,
-            acc: crate::StreamAccumulator::new(),
-            sse_chunks: Vec::new(),
-            sse_bytes: 0,
-            error: None,
-            flushed: false,
+        let mut recorder = trace.map(|capture| {
+            TraceRecorder::new(
+                capture,
+                start,
+                timestamp_ms,
+                m.api_model.clone(),
+                m.protocol.as_str(),
+                Some(status),
+                body,
+            )
         });
 
         let (tx, rx) = mpsc::channel(256);
-        let this = self.clone();
         let protocol = m.protocol;
 
         if !stream {
@@ -713,32 +634,34 @@ impl Provider for ConfiguredProvider {
                             };
                             let message = format!(
                                 "response is not valid JSON: {}",
-                                this.redact(&e.without_url().to_string())
+                                redactor.redact(&e.without_url().to_string())
                             );
                             if let Some(rec) = recorder.as_mut() {
                                 rec.set_error(message.clone());
                                 rec.finish();
                             }
-                            let _ = tx.send(StreamEvent::Error { message, kind }).await;
+                            let _ = tx.send(StreamPart::Error { message, kind }).await;
                             return;
                         }
                     },
                 };
-                let events = match protocol {
+                let parts = match protocol {
                     crate::config::Protocol::ChatCompletions => {
-                        protocol::chat_completions::response_to_events(&json)
+                        protocol::chat_completions::response_to_parts(&json)
                     }
                     crate::config::Protocol::Responses => {
-                        protocol::responses::response_to_events(&json)
+                        protocol::responses::response_to_parts(&json)
                     }
                     crate::config::Protocol::AnthropicMessages => {
-                        protocol::anthropic_messages::response_to_events(&json)
+                        protocol::anthropic_messages::response_to_parts(&json)
                     }
                 };
-                match events {
-                    Ok(events) => {
-                        for ev in events {
-                            if !emit_traced_event(ev, &mut relay, &this, &mut recorder, &tx).await {
+                match parts {
+                    Ok(parts) => {
+                        for part in parts {
+                            if !emit_traced_part(part, &mut pricing, &redactor, &mut recorder, &tx)
+                                .await
+                            {
                                 return;
                             }
                         }
@@ -746,10 +669,10 @@ impl Provider for ConfiguredProvider {
                     Err(e) => {
                         let (kind, message) = match e {
                             BricksError::StreamInterrupted { kind, message } => {
-                                (kind, this.redact(&message))
+                                (kind, redactor.redact(&message))
                             }
                             other => {
-                                let msg = this.redact(&other.to_string());
+                                let msg = redactor.redact(&other.to_string());
                                 let kind = protocol::classify_stream_error(
                                     None,
                                     None,
@@ -763,7 +686,7 @@ impl Provider for ConfiguredProvider {
                             rec.set_error(message.clone());
                             rec.finish();
                         }
-                        let _ = tx.send(StreamEvent::Error { message, kind }).await;
+                        let _ = tx.send(StreamPart::Error { message, kind }).await;
                     }
                 }
                 if let Some(rec) = recorder.as_mut() {
@@ -778,7 +701,7 @@ impl Provider for ConfiguredProvider {
             let mut state = match protocol {
                 crate::config::Protocol::ChatCompletions => Decoder::Chat(Box::default()),
                 crate::config::Protocol::Responses => Decoder::Responses(Box::default()),
-                crate::config::Protocol::AnthropicMessages => Decoder::Anthropic,
+                crate::config::Protocol::AnthropicMessages => Decoder::Anthropic(Box::default()),
             };
             let mut bytes = response.bytes_stream();
             'read: loop {
@@ -808,7 +731,7 @@ impl Provider for ConfiguredProvider {
                                     rec.finish();
                                 }
                                 let _ = tx
-                                    .send(StreamEvent::Error {
+                                    .send(StreamPart::Error {
                                         message,
                                         kind: StreamErrorKind::Protocol,
                                     })
@@ -820,10 +743,16 @@ impl Provider for ConfiguredProvider {
                             if let Some(rec) = recorder.as_mut() {
                                 rec.push_sse_chunk(&sse.data);
                             }
-                            let (events, done) = state.on_event(sse);
-                            for ev in events {
-                                if !emit_traced_event(ev, &mut relay, &this, &mut recorder, &tx)
-                                    .await
+                            let (parts, done) = state.on_event(sse);
+                            for part in parts {
+                                if !emit_traced_part(
+                                    part,
+                                    &mut pricing,
+                                    &redactor,
+                                    &mut recorder,
+                                    &tx,
+                                )
+                                .await
                                 {
                                     return;
                                 }
@@ -834,13 +763,13 @@ impl Provider for ConfiguredProvider {
                         }
                     }
                     Err(e) => {
-                        let message = this.redact(&e.without_url().to_string());
+                        let message = redactor.redact(&e.without_url().to_string());
                         if let Some(rec) = recorder.as_mut() {
                             rec.set_error(message.clone());
                             rec.finish();
                         }
                         let _ = tx
-                            .send(StreamEvent::Error {
+                            .send(StreamPart::Error {
                                 message,
                                 kind: StreamErrorKind::Network,
                             })
@@ -853,15 +782,15 @@ impl Provider for ConfiguredProvider {
                 if let Some(rec) = recorder.as_mut() {
                     rec.push_sse_chunk(&sse.data);
                 }
-                let (events, _) = state.on_event(sse);
-                for ev in events {
-                    if !emit_traced_event(ev, &mut relay, &this, &mut recorder, &tx).await {
+                let (parts, _) = state.on_event(sse);
+                for part in parts {
+                    if !emit_traced_part(part, &mut pricing, &redactor, &mut recorder, &tx).await {
                         return;
                     }
                 }
             }
-            for ev in state.finish() {
-                if !emit_traced_event(ev, &mut relay, &this, &mut recorder, &tx).await {
+            for part in state.finish() {
+                if !emit_traced_part(part, &mut pricing, &redactor, &mut recorder, &tx).await {
                     return;
                 }
             }
@@ -873,96 +802,22 @@ impl Provider for ConfiguredProvider {
     }
 }
 
-struct TraceRecorder {
-    capture: crate::trace::WireTraceCapture,
-    start: std::time::Instant,
-    timestamp_ms: u64,
-    model: String,
-    protocol: &'static str,
-    http_status: u16,
-    request_body: serde_json::Value,
-    acc: crate::StreamAccumulator,
-    sse_chunks: Vec<String>,
-    sse_bytes: usize,
-    error: Option<String>,
-    flushed: bool,
-}
-
-impl TraceRecorder {
-    fn push_sse_chunk(&mut self, chunk: &str) {
-        if self.sse_chunks.len() >= crate::trace::MAX_SSE_CHUNKS {
-            return;
-        }
-        if self.sse_bytes + chunk.len() > crate::trace::MAX_SSE_BYTES {
-            return;
-        }
-        self.sse_bytes += chunk.len();
-        self.sse_chunks.push(chunk.to_string());
-    }
-
-    fn set_error(&mut self, message: String) {
-        if self.error.is_none() {
-            self.error = Some(message);
-        }
-    }
-
-    fn record_event(&mut self, event: &StreamEvent) {
-        if let StreamEvent::Error { message, .. } = event {
-            self.set_error(message.clone());
-        }
-        self.acc.process_event(event.clone());
-    }
-
-    fn finish(&mut self) {
-        if self.flushed {
-            return;
-        }
-        self.flushed = true;
-        let (response_blocks, stop_reason, usage, acc_error) = self.acc.trace_snapshot();
-        let error = self.error.take().or(acc_error);
-        self.capture.buffer.push(crate::trace::WireTraceRecord {
-            turn: self.capture.turn,
-            timestamp_ms: self.timestamp_ms,
-            model: std::mem::take(&mut self.model),
-            protocol: self.protocol.to_string(),
-            http_status: Some(self.http_status),
-            latency_ms: self.start.elapsed().as_millis() as u64,
-            request_body: std::mem::take(&mut self.request_body),
-            response_blocks,
-            stop_reason,
-            usage,
-            error,
-            sse_chunks: std::mem::take(&mut self.sse_chunks),
-        });
-    }
-}
-
-impl Drop for TraceRecorder {
-    fn drop(&mut self) {
-        self.finish();
-    }
-}
-
-async fn emit_traced_event(
-    ev: StreamEvent,
-    relay: &mut CostRelay,
-    provider: &ConfiguredProvider,
+async fn emit_traced_part(
+    part: StreamPart,
+    pricing: &mut PricingMiddleware,
+    redactor: &SecretRedactionMiddleware,
     recorder: &mut Option<TraceRecorder>,
-    tx: &mpsc::Sender<StreamEvent>,
+    tx: &mpsc::Sender<StreamPart>,
 ) -> bool {
-    let mut mapped = relay.map(ev);
-    if let StreamEvent::Error { message, kind } = mapped {
-        mapped = StreamEvent::Error {
-            message: provider.redact(&message),
+    let mut mapped = pricing.map_part(part);
+    if let StreamPart::Error { message, kind } = mapped {
+        mapped = StreamPart::Error {
+            message: redactor.redact(&message),
             kind,
         };
     }
-    let should_flush = matches!(mapped, StreamEvent::MessageStop | StreamEvent::Error { .. });
     if let Some(rec) = recorder.as_mut() {
-        rec.record_event(&mapped);
-        if should_flush {
-            rec.finish();
-        }
+        rec.record_part(&mapped);
     }
     tx.send(mapped).await.is_ok()
 }
@@ -1054,33 +909,24 @@ mod tests {
         assert_eq!(header(&h, "user-agent").as_deref(), Some("Mine/1.0"));
     }
 
-    fn relay(selection: &str) -> CostRelay {
-        CostRelay {
-            cum: Usage::default(),
-            model: Arc::new(resolve(selection)),
-            tariff: None,
-            unmetered: Vec::new(),
-        }
+    fn relay(selection: &str) -> PricingMiddleware {
+        PricingMiddleware::from_model(&resolve(selection), None, Vec::new())
     }
 
-    /// Passes one final `message_delta` through the relay and returns its usage.
-    fn relayed(relay: &mut CostRelay, usage: Usage) -> Usage {
-        let ev = relay.map(StreamEvent::MessageDelta {
+    /// Passes one final `StepFinish` through the pricing middleware and returns its usage.
+    fn relayed(relay: &mut PricingMiddleware, usage: Usage) -> Usage {
+        let part = relay.map_part(StreamPart::StepFinish {
             stop_reason: None,
             usage: Some(usage),
         });
-        let StreamEvent::MessageDelta { usage: Some(u), .. } = ev else {
-            panic!("the delta keeps its usage");
+        let StreamPart::StepFinish { usage: Some(u), .. } = part else {
+            panic!("the step finish keeps its usage");
         };
         u
     }
 
     fn tokens(input: u64, output: u64) -> Usage {
-        Usage {
-            input_tokens: input,
-            output_tokens: output,
-            ..Default::default()
-        }
+        Usage::from_counts(input, output, 0, 0, 0)
     }
 
     fn billed(charged: f64) -> Usage {

@@ -90,7 +90,7 @@ impl Provider for SimulatedClaude {
             tokio::time::sleep(Duration::from_millis(50)).await;
 
             let _ = tx
-                .send(StreamEvent::MessageStart {
+                .send(StreamPart::StreamStart {
                     id: format!("msg_{}", uuid::Uuid::new_v4()),
                     model: model.clone(),
                     usage: None,
@@ -100,147 +100,142 @@ impl Provider for SimulatedClaude {
             match turn {
                 0 => {
                     // Turn 1: model reads a file (tool call)
+                    let reasoning_id = format!("reasoning_{turn}");
                     let _ = tx
-                        .send(StreamEvent::ContentBlockStart {
-                            index: 0,
-                            block_type: "thinking".into(),
-                            id: None,
-                            name: None,
+                        .send(StreamPart::ReasoningStart {
+                            id: reasoning_id.clone(),
+                            redacted_data: None,
                         })
                         .await;
                     let _ = tx
-                        .send(StreamEvent::ThinkingDelta {
-                            index: 0,
-                            thinking: "Let me look at the project structure first...".into(),
+                        .send(StreamPart::ReasoningDelta {
+                            id: reasoning_id.clone(),
+                            delta: "Let me look at the project structure first...".into(),
                         })
                         .await;
-                    let _ = tx.send(StreamEvent::ContentBlockStop { index: 0 }).await;
+                    let _ = tx.send(StreamPart::ReasoningEnd { id: reasoning_id }).await;
 
+                    let text_id = format!("text_{turn}");
                     let _ = tx
-                        .send(StreamEvent::ContentBlockStart {
-                            index: 1,
-                            block_type: "text".into(),
-                            id: None,
-                            name: None,
+                        .send(StreamPart::TextStart {
+                            id: text_id.clone(),
                         })
                         .await;
                     let _ = tx
-                        .send(StreamEvent::TextDelta {
-                            index: 1,
-                            text: "I'll start by examining the project structure.".into(),
+                        .send(StreamPart::TextDelta {
+                            id: text_id.clone(),
+                            delta: "I'll start by examining the project structure.".into(),
                         })
                         .await;
-                    let _ = tx.send(StreamEvent::ContentBlockStop { index: 1 }).await;
+                    let _ = tx.send(StreamPart::TextEnd { id: text_id }).await;
 
                     // Tool use: CodeStats
+                    let tool_id = "usage-codestats".to_string();
                     let _ = tx
-                        .send(StreamEvent::ContentBlockStart {
-                            index: 2,
-                            block_type: "tool_use".into(),
-                            id: Some("usage-codestats".into()),
-                            name: Some("CodeStats".into()),
+                        .send(StreamPart::ToolInputStart {
+                            id: tool_id.clone(),
+                            tool_name: "CodeStats".into(),
+                            server_tool: false,
                         })
                         .await;
                     let _ = tx
-                        .send(StreamEvent::InputJsonDelta {
-                            index: 2,
-                            partial_json: r#"{"detail": "languages"}"#.into(),
+                        .send(StreamPart::ToolInputDelta {
+                            id: tool_id.clone(),
+                            delta: r#"{"detail": "languages"}"#.into(),
                         })
                         .await;
-                    let _ = tx.send(StreamEvent::ContentBlockStop { index: 2 }).await;
+                    let _ = tx.send(StreamPart::ToolInputEnd { id: tool_id }).await;
 
                     let output_tokens = 185;
                     let cost = compute_cost(&model, base_input, output_tokens);
                     let _ = tx
-                        .send(StreamEvent::MessageDelta {
+                        .send(StreamPart::StepFinish {
                             stop_reason: Some(StopReason::ToolUse),
                             usage: Some(Usage {
-                                input_tokens: base_input - cache_read,
-                                output_tokens,
-                                total_tokens: base_input + output_tokens,
-                                cache_creation_input_tokens: 800,
-                                cache_read_input_tokens: cache_read,
                                 cost_usd: Some(cost),
-                                ..Default::default()
+                                ..Usage::from_counts(
+                                    base_input - cache_read,
+                                    output_tokens,
+                                    cache_read,
+                                    800,
+                                    0,
+                                )
                             }),
                         })
                         .await;
                 }
                 1 => {
                     // Turn 2: model reads a specific file (another tool call)
+                    let text_id = format!("text_{turn}");
                     let _ = tx
-                        .send(StreamEvent::ContentBlockStart {
-                            index: 0,
-                            block_type: "text".into(),
-                            id: None,
-                            name: None,
+                        .send(StreamPart::TextStart {
+                            id: text_id.clone(),
                         })
                         .await;
                     let _ = tx
-                        .send(StreamEvent::TextDelta {
-                            index: 0,
-                            text: "Let me read the main source file.".into(),
+                        .send(StreamPart::TextDelta {
+                            id: text_id.clone(),
+                            delta: "Let me read the main source file.".into(),
                         })
                         .await;
-                    let _ = tx.send(StreamEvent::ContentBlockStop { index: 0 }).await;
+                    let _ = tx.send(StreamPart::TextEnd { id: text_id }).await;
 
+                    let tool_id = "usage-read".to_string();
                     let _ = tx
-                        .send(StreamEvent::ContentBlockStart {
-                            index: 1,
-                            block_type: "tool_use".into(),
-                            id: Some("usage-read".into()),
-                            name: Some("Read".into()),
+                        .send(StreamPart::ToolInputStart {
+                            id: tool_id.clone(),
+                            tool_name: "Read".into(),
+                            server_tool: false,
                         })
                         .await;
                     let _ = tx
-                        .send(StreamEvent::InputJsonDelta {
-                            index: 1,
-                            partial_json: r#"{"file_path": "src/main.rs"}"#.into(),
+                        .send(StreamPart::ToolInputDelta {
+                            id: tool_id.clone(),
+                            delta: r#"{"file_path": "src/main.rs"}"#.into(),
                         })
                         .await;
-                    let _ = tx.send(StreamEvent::ContentBlockStop { index: 1 }).await;
+                    let _ = tx.send(StreamPart::ToolInputEnd { id: tool_id }).await;
 
                     let output_tokens = 142;
                     let cost = compute_cost(&model, base_input, output_tokens);
                     let _ = tx
-                        .send(StreamEvent::MessageDelta {
+                        .send(StreamPart::StepFinish {
                             stop_reason: Some(StopReason::ToolUse),
                             usage: Some(Usage {
-                                input_tokens: base_input - cache_read,
-                                output_tokens,
-                                total_tokens: base_input + output_tokens,
-                                cache_read_input_tokens: cache_read,
                                 cost_usd: Some(cost),
-                                ..Default::default()
+                                ..Usage::from_counts(
+                                    base_input - cache_read,
+                                    output_tokens,
+                                    cache_read,
+                                    0,
+                                    0,
+                                )
                             }),
                         })
                         .await;
                 }
                 _ => {
                     // Turn 3: final response (end_turn)
+                    let reasoning_id = format!("reasoning_{turn}");
                     let _ = tx
-                        .send(StreamEvent::ContentBlockStart {
-                            index: 0,
-                            block_type: "thinking".into(),
-                            id: None,
-                            name: None,
+                        .send(StreamPart::ReasoningStart {
+                            id: reasoning_id.clone(),
+                            redacted_data: None,
                         })
                         .await;
                     let _ = tx
-                        .send(StreamEvent::ThinkingDelta {
-                            index: 0,
-                            thinking: "I've analyzed the project. Let me summarize my findings..."
+                        .send(StreamPart::ReasoningDelta {
+                            id: reasoning_id.clone(),
+                            delta: "I've analyzed the project. Let me summarize my findings..."
                                 .into(),
                         })
                         .await;
-                    let _ = tx.send(StreamEvent::ContentBlockStop { index: 0 }).await;
+                    let _ = tx.send(StreamPart::ReasoningEnd { id: reasoning_id }).await;
 
+                    let text_id = format!("text_{turn}");
                     let _ = tx
-                        .send(StreamEvent::ContentBlockStart {
-                            index: 1,
-                            block_type: "text".into(),
-                            id: None,
-                            name: None,
+                        .send(StreamPart::TextStart {
+                            id: text_id.clone(),
                         })
                         .await;
                     let response = "Based on my analysis of the project:\n\n\
@@ -252,31 +247,38 @@ impl Provider for SimulatedClaude {
                         The project is well-organized with clean separation of concerns.";
                     let response_chars: Vec<char> = response.chars().collect();
                     for chunk in response_chars.chunks(40) {
-                        let text = chunk.iter().collect();
-                        let _ = tx.send(StreamEvent::TextDelta { index: 1, text }).await;
+                        let delta = chunk.iter().collect();
+                        let _ = tx
+                            .send(StreamPart::TextDelta {
+                                id: text_id.clone(),
+                                delta,
+                            })
+                            .await;
                         tokio::time::sleep(Duration::from_millis(5)).await;
                     }
-                    let _ = tx.send(StreamEvent::ContentBlockStop { index: 1 }).await;
+                    let _ = tx.send(StreamPart::TextEnd { id: text_id }).await;
 
                     let output_tokens = 387;
                     let cost = compute_cost(&model, base_input, output_tokens);
                     let _ = tx
-                        .send(StreamEvent::MessageDelta {
+                        .send(StreamPart::StepFinish {
                             stop_reason: Some(StopReason::EndTurn),
                             usage: Some(Usage {
-                                input_tokens: base_input - cache_read,
-                                output_tokens,
-                                total_tokens: base_input + output_tokens,
-                                cache_read_input_tokens: cache_read,
                                 cost_usd: Some(cost),
-                                ..Default::default()
+                                ..Usage::from_counts(
+                                    base_input - cache_read,
+                                    output_tokens,
+                                    cache_read,
+                                    0,
+                                    0,
+                                )
                             }),
                         })
                         .await;
                 }
             }
 
-            let _ = tx.send(StreamEvent::MessageStop).await;
+            let _ = tx.send(StreamPart::Finish).await;
         });
 
         Ok(CompletionStream::new(rx))

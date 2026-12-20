@@ -155,8 +155,8 @@ fn permission_for_clean_call(browser: &BrowserService, input: &Value) -> Permiss
         .filter(|s| !s.is_empty());
 
     match action.as_str() {
-        // Pure observation / passive waits / user handoff.
-        "snapshot" | "screenshot" | "zoom" | "logs" | "wait" | "handoff" => {
+        // Pure observation and passive waits.
+        "snapshot" | "screenshot" | "pdf" | "cookies" | "storage" | "wait" | "get" => {
             PermissionLevel::ReadOnly
         }
 

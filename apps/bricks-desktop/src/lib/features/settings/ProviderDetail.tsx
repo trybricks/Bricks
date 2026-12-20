@@ -105,7 +105,6 @@ export function ProviderDetail({
   const savedKey = provider.api_key ?? ''
   const [endpoint, setEndpoint] = useState(savedEndpoint)
   const [apiKey, setApiKey] = useState(savedKey)
-  const [revealed, setRevealed] = useState(false)
   const [saving, setSaving] = useState<'endpoint' | 'protocol' | 'key' | null>(null)
   const [fieldError, setFieldError] = useState<{
     field: 'endpoint' | 'protocol' | 'key'
@@ -280,10 +279,14 @@ export function ProviderDetail({
             </div>
             <KeyReveal
               id={`${uid}-key`}
-              revealed={revealed}
-              onRevealedChange={setRevealed}
+              label={t('settings.apiKey')}
+              mode="hold"
               copyable
-              hideAfter={15000}
+              hideAfter={5000}
+              prefix={3}
+              suffix={4}
+              width="100%"
+              radius={16}
               value={apiKey}
               onChange={(e) => setApiKey(e.target.value)}
               disabled={saving === 'key'}

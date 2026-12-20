@@ -156,7 +156,7 @@ async fn the_session_bash_has_the_extra_directory_and_no_detected_executables_li
         "the session's Bash did not find the tool"
     );
     for req in &requests {
-        let system = req.system.as_deref().unwrap_or("");
+        let system = req.instructions.as_deref().unwrap_or("");
         assert!(
             !system.contains("Detected executables"),
             "unexpected Detected executables line in system prompt: {system}"

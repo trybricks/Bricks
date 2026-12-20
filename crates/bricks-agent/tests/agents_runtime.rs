@@ -84,7 +84,7 @@ fn with_ids(mut reply: Reply, started: &[String]) -> Reply {
 }
 
 fn is_child(r: &CompletionRequest) -> bool {
-    r.system
+    r.instructions
         .as_deref()
         .is_some_and(|s| s.contains("You are a sub-agent"))
 }
@@ -1278,7 +1278,7 @@ async fn profile_skills_are_preloaded_whole_before_the_childs_first_call() {
     let reqs = env.shared.child_requests.lock().clone();
     assert!(reqs.len() >= 2);
     for r in &reqs {
-        let sys = r.system.as_deref().unwrap();
+        let sys = r.instructions.as_deref().unwrap();
         assert!(sys.contains("SKILL-MARKER-42: write short sentences."));
         assert!(!sys.contains("truncated"));
     }
@@ -1318,7 +1318,7 @@ async fn a_background_child_gets_its_profile_skills_too() {
     let reqs = env.shared.child_requests.lock().clone();
     assert!(
         reqs[0]
-            .system
+            .instructions
             .as_deref()
             .unwrap()
             .contains("SKILL-MARKER-42")
@@ -1404,7 +1404,10 @@ async fn a_worktree_child_reads_its_origin_projects_skill_in_place() {
     let sp = spawned(&evs);
     assert_eq!(sp[0].isolation, "worktree");
     let origin = env.dir.path().canonicalize().unwrap();
-    let sys = env.shared.child_requests.lock()[0].system.clone().unwrap();
+    let sys = env.shared.child_requests.lock()[0]
+        .instructions
+        .clone()
+        .unwrap();
     let skill_dir = origin.join(".agents/skills/house-style");
     assert!(
         sys.contains(&format!("Skill directory: {}", skill_dir.display())),
@@ -1456,7 +1459,7 @@ async fn nested_delegation_resolves_skills_the_same_way_and_the_parent_keeps_its
     let grandchild: Vec<_> = reqs
         .iter()
         .filter(|r| {
-            r.system
+            r.instructions
                 .as_deref()
                 .is_some_and(|s| s.contains("SKILL-MARKER-42"))
         })
@@ -1466,7 +1469,7 @@ async fn nested_delegation_resolves_skills_the_same_way_and_the_parent_keeps_its
         "the grandchild got its profile's skill"
     );
     for r in &reqs {
-        let mut all = r.system.clone().unwrap_or_default();
+        let mut all = r.instructions.clone().unwrap_or_default();
         for m in &r.messages {
             all.push_str(&m.get_all_text());
         }

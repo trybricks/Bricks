@@ -44,8 +44,7 @@ fn content_block_len(block: &ContentBlock, weights: MediaWeights) -> usize {
     match block {
         ContentBlock::Text { text } => text.len(),
         ContentBlock::Image { source } => source
-            .data
-            .as_deref()
+            .as_data()
             .and_then(bricks_tools::image_prep::estimate_image_tokens_from_base64)
             .map(|tokens| usize::try_from(tokens.saturating_mul(4)).unwrap_or(usize::MAX))
             .unwrap_or(weights.image_chars),
@@ -123,22 +122,6 @@ fn is_protected(content: &ToolResultContent, protected: &[String]) -> bool {
         }
 }
 
-fn collect_protected_tool_use_ids(messages: &[Message]) -> HashSet<String> {
-    let mut ids = HashSet::new();
-    for msg in messages {
-        if let MessageContent::Blocks(blocks) = &msg.content {
-            for b in blocks {
-                if let ContentBlock::ToolUse { id, name, .. } = b
-                    && name == crate::deferred::LOAD_TOOLS
-                {
-                    ids.insert(id.clone());
-                }
-            }
-        }
-    }
-    ids
-}
-
 fn is_media_marker(text: &str) -> bool {
     text.starts_with(bricks_tools::TOOL_IMAGE_MARK)
         || text.starts_with(bricks_tools::TOOL_VIDEO_MARK)
@@ -212,7 +195,7 @@ fn path_from_tool_result(content: &ToolResultContent) -> Option<String> {
 }
 
 /// [`apply_tool_result_budget_with`], keeping the results that carry an
-/// active skill activation or `LoadTools` activation, and counting + evicting
+/// active skill activation, and counting + evicting
 /// tool-produced media blocks (`Image`, `Video`, etc.) by weight.
 pub(crate) fn apply_tool_result_budget_protected(
     messages: &mut [Message],
@@ -221,20 +204,14 @@ pub(crate) fn apply_tool_result_budget_protected(
     protected: &[String],
     mut placeholder: impl FnMut(&str, usize) -> String,
 ) -> bool {
-    let protected_ids = collect_protected_tool_use_ids(messages);
-
     let total: usize = messages
         .iter()
         .flat_map(|m| match &m.content {
             MessageContent::Blocks(blocks) => blocks
                 .iter()
                 .filter_map(|b| match b {
-                    ContentBlock::ToolResult {
-                        tool_use_id,
-                        content,
-                        ..
-                    } if !protected_ids.contains(tool_use_id)
-                        && !is_protected(content, protected) =>
+                    ContentBlock::ToolResult { content, .. }
+                        if !is_protected(content, protected) =>
                     {
                         Some(tool_result_len(content, weights))
                     }
@@ -305,7 +282,6 @@ pub(crate) fn apply_tool_result_budget_protected(
                         );
                         if size > 200
                             && !already
-                            && !protected_ids.contains(tool_use_id)
                             && !is_protected(content, protected)
                         {
                             let replacement = if content_has_media(content) {
@@ -561,8 +537,8 @@ fn run_microcompact_pass(
 ///   provider's KV cache has likely expired).
 ///
 /// Keeps the `microcompact_keep_recent_groups` most recent assistant tool-call
-/// groups intact, ignores small results (`<= 500` chars), protects `LoadTools`
-/// and active skill activations, and protects `is_error: Some(true)` results
+/// groups intact, ignores small results (`<= 500` chars), protects
+/// active skill activations, and protects `is_error: Some(true)` results
 /// outside an emergency pass when normal pruning cannot relieve extreme
 /// pressure (`context_used > compact_threshold * input_limit`).
 #[allow(clippy::too_many_arguments)]
@@ -593,8 +569,7 @@ pub(crate) fn microcompact_messages(
         return MicrocompactOutcome::default();
     }
 
-    let mut protected_ids = collect_protected_tool_use_ids(messages);
-    protected_ids.extend(tail_ids);
+    let protected_ids = tail_ids;
 
     let (normal_savings, error_savings) = scan_microcompact_savings(
         &messages[..cutoff],
@@ -1317,7 +1292,11 @@ async fn preflight(
     }
     // Local fallback: a full, conservative estimate of the request.
     let est = agent.context.lock().estimator(model);
-    let full = est.request(request.system.as_deref(), &request.tools, &request.messages);
+    let full = est.request(
+        request.instructions.as_deref(),
+        &request.tools,
+        &request.messages,
+    );
     let central = full.tokens.max(status.context_used.tokens);
     tracing::debug!(
         "Pre-flight ({why}): estimated ~{central} input tokens (up to ~{}), budget {limit}{}.",
@@ -1392,38 +1371,27 @@ mod tests {
             let (tx, rx) = tokio::sync::mpsc::channel(8);
             tokio::spawn(async move {
                 let _ = tx
-                    .send(StreamEvent::MessageStart {
+                    .send(StreamPart::StreamStart {
                         id: "m".into(),
                         model: "x".into(),
                         usage: None,
                     })
                     .await;
+                let _ = tx.send(StreamPart::TextStart { id: "t0".into() }).await;
                 let _ = tx
-                    .send(StreamEvent::ContentBlockStart {
-                        index: 0,
-                        block_type: "text".into(),
-                        id: None,
-                        name: None,
+                    .send(StreamPart::TextDelta {
+                        id: "t0".into(),
+                        delta: "<analysis>thinking</analysis><summary>- Compacted</summary>".into(),
                     })
                     .await;
+                let _ = tx.send(StreamPart::TextEnd { id: "t0".into() }).await;
                 let _ = tx
-                    .send(StreamEvent::TextDelta {
-                        index: 0,
-                        text: "<analysis>thinking</analysis><summary>- Compacted</summary>".into(),
-                    })
-                    .await;
-                let _ = tx.send(StreamEvent::ContentBlockStop { index: 0 }).await;
-                let _ = tx
-                    .send(StreamEvent::MessageDelta {
+                    .send(StreamPart::StepFinish {
                         stop_reason: Some(StopReason::EndTurn),
-                        usage: Some(Usage {
-                            input_tokens: 500,
-                            output_tokens: 50,
-                            ..Default::default()
-                        }),
+                        usage: Some(Usage::from_counts(500, 50, 0, 0, 0)),
                     })
                     .await;
-                let _ = tx.send(StreamEvent::MessageStop).await;
+                let _ = tx.send(StreamPart::Finish).await;
             });
             Ok(CompletionStream::new(rx))
         }

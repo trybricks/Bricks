@@ -27,7 +27,7 @@ pub use bricks_agent::events::{
 };
 pub use bricks_agent::permission;
 pub use bricks_agent::reporters;
-pub use bricks_agent::{Agent, AgentBuilder, AgentOutput, Reporter};
+pub use bricks_agent::{Agent, AgentBuilder, AgentOutput, Reporter, StepResult};
 #[cfg(feature = "agentlang")]
 pub use bricks_agentlang as agentlang;
 #[cfg(feature = "agentrl")]
@@ -57,7 +57,7 @@ pub mod prelude {
     pub use crate::permission::{
         CustomRules, PermissionEffect, PermissionProfile, PermissionVerdict, SessionPolicy,
     };
-    pub use crate::{Agent, AgentBuilder, AgentOutput};
+    pub use crate::{Agent, AgentBuilder, AgentOutput, StepResult};
     pub use crate::{AgentEvent, AgentStream, Reporter};
 
     // Providers
@@ -66,9 +66,9 @@ pub mod prelude {
 
     // Types
     pub use bricks_types::{
-        BricksError, ContentBlock, DocumentSource, ImageSource, MediaKind, Message, MessageContent,
-        MessageMetadata, Result, Role, StopReason, StreamErrorKind, StreamEvent, ToolDefinition,
-        Usage,
+        BricksError, ContentBlock, FileData, FilePart, MediaKind, Message, MessageContent,
+        MessageMetadata, ModelMessage, Result, Role, StopReason, StreamErrorKind, StreamPart,
+        ToolDefinition, UIMessage, UIMessagePart, UIToolState, Usage,
     };
 
     // Tools

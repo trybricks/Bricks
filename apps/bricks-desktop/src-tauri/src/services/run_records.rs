@@ -212,8 +212,8 @@ fn usage_record(total: &Usage, pending_agents: usize, final_total: bool) -> RunU
     RunUsageRecord {
         input_tokens: total.input_tokens,
         output_tokens: total.output_tokens,
-        cache_read_input_tokens: total.cache_read_input_tokens,
-        cache_creation_input_tokens: total.cache_creation_input_tokens,
+        cache_read_input_tokens: total.cache_read_tokens(),
+        cache_creation_input_tokens: total.cache_write_tokens(),
         cost_usd: total.cost_usd,
         partial: estimate.is_some_and(|e| e.partial || !e.unpriced.is_empty()),
         final_total,
@@ -1268,19 +1268,14 @@ mod tests {
         pending: usize,
         final_total: bool,
     ) -> Event {
-        let total = Usage {
-            input_tokens: input,
-            output_tokens: input / 4,
-            cache_read_input_tokens: 300,
-            cost_usd: cost,
-            cost_estimate: cost.map(|usd| CostEstimate {
-                amount_usd: usd,
-                tariff: "default".into(),
-                partial,
-                unpriced: vec![],
-            }),
-            ..Default::default()
-        };
+        let mut total = Usage::from_counts(input, input / 4, 300, 0, 0);
+        total.cost_usd = cost;
+        total.cost_estimate = cost.map(|usd| CostEstimate {
+            amount_usd: usd,
+            tariff: "default".into(),
+            partial,
+            unpriced: vec![],
+        });
         Event::RunUsage {
             root_run_id: root.into(),
             own: Box::new(total.clone()),
@@ -1404,30 +1399,22 @@ mod tests {
     #[test]
     fn the_engine_total_is_taken_as_it_is_and_never_added_again() {
         // The total already holds the session agent (own) and its sub-agents (descendants).
-        let own = Usage {
-            input_tokens: 1_000,
-            output_tokens: 100,
-            cost_usd: Some(0.25),
-            cost_estimate: Some(CostEstimate {
-                amount_usd: 0.25,
-                tariff: "default".into(),
-                partial: false,
-                unpriced: vec![],
-            }),
-            ..Default::default()
-        };
-        let descendants = Usage {
-            input_tokens: 500,
-            output_tokens: 50,
-            cost_usd: Some(0.5),
-            cost_estimate: Some(CostEstimate {
-                amount_usd: 0.5,
-                tariff: "default".into(),
-                partial: false,
-                unpriced: vec![],
-            }),
-            ..Default::default()
-        };
+        let mut own = Usage::from_counts(1_000, 100, 0, 0, 0);
+        own.cost_usd = Some(0.25);
+        own.cost_estimate = Some(CostEstimate {
+            amount_usd: 0.25,
+            tariff: "default".into(),
+            partial: false,
+            unpriced: vec![],
+        });
+        let mut descendants = Usage::from_counts(500, 50, 0, 0, 0);
+        descendants.cost_usd = Some(0.5);
+        descendants.cost_estimate = Some(CostEstimate {
+            amount_usd: 0.5,
+            tariff: "default".into(),
+            partial: false,
+            unpriced: vec![],
+        });
         let mut total = own.clone();
         total.merge(&descendants);
         let event = Event::RunUsage {

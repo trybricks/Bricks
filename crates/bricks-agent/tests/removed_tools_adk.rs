@@ -98,7 +98,7 @@ async fn a_custom_tool_keeps_a_removed_name_and_a_removed_tool_is_unknown() {
     );
     assert!(ran.load(Ordering::SeqCst), "the custom tool ran");
     // Without CodeStats announced, its line is not sent either.
-    let sys = reqs[0].1.system.as_deref().unwrap_or("");
+    let sys = reqs[0].1.instructions.as_deref().unwrap_or("");
     assert!(!sys.contains("CodeStats"), "{sys}");
 
     // The removed native tools came back as error results to the model.

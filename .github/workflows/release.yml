@@ -691,6 +691,8 @@ jobs:
           CUA_DIR="${{ runner.temp }}/cua-driver"
           CUA_CFG="${{ runner.temp }}/tauri-cua.json"
           RG_DIR="${{ runner.temp }}/ripgrep"
+          RG_CFG="${{ runner.temp }}/tauri-ripgrep.json"
+          AB_DIR="${{ runner.temp }}/agent-browser"
           BUNDLE_CFG="${{ runner.temp }}/tauri-bundle.json"
           python3 scripts/prepare_cua_driver.py \
             --platform macos-arm64 \
@@ -702,6 +704,11 @@ jobs:
             --platform macos-arm64 \
             --out-dir "$RG_DIR" \
             --merge-tauri-config "$CUA_CFG" \
+            --tauri-config-out "$RG_CFG"
+          python3 scripts/prepare_agent_browser.py \
+            --platform macos-arm64 \
+            --out-dir "$AB_DIR" \
+            --merge-tauri-config "$RG_CFG" \
             --tauri-config-out "$BUNDLE_CFG"
 
           cargo tauri build \
@@ -719,6 +726,7 @@ jobs:
           test -n "$DMG_PATH" && test -d "$APP_PATH"
           test -d "$APP_PATH/Contents/Frameworks/Chromium Embedded Framework.framework"
           test -x "$APP_PATH/Contents/Resources/CuaDriver.app/Contents/MacOS/cua-driver"
+          test -x "$APP_PATH/Contents/Resources/agent-browser/agent-browser"
           RG_BIN_DIR="$APP_PATH/Contents/Resources/ripgrep/bin"
           RG_LIC_DIR="$APP_PATH/Contents/Resources/ripgrep/licenses"
           test -x "$RG_BIN_DIR/rg"
@@ -773,6 +781,8 @@ jobs:
           $CuaDir = Join-Path $env:RUNNER_TEMP "cua-driver"
           $CuaCfgFile = Join-Path $env:RUNNER_TEMP "tauri-cua.json"
           $RgDir = Join-Path $env:RUNNER_TEMP "ripgrep"
+          $RgCfgFile = Join-Path $env:RUNNER_TEMP "tauri-ripgrep.json"
+          $AbDir = Join-Path $env:RUNNER_TEMP "agent-browser"
           $BundleCfgFile = Join-Path $env:RUNNER_TEMP "tauri-bundle.json"
           python scripts\prepare_cua_driver.py `
             --platform windows-x64 `
@@ -786,6 +796,13 @@ jobs:
             --platform windows-x64 `
             --out-dir $RgDir `
             --merge-tauri-config $CuaCfgFile `
+            --tauri-config-out $RgCfgFile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          python scripts\prepare_agent_browser.py `
+            --platform windows-x64 `
+            --out-dir $AbDir `
+            --merge-tauri-config $RgCfgFile `
             --tauri-config-out $BundleCfgFile
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -808,6 +825,7 @@ jobs:
           $NsisListing = (& 7z l $NsisExe.FullName) -join "`n"
           if ($LASTEXITCODE -ne 0) { throw "Failed to inspect NSIS installer contents with 7z" }
           foreach ($RelPath in @(
+            "agent-browser\agent-browser.exe",
             "ripgrep\bin\rg.exe",
             "ripgrep\licenses\COPYING",
             "ripgrep\licenses\LICENSE-MIT",

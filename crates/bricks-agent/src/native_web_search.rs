@@ -59,7 +59,8 @@ impl NativeWebSearchBackend for AgentNativeWebSearch {
             info.map(|m| m.selection)
                 .unwrap_or_else(|| provider.name().to_string()),
         );
-        request.system = Some("You are an assistant for performing a web search tool use.".into());
+        request.instructions =
+            Some("You are an assistant for performing a web search tool use.".into());
         request.messages = vec![Message::user(format!(
             "Perform a web search for the query: {query}"
         ))];

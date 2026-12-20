@@ -6,7 +6,7 @@
 use bricks_agent::Agent;
 use bricks_agent::events::AgentEvent;
 use bricks_provider::{CompletionRequest, CompletionStream, Provider};
-use bricks_types::{BricksError, StreamEvent};
+use bricks_types::{BricksError, StreamPart};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -25,7 +25,7 @@ struct Spy {
     calls: Arc<Mutex<Vec<Instant>>>,
 }
 
-fn stream(events: Vec<StreamEvent>) -> CompletionStream {
+fn stream(events: Vec<StreamPart>) -> CompletionStream {
     let (tx, rx) = tokio::sync::mpsc::channel(16);
     tokio::spawn(async move {
         for e in events {
@@ -37,24 +37,19 @@ fn stream(events: Vec<StreamEvent>) -> CompletionStream {
     CompletionStream::new(rx)
 }
 
-fn text_events(t: &str) -> Vec<StreamEvent> {
+fn text_events(t: &str) -> Vec<StreamPart> {
     vec![
-        StreamEvent::MessageStart {
+        StreamPart::StreamStart {
             id: "m".into(),
             model: "spy".into(),
             usage: None,
         },
-        StreamEvent::ContentBlockStart {
-            index: 0,
-            block_type: "text".into(),
-            id: None,
-            name: None,
+        StreamPart::TextStart { id: "t0".into() },
+        StreamPart::TextDelta {
+            id: "t0".into(),
+            delta: t.into(),
         },
-        StreamEvent::TextDelta {
-            index: 0,
-            text: t.into(),
-        },
-        StreamEvent::ContentBlockStop { index: 0 },
+        StreamPart::TextEnd { id: "t0".into() },
     ]
 }
 
@@ -72,12 +67,12 @@ impl Provider for Spy {
             Some(Step::Fail(e)) => Err(e),
             Some(Step::Text(t)) => {
                 let mut ev = text_events(t);
-                ev.push(StreamEvent::MessageStop);
+                ev.push(StreamPart::Finish);
                 Ok(stream(ev))
             }
             Some(Step::TextThenError) => {
                 let mut ev = text_events("partial ");
-                ev.push(StreamEvent::Error {
+                ev.push(StreamPart::Error {
                     message: "protocol_error: malformed frame".into(),
                     kind: bricks_types::StreamErrorKind::Protocol,
                 });

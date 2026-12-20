@@ -132,7 +132,7 @@ async fn reactive_memory_freezes_system_and_emits_delta_only_when_changed() {
     assert_eq!(reqs.len(), 4);
 
     // Every turn keeps the exact same frozen top-level system prompt.
-    let sys0 = reqs[0].1.system.as_deref().unwrap();
+    let sys0 = reqs[0].1.instructions.as_deref().unwrap();
     assert!(sys0.contains("## Persistent memory"), "{sys0}");
     assert!(sys0.contains(&format!("- Project memory: {}", proj.path().display())));
     assert!(sys0.contains(&format!("- Global memory: {}", glob.path().display())));
@@ -142,7 +142,7 @@ async fn reactive_memory_freezes_system_and_emits_delta_only_when_changed() {
 
     for (idx, (_, req)) in reqs.iter().enumerate() {
         assert_eq!(
-            req.system.as_deref(),
+            req.instructions.as_deref(),
             Some(sys0),
             "turn {idx} mutated top-level system prompt"
         );
@@ -184,7 +184,7 @@ async fn reactive_memory_freezes_system_and_emits_delta_only_when_changed() {
     let reqs_after = script.requests();
     assert_eq!(reqs_after.len(), 5);
     // Top-level system STILL frozen to preserve prompt cache across reply()!
-    assert_eq!(reqs_after[4].1.system.as_deref(), Some(sys0));
+    assert_eq!(reqs_after[4].1.instructions.as_deref(), Some(sys0));
 
     let run2_updates: Vec<&Message> = reqs_after[4]
         .1
@@ -218,7 +218,7 @@ async fn reactive_memory_freezes_system_and_emits_delta_only_when_changed() {
     );
     agent.run("fresh").await.unwrap();
     let fresh_reqs = script2.requests();
-    let fresh_sys = fresh_reqs[0].1.system.as_deref().unwrap();
+    let fresh_sys = fresh_reqs[0].1.instructions.as_deref().unwrap();
     assert!(fresh_sys.contains("- Updated global fact"), "{fresh_sys}");
     assert!(!fresh_sys.contains("Initial project fact"), "{fresh_sys}");
     assert!(
@@ -366,7 +366,7 @@ async fn subagent_memory_access_controls_write_edit_and_apply_patch_to_memory_di
             request: CompletionRequest,
         ) -> bricks_types::Result<CompletionStream> {
             let is_child = request
-                .system
+                .instructions
                 .as_deref()
                 .is_some_and(|s| s.contains("You are a sub-agent"));
             let target = if !is_child {

@@ -8,6 +8,10 @@
 .md p {
   margin: 0.875rem 0;
 }
+.md [data-slot="artifact-title"],
+.md [data-slot="artifact-description"] {
+  margin: 0;
+}
 .md ul,
 .md ol {
   margin: 0.75rem 0;
