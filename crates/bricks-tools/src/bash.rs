@@ -165,16 +165,10 @@ impl Tool for BashTool {
     }
 
     fn description(&self) -> &str {
-        "Execute a Unix bash command in this session (use `PowerShell` on Windows, and `Job` to \
-         inspect or control background jobs). Runs in its own process with persistent working \
-         directory, exported variables, PATH, functions and aliases, optional `input` on stdin, \
-         and `timeout_secs` in seconds (default 120, max 600; supports run cancellation). \
-         When neither `background` nor `timeout_secs` is specified, waits up to `wait_ms` \
-         (default 10000 ms) and automatically promotes still-running commands to a background \
-         job returning its `job_id` and log paths. Pass `background: true` (or `is_daemon: true` \
-         for long-lived servers/watchers, optionally with `ready_pattern` and `timeout_secs`, \
-         default 10) to start in the background immediately with interactive stdin, or \
-         `background: false` to stay foreground up to `timeout_secs`."
+        "Run Unix commands for search, builds, tests, and automation. Prefer rg for code search. \
+         Session state can persist. With job support, omitting background and timeout_secs \
+         (default 120, max 600) can return a job_id after wait_ms. Track it instead of launching \
+         a duplicate. Check exit status and relevant output."
     }
 
     fn permission_level(&self) -> PermissionLevel {

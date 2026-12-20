@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Commit 282 (2026/12/21)
+
+- Replace `BRICKS_INTRODUCTION` and `FOUNDATION_HEAD` in `crates/bricks-agent/src/system_prompt.rs` with the concise anti-overthinking foundation (`Control and safety`, `Execution`, `Writing`), group conditional tool bullets under a dedicated `## Tools` heading, drop the rigid `file:///` link requirement from `CLOSING_BULLET_*`, and update `bricks_foundation.txt`.
+- Shorten `BashTool::description()` in `crates/bricks-tools/src/bash.rs` while keeping `timeout_secs` bounds (`120`/`600`) documented.
+
 ### Commit 281 (2026/12/20)
 
 - Remove 6 orphan Rust crates (`bricks-tbench`, `bricks-agentrl`, `bricks-agentlang`, `bricks-workflows`, `bricks-vms`, `bricks-lsp`), drop dead modules and unused features/deps in `crates/bricks-tools`, remove `bricks_hooks::ShellHook` and `bricks_config::Projects::registry`, and prune unused Cargo dependencies across the workspace.
