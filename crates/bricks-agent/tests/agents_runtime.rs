@@ -2745,7 +2745,7 @@ async fn explore_profile_allows_bash_and_denies_write_edit_and_delegation() {
     for denied in [
         "Write",
         "Edit",
-        "ApplyPatch",
+        "apply_patch",
         "Agent",
         "Managent",
         "Messagent",

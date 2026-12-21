@@ -123,7 +123,7 @@ Replace text in a file, with one replacement (`old_string`, `new_string`) or sev
   }}
 />
 
-### ApplyPatch
+### apply_patch
 
 Apply a unified diff patch (`diff -u` or `git diff`) to one or more files relative to the working directory, supporting file creation (`--- /dev/null`) and deletion (`+++ /dev/null`). Everything is validated before any file is written.
 
@@ -615,5 +615,5 @@ Search or paginate through the session's unreduced `raw_history` and pre-compact
 |-------|-------|
 | **None** (1) | TodoWrite |
 | **ReadOnly** (7) | Read, CodeStats, WebFetch, WebSearch, ReadSessionHistory, Skill (ReadOnly except `install`), Messagent |
-| **Write** (4) | Write, Edit, ApplyPatch, DocBuild |
+| **Write** (4) | Write, Edit, apply_patch, DocBuild |
 | **Execute** (2) | Bash (ReadOnly for safe foreground commands and `list`, `status`, `output`, `wait`), PowerShell (when available) |

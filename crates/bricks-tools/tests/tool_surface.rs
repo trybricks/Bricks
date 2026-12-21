@@ -75,7 +75,7 @@ fn the_built_in_surface_is_exactly_the_kept_tools() {
         "Read",
         "Write",
         "Edit",
-        "ApplyPatch",
+        "apply_patch",
         "DocBuild",
         "CodeStats",
     ];

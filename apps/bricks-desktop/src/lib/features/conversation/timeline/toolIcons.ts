@@ -72,7 +72,7 @@ const BY_NAME: Record<string, IconComponent> = {
   Edit: PenLineIcon,
   MultiEdit: PenLineIcon,
   NotebookEdit: PenLineIcon,
-  ApplyPatch: FileDiffIcon,
+  apply_patch: FileDiffIcon,
   DocBuild: FilePlus2Icon,
   ViewImage: ImageIcon,
   WebFetch: GlobeIcon,

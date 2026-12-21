@@ -29,7 +29,7 @@ use std::path::Path;
 async fn main() -> anyhow::Result<()> {
     let provider = bricks::provider_from_config(None, "my-provider/my-model")?;
 
-    // Read, Write, Edit, ApplyPatch, DocBuild, CodeStats; WebFetch and WebSearch; the LSP tool.
+    // Read, Write, Edit, apply_patch, DocBuild, CodeStats; WebFetch and WebSearch; the LSP tool.
     let mut tools: Vec<Box<dyn Tool>> = Vec::new();
     tools.extend(filesystem());
     tools.extend(web());

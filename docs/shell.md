@@ -1,6 +1,6 @@
 # Shell, file tools and tool results
 
-How `Bash` and `PowerShell` work, how `Read`, `Edit` and `ApplyPatch` behave, and what a tool result looks like.
+How `Bash` and `PowerShell` work, how `Read`, `Edit` and `apply_patch` behave, and what a tool result looks like.
 
 ## 1. Bash
 
@@ -39,7 +39,7 @@ Rules:
 |---|---|
 | `Bash` | The command's own current directory. It starts from the session's directory and is shown in each result as `cwd`. |
 | `PowerShell` | The PowerShell session's location (`Set-Location`). |
-| `Read`, `Edit`, `Write`, `ApplyPatch`, `DocBuild`, `CodeStats` | The agent's working directory. A `cd` in a shell never moves it. |
+| `Read`, `Edit`, `Write`, `apply_patch`, `DocBuild`, `CodeStats` | The agent's working directory. A `cd` in a shell never moves it. |
 
 ### Permissions
 
@@ -152,7 +152,7 @@ The replacement follows the file's indentation and line endings. Bytes outside t
 
 `MultiEdit` does not exist. Use `Edit` with `edits`. In Rust, use `bricks_tools::file_edit::FileEditTool`.
 
-## 6. ApplyPatch
+## 6. apply_patch
 
 Takes a unified diff (`diff -u`, `git diff`): several files and hunks, creating and deleting files through `/dev/null`, `a/` and `b/` prefixes, CRLF files, and `\ No newline at end of file`. Hunk line counts are checked. Context and removed lines must match the file exactly.
 

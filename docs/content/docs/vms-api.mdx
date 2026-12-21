@@ -427,7 +427,7 @@ ctx.extensions.insert::<Arc<dyn Sandbox>>(sandbox);
 // Bash now runs every command inside the sandbox.
 ```
 
-Only `Bash` routes. `Read`, `Write`, `Edit`, `ApplyPatch`, `DocBuild`, `CodeStats`, and the other host tools keep working on the host filesystem.
+Only `Bash` routes. `Read`, `Write`, `Edit`, `apply_patch`, `DocBuild`, `CodeStats`, and the other host tools keep working on the host filesystem.
 
 ### Agent-facing tools (`bricks_tools::vm_tools`)
 

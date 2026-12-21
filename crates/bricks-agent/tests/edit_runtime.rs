@@ -203,7 +203,7 @@ async fn write_and_patch_of_unread_files_run() {
                 "Write",
                 json!({"file_path": text, "content": "new\n"}),
             ),
-            Reply::tool("p1", "ApplyPatch", json!({"patch": patch})),
+            Reply::tool("p1", "apply_patch", json!({"patch": patch})),
             Reply::text("done"),
         ],
         Asked::new(false),

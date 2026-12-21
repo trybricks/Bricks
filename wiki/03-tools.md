@@ -10,7 +10,7 @@ Each set is a function in `bricks::tools`:
 |---|---|
 | `all()` | `coding()` plus `planning()`: 10 tools |
 | `coding()` | `filesystem()`, `shell_with_jobs(...)` on a fresh registry, and `web()`: 9 tools |
-| `filesystem()` | `Read` (text, native documents with `pages`/`sheet`/`range`/`slides`, images via `image_prep`, and videos), `Write`, `Edit` (single and multi-edit), `ApplyPatch`, `DocBuild` (pure-Rust `XLSX`, `DOCX`, `PPTX`, `PDF`), `CodeStats`: 6 tools |
+| `filesystem()` | `Read` (text, native documents with `pages`/`sheet`/`range`/`slides`, images via `image_prep`, and videos), `Write`, `Edit` (single and multi-edit), `apply_patch`, `DocBuild` (pure-Rust `XLSX`, `DOCX`, `PPTX`, `PDF`), `CodeStats`: 6 tools |
 | `shell()` | `Bash` (commands that finish in the call) and `PowerShell` (when available) |
 | `shell_with_jobs(registry)` | `Bash` (with background job actions) and `PowerShell` (when available) on one job registry |
 | `web()` | `WebFetch`, `WebSearch` |
