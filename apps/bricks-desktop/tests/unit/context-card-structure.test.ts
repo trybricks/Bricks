@@ -20,17 +20,17 @@ describe('context card: compact, one share, one meter, no session block', () => 
 		expect(card).toContain('const status = useConversation(conversation, (c) => c.context) ?? null');
 		expect(card).toContain('const stale = useConversation(conversation, (c) => c.contextStale) ?? false');
 		expect(card).toContain('const gauge = contextGauge(status, stale)');
-		expect(card).toContain('`${Math.round(gauge.percent)} %`');
+		expect(card).toContain('Math.round(gauge.percent)');
 		expect(card).toContain('formatShort(gauge.used)');
 		expect(card).toContain('formatShort(gauge.total)');
 		expect(card).not.toContain('formatCompact');
 	});
 
-	it('shows one meter bar with its role and its value, and an unknown share as a dash', () => {
-		expect(card).toContain('role="meter"');
-		expect(card).toContain(bound('aria-label', 'Contexte utilisé'));
-		expect(card).toContain("gauge.percent === null ? '—' : `${Math.round(gauge.percent)} %`");
-		expect(card).toContain("t('common.unknownValue')");
+	it('renders the SloshGauge meter and hides its value when unknown', () => {
+		expect(card).toContain('<SloshGauge');
+		expect(card).toContain("ariaLabel={t('context.contextUsed')}");
+		expect(card).toContain('showValue={gauge.percent !== null}');
+		expect(card).toContain('unit="%"');
 	});
 
 	it('has no approximation sign', () => {

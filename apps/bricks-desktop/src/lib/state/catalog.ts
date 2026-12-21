@@ -103,7 +103,7 @@ class CatalogStore extends ObservableStore {
     return this.state
   }
 
-  /** Resolves creator lab logo and aggregator badge info for a selectable ModelChoice. */
+  /** Resolves creator lab metadata, serving provider logo, and aggregator badge info for a ModelChoice. */
   resolveChoicePresentation(
     choice: ModelChoice,
     catalogProviders?: CatalogProviderView[],
@@ -111,6 +111,7 @@ class CatalogStore extends ObservableStore {
     lab: string | null
     labLogo: string | null
     providerLogo: string | null
+    displayLogo: string | null
     isAggregator: boolean
   } {
     const providers = catalogProviders ?? this.state?.providers ?? []
@@ -128,10 +129,12 @@ class CatalogStore extends ObservableStore {
 
     const matchedModel = findCatalogModelByIds(matchedProvider?.models, [modelId], choice.name)
     if (matchedModel) {
+      const labLogo = matchedModel.lab_logo ?? providerLogo
       return {
         lab: matchedModel.lab ?? null,
-        labLogo: matchedModel.lab_logo ?? providerLogo,
+        labLogo,
         providerLogo,
+        displayLogo: providerLogo ?? labLogo,
         isAggregator:
           isAggregator ||
           (matchedModel.lab_logo !== null &&
@@ -141,10 +144,12 @@ class CatalogStore extends ObservableStore {
     }
 
     const inferred = inferLabFromModelId(modelId || choice.name, providerLogo)
+    const labLogo = inferred.logo ?? providerLogo
     return {
       lab: inferred.lab,
-      labLogo: inferred.logo ?? providerLogo,
+      labLogo,
       providerLogo,
+      displayLogo: providerLogo ?? labLogo,
       isAggregator:
         isAggregator ||
         (inferred.logo !== null && providerLogo !== null && inferred.logo !== providerLogo),

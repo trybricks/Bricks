@@ -4,7 +4,9 @@
 
 pub mod policy;
 
-use super::{BrowserService, OriginTrust, agent_browser, classify_url_origin, validate_browser_url};
+use super::{
+    BrowserService, OriginTrust, agent_browser, classify_url_origin, validate_browser_url,
+};
 use base64::Engine as _;
 use bricks_agent::agents::{AgentSpawnRequest, SpawnerHandle, render_result};
 use bricks_tools::tool_feedback::strip_null_fields;
@@ -240,7 +242,9 @@ impl Tool for BrowserUseTool {
         }));
 
         if parsed.return_screenshot {
-            let shot_tab = tab_id.clone().or_else(|| self.browser.state().active_tab_id);
+            let shot_tab = tab_id
+                .clone()
+                .or_else(|| self.browser.state().active_tab_id);
             if shot_tab.is_some()
                 && let Ok(b64) = self.browser.capture_screenshot(shot_tab.as_deref()).await
                 && let Ok(raw) = base64::engine::general_purpose::STANDARD.decode(&b64)
@@ -429,9 +433,7 @@ fn parse_tab_list_json(raw: &str) -> Vec<ResolvedTab> {
 fn find_tab_entry<'a>(tabs: &'a [ResolvedTab], raw: &str) -> Option<&'a ResolvedTab> {
     let trimmed = raw.trim();
     tabs.iter().find(|t| {
-        t.tab_id == trimmed
-            || t.target_id == trimmed
-            || t.label.as_deref() == Some(trimmed)
+        t.tab_id == trimmed || t.target_id == trimmed || t.label.as_deref() == Some(trimmed)
     })
 }
 
@@ -461,15 +463,14 @@ fn parse_nav_output(out: &str) -> (Option<String>, Option<String>) {
         .map(|l| l.trim().trim_start_matches('✓').trim())
         .filter(|s| !s.is_empty())
         .map(ToString::to_string);
-    let url = lines
-        .find_map(|l| {
-            let t = l.trim();
-            (t.starts_with("http://")
-                || t.starts_with("https://")
-                || t == "about:blank"
-                || t.starts_with("chrome-error://"))
-            .then(|| t.to_string())
-        });
+    let url = lines.find_map(|l| {
+        let t = l.trim();
+        (t.starts_with("http://")
+            || t.starts_with("https://")
+            || t == "about:blank"
+            || t.starts_with("chrome-error://"))
+        .then(|| t.to_string())
+    });
     (title, url)
 }
 
@@ -522,18 +523,17 @@ async fn execute_browser_action(
     };
 
     let create_if_empty = matches!(action.as_str(), "open" | "navigate" | "tabs");
-    let handle = match browser.begin_agent_action(
-        session_id,
-        bricks_tab_id.as_deref(),
-        create_if_empty,
-    ) {
-        Ok(h) => h,
-        Err(err) => return ToolResult::error(err),
-    };
+    let handle =
+        match browser.begin_agent_action(session_id, bricks_tab_id.as_deref(), create_if_empty) {
+            Ok(h) => h,
+            Err(err) => return ToolResult::error(err),
+        };
 
     let runner = match runner_opt {
         Ok(r) => r,
-        Err(err) => return policy::with_host_facts(ToolResult::error(err), browser, Some(&handle.id)),
+        Err(err) => {
+            return policy::with_host_facts(ToolResult::error(err), browser, Some(&handle.id));
+        }
     };
 
     // When the caller targets a specific tab explicitly for a non-`tabs` action,
@@ -588,7 +588,10 @@ async fn execute_browser_action(
             }
             // Let `agent-browser open` be the single initiator of Page.navigate to avoid
             // racing CEF with a duplicate `browser.navigate(...)` call.
-            match runner.run(&["open", validated.as_str()], Some(Duration::from_secs(30))).await {
+            match runner
+                .run(&["open", validated.as_str()], Some(Duration::from_secs(30)))
+                .await
+            {
                 Ok(out) => {
                     let (parsed_title, parsed_url) = parse_nav_output(&out);
                     let origin = if let Some(ref u) = parsed_url {
@@ -628,22 +631,30 @@ async fn execute_browser_action(
             };
             match runner.run(&args, None).await {
                 Ok(out) => {
-                    let origin = refresh_live_origin(browser, &runner, &handle.id, &handle.url).await;
+                    let origin =
+                        refresh_live_origin(browser, &runner, &handle.id, &handle.url).await;
                     ToolResult::success(policy::wrap_untrusted(&origin, &out))
                 }
                 Err(err) => ToolResult::error(err),
             }
         }
         "screenshot" => {
-            let path = std::env::temp_dir().join(format!("bricks-browser-{}.png", uuid::Uuid::new_v4()));
+            let path =
+                std::env::temp_dir().join(format!("bricks-browser-{}.png", uuid::Uuid::new_v4()));
             let path_str = path.to_string_lossy().to_string();
-            match runner.run(&["screenshot", &path_str], Some(Duration::from_secs(20))).await {
+            match runner
+                .run(&["screenshot", &path_str], Some(Duration::from_secs(20)))
+                .await
+            {
                 Ok(_) => {
                     let read_res = tokio::fs::read(&path).await;
                     let _ = tokio::fs::remove_file(&path).await;
                     match read_res {
-                        Ok(raw) => ToolResult::success(format!("Captured screenshot ({} bytes).", raw.len()))
-                            .with_images(vec![build_png_tool_image(&raw, "browser-screenshot.png")]),
+                        Ok(raw) => ToolResult::success(format!(
+                            "Captured screenshot ({} bytes).",
+                            raw.len()
+                        ))
+                        .with_images(vec![build_png_tool_image(&raw, "browser-screenshot.png")]),
                         Err(e) => ToolResult::error(format!("Failed to read screenshot: {e}")),
                     }
                 }
@@ -658,7 +669,10 @@ async fn execute_browser_action(
                     Some(&handle.id),
                 );
             };
-            match runner.run(&["pdf", out_path], Some(Duration::from_secs(20))).await {
+            match runner
+                .run(&["pdf", out_path], Some(Duration::from_secs(20)))
+                .await
+            {
                 Ok(out) => ToolResult::success(out),
                 Err(err) => ToolResult::error(err),
             }
@@ -673,7 +687,8 @@ async fn execute_browser_action(
             };
             match runner.run(&[&action, target], None).await {
                 Ok(out) => {
-                    let origin = refresh_live_origin(browser, &runner, &handle.id, &handle.url).await;
+                    let origin =
+                        refresh_live_origin(browser, &runner, &handle.id, &handle.url).await;
                     ToolResult::success(policy::wrap_untrusted(&origin, &out))
                 }
                 Err(err) => ToolResult::error(err),
@@ -690,7 +705,8 @@ async fn execute_browser_action(
             let text = clean.get("text").and_then(Value::as_str).unwrap_or("");
             match runner.run(&[&action, target, text], None).await {
                 Ok(out) => {
-                    let origin = refresh_live_origin(browser, &runner, &handle.id, &handle.url).await;
+                    let origin =
+                        refresh_live_origin(browser, &runner, &handle.id, &handle.url).await;
                     ToolResult::success(policy::wrap_untrusted(&origin, &out))
                 }
                 Err(err) => ToolResult::error(err),
@@ -820,7 +836,8 @@ async fn execute_browser_action(
             let sub = str_field(&clean, &["what"]).unwrap_or("get");
             match runner.run(&["cookies", sub], None).await {
                 Ok(out) => {
-                    let origin = refresh_live_origin(browser, &runner, &handle.id, &handle.url).await;
+                    let origin =
+                        refresh_live_origin(browser, &runner, &handle.id, &handle.url).await;
                     ToolResult::success(policy::wrap_untrusted(&origin, &out))
                 }
                 Err(err) => ToolResult::error(err),
@@ -830,7 +847,8 @@ async fn execute_browser_action(
             let kind = str_field(&clean, &["what"]).unwrap_or("local");
             match runner.run(&["storage", kind], None).await {
                 Ok(out) => {
-                    let origin = refresh_live_origin(browser, &runner, &handle.id, &handle.url).await;
+                    let origin =
+                        refresh_live_origin(browser, &runner, &handle.id, &handle.url).await;
                     ToolResult::success(policy::wrap_untrusted(&origin, &out))
                 }
                 Err(err) => ToolResult::error(err),
@@ -846,7 +864,8 @@ async fn execute_browser_action(
             };
             match runner.run(&["eval", script], None).await {
                 Ok(out) => {
-                    let origin = refresh_live_origin(browser, &runner, &handle.id, &handle.url).await;
+                    let origin =
+                        refresh_live_origin(browser, &runner, &handle.id, &handle.url).await;
                     ToolResult::success(policy::wrap_untrusted(&origin, &out))
                 }
                 Err(err) => ToolResult::error(err),
@@ -900,7 +919,10 @@ async fn execute_browser_action(
             }
             match runner.run_owned(&args, None).await {
                 Ok(out) => {
-                    if matches!(op_lower.as_str(), "new" | "close" | "switch" | "select" | "activate") {
+                    if matches!(
+                        op_lower.as_str(),
+                        "new" | "close" | "switch" | "select" | "activate"
+                    ) {
                         let tabs = list_agent_tabs(&runner).await;
                         if let Some(active) = tabs.into_iter().find(|t| t.active) {
                             browser.sync_tab_meta(

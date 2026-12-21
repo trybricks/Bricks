@@ -542,12 +542,7 @@ pub fn template(id: &str) -> IpcResult<ProviderTemplate> {
         .find(|spec| spec.id == id)
         .copied()
         .map(NativeTemplateSpec::to_contract)
-        .ok_or_else(|| {
-            error(
-                IpcErrorCode::NotFound,
-                tr!(msg::UNKNOWN_TEMPLATE, id = id),
-            )
-        })
+        .ok_or_else(|| error(IpcErrorCode::NotFound, tr!(msg::UNKNOWN_TEMPLATE, id = id)))
 }
 
 /// Brand mark key inferred strictly from the endpoint host.
@@ -889,17 +884,13 @@ pub fn infer_creator_lab(
         Some(("Google", Some("google")))
     } else if combined.contains("grok") || mid.starts_with("x-ai/") {
         Some(("xAI", Some("xai")))
-    } else if combined.contains("muse-")
-        || mid.starts_with("meta/")
-        || combined.contains("llama")
-    {
+    } else if combined.contains("muse-") || mid.starts_with("meta/") || combined.contains("llama") {
         Some(("Meta", Some("meta")))
     } else if combined.contains("nemotron") || mid.starts_with("nvidia/") {
         Some(("NVIDIA", Some("nvidia")))
     } else if combined.contains("mimo") || mid.starts_with("xiaomi/") {
         Some(("Xiaomi", Some("xiaomi")))
-    } else if combined.contains("ergo") || mid.starts_with("amazon/") || combined.contains("nova")
-    {
+    } else if combined.contains("ergo") || mid.starts_with("amazon/") || combined.contains("nova") {
         Some(("Amazon", Some("amazon-bedrock")))
     } else if combined.contains("step-") || mid.starts_with("stepfun/") {
         Some(("StepFun", Some("stepfun")))
@@ -1132,7 +1123,10 @@ fn effort_parameters(protocol: &str, effort: &str) -> Value {
             map.insert("reasoning".to_string(), json!({ "effort": effort }));
         }
         "chat_completions" => {
-            map.insert("reasoning_effort".to_string(), Value::String(effort.to_string()));
+            map.insert(
+                "reasoning_effort".to_string(),
+                Value::String(effort.to_string()),
+            );
         }
         "anthropic_messages" => {
             if effort == "none" {
@@ -1155,11 +1149,7 @@ fn validate_snapshot(snapshot: &CatalogSnapshot) -> Result<(), String> {
         return Err("catalog synced_at must not be empty".to_string());
     }
     for required in ["openai", "anthropic", "deepseek", "openrouter"] {
-        let count = snapshot
-            .providers
-            .get(required)
-            .map(Vec::len)
-            .unwrap_or(0);
+        let count = snapshot.providers.get(required).map(Vec::len).unwrap_or(0);
         if count == 0 {
             return Err(format!(
                 "catalog validation failed: provider '{required}' has 0 models"
@@ -1193,8 +1183,7 @@ fn write_cache_atomic(path: &Path, snapshot: &CatalogSnapshot) -> Result<(), Str
         let mut f = fs::File::create(&tmp).map_err(|e| format!("create temp cache: {e}"))?;
         f.write_all(&json)
             .map_err(|e| format!("write temp cache: {e}"))?;
-        f.sync_all()
-            .map_err(|e| format!("sync temp cache: {e}"))?;
+        f.sync_all().map_err(|e| format!("sync temp cache: {e}"))?;
     }
     fs::rename(&tmp, path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
@@ -1507,14 +1496,19 @@ mod tests {
         assert!(openai.models.iter().any(|m| m.id == "gpt-6.3-astra"));
         assert!(openai.models.iter().any(|m| m.id == "gpt-6.2-sol"));
         assert!(openai.models.iter().any(|m| m.id == "gpt-5.6-sol"));
-        assert!(!openai
-            .models
-            .iter()
-            .any(|m| m.id.contains("healthcare") || m.id == "gpt-5.4" || m.id == "gpt-4o"));
+        assert!(
+            !openai
+                .models
+                .iter()
+                .any(|m| m.id.contains("healthcare") || m.id == "gpt-5.4" || m.id == "gpt-4o")
+        );
 
-        let anthropic = state.providers.iter().find(|p| p.id == "anthropic").unwrap();
-        let anthropic_ids: HashSet<&str> =
-            anthropic.models.iter().map(|m| m.id.as_str()).collect();
+        let anthropic = state
+            .providers
+            .iter()
+            .find(|p| p.id == "anthropic")
+            .unwrap();
+        let anthropic_ids: HashSet<&str> = anthropic.models.iter().map(|m| m.id.as_str()).collect();
         for expected in ANTHROPIC_ALLOWLIST {
             assert!(anthropic_ids.contains(expected), "missing {expected}");
         }
@@ -1601,8 +1595,10 @@ mod tests {
         let store = CatalogStore::in_home(tmp.path());
 
         let valid_url = spawn_one_shot_http("200 OK", sample_raw_catalog().to_string());
-        let live_zen_url =
-            spawn_one_shot_http("200 OK", json!({ "data": [{ "id": "glm-5.3" }] }).to_string());
+        let live_zen_url = spawn_one_shot_http(
+            "200 OK",
+            json!({ "data": [{ "id": "glm-5.3" }] }).to_string(),
+        );
 
         let synced = store
             .refresh_from_urls(&valid_url, Some(&live_zen_url), None)
@@ -1646,7 +1642,10 @@ mod tests {
         assert_eq!(logo_of("https://api.anthropic.com/v1"), Some("anthropic"));
         assert_eq!(logo_of("https://api.deepseek.com"), Some("deepseek"));
         assert_eq!(logo_of("https://api.z.ai/api/paas/v4"), Some("zai"));
-        assert_eq!(logo_of("https://api.minimax.io/anthropic/v1"), Some("minimax"));
+        assert_eq!(
+            logo_of("https://api.minimax.io/anthropic/v1"),
+            Some("minimax")
+        );
         assert_eq!(logo_of("https://api.moonshot.ai/v1"), Some("moonshotai"));
         assert_eq!(
             logo_of("https://dashscope-intl.aliyuncs.com/compatible-mode/v1"),

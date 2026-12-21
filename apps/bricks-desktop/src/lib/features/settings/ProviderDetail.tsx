@@ -52,6 +52,7 @@ import { cn } from '$lib/utils'
 import { resolveChatError } from '../conversation/chat-error'
 import { formatPrice } from './format'
 import ModelRow, { type ModelTest } from './ModelRow'
+import ModalityBadges from './ModalityBadges'
 import ProviderLogo from './ProviderLogo'
 import {
   KEY_URLS,
@@ -483,7 +484,7 @@ function CatalogModelsAddButton({
                         <div className="flex min-w-0 flex-1 flex-col gap-1">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <ProviderLogo
-                              logo={model.lab_logo ?? catalogProvider.logo}
+                              logo={catalogProvider.logo ?? model.lab_logo}
                               className="size-3.5"
                             />
                             <span className="truncate text-xs font-medium text-foreground">
@@ -494,10 +495,13 @@ function CatalogModelsAddButton({
                             </span>
                           </div>
                           <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-                            {model.release_date && <span>{model.release_date}</span>}
                             <Badge variant="outline">
                               {compactCount(model.context_window || model.max_input_tokens, locale)}
                             </Badge>
+                            <ModalityBadges
+                              input={model.input_modalities}
+                              output={model.output_modalities}
+                            />
                             {model.pricing && (
                               <span className="tabular-nums">
                                 {t('settings.inputOutputCache', {

@@ -1113,13 +1113,13 @@ export function Composer({ conversation }: ComposerProps) {
     }
   }
 
-  /** Progress and result of the `/compact` sent from this composer. */
+  /** Progress of the `/compact` sent from this composer; cleared once it finishes. */
   const compactStatus = (() => {
     const w = compactWatch
     if (!w || conversation?.sessionId !== w.sessionId) return null
     const conv = app.conversations.get(w.sessionId)
     const done = conv?.lastCompaction
-    if (done && done.at >= w.sentAt) return t('composer.compaction', { outcome: done.outcome })
+    if (done && done.at >= w.sentAt) return null
     const refusedNow = conv?.lastRejection
     if (refusedNow && refusedNow.command === 'compact' && refusedNow.at >= w.sentAt) return null
     return t('common.compacting')
@@ -1882,20 +1882,14 @@ export function Composer({ conversation }: ComposerProps) {
           {/* Notices sit on a strip tucked under the card: the card overlaps its lower edge. */}
           {compactStatus && (
             <div className="relative z-0 mx-2 -mb-3.5 flex flex-col gap-1 rounded-t-2xl bg-popover px-3.5 pt-1.5 pb-5 text-xs">
-              {compactStatus === t('common.compacting') ? (
-                <Marker role="status" className="py-0.5">
-                  <MarkerIcon>
-                    <Spinner aria-hidden="true" />
-                  </MarkerIcon>
-                  <MarkerContent className="shimmer motion-reduce:shimmer-none">
-                    {compactStatus}
-                  </MarkerContent>
-                </Marker>
-              ) : (
-                <Marker role="status" className="py-0.5">
-                  <MarkerContent>{compactStatus}</MarkerContent>
-                </Marker>
-              )}
+              <Marker role="status" className="py-0.5">
+                <MarkerIcon>
+                  <Spinner aria-hidden="true" />
+                </MarkerIcon>
+                <MarkerContent className="shimmer motion-reduce:shimmer-none">
+                  {compactStatus}
+                </MarkerContent>
+              </Marker>
             </div>
           )}
 

@@ -280,10 +280,7 @@ pub(crate) fn apply_tool_result_budget_protected(
                                 if t.starts_with("[tool result removed")
                                     || t.starts_with("[media removed")
                         );
-                        if size > 200
-                            && !already
-                            && !is_protected(content, protected)
-                        {
+                        if size > 200 && !already && !is_protected(content, protected) {
                             let replacement = if content_has_media(content) {
                                 media_eviction_placeholder(
                                     path_from_tool_result(content).as_deref(),

@@ -154,8 +154,7 @@ export function ToolRow({ item, conversation, compact = false }: ToolRowProps) {
     (q) => q.outcome?.state === 'skipped' && q.outcome.reason === 'cancelled',
   )
   const lineState = cancelled ? 'failed' : toolLineState(currentItem, interrupted)
-  const status =
-    lineState === 'running' ? 'running' : lineState === 'failed' ? 'error' : undefined
+  const status = lineState === 'running' ? 'running' : undefined
   const Icon = toolIcon(currentItem.name)
   const title = formatToolName(currentItem.name)
   const showsImage =
@@ -217,10 +216,7 @@ export function ToolRow({ item, conversation, compact = false }: ToolRowProps) {
                       {t('conversation.toolOutput')}
                     </span>
                   )}
-                  <CodeBlock.Root
-                    size="sm"
-                    variant={lineState === 'failed' ? 'destructive' : 'default'}
-                  >
+                  <CodeBlock.Root size="sm">
                     <CodeBlock.Content wrap className="max-h-64" code={output} />
                   </CodeBlock.Root>
                 </div>

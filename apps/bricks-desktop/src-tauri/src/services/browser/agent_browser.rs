@@ -23,7 +23,11 @@ pub struct AgentBrowserRunner {
 }
 
 impl AgentBrowserRunner {
-    pub fn new(cdp_port: u16, auth_token: String, session_name: impl Into<String>) -> Result<Self, String> {
+    pub fn new(
+        cdp_port: u16,
+        auth_token: String,
+        session_name: impl Into<String>,
+    ) -> Result<Self, String> {
         let exe = locate_agent_browser().ok_or_else(|| {
             "agent-browser binary not found. Run `npm run prepare:agent-browser` in apps/bricks-desktop or install agent-browser 0.45.1.".to_string()
         })?;
@@ -85,12 +89,20 @@ impl AgentBrowserRunner {
         let out = tokio::time::timeout(wait, fut)
             .await
             .map_err(|_| format!("agent-browser timed out after {}s", wait.as_secs()))?
-            .map_err(|e| format!("failed to spawn agent-browser ({}): {e}", self.exe.display()))?;
+            .map_err(|e| {
+                format!(
+                    "failed to spawn agent-browser ({}): {e}",
+                    self.exe.display()
+                )
+            })?;
         let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
         let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
         if !out.status.success() {
             let detail = if !stderr.is_empty() { stderr } else { stdout };
-            return Err(format!("agent-browser exited with {}: {detail}", out.status));
+            return Err(format!(
+                "agent-browser exited with {}: {detail}",
+                out.status
+            ));
         }
         Ok(stdout)
     }

@@ -222,25 +222,25 @@ describe('run-end card: a finished run shows its reason, its error and the files
 		expect(
 			relativeFolderOf(
 				{
-					path: '/Users/maximebuffet/dev/Bricks/apps/bricks-desktop/src/App.tsx',
-					absolute: '/Users/maximebuffet/dev/Bricks/apps/bricks-desktop/src/App.tsx',
+					path: '/Users/dev/Bricks/apps/bricks-desktop/src/App.tsx',
+					absolute: '/Users/dev/Bricks/apps/bricks-desktop/src/App.tsx',
 				},
-				'/Users/maximebuffet/dev/Bricks',
+				'/Users/dev/Bricks',
 			),
 		).toBe('apps/bricks-desktop/src');
 		expect(
 			relativeFolderOf(
 				{
-					path: '/Users/maximebuffet/Desktop/notes/todo.md',
-					absolute: '/Users/maximebuffet/Desktop/notes/todo.md',
+					path: '/Users/dev/Desktop/notes/todo.md',
+					absolute: '/Users/dev/Desktop/notes/todo.md',
 				},
-				'/Users/maximebuffet/dev/Bricks',
+				'/Users/dev/Bricks',
 			),
 		).toBe('~/Desktop/notes');
 		expect(
 			relativeFolderOf(
-				{ path: 'src/calcul.ts', absolute: '/Users/maximebuffet/dev/Bricks/src/calcul.ts' },
-				'/Users/maximebuffet/dev/Bricks',
+				{ path: 'src/calcul.ts', absolute: '/Users/dev/Bricks/src/calcul.ts' },
+				'/Users/dev/Bricks',
 			),
 		).toBe('src');
 	});

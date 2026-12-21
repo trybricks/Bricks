@@ -42,35 +42,9 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Free disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          df -h /
-
-      - name: Tauri system dependencies & mold linker
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libgtk-3-dev libgtk-4-dev libayatana-appindicator3-dev \
-            librsvg2-dev libxdo-dev libssl-dev libdbus-1-dev pkg-config build-essential file mold
-
-      - name: Resolve CEF version
-        id: cef
-        run: |
-          set -euo pipefail
-          CEF_VER="$(awk '/^name = "cef"$/{f=1;next} f && /^version = /{gsub(/"/,"",$3); print $3; exit}' Cargo.lock)"
-          test -n "$CEF_VER"
-          echo "version=${CEF_VER}" >> "$GITHUB_OUTPUT"
-          echo "CEF_PATH=${HOME}/.cache/tauri-cef" >> "$GITHUB_ENV"
-
-      - name: Cache CEF distribution
-        uses: actions/cache@v4
+      - uses: ./.github/actions/setup-cef-linux
         with:
-          path: ~/.cache/tauri-cef
-          key: cef-linux-${{ steps.cef.outputs.version }}
-
-      - name: Rust toolchain (rust-toolchain.toml)
-        run: rustup toolchain install && rustc --version
+          mode: build
 
       - name: Cargo fmt check
         run: cargo fmt --all -- --check
@@ -104,35 +78,10 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Free disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          df -h /
-
-      - name: Tauri system dependencies & mold linker
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libgtk-3-dev libgtk-4-dev libayatana-appindicator3-dev \
-            librsvg2-dev libxdo-dev libssl-dev libdbus-1-dev pkg-config build-essential file mold
-
-      - name: Resolve CEF version
-        id: cef
-        run: |
-          set -euo pipefail
-          CEF_VER="$(awk '/^name = "cef"$/{f=1;next} f && /^version = /{gsub(/"/,"",$3); print $3; exit}' Cargo.lock)"
-          test -n "$CEF_VER"
-          echo "version=${CEF_VER}" >> "$GITHUB_OUTPUT"
-          echo "CEF_PATH=${HOME}/.cache/tauri-cef" >> "$GITHUB_ENV"
-
-      - name: Cache CEF distribution
-        uses: actions/cache@v4
+      - uses: ./.github/actions/setup-cef-linux
         with:
-          path: ~/.cache/tauri-cef
-          key: cef-linux-${{ steps.cef.outputs.version }}
-
-      - name: Rust toolchain (rust-toolchain.toml)
-        run: rustup toolchain install && rustc --version
+          mode: build
+          install-nextest: "true"
 
       - uses: actions/setup-node@v5
         with:
@@ -150,10 +99,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           prefix-key: "ci-test"
-
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest
 
       - name: Tests (nextest)
         env:

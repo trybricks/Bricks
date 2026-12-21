@@ -5,6 +5,8 @@
 import { createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushReact, mountReact, tickReact, type MountedComponent } from './react-test-utils';
+import ModalityBadges from '../../src/lib/features/settings/ModalityBadges';
+import ModelRow from '../../src/lib/features/settings/ModelRow';
 import ModelSelect from '../../src/lib/features/composer/ModelSelect';
 import ProviderLogo from '../../src/lib/features/settings/ProviderLogo';
 import ProviderTemplatePicker from '../../src/lib/features/settings/ProviderTemplatePicker';
@@ -170,16 +172,18 @@ describe('creator lab vs serving provider', () => {
 		const directMeta = catalogStore.resolveChoicePresentation(direct, CATALOG_PROVIDERS);
 		expect(directMeta.labLogo).toBe('openai');
 		expect(directMeta.providerLogo).toBe('openai');
+		expect(directMeta.displayLogo).toBe('openai');
 		expect(directMeta.isAggregator).toBe(false);
 
 		const goMeta = catalogStore.resolveChoicePresentation(viaGo, CATALOG_PROVIDERS);
 		expect(goMeta.lab).toBe('Z.AI');
 		expect(goMeta.labLogo).toBe('zai');
 		expect(goMeta.providerLogo).toBe('opencode');
+		expect(goMeta.displayLogo).toBe('opencode');
 		expect(goMeta.isAggregator).toBe(true);
 	});
 
-	it('renders creator lab logo and aggregator badge in ModelSelect and guides to Settings when empty', async () => {
+	it('renders serving provider logo (not creator lab logo) in ModelSelect and guides to Settings when empty', async () => {
 		const onOpenSettings = vi.fn();
 		mounted = mountReact(ModelSelect, {
 			target,
@@ -222,7 +226,9 @@ describe('creator lab vs serving provider', () => {
 		}) as MountedComponent<object>;
 		await tickReact();
 
-		expect(target.querySelector('[data-provider-logo="zai"]')).not.toBeNull();
+		expect(target.querySelector('[data-provider-logo="opencode"]')).not.toBeNull();
+		expect(target.querySelector('[data-provider-logo="zai"]')).toBeNull();
+		expect(document.body.querySelector('[data-provider-logo="zai"]')).toBeNull();
 		expect(document.body.querySelector('[data-provider-logo="opencode"]')).not.toBeNull();
 		expect(document.body.textContent).toContain(t('composer.viaProvider', { provider: 'OpenCode Go' }));
 
@@ -343,5 +349,82 @@ describe('ProviderTemplatePicker partial selection & refresh', () => {
 		expect(onCreate).toHaveBeenCalledTimes(1);
 		expect(onCreate.mock.calls[0][0].id).toBe('opencode-go');
 		expect(onCreate.mock.calls[0][2]).toEqual(['claude-haiku-5-5']);
+	});
+});
+
+describe('ModalityBadges and ModelRow', () => {
+	it('renders colored input and output modality icons in text-image-video-audio-file order', () => {
+		mounted = mountReact(ModalityBadges, {
+			target,
+			props: {
+				input: ['video', 'text', 'image', 'document', 'audio'],
+				output: ['image', 'text'],
+			},
+		}) as MountedComponent<object>;
+
+		const inputs = Array.from(target.querySelectorAll('[data-direction="input"]')).map((el) =>
+			el.getAttribute('data-modality'),
+		);
+		const outputs = Array.from(target.querySelectorAll('[data-direction="output"]')).map((el) =>
+			el.getAttribute('data-modality'),
+		);
+		expect(inputs).toEqual(['text', 'image', 'video', 'audio', 'document']);
+		expect(outputs).toEqual(['text', 'image']);
+		expect(target.querySelector('[data-modality="text"]')?.className).toContain('text-blue');
+		expect(target.querySelector('[data-modality="image"]')?.className).toContain('text-emerald');
+		expect(target.querySelector('[data-modality="video"]')?.className).toContain('text-orange');
+		expect(target.querySelector('[data-modality="audio"]')?.className).toContain('text-purple');
+		expect(target.querySelector('[data-modality="document"]')?.className).toContain('text-amber');
+	});
+
+	it('shows provider logo and modality icons without Vision/Reasoning/Tools/release date in ModelRow', () => {
+		mounted = mountReact(ModelRow, {
+			target,
+			props: {
+				model: {
+					id: 'glm-5.4',
+					selection: 'opencode-go/glm-5.4',
+					name: 'GLM-5.4',
+					api_model: 'glm-5.4',
+					protocol: 'chat_completions',
+					endpoint: null,
+					input_modalities: ['text', 'image', 'document'],
+					output_modalities: ['text'],
+					document_mime_types: ['application/pdf'],
+					streaming: true,
+					async_tool_calls: true,
+					max_input_tokens: 1_000_000,
+					max_output_tokens: 64_000,
+					enabled: true,
+					priced: false,
+					pricing: null,
+					profiles: [],
+				},
+				catalogModel: catalogModel({
+					id: 'glm-5.4',
+					name: 'GLM-5.4',
+					provider_id: 'opencode-go',
+					lab: 'Z.AI',
+					lab_logo: 'zai',
+					reasoning: true,
+					input_modalities: ['text', 'image', 'document'],
+					output_modalities: ['text'],
+				}),
+				providerLogo: 'opencode',
+				providerName: 'OpenCode Go',
+				test: null,
+				onTest: () => {},
+				onEdit: () => {},
+				onDelete: () => {},
+				onToggle: () => {},
+			},
+		}) as MountedComponent<object>;
+
+		expect(target.querySelector('[data-provider-logo="opencode"]')).not.toBeNull();
+		expect(target.querySelector('[data-provider-logo="zai"]')).toBeNull();
+		expect(target.querySelector('[data-slot="modality-badges"]')).not.toBeNull();
+		expect(target.textContent).not.toContain(t('settings.vision'));
+		expect(target.textContent).not.toContain(t('settings.reasoningCap'));
+		expect(target.textContent).not.toContain('2026-12-11');
 	});
 });

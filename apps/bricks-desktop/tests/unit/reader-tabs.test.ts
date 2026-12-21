@@ -373,4 +373,46 @@ describe('project, global, adoption, and line highlighting', () => {
 		expect(reader.activeFor({ sessionId: null, projectId: null })).toBe(tab);
 		expect(requests[0]).toMatchObject({ projectId: null, sessionId: null, path: `${PROJECT}/src/a.rs` });
 	});
+
+	it('openIfReadable skips opening a tab or bumping openRequests when the file cannot be read', async () => {
+		const { read, requests } = diskRead({ [`${PROJECT}/src/a.rs`]: ['ok'] });
+		const reader = new ReaderStore(read);
+
+		const failed = await reader.openIfReadable({ ...target, path: 'powershell.rs' });
+		expect(failed.ok).toBe(false);
+		expect(reader.openRequests).toBe(0);
+		expect(reader.tabs('s1')).toEqual([]);
+		expect(reader.active('s1')).toBeNull();
+		expect(requests).toHaveLength(1);
+	});
+
+	it('openIfReadable opens a readable file in one read and reuses the existing tab', async () => {
+		const { read, requests } = diskRead({ [`${PROJECT}/src/a.rs`]: ['one', 'two', 'three'] });
+		const reader = new ReaderStore(read);
+
+		const first = await reader.openIfReadable({ ...target, path: 'src/a.rs', line: 2, endLine: 3 });
+		expect(first.ok).toBe(true);
+		if (!first.ok) return;
+		expect(reader.openRequests).toBe(1);
+		expect(reader.tabs('s1')).toEqual([first.tab]);
+		expect(reader.active('s1')).toBe(first.tab);
+		expect(first.tab.window?.loading).toBe(false);
+		expect(first.tab.window?.lines).toEqual(['one', 'two', 'three']);
+		expect(first.tab.highlightRange).toEqual({ start: 2, end: 3 });
+		expect(first.tab.focusSeq).toBe(1);
+		expect(requests).toHaveLength(1);
+
+		const again = await reader.openIfReadable({
+			...target,
+			path: `${PROJECT}/src/a.rs`,
+			absolute: `${PROJECT}/src/a.rs`,
+		});
+		expect(again.ok).toBe(true);
+		if (!again.ok) return;
+		expect(again.tab).toBe(first.tab);
+		expect(reader.openRequests).toBe(2);
+		expect(reader.tabs('s1')).toHaveLength(1);
+		expect(first.tab.highlightRange).toBeNull();
+		expect(requests).toHaveLength(2);
+	});
 });

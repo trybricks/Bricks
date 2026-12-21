@@ -49,8 +49,9 @@ describe('model row: shared parts, catalogue labels and icon sizes', () => {
 		expect(row).toContain("import { Item, ItemActions, ItemContent, ItemFooter, ItemTitle } from '$lib/components/ui/item'");
 	});
 
-	it('labels the vision badge and the token limits with catalogue keys', () => {
-		expect(row).toContain("t('settings.vision')");
+	it('renders ModalityBadges and labels the token limits with catalogue keys', () => {
+		expect(row).toContain('<ModalityBadges');
+		expect(row).not.toContain("t('settings.vision')");
 		expect(row).toContain("t('settings.maximumInput')");
 		expect(row).toContain("t('settings.maximumOutput')");
 	});

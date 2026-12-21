@@ -18,7 +18,7 @@ def render_notes(
     commit_sha: str,
     tests_status: str,
     vt_summary: str,
-    repo: str = "AshlarAI/Bricks",
+    repo: str = "trybricks/Bricks",
     extra_notes: str = "",
 ) -> str:
     short_sha = commit_sha[:7]
@@ -120,7 +120,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--commit-sha", required=True)
     parser.add_argument("--tests-status", required=True, choices=("passed", "skipped"))
     parser.add_argument("--vt-summary-file", required=True, type=pathlib.Path)
-    parser.add_argument("--repo", default="AshlarAI/Bricks")
+    parser.add_argument("--repo", default="trybricks/Bricks")
     parser.add_argument("--extra-notes", default="")
     parser.add_argument("--out", required=True, type=pathlib.Path)
     args = parser.parse_args(argv)

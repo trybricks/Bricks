@@ -1086,7 +1086,10 @@ mod tests {
         .unwrap();
         let reg = bricks_provider::ProviderRegistry::from_json_str(&next, "test").unwrap();
         let ds = reg.resolve("deepseek-anthropic/deepseek-flash").unwrap();
-        assert_eq!(ds.url.as_str(), "https://api.deepseek.com/anthropic/messages");
+        assert_eq!(
+            ds.url.as_str(),
+            "https://api.deepseek.com/anthropic/messages"
+        );
         assert!(ds.native_web_search);
         let zai = reg.resolve("zai-anthropic/glm-5.4").unwrap();
         assert_eq!(zai.url.as_str(), "https://api.z.ai/api/anthropic/messages");

@@ -3,7 +3,7 @@
 // at other conversations so no event is lost. Owner: orchestrator.
 
 import { useRef, useSyncExternalStore } from 'react'
-import { t } from '$lib/i18n/i18n'
+import { numberFormat, t } from '$lib/i18n/i18n'
 import type { ComposerSegment } from '$lib/features/composer/inline-tokens'
 import type { HistoryMessage, OpenedSession, RunLabel, RunRecord, SessionItem } from '$lib/ipc/client'
 import { sessionAttachmentPaths, sessionCommand, sessionRunUserIndex } from '$lib/ipc/client'
@@ -622,6 +622,41 @@ function storedRun(record: RunRecord, prompt: string): RunInfo {
     workedMs: workedOf(record.started_at, finishedAt),
     usage: usageOfRecord(record.usage),
   }
+}
+
+const COMPACTED_RE =
+  /^compacted:\s*\d+\s*→\s*\d+\s*messages,\s*~?(\d+)\s*→\s*~?(\d+)\s*tokens$/i
+const INSUFFICIENT_GAIN_RE =
+  /^not applied:\s*the summary would only bring\s*~?(\d+)\s*to\s*~?(\d+)\s*tokens$/i
+const SKIPPED_RE = /^skipped:\s*(.+)$/i
+const FAILED_RE = /^failed:\s*(.+)$/i
+const CANCELLED_RE = /^cancelled\b/i
+
+/** Formats an engine compaction outcome into a concise localized timeline separator. */
+export function formatCompactionNotice(outcome: string, compacted: boolean): string {
+  const trimmed = outcome.trim()
+  const fmt = numberFormat()
+  const compactedMatch = COMPACTED_RE.exec(trimmed)
+  if (compactedMatch) {
+    return t('app.compactionDoneTokens', {
+      before: fmt.format(Number(compactedMatch[1])),
+      after: fmt.format(Number(compactedMatch[2])),
+    })
+  }
+  const gainMatch = INSUFFICIENT_GAIN_RE.exec(trimmed)
+  if (gainMatch) {
+    return t('app.compactionInsufficientGain', {
+      before: fmt.format(Number(gainMatch[1])),
+      after: fmt.format(Number(gainMatch[2])),
+    })
+  }
+  if (CANCELLED_RE.test(trimmed)) return t('app.compactionCancelled')
+  const skippedMatch = SKIPPED_RE.exec(trimmed)
+  if (skippedMatch) return t('app.compactionSkipped', { reason: skippedMatch[1].trim() })
+  const failedMatch = FAILED_RE.exec(trimmed)
+  if (failedMatch) return t('app.compactionFailed', { reason: failedMatch[1].trim() })
+  if (compacted) return t('app.compactionDone')
+  return t('app.compaction', { outcome: trimmed })
 }
 
 export class Conversation extends ObservableStore {
@@ -1668,7 +1703,7 @@ export class Conversation extends ObservableStore {
         this.contextStale = env.compacted || this.contextStale
         this.notice(
           'info',
-          t('app.compaction', { reason: env.reason, outcome: env.outcome }),
+          formatCompactionNotice(env.outcome, env.compacted),
           runId,
           true,
         )

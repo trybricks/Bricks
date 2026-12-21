@@ -7,7 +7,6 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '$lib/components/ui/dropdown-menu'
 import { errorMessage } from '$lib/ipc/client'
@@ -93,7 +92,7 @@ export function AttachMenu({
         align="start"
         side="top"
         sideOffset={8}
-        className="min-w-52 rounded-xl p-1.5 shadow-float"
+        className="min-w-44 rounded-xl p-1 shadow-float"
         onCloseAutoFocus={(event) => {
           if (!suppressFocusReturnRef.current) return
           suppressFocusReturnRef.current = false
@@ -101,51 +100,50 @@ export function AttachMenu({
         }}
       >
         <DropdownMenuItem
-          className="h-9 gap-2.5 rounded-lg px-2.5 text-ui"
+          className="h-7 gap-2 rounded-md px-2 text-xs"
           onSelect={() => void pick('file')}
         >
-          <FileIcon className="text-sky-500" aria-hidden="true" />
+          <FileIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
           {t('composer.files')}
         </DropdownMenuItem>
         <DropdownMenuItem
-          className="h-9 gap-2.5 rounded-lg px-2.5 text-ui"
+          className="h-7 gap-2 rounded-md px-2 text-xs"
           onSelect={() => void pick('folder')}
         >
-          <FolderIcon className="text-amber-500" aria-hidden="true" />
+          <FolderIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
           {t('composer.folder')}
         </DropdownMenuItem>
-        <DropdownMenuSeparator />
         <DropdownMenuItem
-          className="h-9 gap-2.5 rounded-lg px-2.5 text-ui"
+          className="h-7 gap-2 rounded-md px-2 text-xs"
           onSelect={askBrowser}
         >
-          <GlobeIcon className="text-emerald-500" aria-hidden="true" />
+          <GlobeIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
           {t('common.browser')}
         </DropdownMenuItem>
         {onInsertToken && (
           <DropdownMenuItem
-            className="h-9 gap-2.5 rounded-lg px-2.5 text-ui"
+            className="h-7 gap-2 rounded-md px-2 text-xs"
             onSelect={() => triggerToken('@')}
           >
-            <AtSignIcon className="text-sky-500" aria-hidden="true" />
+            <AtSignIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
             {t('composer.mentionFile')}
           </DropdownMenuItem>
         )}
         {onOpenSkills && (
           <DropdownMenuItem
-            className="h-9 gap-2.5 rounded-lg px-2.5 text-ui"
+            className="h-7 gap-2 rounded-md px-2 text-xs"
             onSelect={triggerSkills}
           >
-            <SparklesIcon className="text-violet-500" aria-hidden="true" />
+            <SparklesIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
             {t('composer.useSkill')}
           </DropdownMenuItem>
         )}
         {onInsertToken && (
           <DropdownMenuItem
-            className="h-9 gap-2.5 rounded-lg px-2.5 text-ui"
+            className="h-7 gap-2 rounded-md px-2 text-xs"
             onSelect={() => triggerToken('/')}
           >
-            <SlashIcon className="text-muted-foreground" aria-hidden="true" />
+            <SlashIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
             {t('composer.runCommand')}
           </DropdownMenuItem>
         )}

@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Commit 284 (2026/12/21)
+
+- Drop the local CTauri path patch from `Cargo.toml`, relock CTauri crates to `origin/ctauri` (`37cf2d56`), and bump workspace/desktop versions from `2026.12.14` to `2026.12.21`.
+- Replace hardcoded local home paths in `render-links-runend.test.ts` with `/Users/dev`, and update updater/release URLs from `AshlarAI/Bricks` to `trybricks/Bricks`.
+- Add `setup-cef-linux` and `scan-artifacts` composite actions, streamline `release.yml` (36 to 17 jobs) with per-platform scans and release-only larger runners, and reuse `setup-cef-linux` in `ci.yml`.
+- Clear `bench/` and leave a placeholder `bench/README.md` for the upcoming benchmark suite.
+- Apply `cargo fmt --all`, commit desktop UI updates including `ModalityBadges.tsx`, align 8 frontend unit tests with current UI/behavior, stabilize `composer-palette-menu.test.ts`, and suppress `happy-dom` `Animation.cancel()` `AbortError` rejections in `setup-language.ts`.
+
 ### Commit 283 (2026/12/21)
 
 - Fix Git commit timestamps in `apps/bricks-desktop/src-tauri/src/git/parse.rs` by converting `%at` Unix seconds to milliseconds (`saturating_mul(1000)`), document `GitCommit.at` in `contract.rs`, and tighten `git::tests` assertions (fixing dates displayed as January 21, 1970).

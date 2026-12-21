@@ -173,10 +173,11 @@ describe('Composer `+` menu, `/` palette + skills, and bold skills indicator', (
 
 	it('updates AttachMenu, SkillPicker, and MentionPalette styling with browser, @mention, skills, and /commands triggers', () => {
 		const attachSrc = readSrc('lib/features/composer/AttachMenu.tsx');
-		expect(attachSrc).toContain('min-w-52 rounded-xl p-1.5 shadow-float');
+		expect(attachSrc).toContain('min-w-44 rounded-xl p-1 shadow-float');
 		expect(attachSrc).toContain('sideOffset={8}');
-		expect(attachSrc).toContain('h-9 gap-2.5 rounded-lg px-2.5 text-ui');
-		expect(attachSrc).toContain('DropdownMenuSeparator');
+		expect(attachSrc).toContain('h-7 gap-2 rounded-md px-2 text-xs');
+		expect(attachSrc).not.toContain('DropdownMenuSeparator');
+		expect(attachSrc).not.toMatch(/text-(sky|amber|emerald|violet)-500/);
 		expect(attachSrc).toContain('GlobeIcon');
 		expect(attachSrc).toContain('AtSignIcon');
 		expect(attachSrc).toContain('SparklesIcon');
@@ -303,13 +304,14 @@ describe('Composer `+` menu, `/` palette + skills, and bold skills indicator', (
 		// Typing `/` opens the palette and requests conversation skills.
 		await act(async () => {
 			setEditorText(editor, '/');
-			await new Promise((r) => setTimeout(r, 10));
 		});
 
-		expect(ipc.invoke).toHaveBeenCalledWith('session_command', {
-			sessionId: conv.sessionId,
-			command: { type: 'list_skills', query: '' },
-			display: null,
+		await vi.waitFor(() => {
+			expect(ipc.invoke).toHaveBeenCalledWith('session_command', {
+				sessionId: conv.sessionId,
+				command: { type: 'list_skills', query: '' },
+				display: null,
+			});
 		});
 
 		flushReact(() => {

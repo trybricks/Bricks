@@ -367,7 +367,8 @@ const FOUNDATION_HEAD: &str = "You are Bricks, a general-purpose assistant and a
 - Be concise and concrete: distinguish verified facts from inference, report real limitations, and cut filler, repeated conclusions, or routine offers to continue.
 - Use Markdown headings, lists, tables, or inline file paths only when they improve clarity.";
 
-const CLOSING_BULLET_WITH_WEB: &str = "- Check the codebase or official sources when facts may be outdated.";
+const CLOSING_BULLET_WITH_WEB: &str =
+    "- Check the codebase or official sources when facts may be outdated.";
 const CLOSING_BULLET_LOCAL: &str = "- Check the codebase when facts may be outdated.";
 
 /// `a, b, and c`.

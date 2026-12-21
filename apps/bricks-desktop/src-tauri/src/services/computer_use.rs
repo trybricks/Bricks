@@ -426,7 +426,10 @@ async fn connect() -> Result<Running, String> {
             let tools = bricks_tools::mcp_tool::tools_of(&manager).await;
             let has_packed = tools.iter().any(|t| is_allowed_packed_tool(t.name()));
             if !has_packed && !launched_daemon {
-                Some("running daemon serves legacy MCP surface instead of packed computer/apps".into())
+                Some(
+                    "running daemon serves legacy MCP surface instead of packed computer/apps"
+                        .into(),
+                )
             } else {
                 None
             }
@@ -639,11 +642,19 @@ mod tests {
         assert!(!installed_is_at_least(&old_inst, &bundled));
 
         let same_home = tmp.path().join("same_home");
-        let same_inst = Driver::at(fake_bundle(&same_home.join("Applications"), "0.79.3"), false).unwrap();
+        let same_inst = Driver::at(
+            fake_bundle(&same_home.join("Applications"), "0.79.3"),
+            false,
+        )
+        .unwrap();
         assert!(installed_is_at_least(&same_inst, &bundled));
 
         let newer_home = tmp.path().join("newer_home");
-        let newer_inst = Driver::at(fake_bundle(&newer_home.join("Applications"), "0.80.0"), false).unwrap();
+        let newer_inst = Driver::at(
+            fake_bundle(&newer_home.join("Applications"), "0.80.0"),
+            false,
+        )
+        .unwrap();
         assert!(installed_is_at_least(&newer_inst, &bundled));
     }
 

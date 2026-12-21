@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useState } from 'react'
+import { toast } from 'sonner'
 import { t, useLanguage } from '$lib/i18n/i18n'
 import { BrainIcon } from '$lib/components/icons'
 import * as Trace from '$lib/components/ui/trace'
@@ -99,13 +100,19 @@ export function AssistantMessage({ item, conversation, part = 'all' }: Assistant
         return
       }
       setLinkError(null)
-      reader.open({
-        sessionId,
-        projectId: projectId ?? null,
-        path: ref.path,
-        line: ref.line ?? null,
-        endLine: ref.endLine ?? null,
-      })
+      void reader
+        .openIfReadable({
+          sessionId,
+          projectId: projectId ?? null,
+          path: ref.path,
+          line: ref.line ?? null,
+          endLine: ref.endLine ?? null,
+        })
+        .then((result) => {
+          if (!result.ok) {
+            toast.error(result.error)
+          }
+        })
     },
     [sessionId, projectId],
   )

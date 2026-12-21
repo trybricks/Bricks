@@ -374,11 +374,8 @@ impl CdpPolicy for BricksCdpPolicy {
                 if method == "Page.navigate"
                     && let Some(tid) = target_id
                     && let Some(svc) = self.browser.upgrade()
-                    && let Some(initial_url) = svc
-                        .inner
-                        .lock()
-                        .find_tab(tid)
-                        .map(|t| t.info.url.clone())
+                    && let Some(initial_url) =
+                        svc.inner.lock().find_tab(tid).map(|t| t.info.url.clone())
                     && let Err(reason) = check_redirect_ssrf(&initial_url, raw_url)
                 {
                     return CdpPolicyDecision::Deny(reason);
@@ -423,11 +420,17 @@ impl BrowserService {
     }
 
     /// Lazily starts CTauri's loopback `cdp-automation` relay (`RemoteDebugging::Disabled`).
-    fn ensure_cdp_server(self: &Arc<Self>) -> Result<Arc<CdpAutomationHandle<tauri::DynRuntime>>, String> {
+    fn ensure_cdp_server(
+        self: &Arc<Self>,
+    ) -> Result<Arc<CdpAutomationHandle<tauri::DynRuntime>>, String> {
         if let Some(handle) = self.cdp_server.get() {
             return Ok(Arc::clone(handle));
         }
-        let token = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
+        let token = format!(
+            "{}{}",
+            uuid::Uuid::new_v4().simple(),
+            uuid::Uuid::new_v4().simple()
+        );
         let policy = Arc::new(BricksCdpPolicy {
             browser: Arc::downgrade(self),
         });
@@ -460,7 +463,9 @@ impl BrowserService {
                 let svc = weak_activate
                     .upgrade()
                     .ok_or_else(|| "browser service dropped".to_string())?;
-                svc.activate_tab(target_id).map(|_| ()).map_err(|e| e.message)
+                svc.activate_tab(target_id)
+                    .map(|_| ())
+                    .map_err(|e| e.message)
             })),
             ..Default::default()
         };
@@ -477,11 +482,8 @@ impl BrowserService {
         }
         let cdp = self.ensure_cdp_server()?;
         let session = format!("bricks-{}", std::process::id());
-        let runner = AgentBrowserRunner::new(
-            cdp.addr().port(),
-            cdp.auth_token().to_string(),
-            session,
-        )?;
+        let runner =
+            AgentBrowserRunner::new(cdp.addr().port(), cdp.auth_token().to_string(), session)?;
         let _ = self.agent_runner.set(runner.clone());
         Ok(self.agent_runner.get().cloned().unwrap_or(runner))
     }
@@ -642,9 +644,7 @@ impl BrowserService {
                 .to_string()
         };
 
-        if register_in_cdp
-            && let Ok(cdp) = self.ensure_cdp_server()
-        {
+        if register_in_cdp && let Ok(cdp) = self.ensure_cdp_server() {
             let _ = cdp.register_target(
                 tab_id.clone(),
                 webview.clone(),
@@ -915,8 +915,12 @@ impl BrowserService {
             .map_err(|e| error(IpcErrorCode::Internal, e))?;
         let bytes = tokio::fs::read(&path).await;
         let _ = tokio::fs::remove_file(&path).await;
-        let bytes = bytes
-            .map_err(|e| error(IpcErrorCode::Internal, format!("failed to read screenshot: {e}")))?;
+        let bytes = bytes.map_err(|e| {
+            error(
+                IpcErrorCode::Internal,
+                format!("failed to read screenshot: {e}"),
+            )
+        })?;
         Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
     }
 
@@ -1598,19 +1602,11 @@ mod tests {
             CdpPolicyDecision::Deny(_)
         ));
         assert!(matches!(
-            policy.authorize_command(
-                None,
-                "Browser.grantPermissions",
-                &serde_json::json!({})
-            ),
+            policy.authorize_command(None, "Browser.grantPermissions", &serde_json::json!({})),
             CdpPolicyDecision::Deny(_)
         ));
         assert!(matches!(
-            policy.authorize_command(
-                None,
-                "Browser.setDownloadBehavior",
-                &serde_json::json!({})
-            ),
+            policy.authorize_command(None, "Browser.setDownloadBehavior", &serde_json::json!({})),
             CdpPolicyDecision::Deny(_)
         ));
         assert!(matches!(

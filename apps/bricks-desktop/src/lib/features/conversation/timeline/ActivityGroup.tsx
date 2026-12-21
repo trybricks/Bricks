@@ -91,8 +91,8 @@ function groupDescription(group: ActivityGroupData): string | null {
 export function ActivityGroup({ group, conversation }: ActivityGroupProps) {
   useLanguage()
   const { summary } = group
-  const defaultOpen = summary.state === 'running' || summary.state === 'error'
-  // Open while running or in error, folded when ok; a manual toggle sticks until the state changes.
+  const defaultOpen = summary.state === 'running'
+  // Open while running, folded otherwise; a manual toggle sticks until the state changes.
   const [override, setOverride] = useState<{ forState: ActivitySummary['state']; open: boolean } | null>(
     null,
   )
@@ -104,11 +104,7 @@ export function ActivityGroup({ group, conversation }: ActivityGroupProps) {
   const editSummary = group.category === 'edit' ? summary.editSummary : null
   const showDiffStat =
     editSummary !== null && editSummary.additions !== null && editSummary.deletions !== null
-  const status =
-    summary.state === 'running' ? 'running' : summary.state === 'error' ? 'error' : undefined
-  const hasTestFailureSummary =
-    group.category === 'verify' && summary.testCounts !== null && summary.testCounts.failed > 0
-  const showCommandFailureCount = group.category === 'verify' && summary.testCounts !== null
+  const status = summary.state === 'running' ? 'running' : undefined
 
   return (
     <Trace.Root data-slot="activity-group" data-category={group.category} data-state={summary.state}>
@@ -128,16 +124,6 @@ export function ActivityGroup({ group, conversation }: ActivityGroupProps) {
             {description && <Trace.Description>{description}</Trace.Description>}
             {summary.state === 'running' && (
               <Dotm3x3_20 dotSize={2.5} cellPadding={1} ariaLabel="" className="shrink-0 text-info" />
-            )}
-            {summary.state === 'error' && !hasTestFailureSummary && (
-              <Trace.Description>
-                {t(
-                  showCommandFailureCount
-                    ? 'conversation.activityCommandsFailed'
-                    : 'conversation.activityFailed',
-                  { count: summary.failedCount },
-                )}
-              </Trace.Description>
             )}
             {summary.state === 'interrupted' && (
               <Trace.Description>{t('common.interrupted')}</Trace.Description>

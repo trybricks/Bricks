@@ -365,7 +365,7 @@ describe('ActivityGroup rendering', () => {
 		expect(visibleText()).toContain('2 commandes');
 	});
 
-	it('auto-opens error groups and shows failure count without durations', () => {
+	it('keeps groups with failed tools folded, neutral, and uncontaminated without durations', () => {
 		const items: TimelineItem[] = [
 			makeTool({
 				id: 't1',
@@ -387,14 +387,21 @@ describe('ActivityGroup rendering', () => {
 		const conv = makeConversation(items);
 		mountGroup(requireGroup(items), conv);
 
-		expect(firstTrigger().getAttribute('aria-expanded')).toBe('true');
-		expect(target.querySelector('[data-status="error"]')).not.toBeNull();
+		expect(firstTrigger().getAttribute('aria-expanded')).toBe('false');
+		expect(target.querySelector('[data-status="error"]')).toBeNull();
 		const text = visibleText();
-		expect(text).toContain('1 échec');
+		expect(text).not.toContain('1 échec');
 		expect(text).not.toMatch(/\d+\s*(ms|s)\b/);
+
+		flushReact(() => {
+			firstTrigger().click();
+		});
+		expect(target.querySelector('[data-status="error"]')).toBeNull();
+		expect(target.querySelector('[data-variant="destructive"]')).toBeNull();
+		expect(visibleText()).toMatch(/Failed|Échec/);
 	});
 
-	it('omits duplicate failure badge on verify groups when test counts already report failures', () => {
+	it('keeps verify groups folded and neutral while preserving parsed test counts', () => {
 		const items: TimelineItem[] = [
 			makeTool({
 				id: 'v1',
@@ -413,8 +420,8 @@ describe('ActivityGroup rendering', () => {
 		];
 		mountGroup(requireGroup(items), makeConversation(items));
 
-		expect(firstTrigger().getAttribute('aria-expanded')).toBe('true');
-		expect(target.querySelector('[data-status="error"]')).not.toBeNull();
+		expect(firstTrigger().getAttribute('aria-expanded')).toBe('false');
+		expect(target.querySelector('[data-status="error"]')).toBeNull();
 		const text = visibleText();
 		expect(text).toContain('20 réussis, 2 échoués');
 		expect(text).not.toContain('1 échec');
@@ -451,7 +458,7 @@ describe('ActivityGroup rendering', () => {
 		expect(contentInner!.className).not.toContain('border-border/60');
 	});
 
-	it('disambiguates failed verify command count when test counts only report passed tests', () => {
+	it('keeps verify groups folded without failed command badge when a test command exits in error', () => {
 		const items: TimelineItem[] = [
 			makeTool({
 				id: 'v1',
@@ -470,10 +477,11 @@ describe('ActivityGroup rendering', () => {
 		];
 		mountGroup(requireGroup(items), makeConversation(items));
 
-		expect(firstTrigger().getAttribute('aria-expanded')).toBe('true');
+		expect(firstTrigger().getAttribute('aria-expanded')).toBe('false');
+		expect(target.querySelector('[data-status="error"]')).toBeNull();
 		const text = visibleText();
 		expect(text).toContain('49 réussis');
-		expect(text).toContain('1 commande échouée');
+		expect(text).not.toContain('1 commande échouée');
 		expect(text).not.toContain('1 échec');
 	});
 

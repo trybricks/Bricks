@@ -179,8 +179,8 @@ export function ModelSelect({
           className="group/model inline-flex h-control-md max-w-72 min-w-0 items-center gap-1.5 rounded-lg px-2 text-ui text-foreground outline-none hover:bg-element-hover focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 data-[state=open]:bg-element-selected"
           aria-label={t('composer.model', { label: currentLevel ? `${name} ${currentLevel}` : name })}
         >
-          {currentEntry?.meta.labLogo && (
-            <ProviderLogo logo={currentEntry.meta.labLogo} className="size-3.5" />
+          {currentEntry?.meta.displayLogo && (
+            <ProviderLogo logo={currentEntry.meta.displayLogo} className="size-3.5" />
           )}
           <span className="truncate">{name}</span>
           {currentLevel && <span className="shrink-0 text-muted-foreground">{currentLevel}</span>}
@@ -271,7 +271,7 @@ export function ModelSelect({
                                   void pick(model.selection, modelLevel)
                                 }
                               >
-                                <ProviderLogo logo={meta.labLogo} className="size-4" />
+                                <ProviderLogo logo={meta.displayLogo} className="size-4" />
                                 <div className="min-w-0 flex-1">
                                   <span className="block truncate">{model.name}</span>
                                   {subtitle && (

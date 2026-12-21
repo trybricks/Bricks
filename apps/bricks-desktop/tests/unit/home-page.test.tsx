@@ -84,9 +84,9 @@ describe('HomePage', () => {
 		expect(buttons).toHaveLength(4);
 		expect(buttons.map((b) => b.getAttribute('aria-label'))).toEqual([
 			t('home.tileNew'),
+			t('home.tileResume'),
 			t('home.tileSessions'),
 			t('home.tileSettings'),
-			t('home.tileResume'),
 		]);
 		for (const btn of buttons) {
 			expect(btn.textContent?.trim()).toBe('');
@@ -101,10 +101,10 @@ describe('HomePage', () => {
 
 		mountHome();
 		let buttons = Array.from(target.querySelectorAll('nav button')) as HTMLButtonElement[];
-		expect(buttons[3].disabled).toBe(true);
-		expect(buttons[3].getAttribute('aria-label')).toBe(t('home.tileResumeUnavailable'));
+		expect(buttons[1].disabled).toBe(true);
+		expect(buttons[1].getAttribute('aria-label')).toBe(t('home.tileResumeUnavailable'));
 
-		flushReact(() => buttons[3].click());
+		flushReact(() => buttons[1].click());
 		expect(resumeSpy).not.toHaveBeenCalled();
 
 		// Wire a valid resumable session via prefs.last_session_id.
@@ -114,16 +114,16 @@ describe('HomePage', () => {
 		});
 
 		buttons = Array.from(target.querySelectorAll('nav button')) as HTMLButtonElement[];
-		expect(buttons[3].disabled).toBe(false);
-		expect(buttons[3].getAttribute('aria-label')).toBe(t('home.tileResume'));
+		expect(buttons[1].disabled).toBe(false);
+		expect(buttons[1].getAttribute('aria-label')).toBe(t('home.tileResume'));
 
 		flushReact(() => buttons[0].click());
 		expect(newSpy).toHaveBeenCalledTimes(1);
 		flushReact(() => buttons[1].click());
-		expect(sessionsSpy).toHaveBeenCalledTimes(1);
-		flushReact(() => buttons[2].click());
-		expect(settingsSpy).toHaveBeenCalledTimes(1);
-		flushReact(() => buttons[3].click());
 		expect(resumeSpy).toHaveBeenCalledTimes(1);
+		flushReact(() => buttons[2].click());
+		expect(sessionsSpy).toHaveBeenCalledTimes(1);
+		flushReact(() => buttons[3].click());
+		expect(settingsSpy).toHaveBeenCalledTimes(1);
 	});
 });

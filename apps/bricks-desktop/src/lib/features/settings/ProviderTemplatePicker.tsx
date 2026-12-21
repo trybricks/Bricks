@@ -28,6 +28,7 @@ import type { ProviderTemplate } from '$lib/ipc/bindings/ProviderTemplate'
 import type { ProviderView } from '$lib/ipc/bindings/ProviderView'
 import { cn } from '$lib/utils'
 import { formatPrice } from './format'
+import ModalityBadges from './ModalityBadges'
 import ProviderLogo from './ProviderLogo'
 import { keyProblem, protocolLabel } from './models'
 import { compactCount } from './usage'
@@ -374,7 +375,7 @@ export function ProviderTemplatePicker({
             <div className="flex flex-col gap-1.5">
               {filteredModels.map((model) => {
                 const checked = selectedIds.has(model.id)
-                const labLogo = model.lab_logo ?? chosen.logo
+                const rowLogo = chosen.logo ?? model.lab_logo
                 return (
                   <label
                     key={model.id}
@@ -392,29 +393,20 @@ export function ProviderTemplatePicker({
                     />
                     <div className="flex min-w-0 flex-1 flex-col gap-1">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <ProviderLogo logo={labLogo} className="size-3.5" />
+                        <ProviderLogo logo={rowLogo} className="size-3.5" />
                         <span className="truncate text-xs font-medium text-foreground">
                           {model.name}
                         </span>
                         <span className="font-mono text-xs text-muted-foreground">{model.id}</span>
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-                        {model.release_date && <span>{model.release_date}</span>}
                         <Badge variant="outline">
                           {compactCount(model.context_window || model.max_input_tokens, locale)}
                         </Badge>
-                        {model.reasoning && (
-                          <Badge variant="outline">{t('settings.reasoningCap')}</Badge>
-                        )}
-                        {model.tool_call && (
-                          <Badge variant="outline">{t('settings.toolCallCap')}</Badge>
-                        )}
-                        {model.structured_output && (
-                          <Badge variant="outline">{t('settings.structuredOutputCap')}</Badge>
-                        )}
-                        {model.input_modalities.includes('image') && (
-                          <Badge variant="outline">{t('settings.vision')}</Badge>
-                        )}
+                        <ModalityBadges
+                          input={model.input_modalities}
+                          output={model.output_modalities}
+                        />
                         {model.pricing && (
                           <span className="tabular-nums">
                             {t('settings.inputOutputCache', {

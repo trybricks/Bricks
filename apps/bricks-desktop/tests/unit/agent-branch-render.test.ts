@@ -235,9 +235,12 @@ describe('AgentBranch: live thinking, text deltas, and stream retry', () => {
 		expect(thinkingNode!.getAttribute('data-state')).toBe('open');
 		expect(text()).toContain('First thought');
 
-		// Subsequent thinking deltas stream live into the open collapsible.
+		// Subsequent thinking deltas stream live into the open collapsible (throttled at 16 ms).
 		flushReact(() => {
 			conv.apply(feed.next({ type: 'agent_thinking_delta', agent_id: AGENT, text: 'second part' }));
+		});
+		await act(async () => {
+			await new Promise((r) => setTimeout(r, 40));
 		});
 		expect(text()).toContain('First thought second part');
 

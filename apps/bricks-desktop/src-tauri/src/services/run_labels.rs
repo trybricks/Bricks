@@ -49,9 +49,7 @@ fn user_prompt_text(m: &Message) -> String {
         MessageContent::Blocks(blocks) => blocks
             .iter()
             .filter_map(|b| match b {
-                ContentBlock::Text { text } if !is_engine_context_note(text) => {
-                    Some(text.as_str())
-                }
+                ContentBlock::Text { text } if !is_engine_context_note(text) => Some(text.as_str()),
                 _ => None,
             })
             .collect::<Vec<_>>()
@@ -392,7 +390,8 @@ mod tests {
                 text: "Relance les tests".into(),
             },
             ContentBlock::Text {
-                text: "<project_instructions delta=\"true\">\nupdated\n</project_instructions>".into(),
+                text: "<project_instructions delta=\"true\">\nupdated\n</project_instructions>"
+                    .into(),
             },
             ContentBlock::Text {
                 text: "<git_status_delta>\nM src/lib.rs\n</git_status_delta>".into(),

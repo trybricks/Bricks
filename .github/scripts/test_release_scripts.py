@@ -120,7 +120,7 @@ class UpdaterManifestTests(unittest.TestCase):
                 assets_dir=assets,
                 version="v2026.11.14",
                 tag="v2026.11.14",
-                repo="AshlarAI/Bricks",
+                repo="trybricks/Bricks",
                 pub_date="2026-11-14T20:00:00Z",
                 notes="First CalVer release",
             )
@@ -132,7 +132,7 @@ class UpdaterManifestTests(unittest.TestCase):
                 platforms["darwin-aarch64"],
                 {
                     "signature": "sig-0",
-                    "url": "https://github.com/AshlarAI/Bricks/releases/download/v2026.11.14/Bricks_2026.11.14_macos-arm64.app.tar.gz",
+                    "url": "https://github.com/trybricks/Bricks/releases/download/v2026.11.14/Bricks_2026.11.14_macos-arm64.app.tar.gz",
                 },
             )
             self.assertEqual(platforms["windows-x86_64-nsis"]["signature"], "sig-1")
@@ -148,7 +148,7 @@ class UpdaterManifestTests(unittest.TestCase):
                     assets_dir=assets,
                     version="2026.11.14",
                     tag="v2026.11.14",
-                    repo="AshlarAI/Bricks",
+                    repo="trybricks/Bricks",
                     pub_date="2026-11-14T20:00:00Z",
                 )
 

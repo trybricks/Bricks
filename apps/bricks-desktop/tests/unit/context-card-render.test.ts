@@ -58,52 +58,48 @@ const rowText = (li: HTMLElement) =>
 describe('the share and the figures', () => {
 	it('shows the share of the occupation and the figures in short', () => {
 		render(conversationWith(statusOf()));
-		expect(target.textContent).toContain('35 % utilisé');
+		expect(target.textContent).toContain('35%');
 		expect(target.textContent).toContain('349.6k / 1M');
 	});
 
-	it('the meter carries the share as its value and the figures as its text', () => {
+	it('the meter carries the share as its value and its text', () => {
 		render(conversationWith(statusOf()));
 		expect(meter().getAttribute('aria-valuenow')).toBe('35');
-		expect(meter().getAttribute('aria-valuetext')).toBe('35 % (349.6k / 1M)');
+		expect(meter().getAttribute('aria-valuetext')).toBe('35%');
 	});
 
-	it('a stale measure reads dashes, and the meter is empty', () => {
+	it('a stale measure reads dashes, and hides the value readout', () => {
 		render(conversationWith(statusOf({ conversation: 600, tool_results: 400 }), true));
-		expect(target.textContent).toContain('— utilisé');
 		expect(target.textContent).toContain('— / —');
-		expect(meter().children.length).toBe(0);
+		expect(target.querySelector('.slosh-gauge__value')).toBeNull();
 		expect(list()).toBeNull();
 	});
 });
 
-describe('without a breakdown: one plain bar, no list', () => {
-	it('draws one bar at the share and shows no source list', () => {
+describe('without a breakdown: gauge only, no list', () => {
+	it('renders the slosh gauge at the rounded share without a source list', () => {
 		render(conversationWith(statusOf()));
-		const bar = meter().firstElementChild as HTMLElement;
-		expect(bar).not.toBeNull();
-		expect(parseFloat(bar.style.width)).toBeCloseTo(34.96, 1);
-		expect(bar.children.length).toBe(0);
+		expect(meter().getAttribute('aria-valuenow')).toBe('35');
+		expect(target.querySelector('.slosh-gauge__value')).not.toBeNull();
 		expect(list()).toBeNull();
 	});
 });
 
-describe('with a breakdown: the bar is split and the list names each source', () => {
-	it('lists each source that counted text, with its figure and its share', () => {
+describe('with a breakdown: the list names each source', () => {
+	it('lists each source that counted text, with its share', () => {
 		render(conversationWith(statusOf({ conversation: 600, tool_results: 400 })));
 		const items = [...target.querySelectorAll<HTMLElement>('[aria-label="Répartition du contexte"] li')];
 		expect(items.map(rowText)).toEqual([
-			'Messages 209.8k 60,0 %',
-			'Sorties d’outils 139.8k 40,0 %',
+			'Messages 60,0 %',
+			'Sorties d’outils 40,0 %',
 			'Espace libre 650.4k'
 		]);
 	});
 
-	it('splits the bar into one segment per listed source', () => {
+	it('keeps the gauge meter at the overall occupation share', () => {
 		render(conversationWith(statusOf({ conversation: 600, tool_results: 400 })));
-		const bar = meter().firstElementChild as HTMLElement;
-		expect(bar.children.length).toBe(2);
-		expect(parseFloat(bar.style.width)).toBeCloseTo(34.96, 1);
+		expect(meter().getAttribute('aria-valuenow')).toBe('35');
+		expect(meter().getAttribute('aria-valuetext')).toBe('35%');
 	});
 
 	it('lists only the sources that counted text', () => {
