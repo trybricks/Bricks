@@ -2186,10 +2186,11 @@ export class Conversation extends ObservableStore {
     return this.run(runId)
   }
 
-  /** Counts each edit operation of an applied change once (`operationKey`). */
+  /** Counts each main-agent edit operation of an applied change once (`operationKey`).
+   * Sub-agent edits are excluded so isolated worktree changes do not pollute the turn card. */
   private recordEdit(env: Extract<Envelope, { type: 'edit_applied' }>, runId: string | undefined) {
-    const owner = env.agent_id ? this.agents.get(env.agent_id)?.spawn.root_run_id : undefined
-    const run = this.liveRun(owner ?? runId)
+    if (env.agent_id) return
+    const run = this.liveRun(runId)
     if (!run) return
     const counted = this.operationsOf(run.runId)
     const files = new Map(run.files)

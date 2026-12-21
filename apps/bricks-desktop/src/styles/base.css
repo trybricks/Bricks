@@ -82,6 +82,17 @@
 	vertical-align: middle;
 }
 
+/* Reader in-file search highlights via CSS Custom Highlight API. */
+::highlight(reader-search-match) {
+	background-color: color-mix(in oklch, var(--warning, oklch(0.8 0.16 80)) 35%, transparent);
+	color: inherit;
+}
+
+::highlight(reader-search-active) {
+	background-color: color-mix(in oklch, var(--warning, oklch(0.8 0.16 80)) 72%, transparent);
+	color: oklch(0.15 0 0);
+}
+
 /* Theme changes cross-fade; nothing moves with reduced motion. */
 ::view-transition-old(root),
 ::view-transition-new(root) {

@@ -13,7 +13,7 @@ import {
   type QuestionItem,
   type ToolItem,
 } from '$lib/state/conversation'
-import { formatBytes, formatToolName, isRecord, prettyJson } from '../format'
+import { formatToolName, isRecord, prettyJson } from '../format'
 import { isShellTool } from '../operations'
 import EditRow from './EditRow'
 import ToolImage from './ToolImage'
@@ -158,8 +158,6 @@ export function ToolRow({ item, conversation, compact = false }: ToolRowProps) {
     lineState === 'running' ? 'running' : lineState === 'failed' ? 'error' : undefined
   const Icon = toolIcon(currentItem.name)
   const title = formatToolName(currentItem.name)
-  const streamingBytes = currentItem.streamingBytes ?? 0
-  const streamingSize = streamingBytes > 0 ? formatBytes(streamingBytes) : t('catalog.b', { n: 0 })
   const showsImage =
     currentItem.status === 'ok' &&
     (currentItem.name === 'ViewImage' ||
@@ -179,14 +177,6 @@ export function ToolRow({ item, conversation, compact = false }: ToolRowProps) {
       <Trace.Title title={title !== currentItem.name ? currentItem.name : undefined}>
         {title}
       </Trace.Title>
-      {currentItem.inputStreaming && lineState === 'running' && (
-        <Trace.Description>
-          {t('conversation.toolStreamingStats', {
-            count: currentItem.streamingLines ?? 0,
-            size: streamingSize,
-          })}
-        </Trace.Description>
-      )}
       {lineState === 'running' && (
         <Dotm3x3_20 dotSize={2.5} cellPadding={1} ariaLabel="" className="shrink-0 text-info" />
       )}

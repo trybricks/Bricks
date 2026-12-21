@@ -134,6 +134,9 @@ class AppStore extends ObservableStore {
   activeSideQuestionId: string | null = null
   /** Active sub-agent identifier displayed in the side panel. */
   activeSubagentId: string | null = null
+  /** Optional turn/file focus when opening Review from a turn summary card. */
+  changesFocus: { runId: string | null; filePath: string | null; seq: number } | null = null
+  private changesFocusSeq = 0
   /** Images queued from external UI actions (e.g. browser screenshot capture) for the active composer. */
   pendingComposerImages: { id: string; name: string; dataBase64: string }[] = []
 
@@ -275,6 +278,26 @@ class AppStore extends ObservableStore {
     this.trackSideView(view)
     if (this.rightView === view) return
     this.rightView = view
+    this.emit()
+  }
+
+  /** Opens the Review panel, optionally focused on one turn and one file. */
+  openChangesReview(target?: { runId?: string | null; filePath?: string | null }) {
+    this.changesFocusSeq += 1
+    this.changesFocus = {
+      runId: target?.runId ?? null,
+      filePath: target?.filePath ?? null,
+      seq: this.changesFocusSeq,
+    }
+    this.lastSidePanelView = 'changes'
+    this.trackSideView('changes')
+    this.rightView = 'changes'
+    this.emit()
+  }
+
+  clearChangesFocus() {
+    if (!this.changesFocus) return
+    this.changesFocus = null
     this.emit()
   }
 

@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Commit 283 (2026/12/21)
+
+- Fix Git commit timestamps in `apps/bricks-desktop/src-tauri/src/git/parse.rs` by converting `%at` Unix seconds to milliseconds (`saturating_mul(1000)`), document `GitCommit.at` in `contract.rs`, and tighten `git::tests` assertions (fixing dates displayed as January 21, 1970).
+- Update `ReaderPanel.tsx`: remove redundant path display from the mode bar, fix file-filter pill dark-mode input colors (`dark:bg-transparent` with omnibox pill styling), add a `⋮` dropdown menu (`Copy path`, `Copy content`, `Download file`, `Search`), and add an omnibox-styled in-file search bar (`⌘F`/`Ctrl+F`) supporting virtualized source and rendered preview highlighting via CSS Custom Highlight API (`base.css`), plus `reader-panel-helpers.test.ts`.
+- Remove the redundant inner terminal tab switcher from `TerminalPanel.tsx` (leaving `SidePanelTabBar` as the single terminal tab strip while keeping `cwd`, new-terminal, and hide controls).
+- Remove the streaming line/byte counter (`toolStreamingStats`) from `ToolRow.tsx` and update `streaming-tool-input.test.ts` and i18n messages.
+- Remove the browser agent-control banner and its unused i18n keys from `BrowserPanel.tsx` and update `browser-panel.test.ts`.
+- Redesign `RunEndCard.tsx` collapsed by default with a `Review` button, project-relative folders (no raw absolute paths), right-aligned `DiffStat`, far-right Finder button, and sub-agent edit exclusion (`conversation.ts` + `RunEndCard.tsx`). Add `changesFocus` in `app.ts`, turn/sub-agent filtering and auto-expanded rows in `conversation-changes.ts` / `ConversationChanges.tsx` / `FileChangeRow.tsx`, and a native compact Git status strip in `ChangesPanel.tsx`. Update `render-links-runend.test.ts`, `en.ts`, and `fr.ts`.
+
 ### Commit 282 (2026/12/21)
 
 - Replace `BRICKS_INTRODUCTION` and `FOUNDATION_HEAD` in `crates/bricks-agent/src/system_prompt.rs` with the concise anti-overthinking foundation (`Control and safety`, `Execution`, `Writing`), group conditional tool bullets under a dedicated `## Tools` heading, drop the rigid `file:///` link requirement from `CLOSING_BULLET_*`, and update `bricks_foundation.txt`.

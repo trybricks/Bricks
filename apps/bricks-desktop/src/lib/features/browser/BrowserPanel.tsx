@@ -1,21 +1,18 @@
 // Integrated browser panel for the right column: navigation toolbar (omnibox,
-// screenshot-to-attachments camera button, downloads menu, open-external),
-// agent-control banner, and native child webview viewport.
+// screenshot-to-attachments camera button, downloads menu, open-external)
+// and native child webview viewport.
 // Browser tabs live in the global top-bar SidePanelTabBar.
 
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import {
   ArrowLeftIcon,
   ArrowRightIcon,
-  BotIcon,
   CameraIcon,
   CheckCircle2Icon,
   DownloadIcon,
   ExternalLinkIcon,
   FolderOpenIcon,
   GlobeIcon,
-  PauseIcon,
-  PlayIcon,
   PlusIcon,
   RotateCwIcon,
   Trash2Icon,
@@ -23,7 +20,6 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { t, useLanguage } from '$lib/i18n/i18n'
-import { Badge } from '$lib/components/ui/badge'
 import { Button } from '$lib/components/ui/button'
 import {
   DropdownMenu,
@@ -101,7 +97,6 @@ export function BrowserPanel({ onHome: _onHome }: BrowserPanelProps = {}) {
   }, [activeTab?.id, activeTab?.url])
 
   const hasTabs = state.tabs.length > 0
-  const showAgentBanner = Boolean(activeTab?.controlled_by_agent || state.agent_paused)
   const downloads = state.downloads ?? []
   const hasActiveDownloads = downloads.some((d) => d.status === 'downloading')
 
@@ -342,40 +337,6 @@ export function BrowserPanel({ onHome: _onHome }: BrowserPanelProps = {}) {
                 {t('browser.openExternal')}
               </TooltipContent>
             </Tooltip>
-          </div>
-          <Separator />
-        </>
-      )}
-
-      {/* Agent-control banner (without raw agent ID) */}
-      {showAgentBanner && (
-        <>
-          <div className="flex shrink-0 items-center justify-between gap-2 bg-muted/40 px-2.5 py-1.5">
-            <Badge variant={state.agent_paused ? 'secondary' : 'default'}>
-              <BotIcon aria-hidden="true" />
-              <span>{state.agent_paused ? t('browser.agentPaused') : t('browser.controlledByAgent')}</span>
-            </Badge>
-            {state.agent_paused ? (
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                onClick={() => void browser.resumeAgent()}
-              >
-                <PlayIcon aria-hidden="true" />
-                {t('browser.resumeAgent')}
-              </Button>
-            ) : (
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                onClick={() => void browser.pauseAgent()}
-              >
-                <PauseIcon aria-hidden="true" />
-                {t('browser.pauseAgent')}
-              </Button>
-            )}
           </div>
           <Separator />
         </>

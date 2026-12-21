@@ -507,6 +507,7 @@ pub struct GitCommit {
     pub hash: String,
     pub short: String,
     pub author: String,
+    /// Commit author timestamp in Unix milliseconds.
     #[ts(type = "number")]
     pub at: i64,
     pub subject: String,

@@ -344,10 +344,10 @@ describe('BrowserPanel agent banner', () => {
     globalThis.ResizeObserver = originalResizeObserver
   })
 
-  it('shows the compact agent banner when controlled_by_agent is set', async () => {
+  it('renders no agent-control banner when controlled_by_agent or agent_paused is set', async () => {
     browser.applyState(
       makeState({
-        agent_paused: false,
+        agent_paused: true,
         tabs: [
           {
             id: 'tab-1',
@@ -368,21 +368,9 @@ describe('BrowserPanel agent banner', () => {
     await tickReact()
 
     expect(target.querySelector('[data-slot="alert"]')).toBeNull()
-    expect(target.textContent).toContain('Controlled by agent')
-    expect(target.textContent).toContain('Pause agent')
-  })
-
-  it('shows resume control when agent_paused is true', async () => {
-    browser.applyState(makeState({ agent_paused: true, state_seq: 104 }))
-    mounted = mountReact(BrowserPanelHarness, { target })
-    await tickReact()
-
-    const resumeButton = [...target.querySelectorAll('button')].find((b) =>
-      b.textContent?.includes('Resume agent'),
-    ) as HTMLButtonElement | undefined
-    expect(resumeButton).toBeDefined()
-    flushReact(() => resumeButton?.click())
-    await tickReact()
-    expect(ipcMocks.invoke).toHaveBeenCalledWith('browser_agent_resume', undefined)
+    expect(target.textContent).not.toContain('Controlled by agent')
+    expect(target.textContent).not.toContain('Agent paused')
+    expect(target.textContent).not.toContain('Pause agent')
+    expect(target.textContent).not.toContain('Resume agent')
   })
 })

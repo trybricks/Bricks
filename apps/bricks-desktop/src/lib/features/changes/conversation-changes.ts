@@ -54,15 +54,27 @@ export interface RunGroup {
   files: FileView[]
 }
 
+export interface ConversationChangesOptions {
+  /** Keep only operations belonging to this turn (`runId`). */
+  runId?: string | null
+  /** Exclude sub-agent operations (`agentId !== null`). */
+  excludeSubagents?: boolean
+}
+
 export function conversationChanges(
   items: readonly TimelineItem[],
   records: readonly ChangeRecord[],
   runStart: (runId: string) => number | undefined,
+  options?: ConversationChangesOptions,
 ): RunGroup[] {
+  const onlyRunId = options?.runId ?? null
+  const excludeSubagents = options?.excludeSubagents === true
   const operations: OperationView[] = []
   const counted = new Set<string>()
 
   for (const record of records) {
+    if (onlyRunId !== null && record.run_id !== onlyRunId) continue
+    if (excludeSubagents && record.agent_id !== null) continue
     for (const file of record.files) {
       const key = operationKey(record.agent_id, record.tool_call_id, file.path)
       if (counted.has(key)) continue
@@ -87,6 +99,8 @@ export function conversationChanges(
 
   for (const item of items) {
     if (item.kind !== 'edit') continue
+    if (onlyRunId !== null && (item.runId ?? null) !== onlyRunId) continue
+    if (excludeSubagents && (item.agentId ?? null) !== null) continue
     for (const file of item.files) {
       const key = operationKey(item.agentId, item.toolCallId, file.path)
       if (counted.has(key)) continue

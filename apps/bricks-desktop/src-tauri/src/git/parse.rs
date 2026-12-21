@@ -193,6 +193,7 @@ fn counts(added: &str, removed: &str) -> Counts {
 
 /// Parse `git log -z --format=%H%x00%h%x00%an%x00%at%x00%s`. Fields are
 /// NUL-separated and so are records: a fixed run of five tokens per commit.
+/// `%at` is Unix seconds; `GitCommit.at` is Unix milliseconds.
 pub(super) fn parse_log_z(input: &[u8]) -> Vec<GitCommit> {
     let mut fields: Vec<String> = input
         .split(|b| *b == 0)
@@ -210,7 +211,7 @@ pub(super) fn parse_log_z(input: &[u8]) -> Vec<GitCommit> {
             hash: c[0].clone(),
             short: c[1].clone(),
             author: c[2].clone(),
-            at: c[3].parse().unwrap_or(0),
+            at: c[3].parse::<i64>().unwrap_or(0).saturating_mul(1000),
             subject: c[4].clone(),
         })
         .collect()
@@ -402,7 +403,7 @@ mod tests {
         assert_eq!(commits.len(), 2);
         assert_eq!(commits[0].short, "aa");
         assert_eq!(commits[0].author, "Ada Lovelace");
-        assert_eq!(commits[0].at, 1700000000);
+        assert_eq!(commits[0].at, 1_700_000_000_000);
         assert_eq!(commits[1].subject, "");
     }
 
