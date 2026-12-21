@@ -79,24 +79,6 @@ describe('updates helpers', () => {
 })
 
 describe('updater UI placement', () => {
-  it('places a sober monochrome Download update icon button next to Settings in NavigationPanel without border-t', () => {
-    const nav = readFileSync(
-      resolve(import.meta.dirname, '../../src/lib/features/navigation/NavigationPanel.tsx'),
-      'utf8',
-    )
-    expect(nav).toMatch(/import\s*\{[^}]*\bDownloadIcon\b[^}]*\}\s*from '\$lib\/components\/icons'/)
-    expect(nav).not.toContain('updates.shortButton')
-    expect(nav).not.toContain('text-emerald-600')
-    expect(nav).not.toContain('bg-emerald-600')
-    expect(nav).toContain('flex-1 justify-start text-ui')
-    const footerStart = nav.indexOf('flex items-center gap-1.5')
-    expect(footerStart).toBeGreaterThan(-1)
-    const footer = nav.slice(footerStart)
-    expect(footer).toContain('ui.setSettingsOpen(true)')
-    expect(footer).toContain('{showUpdateButton && (')
-    expect(footer).not.toContain('border-t')
-  })
-
   it('places a shadcn/ui update check button in ApplicationSettings', () => {
     const settings = readFileSync(
       resolve(import.meta.dirname, '../../src/lib/features/settings/ApplicationSettings.tsx'),

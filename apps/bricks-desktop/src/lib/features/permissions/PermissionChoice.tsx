@@ -36,7 +36,7 @@ export function PermissionChoice({ conversation }: PermissionChoiceProps) {
   return (
     <section
       aria-labelledby="permission-choice"
-      className="mx-auto flex w-full max-w-3xl flex-wrap items-center gap-x-3 gap-y-2 px-4 pt-2 text-sm"
+      className="mx-auto flex w-full max-w-[var(--conversation-max-width)] flex-wrap items-center gap-x-3 gap-y-2 px-4 pt-2 text-sm"
     >
       <ShieldQuestionIcon className="size-4 shrink-0 text-warning" aria-hidden="true" />
       <h2 id="permission-choice" className="font-medium">

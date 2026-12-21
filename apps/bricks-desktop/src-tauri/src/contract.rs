@@ -507,6 +507,7 @@ pub struct GitCommit {
     pub hash: String,
     pub short: String,
     pub author: String,
+    /// Commit author timestamp in Unix milliseconds.
     #[ts(type = "number")]
     pub at: i64,
     pub subject: String,
@@ -1196,6 +1197,68 @@ pub struct ModelPatch {
     pub enabled: Option<bool>,
 }
 
+/// Curated models.dev catalog pricing for display (USD per million tokens).
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct CatalogPricingView {
+    pub input: String,
+    pub output: String,
+    pub cache_read: Option<String>,
+    pub cache_write: Option<String>,
+}
+
+/// One curated model entry from the offline/cached models.dev catalog.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct CatalogModelView {
+    pub id: String,
+    pub name: String,
+    pub provider_id: String,
+    pub lab: Option<String>,
+    pub lab_logo: Option<String>,
+    pub family: Option<String>,
+    pub release_date: Option<String>,
+    pub protocol: String,
+    pub endpoint: Option<String>,
+    #[ts(type = "number")]
+    pub context_window: u64,
+    #[ts(type = "number")]
+    pub max_input_tokens: u64,
+    #[ts(type = "number")]
+    pub max_output_tokens: u64,
+    pub reasoning: bool,
+    pub reasoning_efforts: Vec<String>,
+    pub reasoning_toggle: bool,
+    pub default_reasoning_effort: Option<String>,
+    pub tool_call: bool,
+    pub structured_output: bool,
+    pub input_modalities: Vec<String>,
+    pub output_modalities: Vec<String>,
+    pub pricing: Option<CatalogPricingView>,
+}
+
+/// One native provider and its curated active models from models.dev.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct CatalogProviderView {
+    pub id: String,
+    pub name: String,
+    pub brand: String,
+    pub logo: String,
+    pub endpoint: String,
+    pub protocol: String,
+    pub key_url: String,
+    pub models: Vec<CatalogModelView>,
+}
+
+/// Snapshot and sync state of the curated models.dev catalog.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct CatalogStateView {
+    pub synced_at: Option<String>,
+    /// `"embedded"` | `"cache"` | `"live"`.
+    pub source: String,
+    pub syncing: bool,
+    pub last_error: Option<String>,
+    pub providers: Vec<CatalogProviderView>,
+}
+
 // ─── reasoning profiles, skills catalogue ─────────────
 
 /// A reasoning profile as edited by the desktop (engine `ReasoningProfile`).
@@ -1508,8 +1571,6 @@ pub struct BrowserState {
     pub visible: bool,
     pub agent_paused: bool,
     pub panel_requested: bool,
-    #[serde(default)]
-    pub handoff_reason: Option<String>,
     #[serde(default)]
     pub downloads: Vec<BrowserDownload>,
     #[serde(default)]

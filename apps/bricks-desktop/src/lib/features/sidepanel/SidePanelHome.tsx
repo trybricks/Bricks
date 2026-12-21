@@ -99,7 +99,7 @@ export function SidePanelHome() {
     () => [
       {
         id: 'review',
-        label: t('sidePanel.review'),
+        label: t('common.changes'),
         icon: FileDiffIcon,
         run: () => app.setRightView('changes'),
       },
@@ -140,7 +140,7 @@ export function SidePanelHome() {
     ],
     // Recompute when language updates via useLanguage() above.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [t('sidePanel.review')],
+    [t('common.changes')],
   )
 
   const agents = conv ? Array.from(conv.agents.values()).reverse() : []
@@ -179,14 +179,14 @@ export function SidePanelHome() {
   }
 
   return (
-    <section aria-label={t('sidePanel.home')} className="flex h-full min-h-0 flex-col bg-background">
+    <section aria-label={t('sidePanel.home')} className="flex h-full min-h-0 flex-col bg-transparent">
       <ScrollArea className="min-h-0 flex-1">
-        <div className="mx-auto flex w-full max-w-lg flex-col gap-6 px-6 py-8">
+        <div className="mx-auto flex w-full max-w-lg flex-col gap-5 px-4 py-5">
           <div className="flex flex-col gap-2">
             <form
               role="search"
               onSubmit={handleSubmit}
-              className="flex items-center gap-2 rounded-full border border-border bg-background px-3.5 transition-[color,box-shadow] focus-within:border-ring focus-within:ring-[3px] focus-within:ring-ring/50"
+              className="flex items-center gap-2 rounded-xl border border-border/80 bg-card/70 px-3 shadow-2xs transition-[color,box-shadow,border-color] focus-within:border-border-strong focus-within:ring-[3px] focus-within:ring-ring/40"
             >
               <SearchIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
               <Input
@@ -218,7 +218,7 @@ export function SidePanelHome() {
             )}
 
             {!isUrl && matches.length > 0 && (
-              <div className="flex flex-col gap-0.5 rounded-lg border border-border/60 bg-background p-1">
+              <div className="flex flex-col gap-0.5 rounded-xl border border-border/70 bg-card/70 p-1">
                 {matches.map((entry) => (
                   <Button
                     key={entry.path}
@@ -235,7 +235,7 @@ export function SidePanelHome() {
             )}
           </div>
 
-          <nav aria-label={t('sidePanel.home')} className="flex flex-col gap-0.5">
+          <nav aria-label={t('sidePanel.home')} className="flex flex-col gap-0.5 rounded-xl border border-border/60 bg-card/50 p-1">
             {primaryActions.map((action) => {
               const Icon = action.icon
               return (
@@ -243,7 +243,7 @@ export function SidePanelHome() {
                   key={action.id}
                   type="button"
                   variant="ghost"
-                  className="h-9 w-full justify-start gap-3 rounded-lg px-2.5 text-ui font-normal"
+                  className="h-8 w-full justify-start gap-2.5 rounded-lg px-2.5 text-ui font-normal hover:bg-element-hover"
                   onClick={action.run}
                 >
                   <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />

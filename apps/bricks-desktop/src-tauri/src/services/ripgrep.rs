@@ -62,11 +62,6 @@ pub fn locate() -> Option<PathBuf> {
     )
 }
 
-/// Locates the bundled or overridden `rg` / `rg.exe` executable path.
-pub fn locate_binary() -> Option<PathBuf> {
-    locate().map(|dir| dir.join(BINARY_NAME))
-}
-
 fn dev_bin_dir() -> Option<PathBuf> {
     let platform = DEV_PLATFORM?;
     let desktop_dir = Path::new(env!("CARGO_MANIFEST_DIR")).parent()?;

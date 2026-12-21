@@ -133,7 +133,7 @@ async fn submit(env: &mut Env, text: &str) -> Vec<Envelope> {
 
 /// Everything a request carries as text, system prompt included.
 fn text_of(r: &CompletionRequest) -> String {
-    let mut s = r.system.clone().unwrap_or_default();
+    let mut s = r.instructions.clone().unwrap_or_default();
     for m in &r.messages {
         for b in m.content_blocks() {
             match b {
@@ -154,7 +154,7 @@ fn text_of(r: &CompletionRequest) -> String {
 /// The same, without the system prompt.
 fn messages_text(r: &CompletionRequest) -> String {
     let mut r = r.clone();
-    r.system = None;
+    r.instructions = None;
     text_of(&r)
 }
 
@@ -280,7 +280,7 @@ async fn store_only_catalog_lists_just_the_builtin_skill() {
     assert_eq!(outcome(&evs), RunOutcome::Succeeded);
 
     let reqs = env.script.requests();
-    let sys = reqs[0].1.system.clone().unwrap();
+    let sys = reqs[0].1.instructions.clone().unwrap();
     let start = sys.find("<available_skills>").expect("catalog present");
     let end = sys[start..].find("</available_skills>").unwrap() + start;
     let block = &sys[start..end];
@@ -649,7 +649,7 @@ async fn sub_agent_profile_does_not_preload_a_store_skill_removed_before_it_star
             .into_iter()
             .map(|(_, r)| r)
             .filter(|r| {
-                r.system
+                r.instructions
                     .as_deref()
                     .is_some_and(|s| s.contains("Be skilled."))
             })

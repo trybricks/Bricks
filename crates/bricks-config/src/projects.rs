@@ -4,15 +4,12 @@ use crate::memory::long_term_memory;
 use bricks_agent::BricksConfig;
 use bricks_agent::control::{ProjectContext, ProjectLoader};
 use bricks_agent::system_prompt::{SystemPromptOptions, build_system_prompt};
-use bricks_provider::ProviderRegistry;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Reads a project with the existing loaders: `BricksConfig::load`, the
 /// long-term memory of its `.bricks/config.json`, the system prompt for its folder.
 pub struct Projects {
-    #[allow(dead_code)]
-    registry: Arc<ProviderRegistry>,
     /// Whether a person can answer: decides the non-interactive prompt
     /// wording of the system prompt.
     interactive: bool,
@@ -24,9 +21,8 @@ pub struct Projects {
 }
 
 impl Projects {
-    pub fn new(registry: Arc<ProviderRegistry>, interactive: bool) -> Self {
+    pub fn new(interactive: bool) -> Self {
         Self {
-            registry,
             interactive,
             project_memory: true,
             home: None,

@@ -4,3 +4,16 @@
 import { setLanguage } from '$lib/i18n/i18n';
 
 setLanguage('fr');
+
+// happy-dom rejects Animation.finished with AbortError on cancel(); motion-dom
+// calls cancel() during cleanup without attaching a handler, which fails Vitest.
+const Anim = (
+	globalThis as { Animation?: { prototype: { cancel: () => void; finished?: Promise<unknown> } } }
+).Animation;
+if (Anim?.prototype?.cancel) {
+	const originalCancel = Anim.prototype.cancel;
+	Anim.prototype.cancel = function (this: { finished?: Promise<unknown> }) {
+		this.finished?.catch(() => {});
+		return originalCancel.call(this);
+	};
+}

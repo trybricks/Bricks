@@ -627,9 +627,6 @@ impl bricks_agent::ToolLender for Lenders {
     fn tools(&self) -> Vec<Arc<dyn Tool>> {
         self.0.iter().flat_map(|l| l.tools()).collect()
     }
-    fn deferred_tools(&self) -> Vec<Arc<dyn Tool>> {
-        self.0.iter().flat_map(|l| l.deferred_tools()).collect()
-    }
     fn mcp_instructions(&self) -> Vec<(String, String)> {
         self.0.iter().flat_map(|l| l.mcp_instructions()).collect()
     }

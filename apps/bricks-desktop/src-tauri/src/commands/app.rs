@@ -431,7 +431,6 @@ mod tests {
         const PNG_SIG: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
         let cases: &[(&str, &[u8], u32, u32)] = &[
             ("32x32.png", include_bytes!("../../icons/32x32.png"), 32, 32),
-            ("64x64.png", include_bytes!("../../icons/64x64.png"), 64, 64),
             (
                 "128x128.png",
                 include_bytes!("../../icons/128x128.png"),
@@ -445,66 +444,6 @@ mod tests {
                 256,
             ),
             ("icon.png", include_bytes!("../../icons/icon.png"), 512, 512),
-            (
-                "StoreLogo.png",
-                include_bytes!("../../icons/StoreLogo.png"),
-                50,
-                50,
-            ),
-            (
-                "Square30x30Logo.png",
-                include_bytes!("../../icons/Square30x30Logo.png"),
-                30,
-                30,
-            ),
-            (
-                "Square44x44Logo.png",
-                include_bytes!("../../icons/Square44x44Logo.png"),
-                44,
-                44,
-            ),
-            (
-                "Square71x71Logo.png",
-                include_bytes!("../../icons/Square71x71Logo.png"),
-                71,
-                71,
-            ),
-            (
-                "Square89x89Logo.png",
-                include_bytes!("../../icons/Square89x89Logo.png"),
-                89,
-                89,
-            ),
-            (
-                "Square107x107Logo.png",
-                include_bytes!("../../icons/Square107x107Logo.png"),
-                107,
-                107,
-            ),
-            (
-                "Square142x142Logo.png",
-                include_bytes!("../../icons/Square142x142Logo.png"),
-                142,
-                142,
-            ),
-            (
-                "Square150x150Logo.png",
-                include_bytes!("../../icons/Square150x150Logo.png"),
-                150,
-                150,
-            ),
-            (
-                "Square284x284Logo.png",
-                include_bytes!("../../icons/Square284x284Logo.png"),
-                284,
-                284,
-            ),
-            (
-                "Square310x310Logo.png",
-                include_bytes!("../../icons/Square310x310Logo.png"),
-                310,
-                310,
-            ),
             (
                 "app-light.png",
                 include_bytes!("../../icons/app-light.png"),

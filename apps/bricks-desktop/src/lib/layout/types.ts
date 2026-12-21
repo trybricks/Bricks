@@ -11,11 +11,8 @@ export type IconComponent = ComponentType<{ className?: string; 'aria-hidden'?: 
 
 /** Layout state that the caller may persist (prefs IPC). Emitted by AppShell after user changes. */
 export interface ShellLayout {
-	leftOpen: boolean;
 	rightOpen: boolean;
 	terminalOpen: boolean;
-	/** Preferred inline width of the left panel, px. */
-	leftWidth: number;
 	/** Preferred inline width of the right panel, px. */
 	rightWidth: number;
 	/** Share of the centre column given to the terminal pane, 0.1–0.8. */
@@ -28,10 +25,6 @@ export interface ShellLayout {
  * Spread it onto <TopBar {...controls} />.
  */
 export interface ShellControls {
-	leftPressed: boolean;
 	rightPressed: boolean;
-	/** Live inline pixel width of the right pane (0 when closed or overlay), used to align top-bar tabs. */
-	rightPaneWidth?: number;
-	onToggleLeft?: () => void;
 	onToggleRight?: () => void;
 }

@@ -2,20 +2,51 @@
 // conversation, and per tab a source view (highlighted, numbered lines,
 // virtualized for large files), a Markdown preview, and the recorded edit
 // operations of that file (each patch on its own, never merged).
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type UIEvent } from 'react'
-import { ArrowLeftIcon, CircleAlertIcon, PlusIcon, SearchIcon, XIcon } from 'lucide-react'
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type UIEvent,
+} from 'react'
+import {
+  ArrowLeftIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
+  CircleAlertIcon,
+  CopyIcon,
+  DownloadIcon,
+  EllipsisVerticalIcon,
+  FileTextIcon,
+  PlusIcon,
+  SearchIcon,
+  XIcon,
+} from 'lucide-react'
+import { toast } from 'sonner'
 import { numberFormat, t, useLanguage } from '$lib/i18n/i18n'
 import { Button } from '$lib/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuShortcut,
+  DropdownMenuTrigger,
+} from '$lib/components/ui/dropdown-menu'
 import { Input } from '$lib/components/ui/input'
 import { Marker, MarkerContent, MarkerIcon } from '$lib/components/ui/marker'
 import { ScrollArea } from '$lib/components/ui/scroll-area'
 import { ToggleGroup, ToggleGroupItem } from '$lib/components/ui/toggle-group'
 import FileIcon from '$lib/features/file-icons/FileIcon'
-import FileManagerButton from '$lib/features/file-icons/FileManagerButton'
+import FileManagerButton, { isWindowsPlatform } from '$lib/features/file-icons/FileManagerButton'
 import DiffView from '$lib/features/changes/DiffView'
 import SvgViewer from '$lib/features/conversation/markdown/SvgViewer'
 import MarkdownView from '$lib/features/conversation/markdown/MarkdownView'
-import { projectFiles, type ProjectFileEntry } from '$lib/ipc/client'
+import { errorMessage, projectFiles, saveTextFile, type ProjectFileEntry } from '$lib/ipc/client'
 import { readerFileReveal } from '$lib/ipc/reader'
 import DiffStat from '$lib/layout/DiffStat'
 import { useApp } from '$lib/state/app'
@@ -35,6 +66,113 @@ import { highlightLines } from './highlight'
 
 const SOURCE_LINE_HEIGHT = 20
 const SOURCE_VIRTUALIZE_THRESHOLD = 200
+const MAX_SEARCH_MATCHES = 2000
+const SEARCH_HIGHLIGHT_ALL = 'reader-search-match'
+const SEARCH_HIGHLIGHT_ACTIVE = 'reader-search-active'
+const OMNIBOX_PILL_CLASS =
+  'flex h-8 min-w-0 items-center gap-1.5 rounded-full border border-border-strong/60 bg-card/85 px-2.5 text-foreground shadow-omnibox backdrop-blur-md transition-[border-color,background-color,box-shadow] hover:border-border-strong/85 focus-within:border-border-strong'
+
+type CustomHighlightRegistry = {
+  set: (name: string, highlight: unknown) => void
+  delete: (name: string) => void
+}
+type HighlightConstructor = new (...ranges: Range[]) => unknown
+
+function getCustomHighlights(): { registry: CustomHighlightRegistry; HighlightCtor: HighlightConstructor } | null {
+  if (typeof globalThis === 'undefined') return null
+  const css = (globalThis as { CSS?: { highlights?: CustomHighlightRegistry } }).CSS
+  const HighlightCtor = (globalThis as { Highlight?: HighlightConstructor }).Highlight
+  if (!css?.highlights || typeof HighlightCtor !== 'function') return null
+  return { registry: css.highlights, HighlightCtor }
+}
+
+function clearSearchHighlights(): void {
+  const api = getCustomHighlights()
+  if (!api) return
+  api.registry.delete(SEARCH_HIGHLIGHT_ALL)
+  api.registry.delete(SEARCH_HIGHLIGHT_ACTIVE)
+}
+
+function applySearchHighlights(ranges: Range[], activeIndex: number): void {
+  const api = getCustomHighlights()
+  if (!api) return
+  if (ranges.length === 0) {
+    api.registry.delete(SEARCH_HIGHLIGHT_ALL)
+    api.registry.delete(SEARCH_HIGHLIGHT_ACTIVE)
+    return
+  }
+  const activeRange = ranges[activeIndex]
+  const rest = activeRange ? ranges.filter((_, i) => i !== activeIndex) : ranges
+  if (rest.length > 0) {
+    api.registry.set(SEARCH_HIGHLIGHT_ALL, new api.HighlightCtor(...rest))
+  } else {
+    api.registry.delete(SEARCH_HIGHLIGHT_ALL)
+  }
+  if (activeRange) {
+    api.registry.set(SEARCH_HIGHLIGHT_ACTIVE, new api.HighlightCtor(activeRange))
+  } else {
+    api.registry.delete(SEARCH_HIGHLIGHT_ACTIVE)
+  }
+}
+
+export interface SearchLineMatch {
+  lineIndex: number
+  column: number
+  length: number
+}
+
+export function findTextLineMatches(lines: readonly string[], query: string): SearchLineMatch[] {
+  const needle = query.toLowerCase()
+  if (!needle) return []
+  const matches: SearchLineMatch[] = []
+  for (let lineIndex = 0; lineIndex < lines.length; lineIndex += 1) {
+    const line = lines[lineIndex].toLowerCase()
+    let from = 0
+    while (from <= line.length - needle.length) {
+      const idx = line.indexOf(needle, from)
+      if (idx === -1) break
+      matches.push({ lineIndex, column: idx, length: needle.length })
+      if (matches.length >= MAX_SEARCH_MATCHES) return matches
+      from = idx + Math.max(1, needle.length)
+    }
+  }
+  return matches
+}
+
+function collectDomRanges(root: HTMLElement, query: string, skipLineNumbers: boolean): Range[] {
+  const needle = query.toLowerCase()
+  if (!needle) return []
+  const ranges: Range[] = []
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      const parent = node.parentElement
+      if (!parent) return NodeFilter.FILTER_REJECT
+      if (skipLineNumbers && parent.hasAttribute('data-line-number')) {
+        return NodeFilter.FILTER_REJECT
+      }
+      if (parent.closest('[aria-hidden="true"]')) return NodeFilter.FILTER_REJECT
+      return NodeFilter.FILTER_ACCEPT
+    },
+  })
+  let current = walker.nextNode()
+  while (current) {
+    const value = current.nodeValue ?? ''
+    const lower = value.toLowerCase()
+    let from = 0
+    while (from <= lower.length - needle.length) {
+      const idx = lower.indexOf(needle, from)
+      if (idx === -1) break
+      const range = document.createRange()
+      range.setStart(current, idx)
+      range.setEnd(current, idx + needle.length)
+      ranges.push(range)
+      if (ranges.length >= MAX_SEARCH_MATCHES) return ranges
+      from = idx + Math.max(1, needle.length)
+    }
+    current = walker.nextNode()
+  }
+  return ranges
+}
 
 const MODES: { id: ReaderTab['mode']; readonly label: string }[] = [
   { id: 'source', get label() { return t('reader.source') } },
@@ -66,6 +204,7 @@ export function ReaderPanel({ conversation: conversationProp, onHome }: ReaderPa
   const readerStore = useReader()
   const appCurrent = useApp((s) => s.current)
   const currentProject = useApp((s) => s.currentProject)
+  const platform = useApp((s) => s.info?.platform)
   const projectId = currentProject && !currentProject.chats ? currentProject.id : null
   const resolved = conversationProp !== undefined ? conversationProp : appCurrent
   const conversation = useConversation(resolved)
@@ -79,6 +218,12 @@ export function ReaderPanel({ conversation: conversationProp, onHome }: ReaderPa
   const [fileQuery, setFileQuery] = useState('')
   const [fileEntries, setFileEntries] = useState<ProjectFileEntry[]>([])
   const [revealError, setRevealError] = useState<string | null>(null)
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [searchQuery, setSearchQuery] = useState('')
+  const [activeMatchIndex, setActiveMatchIndex] = useState(0)
+  const [domMatchCount, setDomMatchCount] = useState(0)
+  const searchInputRef = useRef<HTMLInputElement | null>(null)
+  const searchShortcutLabel = isWindowsPlatform(platform) ? 'Ctrl+F' : '⌘F'
   const showFilePicker = tabs.length === 0 || pickerOpen
   const openRequests = readerStore.openRequests
   const lastOpenRequestsRef = useRef(openRequests)
@@ -224,10 +369,200 @@ export function ReaderPanel({ conversation: conversationProp, onHome }: ReaderPa
       !activeWindow.loading &&
       !activeWindow.error,
   )
+  const canExportContent = Boolean(activeWindow && !activeWindow.loading && !activeWindow.error)
+
+  const sourceMatches = useMemo(() => {
+    if (!searchOpen || !isSourceMode || !searchQuery || !rawLines) return []
+    return findTextLineMatches(rawLines, searchQuery)
+  }, [searchOpen, isSourceMode, searchQuery, rawLines])
+
+  const sourceMatchLines = useMemo(() => {
+    const set = new Set<number>()
+    for (const m of sourceMatches) set.add(m.lineIndex)
+    return set
+  }, [sourceMatches])
+
+  const activeSourceMatch =
+    isSourceMode && sourceMatches.length > 0
+      ? sourceMatches[activeMatchIndex % sourceMatches.length]
+      : null
+  const totalMatches = isSourceMode ? sourceMatches.length : domMatchCount
+  const displayMatchIndex = totalMatches > 0 ? (activeMatchIndex % totalMatches) + 1 : 0
+
+  const openSearch = useCallback(() => {
+    setSearchOpen(true)
+    requestAnimationFrame(() => {
+      searchInputRef.current?.focus()
+      searchInputRef.current?.select()
+    })
+  }, [])
+
+  const closeSearch = useCallback(() => {
+    setSearchOpen(false)
+    clearSearchHighlights()
+    requestAnimationFrame(() => scrollerRef.current?.focus({ preventScroll: true }))
+  }, [])
+
+  const stepMatch = useCallback(
+    (delta: number) => {
+      if (totalMatches === 0) return
+      setActiveMatchIndex((prev) => (prev + delta + totalMatches) % totalMatches)
+    },
+    [totalMatches],
+  )
+
+  const handleCopyPath = useCallback(async (tab: ReaderTab) => {
+    try {
+      await navigator.clipboard.writeText(tab.fullPath)
+      toast.success(t('common.copied'))
+    } catch (e) {
+      toast.error(errorMessage(e))
+    }
+  }, [])
+
+  const handleCopyContent = useCallback(async () => {
+    if (!canExportContent) return
+    try {
+      await navigator.clipboard.writeText(sourceText)
+      toast.success(t('common.copied'))
+    } catch (e) {
+      toast.error(errorMessage(e))
+    }
+  }, [canExportContent, sourceText])
+
+  const handleDownloadFile = useCallback(async (tab: ReaderTab) => {
+    if (!canExportContent) return
+    try {
+      await saveTextFile(tab.title, sourceText)
+    } catch (e) {
+      toast.error(errorMessage(e))
+    }
+  }, [canExportContent, sourceText])
+
+  const handleSectionKeyDown = useCallback(
+    (e: KeyboardEvent<HTMLElement>) => {
+      if (e.nativeEvent.isComposing || e.keyCode === 229) return
+      if (showFilePicker || !active) return
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault()
+        e.stopPropagation()
+        openSearch()
+      }
+    },
+    [showFilePicker, active, openSearch],
+  )
+
+  const handleSearchKeyDown = useCallback(
+    (e: KeyboardEvent<HTMLInputElement>) => {
+      if (e.nativeEvent.isComposing || e.keyCode === 229) return
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        e.stopPropagation()
+        closeSearch()
+      } else if (e.key === 'Enter') {
+        e.preventDefault()
+        stepMatch(e.shiftKey ? -1 : 1)
+      }
+    },
+    [closeSearch, stepMatch],
+  )
 
   useEffect(() => {
     setRevealError(null)
   }, [activeId])
+
+  // Reset active match when the query, tab, or view mode changes.
+  useEffect(() => {
+    setActiveMatchIndex(0)
+  }, [searchQuery, activeId, activeMode])
+
+  // Clean up highlights on unmount or when search closes / picker opens.
+  useEffect(() => {
+    if (!searchOpen || showFilePicker || !searchQuery) {
+      clearSearchHighlights()
+      if (!isSourceMode) setDomMatchCount(0)
+    }
+    return () => {
+      clearSearchHighlights()
+    }
+  }, [searchOpen, showFilePicker, searchQuery, isSourceMode])
+
+  // Scroll the active match into view in source mode (supports virtualization).
+  useEffect(() => {
+    if (!searchOpen || showFilePicker || !isSourceMode || !activeSourceMatch) return
+    const el = scrollerRef.current
+    if (!el) return
+    if (virtualizeSource) {
+      const centerOffset = Math.max(0, (el.clientHeight || 300) / 2 - SOURCE_LINE_HEIGHT / 2)
+      const nextTop = Math.max(0, activeSourceMatch.lineIndex * SOURCE_LINE_HEIGHT - centerOffset)
+      el.scrollTop = nextTop
+      sourceWindow.onScroll()
+      if (active) reader.rememberScroll(active.id, nextTop)
+    } else {
+      el.querySelector<HTMLElement>(`[data-source-line="${activeSourceMatch.lineIndex}"]`)?.scrollIntoView({
+        block: 'center',
+      })
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [searchOpen, showFilePicker, isSourceMode, activeSourceMatch?.lineIndex, activeSourceMatch?.column, virtualizeSource])
+
+  // Apply CSS Custom Highlight API ranges for visible source lines.
+  useEffect(() => {
+    if (!searchOpen || showFilePicker || !isSourceMode || !searchQuery) return
+    const el = scrollerRef.current
+    if (!el || sourceMatches.length === 0) {
+      clearSearchHighlights()
+      return
+    }
+    const ranges = collectDomRanges(el, searchQuery, true)
+    let activeDomIndex = -1
+    if (activeSourceMatch) {
+      const targetLine = el.querySelector<HTMLElement>(`[data-source-line="${activeSourceMatch.lineIndex}"]`)
+      if (targetLine) {
+        const lineRanges = collectDomRanges(targetLine, searchQuery, true)
+        const sameLineMatches = sourceMatches.filter((m) => m.lineIndex === activeSourceMatch.lineIndex)
+        const occurrenceInLine = sameLineMatches.indexOf(activeSourceMatch)
+        const targetRange = lineRanges[Math.max(0, occurrenceInLine)]
+        if (targetRange) {
+          activeDomIndex = ranges.findIndex(
+            (r) => r.startContainer === targetRange.startContainer && r.startOffset === targetRange.startOffset,
+          )
+        }
+      }
+    }
+    applySearchHighlights(ranges, activeDomIndex)
+  }, [
+    searchOpen,
+    showFilePicker,
+    isSourceMode,
+    searchQuery,
+    sourceMatches,
+    activeSourceMatch,
+    sourceWindow.startIndex,
+    sourceWindow.endIndex,
+    highlighted,
+  ])
+
+  // Find, highlight, and scroll matches in preview / changes DOM modes.
+  useEffect(() => {
+    if (!searchOpen || showFilePicker || isSourceMode || !searchQuery) return
+    const el = scrollerRef.current
+    if (!el) {
+      setDomMatchCount(0)
+      clearSearchHighlights()
+      return
+    }
+    const ranges = collectDomRanges(el, searchQuery, false)
+    setDomMatchCount(ranges.length)
+    if (ranges.length === 0) {
+      clearSearchHighlights()
+      return
+    }
+    const idx = activeMatchIndex % ranges.length
+    applySearchHighlights(ranges, idx)
+    const target = ranges[idx]?.startContainer.parentElement
+    target?.scrollIntoView?.({ block: 'center' })
+  }, [searchOpen, showFilePicker, isSourceMode, searchQuery, activeMatchIndex, activeId, activeMode, activeLoading, sourceText])
 
   useLayoutEffect(() => {
     const el = scrollerRef.current
@@ -257,7 +592,11 @@ export function ReaderPanel({ conversation: conversationProp, onHome }: ReaderPa
   }
 
   return (
-    <section aria-label={t('common.reader')} className="flex h-full min-h-0 flex-col bg-background">
+    <section
+      aria-label={t('common.reader')}
+      className="flex h-full min-h-0 flex-col bg-background"
+      onKeyDown={handleSectionKeyDown}
+    >
       {showFilePicker ? (
         <div className="flex h-full min-h-0 flex-col">
           <div className="flex h-10 shrink-0 items-center gap-1.5 border-b border-border/60 px-2.5">
@@ -287,14 +626,14 @@ export function ReaderPanel({ conversation: conversationProp, onHome }: ReaderPa
             )}
           </div>
           <div className="flex flex-col gap-3 p-3">
-            <div className="flex items-center gap-2 rounded-full border border-border bg-background px-3 py-1">
+            <div className={cn(OMNIBOX_PILL_CLASS, 'px-3')}>
               <SearchIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
               <Input
                 value={fileQuery}
                 onChange={(e) => setFileQuery(e.target.value)}
                 placeholder={t('sidePanel.openFilePlaceholder')}
                 aria-label={t('sidePanel.openFilePlaceholder')}
-                className="h-7 border-0 bg-transparent px-0 text-ui shadow-none focus-visible:ring-0"
+                className="h-7 border-0 bg-transparent px-0 text-ui shadow-none focus-visible:border-transparent focus-visible:ring-0 dark:bg-transparent"
                 autoFocus
               />
             </div>
@@ -409,16 +748,115 @@ export function ReaderPanel({ conversation: conversationProp, onHome }: ReaderPa
                     </ToggleGroupItem>
                   ))}
                 </ToggleGroup>
-                <span className="ml-auto min-w-0 truncate text-caption text-muted-foreground" title={active.fullPath}>
-                  {active.fullPath}
-                </span>
-                <FileManagerButton
-                  compact
-                  className="shrink-0"
-                  targetName={active.title}
-                  onClick={() => void revealActive(active)}
-                />
+                <div className="ml-auto flex shrink-0 items-center gap-1">
+                  <FileManagerButton
+                    compact
+                    className="shrink-0"
+                    targetName={active.title}
+                    onClick={() => void revealActive(active)}
+                  />
+                  <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label={t('reader.moreActions')}
+                      title={t('reader.moreActions')}
+                      className="size-6 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
+                    >
+                      <EllipsisVerticalIcon className="size-3.5" aria-hidden="true" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" className="min-w-48">
+                    <DropdownMenuItem onSelect={() => void handleCopyPath(active)}>
+                      <CopyIcon aria-hidden="true" />
+                      <span>{t('reader.copyPath')}</span>
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      disabled={!canExportContent}
+                      onSelect={() => void handleCopyContent()}
+                    >
+                      <FileTextIcon aria-hidden="true" />
+                      <span>{t('reader.copyContent')}</span>
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      disabled={!canExportContent}
+                      onSelect={() => void handleDownloadFile(active)}
+                    >
+                      <DownloadIcon aria-hidden="true" />
+                      <span>{t('reader.downloadFile')}</span>
+                    </DropdownMenuItem>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem onSelect={openSearch}>
+                      <SearchIcon aria-hidden="true" />
+                      <span>{t('common.search')}</span>
+                      <DropdownMenuShortcut>{searchShortcutLabel}</DropdownMenuShortcut>
+                    </DropdownMenuItem>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+                </div>
               </div>
+
+              {searchOpen && (
+                <div className="shrink-0 px-2 pb-1.5">
+                  <div className={OMNIBOX_PILL_CLASS}>
+                    <SearchIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                    <input
+                      ref={searchInputRef}
+                      type="text"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      onKeyDown={handleSearchKeyDown}
+                      placeholder={t('reader.searchPlaceholder')}
+                      aria-label={t('reader.searchPlaceholder')}
+                      autoComplete="off"
+                      spellCheck={false}
+                      className="h-7 min-w-0 flex-1 border-0 bg-transparent text-ui text-foreground outline-none placeholder:text-muted-foreground"
+                    />
+                    {searchQuery && (
+                      <span className="shrink-0 px-1 text-xs text-muted-foreground tabular-nums">
+                        {displayMatchIndex}/{totalMatches}
+                      </span>
+                    )}
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      className="size-6 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
+                      disabled={totalMatches === 0}
+                      aria-label={t('reader.previousMatch')}
+                      title={t('reader.previousMatch')}
+                      onClick={() => stepMatch(-1)}
+                    >
+                      <ChevronUpIcon className="size-3.5" aria-hidden="true" />
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      className="size-6 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
+                      disabled={totalMatches === 0}
+                      aria-label={t('reader.nextMatch')}
+                      title={t('reader.nextMatch')}
+                      onClick={() => stepMatch(1)}
+                    >
+                      <ChevronDownIcon className="size-3.5" aria-hidden="true" />
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      className="size-6 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
+                      aria-label={t('common.close')}
+                      title={t('common.close')}
+                      onClick={closeSearch}
+                    >
+                      <XIcon className="size-3.5" aria-hidden="true" />
+                    </Button>
+                  </div>
+                </div>
+              )}
 
               {revealError && (
                 <Marker tone="error" role="alert" className="mx-2 mb-1">
@@ -458,13 +896,25 @@ export function ReaderPanel({ conversation: conversationProp, onHome }: ReaderPa
                         active.highlightRange !== null &&
                         n >= active.highlightRange.start &&
                         n <= active.highlightRange.end
+                      const hasSearchMatch = searchOpen && sourceMatchLines.has(lineIndex)
+                      const isActiveSearchLine =
+                        searchOpen && activeSourceMatch !== null && activeSourceMatch.lineIndex === lineIndex
                       return (
                         <div
                           key={lineIndex}
-                          className={cn('grid grid-cols-[3.5rem_minmax(0,1fr)]', marked && 'bg-info-soft')}
+                          data-source-line={lineIndex}
+                          className={cn(
+                            'grid grid-cols-[3.5rem_minmax(0,1fr)]',
+                            marked && 'bg-info-soft',
+                            !marked && isActiveSearchLine && 'bg-warning/20',
+                            !marked && !isActiveSearchLine && hasSearchMatch && 'bg-warning/10',
+                          )}
                           data-first-marked={marked && n === active.highlightRange?.start ? '' : undefined}
                         >
-                          <span className="px-2 text-right text-muted-foreground tabular-nums select-none">
+                          <span
+                            data-line-number=""
+                            className="px-2 text-right text-muted-foreground tabular-nums select-none"
+                          >
                             {n}
                           </span>
                           <span className="pr-3 whitespace-pre" dangerouslySetInnerHTML={{ __html: html || ' ' }} />

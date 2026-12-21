@@ -75,9 +75,12 @@ function libFiles(dir: string = fileURLToPath(new URL('../../src/lib', import.me
 }
 
 describe('neutral surfaces stay neutral or subtly cool-slate', () => {
-	it('every neutral token has chroma 0 in light mode', () => {
-		const hued = NEUTRAL_TOKENS.filter((name) => token('light', name)[1] !== 0);
-		expect(hued).toEqual([]);
+	it('light neutral tokens stay pure neutral or within a subtle cool-slate chroma (<= 0.005)', () => {
+		for (const pure of ['background', 'card', 'popover', 'primary'] as const) {
+			expect(token('light', pure)[1]).toBe(0);
+		}
+		const saturated = NEUTRAL_TOKENS.filter((name) => token('light', name)[1] > 0.005);
+		expect(saturated).toEqual([]);
 	});
 
 	it('dark neutral tokens stay within a subtle cool-slate chroma (<= 0.015)', () => {

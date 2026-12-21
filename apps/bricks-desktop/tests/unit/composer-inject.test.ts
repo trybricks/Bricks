@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-// Mid-run user steering (`Command::Inject`, `Event::MessageInjected`, `SCHEMA_VERSION = 10`):
+// Mid-run user steering (`Command::Inject`, `Event::MessageInjected`, `SCHEMA_VERSION = 11`):
 // protocol contract, `Conversation.inject`, `apply` / `replay` / `userIndexOf` / `timelineBlocks`,
 // `composerSendState`, and mounted `Composer` UI behaviour while a run is active.
 import { act, createElement } from 'react';
@@ -84,12 +84,12 @@ function mountComposer(conv: Conversation | null) {
 }
 
 describe('protocol schema for mid-run steering', () => {
-	it('uses SCHEMA_VERSION 10 and supports inject command and message_injected event', () => {
-		expect(SCHEMA_VERSION).toBe(10);
+	it('uses SCHEMA_VERSION 11 and supports inject command and message_injected event', () => {
+		expect(SCHEMA_VERSION).toBe(11);
 		const cmd: Command = { type: 'inject', text: 'Focus on unit tests' };
-		const event: EngineEvent = { type: 'message_injected', text: 'Focus on unit tests' };
+		const event: EngineEvent = { type: 'message_injected', id: 'inj-1', text: 'Focus on unit tests' };
 		expect(cmd).toEqual({ type: 'inject', text: 'Focus on unit tests' });
-		expect(event).toEqual({ type: 'message_injected', text: 'Focus on unit tests' });
+		expect(event).toEqual({ type: 'message_injected', id: 'inj-1', text: 'Focus on unit tests' });
 	});
 });
 
@@ -126,7 +126,7 @@ describe('Conversation.inject and message_injected handling', () => {
 		conv.apply(feed.next({ type: 'command_rejected', command: 'inject', reason: 'too fast' }, { runId: null }));
 		expect(conv.lastRejection?.command).toBe('inject');
 
-		conv.apply(feed.next({ type: 'message_injected', text: 'Skip step 2' }));
+		conv.apply(feed.next({ type: 'message_injected', id: 'inj-1', text: 'Skip step 2' }));
 
 		expect(conv.lastRejection).toBeNull();
 		expect(conv.items.map((i) => i.kind)).toEqual(['user', 'assistant', 'user']);
@@ -146,7 +146,7 @@ describe('Conversation.inject and message_injected handling', () => {
 		const { conv, feed } = startedConversation();
 		conv.apply(feed.next({ type: 'tool_started', tool_call_id: 'tc-1', name: 'Read', input: { file_path: 'a.ts' } }));
 		conv.apply(feed.next({ type: 'tool_finished', tool_call_id: 'tc-1', name: 'Read', is_error: false, duration_ms: 5, output: 'ok' }));
-		conv.apply(feed.next({ type: 'message_injected', text: 'Only fix tests' }));
+		conv.apply(feed.next({ type: 'message_injected', id: 'inj-2', text: 'Only fix tests' }));
 		conv.apply(feed.next({ type: 'tool_started', tool_call_id: 'tc-2', name: 'Bash', input: { command: 'npm test' } }));
 		conv.apply(feed.next({ type: 'tool_finished', tool_call_id: 'tc-2', name: 'Bash', is_error: false, duration_ms: 9, output: 'pass' }));
 		conv.apply(feed.next({ type: 'text_delta', text: 'Done.' }));
@@ -187,6 +187,51 @@ describe('Conversation.inject and message_injected handling', () => {
 		});
 	});
 
+	it('keeps pre-steer assistant answers visible and tracks separate segment durations and active state', () => {
+		const { conv, feed } = startedConversation();
+		conv.apply(feed.next({ type: 'tool_started', tool_call_id: 'tc-1', name: 'Read', input: { file_path: 'a.ts' } }, { at: 1_000 }));
+		conv.apply(feed.next({ type: 'tool_finished', tool_call_id: 'tc-1', name: 'Read', is_error: false, duration_ms: 5, output: 'ok' }, { at: 1_500 }));
+		conv.apply(feed.next({ type: 'text_delta', text: 'First reply before steer.' }, { at: 2_000 }));
+		conv.apply(feed.next({ type: 'message_injected', id: 'inj-seg', text: 'Second thought' }, { at: 3_000 }));
+
+		// While running: only the post-steer segment is active; the pre-steer reply is already visible.
+		let blocks = timelineBlocks(conv.items, conv.items, conv.runs, conv.runningRunId);
+		expect(blocks.map((b) => (b.kind === 'work' ? `work:${b.items.length}:${b.active ? 'on' : 'off'}` : b.answer ? 'answer' : b.item.kind))).toEqual([
+			'user',
+			'work:1:off',
+			'answer',
+			'user',
+			'work:0:on',
+		]);
+
+		conv.apply(feed.next({ type: 'tool_started', tool_call_id: 'tc-2', name: 'Bash', input: { command: 'ls' } }, { at: 4_000 }));
+		conv.apply(feed.next({ type: 'tool_finished', tool_call_id: 'tc-2', name: 'Bash', is_error: false, duration_ms: 9, output: 'ok' }, { at: 5_000 }));
+		conv.apply(feed.next({ type: 'text_delta', text: 'Final reply.' }, { at: 6_000 }));
+		conv.apply(feed.next({ type: 'run_finished', outcome: 'succeeded', text: 'Final reply.', turns: 2 }, { at: 8_000 }));
+
+		blocks = timelineBlocks(conv.items, conv.items, conv.runs, conv.runningRunId);
+		expect(blocks.map((b) => (b.kind === 'work' ? `work:${b.items.length}` : b.answer ? 'answer' : b.item.kind))).toEqual([
+			'user',
+			'work:1',
+			'answer',
+			'user',
+			'work:1',
+			'answer',
+			'run_end',
+		]);
+		const pre = blocks[1];
+		const post = blocks[4];
+		if (pre.kind !== 'work' || post.kind !== 'work') throw new Error('expected work blocks');
+		expect(pre.segmented).toBe(true);
+		expect(post.segmented).toBe(true);
+		expect(pre.finishedAt).toBe(3_000);
+		expect(post.startedAt).toBe(3_000);
+		expect(post.finishedAt).toBe(8_000);
+		expect(pre.startedAt !== post.startedAt).toBe(true);
+		expect(blocks[2]).toMatchObject({ kind: 'item', answer: true, item: { kind: 'assistant', text: 'First reply before steer.' } });
+		expect(blocks[5]).toMatchObject({ kind: 'item', answer: true, item: { kind: 'assistant', text: 'Final reply.' } });
+	});
+
 	it('does not duplicate injected messages when replaying an idle reopened session', () => {
 		const feed = new EnvelopeFeed({ runId: RUN_1 });
 		const conv = new Conversation(
@@ -199,7 +244,7 @@ describe('Conversation.inject and message_injected handling', () => {
 				],
 				recent_events: [
 					feed.next({ type: 'run_started', prompt: 'Start work', attachments: [], model: MODEL }, { at: T0 }),
-					feed.next({ type: 'message_injected', text: 'Steer mid-run' }),
+					feed.next({ type: 'message_injected', id: 'inj-3', text: 'Steer mid-run' }),
 					feed.next({ type: 'text_delta', text: 'Finished' }),
 					feed.next({ type: 'run_finished', outcome: 'succeeded', text: 'Finished', turns: 2 }),
 				],
@@ -377,7 +422,7 @@ describe('Composer UI: mid-run steering and Stop button', () => {
 
 	it('does not render an Edit button on a live steered UserMessage after the run finishes', () => {
 		const { conv, feed } = startedConversation();
-		conv.apply(feed.next({ type: 'message_injected', text: 'Steer now' }));
+		conv.apply(feed.next({ type: 'message_injected', id: 'inj-4', text: 'Steer now' }));
 		conv.apply(feed.next({ type: 'run_finished', outcome: 'succeeded', text: 'Ok', turns: 2 }));
 
 		const initial = conv.items.find((i): i is UserItem => i.kind === 'user' && !i.steered)!;

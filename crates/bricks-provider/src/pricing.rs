@@ -20,10 +20,6 @@ use std::collections::BTreeMap;
 /// Name of the base tariff.
 pub const DEFAULT_TARIFF: &str = "default";
 
-/// Key under `Usage::provider_usage` where an adapter records cache-write
-/// tokens split by retention variant (`{"5m": 120, "1h": 40}`).
-pub const CACHE_WRITE_BY_VARIANT: &str = "cache_write_by_variant";
-
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Tariff {
     pub input: Option<Decimal>,
@@ -144,31 +140,22 @@ impl Pricing {
 
         add(usage.input_tokens, t.input, "input");
         add(usage.output_tokens, t.output, "output");
-        add(usage.cache_read_input_tokens, t.cache_read, "cache_read");
+        add(usage.cache_read_tokens(), t.cache_read, "cache_read");
 
         // Cache writes: price each retention variant the adapter reported with
         // its own price; the remainder uses the generic write price.
         let mut by_variant_total = 0u64;
-        if let Some(map) = usage
-            .provider_usage
-            .get(CACHE_WRITE_BY_VARIANT)
-            .and_then(|v| v.as_object())
-        {
-            for (variant, tokens) in map {
-                let tokens = tokens.as_u64().unwrap_or(0);
-                by_variant_total += tokens;
-                let price = t
-                    .cache_write_variants
-                    .get(variant)
-                    .copied()
-                    .or(t.cache_write);
-                add(tokens, price, &format!("cache_write[{variant}]"));
-            }
+        for (variant, &tokens) in &usage.input_token_details.cache_write_by_variant {
+            by_variant_total += tokens;
+            let price = t
+                .cache_write_variants
+                .get(variant)
+                .copied()
+                .or(t.cache_write);
+            add(tokens, price, &format!("cache_write[{variant}]"));
         }
         add(
-            usage
-                .cache_creation_input_tokens
-                .saturating_sub(by_variant_total),
+            usage.cache_write_tokens().saturating_sub(by_variant_total),
             t.cache_write,
             "cache_write",
         );
@@ -179,11 +166,7 @@ impl Pricing {
             }
         }
 
-        let consumed = usage.input_tokens
-            + usage.output_tokens
-            + usage.cache_read_input_tokens
-            + usage.cache_creation_input_tokens
-            > 0;
+        let consumed = usage.total_with_cache_tokens() > 0;
         if !priced_any && (consumed || !unpriced.is_empty()) {
             return Ok(None);
         }
@@ -230,13 +213,7 @@ mod tests {
     }
 
     fn usage(i: u64, o: u64, cr: u64, cw: u64) -> Usage {
-        Usage {
-            input_tokens: i,
-            output_tokens: o,
-            cache_read_input_tokens: cr,
-            cache_creation_input_tokens: cw,
-            ..Default::default()
-        }
+        Usage::from_counts(i, o, cr, cw, 0)
     }
 
     #[test]
@@ -255,7 +232,9 @@ mod tests {
     fn cache_write_variants_are_priced_separately() {
         let p = Pricing::from_config(&full()).unwrap();
         let mut u = usage(0, 0, 0, 2_000_000);
-        u.provider_usage = serde_json::json!({ CACHE_WRITE_BY_VARIANT: { "1h": 1_000_000 } });
+        u.input_token_details
+            .cache_write_by_variant
+            .insert("1h".to_string(), 1_000_000);
         let e = p.estimate(&u, None, &[]).unwrap().unwrap();
         // 1M at the 1h price (6) + remaining 1M at the generic price (3.75).
         assert!((e.amount_usd - 9.75).abs() < 1e-9, "{e:?}");

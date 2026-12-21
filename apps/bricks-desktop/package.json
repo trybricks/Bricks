@@ -1,7 +1,7 @@
 {
   "name": "bricks-desktop",
   "private": true,
-  "version": "2026.12.14",
+  "version": "2026.12.21",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -12,17 +12,16 @@
     "check": "tsc -p tsconfig.app.json --noEmit && tsc -p tsconfig.node.json --noEmit",
     "prepare:cua-driver": "python3 scripts/prepare_cua_driver.py --tauri-config-out .cua-driver/tauri-cua.generated.json",
     "prepare:ripgrep": "python3 scripts/prepare_ripgrep.py --tauri-config-out .ripgrep/tauri-ripgrep.generated.json",
-    "prepare:bundle": "npm run prepare:cua-driver && python3 scripts/prepare_ripgrep.py --merge-tauri-config .cua-driver/tauri-cua.generated.json --tauri-config-out .ripgrep/tauri-bundle.generated.json",
-    "build:app": "npm run prepare:bundle && cargo tauri build --bundles app --config .ripgrep/tauri-bundle.generated.json",
+    "prepare:agent-browser": "python3 scripts/prepare_agent_browser.py --tauri-config-out .agent-browser/tauri-agent-browser.generated.json",
+    "prepare:bundle": "npm run prepare:cua-driver && python3 scripts/prepare_ripgrep.py --merge-tauri-config .cua-driver/tauri-cua.generated.json --tauri-config-out .ripgrep/tauri-ripgrep.generated.json && python3 scripts/prepare_agent_browser.py --merge-tauri-config .ripgrep/tauri-ripgrep.generated.json --tauri-config-out .agent-browser/tauri-bundle.generated.json",
+    "build:app": "npm run prepare:bundle && cargo tauri build --bundles app --config .agent-browser/tauri-bundle.generated.json",
     "tauri": "cargo tauri",
     "test:unit": "vitest run --config tests/vitest.config.ts",
     "test:styles": "node scripts/compare-css-centralization.mjs",
-    "test:e2e": "wdio run tests/e2e/wdio.conf.ts",
     "test:types": "tsc -p tests/tsconfig.json --noEmit"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.3",
-    "@types/dompurify": "^3.0.5",
     "@types/node": "^24.13.3",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
@@ -51,13 +50,11 @@
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-resizable-panels": "^4.24.1",
-    "recharts": "^3.8.0",
     "shiki": "^4.6.0",
     "sonner": "^2.0.8",
     "tailwind-merge": "^3.7.1",
     "vega": "6.4.0",
     "vega-interpreter": "2.3.2",
-    "vega-lite": "6.5.0",
-    "zustand": "^5.1.0"
+    "vega-lite": "6.5.0"
   }
 }

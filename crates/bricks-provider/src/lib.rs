@@ -22,6 +22,7 @@ pub mod adapt;
 pub mod config;
 pub mod decimal;
 pub mod endpoint;
+pub mod middleware;
 pub mod modality;
 pub mod pricing;
 pub mod protocol;
@@ -44,6 +45,10 @@ pub use config::{
     Secret, default_config_path,
 };
 pub use decimal::Decimal;
+pub use middleware::{
+    LanguageModelMiddleware, PricingMiddleware, SecretRedactionMiddleware, WireTraceMiddleware,
+    WrappedProvider,
+};
 pub use modality::{Capabilities, ProtocolSupport, protocol_support};
 pub use pricing::{DEFAULT_TARIFF, Pricing};
 pub use provider::{
@@ -330,6 +335,12 @@ impl Provider for Box<dyn Provider> {
     fn model_info(&self) -> Option<ModelInfo> {
         (**self).model_info()
     }
+    fn image_transport(&self) -> ImageTransport {
+        (**self).image_transport()
+    }
+    fn video_transport(&self) -> VideoTransport {
+        (**self).video_transport()
+    }
     fn request_identity(&self, options: &ProviderOptions) -> Option<RequestIdentity> {
         (**self).request_identity(options)
     }
@@ -356,7 +367,12 @@ impl Provider for Box<dyn Provider> {
 pub struct CompletionRequest {
     pub model: String,
     pub messages: Vec<Message>,
-    pub system: Option<String>,
+    /// System instructions sent separately from `messages`.
+    pub instructions: Option<String>,
+    /// Whether `Role::System` messages inside `messages` are permitted (for
+    /// Bricks' in-place `<plan>`, `<memory_update>`, and `<background_job_update>`
+    /// notes). Mid-conversation system messages are never hoisted into `instructions`.
+    pub allow_system_in_messages: bool,
     pub tools: Vec<ToolDefinition>,
     pub max_tokens: u32,
     pub temperature: Option<f32>,
@@ -382,7 +398,8 @@ impl CompletionRequest {
         Self {
             model: model.into(),
             messages: Vec::new(),
-            system: None,
+            instructions: None,
+            allow_system_in_messages: true,
             tools: Vec::new(),
             max_tokens: 16384,
             temperature: None,
@@ -460,21 +477,21 @@ pub struct CompletionResponse {
 
 // ─── Completion stream ───────────────────────────────────────────────────────
 
-/// A streaming response from a provider. Wraps a channel of StreamEvents.
+/// A streaming response from a provider. Wraps a channel of [`StreamPart`]s.
 pub struct CompletionStream {
-    rx: mpsc::Receiver<StreamEvent>,
+    rx: mpsc::Receiver<StreamPart>,
     streaming: bool,
 }
 
 impl CompletionStream {
-    pub fn new(rx: mpsc::Receiver<StreamEvent>) -> Self {
+    pub fn new(rx: mpsc::Receiver<StreamPart>) -> Self {
         Self {
             rx,
             streaming: true,
         }
     }
 
-    pub fn non_streaming(rx: mpsc::Receiver<StreamEvent>) -> Self {
+    pub fn non_streaming(rx: mpsc::Receiver<StreamPart>) -> Self {
         Self {
             rx,
             streaming: false,
@@ -493,20 +510,63 @@ impl CompletionStream {
     /// Consume the stream and collect into a complete response.
     pub async fn collect(mut self) -> Result<CompletionResponse> {
         let mut acc = StreamAccumulator::new();
-        while let Some(event) = self.rx.recv().await {
-            if let StreamEvent::Error { message, kind } = &event {
+        while let Some(part) = self.rx.recv().await {
+            if let StreamPart::Error { message, kind } = &part {
                 return Err(BricksError::StreamInterrupted {
                     kind: *kind,
                     message: message.clone(),
                 });
             }
-            acc.process_event(event);
+            acc.process_part(part);
         }
         acc.into_response()
     }
 
-    /// Access the underlying receiver for real-time event processing.
-    pub fn into_receiver(self) -> mpsc::Receiver<StreamEvent> {
+    /// Access the underlying receiver for real-time part processing.
+    pub fn into_receiver(self) -> mpsc::Receiver<StreamPart> {
         self.rx
+    }
+}
+
+#[cfg(test)]
+mod boxed_provider_tests {
+    use super::*;
+
+    struct MediaProvider {
+        image: ImageTransport,
+        video: VideoTransport,
+    }
+
+    #[async_trait]
+    impl Provider for MediaProvider {
+        fn name(&self) -> &str {
+            "media"
+        }
+        fn context_window(&self, _model: &str) -> u64 {
+            1000
+        }
+        fn image_transport(&self) -> ImageTransport {
+            self.image
+        }
+        fn video_transport(&self) -> VideoTransport {
+            self.video
+        }
+        async fn complete(&self, _request: CompletionRequest) -> Result<CompletionStream> {
+            Err(BricksError::Provider("unused".into()))
+        }
+    }
+
+    #[test]
+    fn box_dyn_provider_forwards_media_transports() {
+        let boxed: Box<dyn Provider> = Box::new(MediaProvider {
+            image: ImageTransport::ToolResult,
+            video: VideoTransport::UserTurn,
+        });
+        assert_eq!(boxed.image_transport(), ImageTransport::ToolResult);
+        assert_eq!(boxed.video_transport(), VideoTransport::UserTurn);
+
+        let wrapped: Box<dyn Provider> = Box::new(boxed);
+        assert_eq!(wrapped.image_transport(), ImageTransport::ToolResult);
+        assert_eq!(wrapped.video_transport(), VideoTransport::UserTurn);
     }
 }

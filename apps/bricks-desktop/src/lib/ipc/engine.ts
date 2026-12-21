@@ -1,9 +1,9 @@
 // Engine protocol types, mirroring `bricks_agent::control::protocol`
-// (schema 10, see docs/cli.md). These are the JSON shapes the engine
+// (schema 11, see docs/cli.md). These are the JSON shapes the engine
 // serializes; the desktop bridge forwards them unchanged.
 // Owner: orchestrator. Keep in sync with protocol.rs.
 
-export const SCHEMA_VERSION = 10
+export const SCHEMA_VERSION = 11
 
 export type PlanStatus = 'pending' | 'in_progress' | 'completed' | 'skipped' | 'failed'
 
@@ -86,16 +86,36 @@ export interface CostEstimate {
   unpriced: string[]
 }
 
+export interface InputTokenDetails {
+  no_cache_tokens: number
+  cache_read_tokens: number
+  cache_write_tokens: number
+  cache_write_by_variant?: Record<string, number>
+}
+
+export interface OutputTokenDetails {
+  text_tokens: number
+  reasoning_tokens: number
+}
+
+export interface Billing {
+  source: string
+  charged_usd: number
+  list_usd?: number | null
+  allowance_usd?: number | null
+  estimated?: boolean
+}
+
 export interface Usage {
   input_tokens: number
   output_tokens: number
-  total_tokens: number
-  cache_creation_input_tokens: number
-  cache_read_input_tokens: number
-  reasoning_tokens: number
-  /** Absent: no price configured (unknown, not zero). */
-  cost_usd?: number
-  cost_estimate?: CostEstimate
+  input_token_details: InputTokenDetails
+  output_token_details: OutputTokenDetails
+  /** Absent or null: no price configured (unknown, not zero). */
+  cost_usd?: number | null
+  cost_estimate?: CostEstimate | null
+  provider_usage?: unknown
+  billing?: Billing | null
 }
 
 export interface ContextUsed {
@@ -470,7 +490,7 @@ export type Event =
   | { type: 'plan_updated'; plan: PlanState }
   | { type: 'message_queued'; id: string; text: string }
   | { type: 'message_dequeued'; id: string }
-  | { type: 'message_injected'; id?: string; text: string }
+  | { type: 'message_injected'; id: string; text: string }
   | { type: 'notice'; message: string }
   | {
       type: 'run_finished'
@@ -599,8 +619,6 @@ export type Event =
   | { type: 'skills_trust_requested'; project: string; sources: SkillSourceInfo[] }
   | { type: 'skills_trust_resolved'; project: string; allowed: boolean; by: string }
   | { type: 'command_rejected'; command: string; reason: string }
-
-export type EventType = Event['type']
 
 /** One delivered event: identifiers are flattened next to the event. */
 export type Envelope = Event & {

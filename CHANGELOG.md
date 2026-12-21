@@ -2,6 +2,72 @@
 
 ## [Unreleased]
 
+### Commit 285 (2026/12/21)
+
+- Fix CI clippy and Windows dead-code warnings.
+
+### Commit 284 (2026/12/21)
+
+- Drop the local CTauri path patch from `Cargo.toml`, relock CTauri crates to `origin/ctauri` (`37cf2d56`), and bump workspace/desktop versions from `2026.12.14` to `2026.12.21`.
+- Replace hardcoded local home paths in `render-links-runend.test.ts` with `/Users/dev`, and update updater/release URLs from `AshlarAI/Bricks` to `trybricks/Bricks`.
+- Add `setup-cef-linux` and `scan-artifacts` composite actions, streamline `release.yml` (36 to 17 jobs) with per-platform scans and release-only larger runners, and reuse `setup-cef-linux` in `ci.yml`.
+- Clear `bench/` and leave a placeholder `bench/README.md` for the upcoming benchmark suite.
+- Apply `cargo fmt --all`, commit desktop UI updates including `ModalityBadges.tsx`, align 8 frontend unit tests with current UI/behavior, stabilize `composer-palette-menu.test.ts`, and suppress `happy-dom` `Animation.cancel()` `AbortError` rejections in `setup-language.ts`.
+
+### Commit 283 (2026/12/21)
+
+- Fix Git commit timestamps in `apps/bricks-desktop/src-tauri/src/git/parse.rs` by converting `%at` Unix seconds to milliseconds (`saturating_mul(1000)`), document `GitCommit.at` in `contract.rs`, and tighten `git::tests` assertions (fixing dates displayed as January 21, 1970).
+- Update `ReaderPanel.tsx`: remove redundant path display from the mode bar, fix file-filter pill dark-mode input colors (`dark:bg-transparent` with omnibox pill styling), add a `⋮` dropdown menu (`Copy path`, `Copy content`, `Download file`, `Search`), and add an omnibox-styled in-file search bar (`⌘F`/`Ctrl+F`) supporting virtualized source and rendered preview highlighting via CSS Custom Highlight API (`base.css`), plus `reader-panel-helpers.test.ts`.
+- Remove the redundant inner terminal tab switcher from `TerminalPanel.tsx` (leaving `SidePanelTabBar` as the single terminal tab strip while keeping `cwd`, new-terminal, and hide controls).
+- Remove the streaming line/byte counter (`toolStreamingStats`) from `ToolRow.tsx` and update `streaming-tool-input.test.ts` and i18n messages.
+- Remove the browser agent-control banner and its unused i18n keys from `BrowserPanel.tsx` and update `browser-panel.test.ts`.
+- Redesign `RunEndCard.tsx` collapsed by default with a `Review` button, project-relative folders (no raw absolute paths), right-aligned `DiffStat`, far-right Finder button, and sub-agent edit exclusion (`conversation.ts` + `RunEndCard.tsx`). Add `changesFocus` in `app.ts`, turn/sub-agent filtering and auto-expanded rows in `conversation-changes.ts` / `ConversationChanges.tsx` / `FileChangeRow.tsx`, and a native compact Git status strip in `ChangesPanel.tsx`. Update `render-links-runend.test.ts`, `en.ts`, and `fr.ts`.
+
+### Commit 282 (2026/12/21)
+
+- Replace `BRICKS_INTRODUCTION` and `FOUNDATION_HEAD` in `crates/bricks-agent/src/system_prompt.rs` with the concise anti-overthinking foundation (`Control and safety`, `Execution`, `Writing`), group conditional tool bullets under a dedicated `## Tools` heading, drop the rigid `file:///` link requirement from `CLOSING_BULLET_*`, and update `bricks_foundation.txt`.
+- Shorten `BashTool::description()` in `crates/bricks-tools/src/bash.rs` while keeping `timeout_secs` bounds (`120`/`600`) documented.
+
+### Commit 281 (2026/12/20)
+
+- Remove 6 orphan Rust crates (`bricks-tbench`, `bricks-agentrl`, `bricks-agentlang`, `bricks-workflows`, `bricks-vms`, `bricks-lsp`), drop dead modules and unused features/deps in `crates/bricks-tools`, remove `bricks_hooks::ShellHook` and `bricks_config::Projects::registry`, and prune unused Cargo dependencies across the workspace.
+- Clean up `apps/bricks-desktop/src-tauri`: remove unused `image` dep, dead IPC commands (`pty_list`, `attachment_save`, `discard_draft`, `browser_debug_tool`) and handlers, `ripgrep::locate_binary`, unused frontend ACL permissions in `capabilities/default.json`, stale `desktop-schema 2.json`, and 11 unused Store/MSIX icons (updating `desktop_png_icons_match_expected_dimensions_and_variants`).
+- Delete obsolete root scripts and bench data (`sync_cargo.sh`, `scripts/test_sync_cargo.sh`, `scripts/check_publish_order.py`, `scripts/run_tests.sh`, `bench/semantic/`).
+- Purge dead frontend code in `apps/bricks-desktop`: uninstall `zustand`, `recharts`, and `@types/dompurify`; remove unreferenced components/hooks/CSS/assets/scripts (`MentionDeck.tsx`, `RewriteDiff.*`, `ui/chart.tsx`, `ui/sidebar.tsx`, `ui/breadcrumb.tsx`, `ui/bubble/bubble-{group,reactions}.tsx`, `ui/input-group.tsx`, `AdvancedSettings.tsx`, `use-mobile.ts`, `is-mobile.ts`, `welcome/*`, `ConversationTitle.tsx`, `design.html`, `src/design/`, `public/icons.svg`, `scripts/embed-cua-driver.sh`, `tests/e2e/`, `src/lib/layout/README.md`); trim `dotmatrix-core.tsx`, `dotmatrix-hooks.ts`, `dotmatrix-loader.css`, and `MentionDeck.css`; drop unused exports and `@deprecated` layout/settings shims.
+
+### Commit 280 (2026/12/20)
+
+- Add pure timeline activity classification and grouping modules (`classifyShell.ts`, `classifyTool.ts`, `groupActivities.ts`) covering exploration, edit (with deduplicated `DiffStat` totals and binary/history fallbacks), computer/browser use, and verification (with aggregated test counts and zero durations on group headers).
+- Add `ActivityGroup.tsx` with `Trace.Collapsible` rendering, auto-open on `running`/`error`, folded state on `ok`/`interrupted`, disambiguated `activityCommandsFailed` label when `testCounts` are shown, and wire grouping into `WorkBlock.tsx` while keeping interleaved thinking-only blocks bridged and trailing thinking visible.
+- Simplify `ToolRow.tsx` to display the raw tool name only when collapsed (with optional `compact` styling) and make every tool row expandable to show its full `Command`/`Input` and `Output` in `CodeBlock`s; update `en.ts`, `fr.ts`, and unit tests.
+- Fix session reload misalignment caused by appended `<project_instructions>` and `<git_status_delta>` blocks on stored user messages: ignore engine context notes in `run_labels.rs` (`user_index_of`) and `conversation.ts` (`loadHistory`), with Rust and TypeScript regression tests.
+
+### Commit 279 (2026/12/20)
+
+- Align core types in `bricks-types` with AI SDK 7: introduce `FilePart`/`FileData` for mutually exclusive multimodal sources (`Data`, `Url`, `Reference`), upgrade `Usage` with `input_token_details` and `output_token_details` plus `billable_non_cache_tokens()` and `total_with_cache_tokens()`, replace `StreamEvent` with canonical `StreamPart` carrying explicit per-part `id`s, and separate `ModelMessage` from `UIMessage` (`UIMessage::from_model_messages`).
+- Add composable `LanguageModelMiddleware` and `WrappedProvider<P>` in `bricks-provider` with `SecretRedactionMiddleware`, `WireTraceMiddleware`, and `PricingMiddleware`; move top-level prompts to `CompletionRequest.instructions` with `allow_system_in_messages` (default `true`) and forward `image_transport()`/`video_transport()` through `Box<dyn Provider>` and `WrappedProvider<P>`.
+- Modularize `crates/bricks-agent/src/runner/` into `stop_when`, `prepare_step` (one-shot `active_tools`/`tool_choice`/`extra_instructions` vs persistent `injected_messages`), `context_handles` (`RuntimeContext`/`ToolsContext`), and `tool_approval` (declarative classification over `PermissionEngine`/`ApprovalBroker`), and add `final_step: StepResult` to `AgentOutput`.
+- Bump `bricks_agent::control::protocol::SCHEMA_VERSION` to `11` (requiring `message_injected.id` and round-tripping v7 `Usage` details) and update `docs/` and `wiki/` accordingly.
+- Fix `Artifact` header alignment and typography in `CodeFence`/`artifact.tsx`/`markdown-view.css`: prevent `.md p` margins from shifting artifact titles/descriptions, use Google Sans Flex (`font-sans`) in code artifact headers, and render shell languages with a monochrome Lucide `TerminalIcon`.
+- Fix mid-run steering segments in `runBlocks.ts`, `WorkBlock.tsx`, and `ConversationTimeline.tsx`: keep each completed segment's last text answer visible above the steered user message instead of folding it away, mark only the latest segment active while running, and compute per-segment elapsed durations instead of repeating the full run duration (with `areWorkBlockPropsEqual` updated).
+
+### Commit 278 (2026/12/20)
+
+- Add React Bits components ported to TypeScript with `lucide-react` and theme tokens in `apps/bricks-desktop/src/lib/components/react-bits/` (`ActivityRibbon`, `AgentGate`, `BranchedMenu`, `ContextMeter`, `KeyReveal`, `MentionDeck`, `RewriteDiff`, `SloshGauge`, `SquishSwitch`).
+- Wire `SquishSwitch` into `switch.tsx`, `KeyReveal` into API key fields, `ActivityRibbon` into `UsageSettings`, `SloshGauge` (`#e2efff`, non-interactive) into `ContextCard`, hover `ContextMeter` (`showRemaining={false}`, 200ms close delay) into `ContextGauge`, `AgentGate` into `ApprovalCard` (with real tool icon and concise command prompt), `PendingApprovals`, and matching `QuestionCard`, `MentionDeck` styling into compact full-width `/` and `@` palettes plus sent user message chips, `BranchedMenu` into `ConversationChanges` and grouped `HistoryChanges`, and extend `Artifact` for `CodeFence`.
+- Update `TopBar` (discrete update icon button, fluid Omnibox width in sub-agent branches), `Omnibox` (sub-agent breadcrumbs and group, compact relative age instead of 8-char ID prefix), `UpdateDialog` (theme logo, calendar date, new version title), `QuitDialog` (native OS dialogs via `@tauri-apps/api/dialog`), `HomePage` tile order, `SessionsPage` (sortable column chevrons, sticky header scroll fix, project grouping with Chats sorted last), `UserMessage` (undo loop icon, compact confirm modal, rewind-to-composer with `pendingRevision` rollback, relative timestamp), `ChangesPanel` alignment, and Settings visual harmonization across all categories except Models.
+- Update i18n catalogues (`en.ts`, `fr.ts`) and affected unit tests (`approval-render`, `code-fence`, `composer-palette-menu`, `layout-structure`, `omnibox`, `provider-detail-structure`, `quit-dialog`, `work-block`).
+
+### Commit 277 (2026/12/17)
+
+- Extend `provider_catalog.rs` into an offline-ready local `models.dev` catalog backed by an embedded curated snapshot (`catalog_snapshot.json`), atomic `<bricks_home>/catalog-cache.json` persistence, non-blocking background and manual refreshes (`catalog_state`, `catalog_refresh`), 11 ordered native templates (`openai`, `anthropic`, `deepseek`, `zai`, `minimax`, `moonshotai`, `alibaba`, `mistral`, `opencode`, `opencode-go`, `openrouter`), strict active-model curation and allowlists, and partial/incremental model selection (`provider_create_from_template`, `provider_add_catalog_models`) preserving `~/.bricks/config.json` compatibility.
+- Bundle 16 monochrome `models.dev` SVG marks in `src/assets/provider-icons/` (`ProviderLogo.tsx`) with theme-aware CSS masking and Lucide fallback, upgrade `ProviderTemplatePicker`, `ProviderDetail`, `ModelRow`, `ModelSettings`, and replace `ModelSelect` with a scrollable `Popover` supporting search, creator-lab vs aggregator-provider badges, and click-to-expand per-model reasoning levels.
+
+### Commit 276 (2026/12/17)
+
+- Redesign `apps/bricks-desktop` around a unified four-route router (`home`, `sessions`, `session`, `settings`), a borderless top bar with history navigation and a local `cmdk` `Omnibox` pill (`Cmd+L`), a `@react-bits` WebGL2 `Galaxy` home page with four reflected icon tiles, a four-column `SessionsPage` with inline rename and native folder reveal, a wider `56rem` `SessionPage` with project and model composer docks, a compact-tabbed collapsible `RightSidebar`, and a scrollable icon-rail `SettingsPage`.
+- Update design tokens (`tokens.json`, dark mode by default, light mode parity, halo and elevation variables), i18n catalogues (`en.ts`, `fr.ts`), and Vitest suites (`156` files, `2054` tests passing), and remove the legacy left sidebar components.
+
 ### Commit 275 (2026/12/14)
 
 - Update long-lived background job integration tests (`bash_run_lifetime.rs`, `projects.rs`, `agents_runtime.rs`) to pass `"is_daemon": true` so session-owned daemon fixtures outlive runs and complete turns immediately under reactive job waiting.

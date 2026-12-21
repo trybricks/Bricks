@@ -137,25 +137,18 @@ async fn test_1_stalled_stream_after_three_deltas_hits_idle_timeout_at_240s_and_
             let started = self.started;
             tokio::spawn(async move {
                 let _ = tx
-                    .send(StreamEvent::MessageStart {
+                    .send(StreamPart::StreamStart {
                         id: "m".into(),
                         model: "stall".into(),
                         usage: None,
                     })
                     .await;
-                let _ = tx
-                    .send(StreamEvent::ContentBlockStart {
-                        index: 0,
-                        block_type: "text".into(),
-                        id: None,
-                        name: None,
-                    })
-                    .await;
+                let _ = tx.send(StreamPart::TextStart { id: "t0".into() }).await;
                 for d in ["a", "b", "c"] {
                     let _ = tx
-                        .send(StreamEvent::TextDelta {
-                            index: 0,
-                            text: d.into(),
+                        .send(StreamPart::TextDelta {
+                            id: "t0".into(),
+                            delta: d.into(),
                         })
                         .await;
                 }
@@ -438,30 +431,31 @@ async fn test_5_cut_after_early_tool_does_not_retry_and_keeps_tool_with_result()
             let tool_done = Arc::clone(&self.tool_done);
             tokio::spawn(async move {
                 let _ = tx
-                    .send(StreamEvent::MessageStart {
+                    .send(StreamPart::StreamStart {
                         id: "m".into(),
                         model: "early".into(),
                         usage: None,
                     })
                     .await;
                 let _ = tx
-                    .send(StreamEvent::ContentBlockStart {
-                        index: 0,
-                        block_type: "tool_use".into(),
-                        id: Some("tu_1".into()),
-                        name: Some("ProbeTool".into()),
+                    .send(StreamPart::ToolInputStart {
+                        id: "tu_1".into(),
+                        tool_name: "ProbeTool".into(),
+                        server_tool: false,
                     })
                     .await;
                 let _ = tx
-                    .send(StreamEvent::InputJsonDelta {
-                        index: 0,
-                        partial_json: "{}".into(),
+                    .send(StreamPart::ToolInputDelta {
+                        id: "tu_1".into(),
+                        delta: "{}".into(),
                     })
                     .await;
-                let _ = tx.send(StreamEvent::ContentBlockStop { index: 0 }).await;
+                let _ = tx
+                    .send(StreamPart::ToolInputEnd { id: "tu_1".into() })
+                    .await;
                 tool_done.notified().await;
                 let _ = tx
-                    .send(StreamEvent::Error {
+                    .send(StreamPart::Error {
                         message: "connection reset".into(),
                         kind: StreamErrorKind::Network,
                     })
@@ -554,47 +548,38 @@ async fn test_6_budget_exhausted_persists_partial_text_and_excludes_open_thinkin
             let (tx, rx) = mpsc::channel(16);
             tokio::spawn(async move {
                 let events = vec![
-                    StreamEvent::MessageStart {
+                    StreamPart::StreamStart {
                         id: "m".into(),
                         model: "fail_mid".into(),
                         usage: None,
                     },
-                    StreamEvent::ContentBlockStart {
-                        index: 0,
-                        block_type: "thinking".into(),
-                        id: None,
-                        name: None,
+                    StreamPart::ReasoningStart {
+                        id: "r0".into(),
+                        redacted_data: None,
                     },
-                    StreamEvent::ThinkingDelta {
-                        index: 0,
-                        thinking: "closed thought".into(),
+                    StreamPart::ReasoningDelta {
+                        id: "r0".into(),
+                        delta: "closed thought".into(),
                     },
-                    StreamEvent::SignatureDelta {
-                        index: 0,
+                    StreamPart::ReasoningSignatureDelta {
+                        id: "r0".into(),
                         signature: "sig_0".into(),
                     },
-                    StreamEvent::ContentBlockStop { index: 0 },
-                    StreamEvent::ContentBlockStart {
-                        index: 1,
-                        block_type: "text".into(),
-                        id: None,
-                        name: None,
+                    StreamPart::ReasoningEnd { id: "r0".into() },
+                    StreamPart::TextStart { id: "t1".into() },
+                    StreamPart::TextDelta {
+                        id: "t1".into(),
+                        delta: "partial text before cut".into(),
                     },
-                    StreamEvent::TextDelta {
-                        index: 1,
-                        text: "partial text before cut".into(),
+                    StreamPart::ReasoningStart {
+                        id: "r2".into(),
+                        redacted_data: None,
                     },
-                    StreamEvent::ContentBlockStart {
-                        index: 2,
-                        block_type: "thinking".into(),
-                        id: None,
-                        name: None,
+                    StreamPart::ReasoningDelta {
+                        id: "r2".into(),
+                        delta: "open unclosed thinking".into(),
                     },
-                    StreamEvent::ThinkingDelta {
-                        index: 2,
-                        thinking: "open unclosed thinking".into(),
-                    },
-                    StreamEvent::Error {
+                    StreamPart::Error {
                         message: "socket drop".into(),
                         kind: StreamErrorKind::Network,
                     },
@@ -698,45 +683,38 @@ async fn test_7_cancellation_during_text_persists_partial_across_reload_and_next
             let streamed = Arc::clone(&self.streamed);
             tokio::spawn(async move {
                 let _ = tx
-                    .send(StreamEvent::MessageStart {
+                    .send(StreamPart::StreamStart {
                         id: "m".into(),
                         model: "cancel_text".into(),
                         usage: None,
                     })
                     .await;
-                let _ = tx
-                    .send(StreamEvent::ContentBlockStart {
-                        index: 0,
-                        block_type: "text".into(),
-                        id: None,
-                        name: None,
-                    })
-                    .await;
+                let _ = tx.send(StreamPart::TextStart { id: "t0".into() }).await;
                 if hang {
                     let _ = tx
-                        .send(StreamEvent::TextDelta {
-                            index: 0,
-                            text: "Halfway through".into(),
+                        .send(StreamPart::TextDelta {
+                            id: "t0".into(),
+                            delta: "Halfway through".into(),
                         })
                         .await;
-                    let _ = tx.send(StreamEvent::Ping).await;
+                    let _ = tx.send(StreamPart::Ping).await;
                     streamed.notify_one();
                     tx.closed().await;
                 } else {
                     let _ = tx
-                        .send(StreamEvent::TextDelta {
-                            index: 0,
-                            text: "Finished after reload".into(),
+                        .send(StreamPart::TextDelta {
+                            id: "t0".into(),
+                            delta: "Finished after reload".into(),
                         })
                         .await;
-                    let _ = tx.send(StreamEvent::ContentBlockStop { index: 0 }).await;
+                    let _ = tx.send(StreamPart::TextEnd { id: "t0".into() }).await;
                     let _ = tx
-                        .send(StreamEvent::MessageDelta {
+                        .send(StreamPart::StepFinish {
                             stop_reason: Some(StopReason::EndTurn),
                             usage: None,
                         })
                         .await;
-                    let _ = tx.send(StreamEvent::MessageStop).await;
+                    let _ = tx.send(StreamPart::Finish).await;
                 }
             });
             Ok(CompletionStream::new(rx))

@@ -34,7 +34,7 @@ describe('one copy and fork action per response in the timeline (no thumbs up/do
     conversation.apply(feed.next({ type: 'run_finished', outcome: 'succeeded', text: 'Résultat final.', turns: 4 }));
     expect(copyButtons(conversation)).toBe(1);
     expect(forkButtons(conversation)).toBe(1);
-    expect(timestamps(conversation)).toBe(1);
+    expect(timestamps(conversation)).toBe(2);
     expect(feedbackButtons(conversation)).toBe(0);
     conversation.apply(feed.next({ type: 'run_started', prompt: 'Encore', attachments: [], model: 'm' }, { runId: 'next-run' }));
     expect(copyButtons(conversation)).toBe(1);

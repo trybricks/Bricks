@@ -4,7 +4,7 @@
 //! are built on. Use them directly to build custom tools with fine-grained control.
 //!
 //! ```rust,ignore
-//! use bricks_tools::tool_primitives::{fs, diff, process, http, search, git};
+//! use bricks_tools::tool_primitives::{fs, diff, search};
 //!
 //! // Read a file with line numbers
 //! let content = fs::read_file(path, 0, 100).await?;
@@ -12,26 +12,13 @@
 //! // Produce a unified diff
 //! let patch = diff::unified_diff(&old_text, &new_text, 3);
 //!
-//! // Execute a command
-//! let output = process::exec("cargo test", Default::default()).await?;
-//!
 //! // Search files
 //! let matches = search::grep("TODO", path, Default::default()).await?;
-//!
-//! // HTTP GET (web pages: use the `bricks-web` pipeline instead)
-//! let resp = http::get("https://example.com/api", Default::default()).await?;
-//!
-//! // Check git status
-//! let status = git::status(path).await?;
 //! ```
 
 pub mod bash_safety;
-pub mod code_intel;
 pub mod diff;
 pub mod fs;
-pub mod git;
-pub mod http;
 pub mod lexical;
-pub mod process;
 pub mod replace;
 pub mod search;

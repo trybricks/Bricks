@@ -175,9 +175,11 @@ describe('WebSearchSettings', () => {
 
 	it('renders the inline masked API key under Primary provider and restores saved keys when switching back', async () => {
 		await mountAndFlush();
-		const keyInput = target.querySelector<HTMLInputElement>('#web-search-api-key');
-		expect(keyInput).not.toBeNull();
-		expect(keyInput?.value).toBe('tvly-existing-key');
+		const keyValue = target.querySelector<HTMLElement>('#web-search-api-key');
+		expect(keyValue).not.toBeNull();
+		expect(keyValue?.querySelectorAll('.key-reveal__dot').length).toBeGreaterThan(0);
+		expect(keyValue?.textContent).toContain('tvl');
+		expect(keyValue?.textContent).toContain('-key');
 		expect(target.textContent).not.toContain('API keys and endpoints');
 
 		// Switch to Brave (no key yet -> localized "No API key set" inline without invalid IPC call)
@@ -226,9 +228,10 @@ describe('WebSearchSettings', () => {
 
 		ipc.invoke.mockResolvedValueOnce(updatedWithBrave);
 		await selectPrimaryProvider(t('settings.webSearchProviderBrave'));
-		expect(target.querySelector<HTMLInputElement>('#web-search-api-key')?.value).toBe(
-			'BSA-secret-123',
-		);
+		const restoredBrave = target.querySelector<HTMLElement>('#web-search-api-key');
+		expect(restoredBrave?.textContent).toContain('BSA');
+		expect(restoredBrave?.textContent).toContain('-123');
+		expect(restoredBrave?.querySelectorAll('.key-reveal__dot').length).toBeGreaterThan(0);
 	});
 
 	it('renders numbered fallback SortableList without delete buttons and toggles fallback entries', async () => {

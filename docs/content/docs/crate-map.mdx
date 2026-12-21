@@ -14,7 +14,7 @@ application lives under `apps/`. The workspace layers are described in
 
 | Path | Package | What it is |
 |---|---|---|
-| `apps/bricks-desktop` | `bricks-desktop` (product "Bricks") | Bricks Desktop, the interactive interface. A CTauri v3 + CEF application (targeting macOS ARM64 and Windows x64, with Cua Driver `0.73.7` bundled) and a React 19 front end built with `shadcn/ui` components. Supports document attachments (`AttachmentKind::Document`), Markdown preview and Finder reveal for supported documents inside or outside the workspace (`ReaderPanel`), queued steering messages (`QueuedMessages`), and `EXECUTE (recommended)` in Settings. It holds no agent logic. |
+| `apps/bricks-desktop` | `bricks-desktop` (product "Bricks") | Bricks Desktop, the interactive interface. A CTauri v3 + CEF application (targeting macOS ARM64 and Windows x64, with Cua Driver `0.79.3`, `ripgrep 16.0.0`, and `agent-browser 0.45.1` bundled) and a React 19 front end built with `shadcn/ui` components. Supports document attachments (`AttachmentKind::Document`), Markdown preview and Finder reveal for supported documents inside or outside the workspace (`ReaderPanel`), queued steering messages (`QueuedMessages`), and `EXECUTE (recommended)` in Settings. It holds no agent logic. |
 
 Bricks Desktop and any custom frontend use the engine's command/event contract, `bricks_agent::control`. There is no standalone `bricks-cli` binary in the workspace.
 

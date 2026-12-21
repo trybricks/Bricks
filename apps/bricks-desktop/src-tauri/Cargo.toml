@@ -14,7 +14,7 @@ tauri-build = { git = "https://github.com/AshlarAI/CTauri.git", branch = "ctauri
 
 [dependencies]
 tauri = { git = "https://github.com/AshlarAI/CTauri.git", branch = "ctauri", features = ["unstable", "dialog", "opener", "single-instance", "window-state", "notification", "keep-awake", "updater"] }
-tauri-runtime-cef = { git = "https://github.com/AshlarAI/CTauri.git", branch = "ctauri", features = ["devtools", "unstable"] }
+tauri-runtime-cef = { git = "https://github.com/AshlarAI/CTauri.git", branch = "ctauri", features = ["devtools", "unstable", "cdp-automation"] }
 bricks-config = { workspace = true }
 bricks-docs = { workspace = true }
 bricks-skills = { workspace = true }
@@ -40,7 +40,6 @@ ts-rs = { version = "11", features = ["serde-json-impl"] }
 uuid = { version = "1", features = ["v4"] }
 base64 = "0.22"
 sha2 = "0.10"
-image = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

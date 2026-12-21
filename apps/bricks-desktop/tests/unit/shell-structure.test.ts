@@ -1,7 +1,7 @@
-// The window's shell as it is built: the top bar shows the icon of each panel's state, the reader's
-// tabs share the width (no tab keeps its width), the composer is a rounded card with no project
-// strip, and the start screen shows only its logo, the one that contrasts with the theme last shown.
-// The top bar and the start screen are rendered on the server; the others are read from source.
+// The window's shell as it is built: the top bar renders history navigation, the Omnibox, and
+// right-side panel controls, the reader's tabs share the width (no tab keeps its width), the
+// composer places ProjectDock above the rounded card and ModelSelect below it (with no project
+// strip), and the start screen shows only its logo, the one that contrasts with the theme last shown.
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -30,7 +30,7 @@ function visible(html: string): string {
 
 /**
  * The icons of a rendered view, by name. Lucide puts `lucide-<name>` on each icon, with aliases
- * (the left panel is also `lucide-sidebar-open`), and `lucide-icon` on all of them: only names count.
+ * and `lucide-icon` on all of them: only names count.
  */
 function icons(html: string): string[] {
 	return [...html.matchAll(/<svg[^>]*class="([^"]*)"/g)].flatMap((m) =>
@@ -41,33 +41,35 @@ function icons(html: string): string[] {
 	);
 }
 
-describe('TopBar: the icons show the state of each panel', () => {
+describe('TopBar: the controls reflect the unified Omnibox and right-panel architecture', () => {
 	const base = {
-		onToggleLeft: () => {},
-		onToggleContext: () => {},
 		onToggleRight: () => {},
 	};
 
-	it('the left panel shows « open » when hidden and « close » when shown', () => {
-		expect(icons(renderHtml(TopBar, { ...base, leftPressed: false, rightPressed: false }))).toContain(
-			'panel-left-open',
-		);
-		expect(icons(renderHtml(TopBar, { ...base, leftPressed: true, rightPressed: false }))).toContain(
-			'panel-left-close',
-		);
+	it('renders history navigation, the Omnibox, and no removed left panel toggle', () => {
+		const html = renderHtml(TopBar, { ...base, rightPressed: false });
+		const iconList = icons(html);
+		expect(iconList).toContain('chevron-left');
+		expect(iconList).toContain('chevron-right');
+		expect(iconList).toContain('home');
+		expect(iconList).toContain('plus');
+		expect(iconList).toContain('search');
+		expect(iconList).not.toContain('panel-left-open');
+		expect(iconList).not.toContain('panel-left-close');
+		expect(html).toContain('aria-label="Navigation et recherche rapide"');
 	});
 
 	it('the right panel shows « open » when hidden and « close » when shown', () => {
-		const hidden = icons(renderHtml(TopBar, { ...base, leftPressed: false, rightPressed: false }));
+		const hidden = icons(renderHtml(TopBar, { ...base, rightPressed: false }));
 		expect(hidden).toContain('panel-right-open');
 		expect(hidden).not.toContain('panel-right-close');
-		const shown = icons(renderHtml(TopBar, { ...base, leftPressed: false, rightPressed: true }));
+		const shown = icons(renderHtml(TopBar, { ...base, rightPressed: true }));
 		expect(shown).toContain('panel-right-close');
 	});
 
-	it('shows the context icon and optional maximize/minimize toggle, without old per-tool toggles', () => {
-		const collapsed = icons(renderHtml(TopBar, { ...base, leftPressed: false, rightPressed: false }));
-		expect(collapsed).toContain('file-text');
+	it('shows the optional maximize/minimize toggle, without old per-tool or context toggles', () => {
+		const collapsed = icons(renderHtml(TopBar, { ...base, rightPressed: false }));
+		expect(collapsed).not.toContain('file-text');
 		expect(collapsed).not.toContain('terminal');
 		expect(collapsed).not.toContain('git-compare');
 		expect(collapsed).not.toContain('book-open');
@@ -76,13 +78,13 @@ describe('TopBar: the icons show the state of each panel', () => {
 		expect(collapsed).not.toContain('maximize-2');
 
 		const expandable = icons(
-			renderHtml(TopBar, { ...base, rightPressed: true, onToggleSideExpand: () => {}, sideExpanded: false }),
+			renderHtml(TopBar, { onToggleRight: () => {}, rightPressed: true, onToggleSideExpand: () => {}, sideExpanded: false }),
 		);
 		expect(expandable).toContain('maximize');
 		expect(expandable).not.toContain('maximize-2');
 
 		const expanded = icons(
-			renderHtml(TopBar, { ...base, rightPressed: true, onToggleSideExpand: () => {}, sideExpanded: true }),
+			renderHtml(TopBar, { onToggleRight: () => {}, rightPressed: true, onToggleSideExpand: () => {}, sideExpanded: true }),
 		);
 		expect(expanded).toContain('minimize');
 		expect(expanded).not.toContain('minimize-2');
@@ -90,10 +92,23 @@ describe('TopBar: the icons show the state of each panel', () => {
 		expect(expanded).toContain('panel-right-close');
 	});
 
-	it('the toggles carry their names for assistive technology, and no text is written', () => {
-		const html = renderHtml(TopBar, { ...base, leftPressed: false, rightPressed: false });
-		expect(html).toContain('aria-label="Panneau de gauche"');
-		expect(visible(html)).toBe('');
+	it('the right-side view toggles carry their names for assistive technology, and write no visible text', () => {
+		const html = renderHtml(TopBar, { ...base, rightPressed: false });
+		expect(html).toContain('aria-label="Afficher le panneau latéral"');
+		const groupMatch = html.match(/<div[^>]*role="group"[^>]*>([\s\S]*?)<\/div><\/header>/);
+		expect(groupMatch).not.toBeNull();
+		expect(visible(groupMatch![1])).toBe('');
+	});
+});
+
+describe('AppShell: single right panel without left navigation column', () => {
+	const shell = source('lib/layout/AppShell.tsx');
+
+	it('supports overlayTopbar for Home and does not mount a left sidebar column', () => {
+		expect(shell).toContain('overlayTopbar = false');
+		expect(shell).toContain('id="bricks-center"');
+		expect(shell).toContain('id="bricks-right"');
+		expect(shell).not.toContain('id="bricks-left"');
 	});
 });
 
@@ -129,7 +144,7 @@ describe('ReaderPanel: the tabs share the width', () => {
 	});
 });
 
-describe('Composer: a rounded card, with no project strip', () => {
+describe('Composer: a rounded card, with ProjectDock above and ModelSelect below (no ProjectStrip)', () => {
 	const composer = source('lib/features/composer/Composer.tsx');
 	const shell = composer.split('\n').find((line) => line.includes('relative z-10 mx-1 mt-1 flex flex-col rounded-xl'));
 
@@ -139,6 +154,15 @@ describe('Composer: a rounded card, with no project strip', () => {
 		expect(composer).not.toContain('ProjectStrip');
 		const importers = sourceFiles().filter((file) => readFileSync(join(SRC, file), 'utf8').includes('ProjectStrip'));
 		expect(importers).toEqual([]);
+	});
+
+	it('places ProjectDock above the card and ModelSelect below it', () => {
+		const dockIdx = composer.indexOf('<ProjectDock conversation={conversation} />');
+		const cardIdx = composer.indexOf('relative z-10 mx-1 mt-1 flex flex-col rounded-xl');
+		const modelIdx = composer.indexOf('<ModelSelect');
+		expect(dockIdx).toBeGreaterThan(-1);
+		expect(cardIdx).toBeGreaterThan(dockIdx);
+		expect(modelIdx).toBeGreaterThan(cardIdx);
 	});
 
 	it('the card is rounded as a rectangle with soft corners, not a pill', () => {

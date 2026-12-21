@@ -68,7 +68,9 @@ describe('toolIcon: the icon says what the tool does', () => {
 		expect(toolIcon('PowerShell')).toBe(TerminalIcon);
 	});
 
-	it('a computer-use tool shows the pointer for pointer actions and fallback, and action-specific icons otherwise', () => {
+	it('a computer-use tool shows the packed apps/computer icons and legacy fallbacks', () => {
+		expect(toolIcon('mcp__computer-use__apps')).toBe(AppWindowIcon);
+		expect(toolIcon('mcp__computer-use__computer')).toBe(SquareDashedMousePointerIcon);
 		expect(toolIcon('mcp__computer-use__screenshot')).toBe(SquareDashedMousePointerIcon);
 		expect(toolIcon('mcp__computer-use__left_click')).toBe(SquareDashedMousePointerIcon);
 		expect(toolIcon('mcp__computer-use__click')).toBe(SquareDashedMousePointerIcon);

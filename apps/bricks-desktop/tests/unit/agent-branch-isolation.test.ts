@@ -37,12 +37,12 @@ describe('a sub-agent edit', () => {
 		expect(logged?.event).toMatchObject({ type: 'edit_applied', tool_call_id: 'tc-1', agent_id: AGENT, files: [FILE] });
 	});
 
-	it('still counts in the files of the run', () => {
+	it('excludes sub-agent edits from the main run file summaries', () => {
 		const { conv, feed } = parentWithAgent();
 		subAgentEdit(conv, feed);
 
 		const files = conv.run(RUN)?.fileSummaries ?? [];
-		expect(files).toEqual([expect.objectContaining({ path: 'src/a.ts', added: 4, removed: 1, agentIds: [AGENT] })]);
+		expect(files).toEqual([]);
 	});
 
 	it('is shown in the branch with its own tool call, as the branch agent own edit', () => {

@@ -191,25 +191,3 @@ pub async fn browser_pick_download_dir(app: AppHandle) -> IpcResult<Option<Strin
     .map_err(spawn_err)?;
     Ok(picked)
 }
-
-#[tauri::command]
-pub async fn browser_debug_tool(
-    state: State<'_, AppState>,
-    name: String,
-    input: serde_json::Value,
-) -> IpcResult<serde_json::Value> {
-    #[cfg(debug_assertions)]
-    {
-        crate::services::browser::tools::execute_debug_tool(&state.browser, &name, input)
-            .await
-            .map_err(|msg| error(IpcErrorCode::Internal, msg))
-    }
-    #[cfg(not(debug_assertions))]
-    {
-        let _ = (state, name, input);
-        Err(error(
-            IpcErrorCode::Rejected,
-            "browser_debug_tool is only available in debug builds",
-        ))
-    }
-}

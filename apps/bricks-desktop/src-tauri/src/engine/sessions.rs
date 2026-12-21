@@ -83,7 +83,7 @@ impl AppState {
         // The memory is the desktop's setting, resolved at the start of each
         // run; the `[memory]` section of `bricks.toml` is not read.
         cfg.project_loader = Some(Arc::new(
-            bricks_config::Projects::new(Arc::clone(&registry), true).without_project_memory(),
+            bricks_config::Projects::new(true).without_project_memory(),
         ));
         cfg.memory_resolver = Some(Arc::new(super::memory::DesktopMemory {
             service: Arc::clone(&self.memory),

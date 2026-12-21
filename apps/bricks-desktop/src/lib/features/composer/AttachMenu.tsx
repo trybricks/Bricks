@@ -7,11 +7,18 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '$lib/components/ui/dropdown-menu'
 import { errorMessage } from '$lib/ipc/client'
-import { FileIcon, FolderIcon, GlobeIcon, PlusIcon } from 'lucide-react'
+import {
+  AtSignIcon,
+  FileIcon,
+  FolderIcon,
+  GlobeIcon,
+  PlusIcon,
+  SlashIcon,
+  SparklesIcon,
+} from 'lucide-react'
 
 export interface AttachMenuProps {
   disabled?: boolean
@@ -19,12 +26,23 @@ export interface AttachMenuProps {
   onError: (message: string) => void
   /** Inserts `/browser ` in the composer and focuses the editor. */
   onBrowser?: () => void
+  /** Inserts a trigger token (`@` or `/`) in the composer and focuses the editor. */
+  onInsertToken?: (token: '@' | '/') => void
+  /** Opens the skills picker or inserts `/skill`. */
+  onOpenSkills?: () => void
 }
 
-export function AttachMenu({ disabled = false, onPick, onError, onBrowser }: AttachMenuProps) {
+export function AttachMenu({
+  disabled = false,
+  onPick,
+  onError,
+  onBrowser,
+  onInsertToken,
+  onOpenSkills,
+}: AttachMenuProps) {
   useLanguage()
-  /** Set when Browser was chosen: the menu must not return focus to the `+` trigger. */
-  const browserAskedRef = useRef(false)
+  /** Set when an editor-focused action was chosen: the menu must not return focus to `+`. */
+  const suppressFocusReturnRef = useRef(false)
 
   /** Native picker (several items at once); the paths are real file-system paths. */
   async function pick(kind: 'file' | 'folder') {
@@ -43,8 +61,18 @@ export function AttachMenu({ disabled = false, onPick, onError, onBrowser }: Att
   }
 
   function askBrowser() {
-    browserAskedRef.current = true
+    suppressFocusReturnRef.current = true
     onBrowser?.()
+  }
+
+  function triggerToken(token: '@' | '/') {
+    suppressFocusReturnRef.current = true
+    onInsertToken?.(token)
+  }
+
+  function triggerSkills() {
+    suppressFocusReturnRef.current = true
+    onOpenSkills?.()
   }
 
   return (
@@ -56,7 +84,7 @@ export function AttachMenu({ disabled = false, onPick, onError, onBrowser }: Att
         )}
         disabled={disabled}
         aria-label={t('composer.attachAFileOrFolder')}
-        title={t('composer.attach')}
+        title={t('composer.moreActions')}
       >
         <PlusIcon aria-hidden="true" />
       </DropdownMenuTrigger>
@@ -64,35 +92,61 @@ export function AttachMenu({ disabled = false, onPick, onError, onBrowser }: Att
         align="start"
         side="top"
         sideOffset={8}
-        className="min-w-52 rounded-xl p-1.5 shadow-float"
+        className="min-w-44 rounded-xl p-1 shadow-float"
         onCloseAutoFocus={(event) => {
-          if (!browserAskedRef.current) return
-          browserAskedRef.current = false
+          if (!suppressFocusReturnRef.current) return
+          suppressFocusReturnRef.current = false
           event.preventDefault()
         }}
       >
         <DropdownMenuItem
-          className="h-9 gap-2.5 rounded-lg px-2.5 text-ui"
+          className="h-7 gap-2 rounded-md px-2 text-xs"
           onSelect={() => void pick('file')}
         >
-          <FileIcon className="text-sky-500" aria-hidden="true" />
+          <FileIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
           {t('composer.files')}
         </DropdownMenuItem>
         <DropdownMenuItem
-          className="h-9 gap-2.5 rounded-lg px-2.5 text-ui"
+          className="h-7 gap-2 rounded-md px-2 text-xs"
           onSelect={() => void pick('folder')}
         >
-          <FolderIcon className="text-amber-500" aria-hidden="true" />
+          <FolderIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
           {t('composer.folder')}
         </DropdownMenuItem>
-        <DropdownMenuSeparator />
         <DropdownMenuItem
-          className="h-9 gap-2.5 rounded-lg px-2.5 text-ui"
+          className="h-7 gap-2 rounded-md px-2 text-xs"
           onSelect={askBrowser}
         >
-          <GlobeIcon className="text-emerald-500" aria-hidden="true" />
+          <GlobeIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
           {t('common.browser')}
         </DropdownMenuItem>
+        {onInsertToken && (
+          <DropdownMenuItem
+            className="h-7 gap-2 rounded-md px-2 text-xs"
+            onSelect={() => triggerToken('@')}
+          >
+            <AtSignIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
+            {t('composer.mentionFile')}
+          </DropdownMenuItem>
+        )}
+        {onOpenSkills && (
+          <DropdownMenuItem
+            className="h-7 gap-2 rounded-md px-2 text-xs"
+            onSelect={triggerSkills}
+          >
+            <SparklesIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
+            {t('composer.useSkill')}
+          </DropdownMenuItem>
+        )}
+        {onInsertToken && (
+          <DropdownMenuItem
+            className="h-7 gap-2 rounded-md px-2 text-xs"
+            onSelect={() => triggerToken('/')}
+          >
+            <SlashIcon className="size-3.5 text-muted-foreground" aria-hidden="true" />
+            {t('composer.runCommand')}
+          </DropdownMenuItem>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   )

@@ -17,11 +17,6 @@ import { t, numberFormat } from '$lib/i18n/i18n';
 import type { ContextChars, ContextStatus } from '$lib/ipc/engine';
 
 const NUMBER = numberFormat();
-const CURRENCY = numberFormat({
-	style: 'currency',
-	currency: 'USD',
-	maximumFractionDigits: 4
-});
 
 export function formatNumber(n: number): string {
 	return NUMBER.format(Math.round(n));
@@ -29,10 +24,6 @@ export function formatNumber(n: number): string {
 
 export function formatTokens(n: number): string {
 	return t('common.tokens', { tokens: formatNumber(n) });
-}
-
-export function formatCost(usd: number): string {
-	return CURRENCY.format(usd);
 }
 
 /** Figures of the context line; `null` is shown as `—`. */

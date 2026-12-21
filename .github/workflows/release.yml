@@ -62,6 +62,8 @@ jobs:
       lto: ${{ steps.meta.outputs.lto }}
       cgu: ${{ steps.meta.outputs.cgu }}
       skip_tests: ${{ steps.meta.outputs.skip_tests }}
+      macos_runner: ${{ steps.meta.outputs.macos_runner }}
+      windows_runner: ${{ steps.meta.outputs.windows_runner }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -75,6 +77,8 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           INPUT_TYPE: ${{ inputs.release_type }}
           INPUT_SKIP_TESTS: ${{ inputs.skip_tests }}
+          RELEASE_MACOS_RUNNER: ${{ vars.RELEASE_MACOS_RUNNER }}
+          RELEASE_WINDOWS_X64_RUNNER: ${{ vars.RELEASE_WINDOWS_X64_RUNNER }}
         run: |
           set -euo pipefail
           COMMIT_SHA="$(git rev-parse HEAD)"
@@ -131,6 +135,8 @@ jobs:
             LTO="thin"
             CGU="4"
             SKIP_TESTS="false"
+            MACOS_RUNNER="${RELEASE_MACOS_RUNNER:-macos-15-xlarge}"
+            WINDOWS_RUNNER="${RELEASE_WINDOWS_X64_RUNNER:-windows-2025}"
           elif [[ "$KIND" == "nightly" ]]; then
             TAG="nightly-${STAMP}"
             TITLE="Bricks Nightly ${STAMP}"
@@ -141,6 +147,8 @@ jobs:
             LTO="off"
             CGU="32"
             SKIP_TESTS="false"
+            MACOS_RUNNER="macos-15"
+            WINDOWS_RUNNER="windows-2025"
           else
             TAG="odr-${STAMP}"
             TITLE="Bricks On-Demand ${STAMP}"
@@ -155,10 +163,13 @@ jobs:
             else
               SKIP_TESTS="false"
             fi
+            MACOS_RUNNER="macos-15"
+            WINDOWS_RUNNER="windows-2025"
           fi
 
           echo "Source lockfile SHA-256:"
           sha256sum Cargo.toml Cargo.lock apps/bricks-desktop/package-lock.json
+          echo "Selected runners: macOS=${MACOS_RUNNER}, Windows=${WINDOWS_RUNNER}"
 
           {
             echo "should_run=${SHOULD_RUN}"
@@ -175,10 +186,12 @@ jobs:
             echo "lto=${LTO}"
             echo "cgu=${CGU}"
             echo "skip_tests=${SKIP_TESTS}"
+            echo "macos_runner=${MACOS_RUNNER}"
+            echo "windows_runner=${WINDOWS_RUNNER}"
           } >> "$GITHUB_OUTPUT"
 
-  rust_fmt:
-    name: 2a. Rust formatting
+  checks:
+    name: 2a. Format, secrets & release scripts
     needs: [init]
     if: needs.init.outputs.should_run == 'true'
     runs-on: ubuntu-24.04
@@ -194,37 +207,30 @@ jobs:
       - name: Cargo fmt check
         run: cargo fmt --all -- --check
 
-  frontend_checks:
-    name: 2b. Frontend tokens & type checks
-    needs: [init]
-    if: needs.init.outputs.should_run == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    defaults:
-      run:
-        working-directory: apps/bricks-desktop
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          ref: ${{ needs.init.outputs.commit_sha }}
+      - name: Repository secret check
+        run: python3 scripts/check_secrets.py --tracked
 
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 26
-          cache: npm
-          cache-dependency-path: apps/bricks-desktop/package-lock.json
+      - name: Verify release helper scripts
+        run: python3 -m unittest discover -s .github/scripts -p "test_*.py" -v
 
-      - run: npm ci
-      - run: npm run tokens:check
-      - run: npm run check
-      - run: npm run test:types
+      - name: Install & run Gitleaks on source snapshot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TMP_GL="$(mktemp -d)"
+          gh release download -R gitleaks/gitleaks -D "$TMP_GL" \
+            -p "*_linux_x64.tar.gz" -p "*checksums.txt"
+          (cd "$TMP_GL" && sha256sum --ignore-missing -c -- *checksums.txt)
+          tar -xzf "$TMP_GL"/*_linux_x64.tar.gz -C "$TMP_GL" gitleaks
+          "$TMP_GL/gitleaks" dir . --no-banner --redact -v
 
   frontend_build:
-    name: 2c. Desktop frontend build
+    name: 2b. Desktop frontend build
     needs: [init]
     if: needs.init.outputs.should_run == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: apps/bricks-desktop
@@ -249,14 +255,10 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  frontend_unit:
-    name: 3a. Desktop unit tests (shard ${{ matrix.shard }}/4)
+  frontend_checks:
+    name: 2c. Frontend checks & unit tests
     needs: [init]
-    if: needs.init.outputs.should_run == 'true' && needs.init.outputs.skip_tests != 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4]
+    if: needs.init.outputs.should_run == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     defaults:
@@ -274,48 +276,12 @@ jobs:
           cache-dependency-path: apps/bricks-desktop/package-lock.json
 
       - run: npm ci
-      - name: Unit tests (Vitest shard ${{ matrix.shard }}/4)
-        run: npx vitest run --config tests/vitest.config.ts --shard=${{ matrix.shard }}/4
-
-  security_static:
-    name: 4a. Secrets & release scripts
-    needs: [init]
-    if: needs.init.outputs.should_run == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          ref: ${{ needs.init.outputs.commit_sha }}
-
-      - name: Repository secret check
-        run: python3 scripts/check_secrets.py --tracked
-
-      - name: Verify release helper scripts
-        run: python3 -m unittest discover -s .github/scripts -p "test_*.py" -v
-
-  security_gitleaks:
-    name: 4b. Gitleaks source scan
-    needs: [init]
-    if: needs.init.outputs.should_run == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          ref: ${{ needs.init.outputs.commit_sha }}
-
-      - name: Install & run Gitleaks on source snapshot
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          TMP_GL="$(mktemp -d)"
-          gh release download -R gitleaks/gitleaks -D "$TMP_GL" \
-            -p "*_linux_x64.tar.gz" -p "*checksums.txt"
-          (cd "$TMP_GL" && sha256sum --ignore-missing -c *checksums.txt)
-          tar -xzf "$TMP_GL"/*_linux_x64.tar.gz -C "$TMP_GL" gitleaks
-          "$TMP_GL/gitleaks" dir . --no-banner --redact -v
+      - run: npm run tokens:check
+      - run: npm run check
+      - run: npm run test:types
+      - name: Desktop unit tests
+        if: needs.init.outputs.skip_tests != 'true'
+        run: npm run test:unit
 
   rust_clippy:
     name: 2d. Cargo clippy
@@ -333,39 +299,10 @@ jobs:
           name: frontend-dist
           path: apps/bricks-desktop/dist
 
-      - name: Free disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          df -h /
-
-      - name: Tauri system dependencies & mold linker
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libgtk-3-dev libgtk-4-dev libayatana-appindicator3-dev \
-            librsvg2-dev libxdo-dev libssl-dev libdbus-1-dev pkg-config build-essential file mold
-
-      - name: Resolve CEF version
-        id: cef
-        run: |
-          set -euo pipefail
-          CEF_VER="$(awk '/^name = "cef"$/{f=1;next} f && /^version = /{gsub(/"/,"",$3); print $3; exit}' Cargo.lock)"
-          test -n "$CEF_VER"
-          echo "version=${CEF_VER}" >> "$GITHUB_OUTPUT"
-          echo "CEF_PATH=${HOME}/.cache/tauri-cef" >> "$GITHUB_ENV"
-
-      - name: Cache CEF distribution
-        uses: actions/cache@v4
+      - uses: ./.github/actions/setup-cef-linux
         with:
-          path: ~/.cache/tauri-cef
-          key: cef-linux-${{ steps.cef.outputs.version }}
-
-      - name: Rust toolchain (rust-toolchain.toml)
-        run: rustup toolchain install && rustc --version
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          prefix-key: "lint"
+          mode: build
+          rust-cache-prefix: lint
 
       - name: Cargo clippy
         env:
@@ -373,7 +310,7 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
   rust_doctest:
-    name: 3b. Rust doc tests
+    name: 3a. Rust doc tests
     needs: [init, frontend_build]
     if: needs.init.outputs.should_run == 'true' && needs.init.outputs.skip_tests != 'true'
     runs-on: ubuntu-24.04
@@ -388,39 +325,10 @@ jobs:
           name: frontend-dist
           path: apps/bricks-desktop/dist
 
-      - name: Free disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          df -h /
-
-      - name: Tauri system dependencies & mold linker
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libgtk-3-dev libgtk-4-dev libayatana-appindicator3-dev \
-            librsvg2-dev libxdo-dev libssl-dev libdbus-1-dev pkg-config build-essential file mold
-
-      - name: Resolve CEF version
-        id: cef
-        run: |
-          set -euo pipefail
-          CEF_VER="$(awk '/^name = "cef"$/{f=1;next} f && /^version = /{gsub(/"/,"",$3); print $3; exit}' Cargo.lock)"
-          test -n "$CEF_VER"
-          echo "version=${CEF_VER}" >> "$GITHUB_OUTPUT"
-          echo "CEF_PATH=${HOME}/.cache/tauri-cef" >> "$GITHUB_ENV"
-
-      - name: Cache CEF distribution
-        uses: actions/cache@v4
+      - uses: ./.github/actions/setup-cef-linux
         with:
-          path: ~/.cache/tauri-cef
-          key: cef-linux-${{ steps.cef.outputs.version }}
-
-      - name: Rust toolchain (rust-toolchain.toml)
-        run: rustup toolchain install && rustc --version
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          prefix-key: "doctest"
+          mode: build
+          rust-cache-prefix: doctest
 
       - name: Rust doc tests
         env:
@@ -434,7 +342,7 @@ jobs:
           cargo test --workspace --doc --locked
 
   nextest_build:
-    name: 3c. Compile Rust test archive
+    name: 3b. Compile Rust test archive
     needs: [init, frontend_build]
     if: needs.init.outputs.should_run == 'true' && needs.init.outputs.skip_tests != 'true'
     runs-on: ubuntu-24.04
@@ -449,43 +357,11 @@ jobs:
           name: frontend-dist
           path: apps/bricks-desktop/dist
 
-      - name: Free disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          df -h /
-
-      - name: Tauri system dependencies & mold linker
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libgtk-3-dev libgtk-4-dev libayatana-appindicator3-dev \
-            librsvg2-dev libxdo-dev libssl-dev libdbus-1-dev pkg-config build-essential file mold
-
-      - name: Resolve CEF version
-        id: cef
-        run: |
-          set -euo pipefail
-          CEF_VER="$(awk '/^name = "cef"$/{f=1;next} f && /^version = /{gsub(/"/,"",$3); print $3; exit}' Cargo.lock)"
-          test -n "$CEF_VER"
-          echo "version=${CEF_VER}" >> "$GITHUB_OUTPUT"
-          echo "CEF_PATH=${HOME}/.cache/tauri-cef" >> "$GITHUB_ENV"
-
-      - name: Cache CEF distribution
-        uses: actions/cache@v4
+      - uses: ./.github/actions/setup-cef-linux
         with:
-          path: ~/.cache/tauri-cef
-          key: cef-linux-${{ steps.cef.outputs.version }}
-
-      - name: Rust toolchain (rust-toolchain.toml)
-        run: rustup toolchain install && rustc --version
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          prefix-key: "test"
-
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest
+          mode: build
+          rust-cache-prefix: test
+          install-nextest: "true"
 
       - name: Build nextest archive
         env:
@@ -500,13 +376,13 @@ jobs:
           retention-days: 1
 
   nextest_run:
-    name: 3d. Rust tests (shard ${{ matrix.shard }}/16)
+    name: 3c. Rust tests (shard ${{ matrix.shard }}/4)
     needs: [init, nextest_build]
     if: needs.init.outputs.should_run == 'true' && needs.init.outputs.skip_tests != 'true'
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        shard: [1, 2, 3, 4]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -519,32 +395,12 @@ jobs:
           name: nextest-archive
           path: .
 
-      - name: Tauri runtime system libraries
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libgtk-3-0t64 libgtk-4-1 libayatana-appindicator3-1 librsvg2-2 libxdo3
-
-      - name: Resolve CEF version
-        id: cef
-        run: |
-          set -euo pipefail
-          CEF_VER="$(awk '/^name = "cef"$/{f=1;next} f && /^version = /{gsub(/"/,"",$3); print $3; exit}' Cargo.lock)"
-          test -n "$CEF_VER"
-          echo "version=${CEF_VER}" >> "$GITHUB_OUTPUT"
-          echo "CEF_PATH=${HOME}/.cache/tauri-cef" >> "$GITHUB_ENV"
-
-      - name: Cache CEF distribution
-        uses: actions/cache@v4
+      - uses: ./.github/actions/setup-cef-linux
         with:
-          path: ~/.cache/tauri-cef
-          key: cef-linux-${{ steps.cef.outputs.version }}
+          mode: runtime
+          install-nextest: "true"
 
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-nextest
-
-      - name: Run nextest shard ${{ matrix.shard }}/16
+      - name: Run nextest shard ${{ matrix.shard }}/4
         run: |
           set -euo pipefail
           CEF_LIB_DIR="$(find "$CEF_PATH" -maxdepth 4 -name 'libcef.so' -printf '%h\n' 2>/dev/null | head -n 1 || true)"
@@ -556,11 +412,11 @@ jobs:
             --workspace-remap . \
             --profile ci \
             --no-tests=pass \
-            --partition count:${{ matrix.shard }}/16
+            --partition count:${{ matrix.shard }}/4
 
   tests_gate:
-    name: 3e. Test status gate
-    needs: [init, frontend_unit, rust_doctest, nextest_build, nextest_run]
+    name: 3d. Test status gate
+    needs: [init, frontend_checks, rust_doctest, nextest_build, nextest_run]
     if: always() && needs.init.outputs.should_run == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -571,12 +427,15 @@ jobs:
         id: outcome
         run: |
           set -euo pipefail
+          if [[ "${{ needs.frontend_checks.result }}" != "success" ]]; then
+            echo "::error::frontend_checks did not succeed (result=${{ needs.frontend_checks.result }})."
+            exit 1
+          fi
           if [[ "${{ needs.init.outputs.skip_tests }}" == "true" ]]; then
             echo "tests_status=skipped" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           for res in \
-            "${{ needs.frontend_unit.result }}" \
             "${{ needs.rust_doctest.result }}" \
             "${{ needs.nextest_build.result }}" \
             "${{ needs.nextest_run.result }}"; do
@@ -587,21 +446,11 @@ jobs:
           done
           echo "tests_status=passed" >> "$GITHUB_OUTPUT"
 
-  build:
-    name: 5. Build (${{ matrix.platform }})
-    needs: [init]
+  build_macos:
+    name: 4a. Build (macos-arm64)
+    needs: [init, frontend_build]
     if: needs.init.outputs.should_run == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: macos-arm64
-            os: macos-15
-            target: aarch64-apple-darwin
-          - platform: windows-x64
-            os: windows-2025
-            target: x86_64-pc-windows-msvc
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ needs.init.outputs.macos_runner }}
     timeout-minutes: 90
     env:
       CARGO_PROFILE_RELEASE_OPT_LEVEL: ${{ needs.init.outputs.opt_level }}
@@ -613,17 +462,16 @@ jobs:
         with:
           ref: ${{ needs.init.outputs.commit_sha }}
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: apps/bricks-desktop/dist
+
       - name: Rust toolchain (rust-toolchain.toml)
         run: |
           rustup toolchain install
-          rustup target add ${{ matrix.target }}
+          rustup target add aarch64-apple-darwin
           rustc --version
-
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 26
-          cache: npm
-          cache-dependency-path: apps/bricks-desktop/package-lock.json
 
       - uses: actions/setup-python@v5
         with:
@@ -631,7 +479,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          prefix-key: "build-${{ needs.init.outputs.release_kind }}-${{ matrix.platform }}"
+          prefix-key: "build-${{ needs.init.outputs.release_kind }}-macos-arm64"
 
       - name: Resolve CEF version and CTauri revision
         id: ctauri
@@ -643,22 +491,20 @@ jobs:
           test -n "$CEF_VER" && test -n "$CTAURI_REV"
           echo "cef_version=${CEF_VER}" >> "$GITHUB_OUTPUT"
           echo "rev=${CTAURI_REV}" >> "$GITHUB_OUTPUT"
-          echo "CEF_PATH=${USERPROFILE:-$HOME}/.cache/tauri-cef" >> "$GITHUB_ENV"
+          echo "CEF_PATH=${HOME}/.cache/tauri-cef" >> "$GITHUB_ENV"
 
       - name: Cache CEF distribution
         uses: actions/cache@v4
         with:
           path: ~/.cache/tauri-cef
-          key: cef-${{ matrix.platform }}-${{ steps.ctauri.outputs.cef_version }}
+          key: cef-macos-arm64-${{ steps.ctauri.outputs.cef_version }}
 
       - name: Cache CTauri CLI
         id: cache-tauri-cli
         uses: actions/cache@v4
         with:
-          path: |
-            ~/.cargo/bin/cargo-tauri
-            ~/.cargo/bin/cargo-tauri.exe
-          key: cargo-tauri-${{ matrix.platform }}-${{ steps.ctauri.outputs.rev }}
+          path: ~/.cargo/bin/cargo-tauri
+          key: cargo-tauri-macos-arm64-${{ steps.ctauri.outputs.rev }}
 
       - name: Install CTauri CLI
         if: steps.cache-tauri-cli.outputs.cache-hit != 'true'
@@ -668,18 +514,14 @@ jobs:
           cargo install --locked --git https://github.com/AshlarAI/CTauri.git --rev "${{ steps.ctauri.outputs.rev }}" --force tauri-cli
           cargo tauri --version
 
-      - name: Install desktop frontend dependencies
-        working-directory: apps/bricks-desktop
-        run: npm ci
-
       - name: Build Bricks Desktop (macOS ARM64)
-        if: matrix.platform == 'macos-arm64'
         working-directory: apps/bricks-desktop
         shell: bash
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ needs.init.outputs.release_kind == 'release' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
         run: |
           set -euo pipefail
+          test -f dist/index.html
           CALVER="${{ needs.init.outputs.calver }}"
           KIND="${{ needs.init.outputs.release_kind }}"
           UPDATER_FLAG="false"
@@ -691,6 +533,8 @@ jobs:
           CUA_DIR="${{ runner.temp }}/cua-driver"
           CUA_CFG="${{ runner.temp }}/tauri-cua.json"
           RG_DIR="${{ runner.temp }}/ripgrep"
+          RG_CFG="${{ runner.temp }}/tauri-ripgrep.json"
+          AB_DIR="${{ runner.temp }}/agent-browser"
           BUNDLE_CFG="${{ runner.temp }}/tauri-bundle.json"
           python3 scripts/prepare_cua_driver.py \
             --platform macos-arm64 \
@@ -702,23 +546,32 @@ jobs:
             --platform macos-arm64 \
             --out-dir "$RG_DIR" \
             --merge-tauri-config "$CUA_CFG" \
+            --tauri-config-out "$RG_CFG"
+          python3 scripts/prepare_agent_browser.py \
+            --platform macos-arm64 \
+            --out-dir "$AB_DIR" \
+            --merge-tauri-config "$RG_CFG" \
             --tauri-config-out "$BUNDLE_CFG"
 
+          # Reuse frontend-dist downloaded from frontend_build without re-running npm run build.
+          python3 -c 'import json, pathlib, sys; p = pathlib.Path(sys.argv[1]); d = json.loads(p.read_text(encoding="utf-8")); d.setdefault("build", {})["beforeBuildCommand"] = ""; p.write_text(json.dumps(d, indent=2), encoding="utf-8")' "$BUNDLE_CFG"
+
           cargo tauri build \
-            --target "${{ matrix.target }}" \
+            --target aarch64-apple-darwin \
             --bundles dmg,app \
             --config "$BUNDLE_CFG" \
             -- --locked
 
           OUT_DIR="${{ github.workspace }}/release-artifacts"
           mkdir -p "$OUT_DIR"
-          BUNDLE_DIR="${{ github.workspace }}/target/${{ matrix.target }}/release/bundle"
+          BUNDLE_DIR="${{ github.workspace }}/target/aarch64-apple-darwin/release/bundle"
 
           DMG_PATH="$(find "$BUNDLE_DIR/dmg" -maxdepth 1 -name '*.dmg' | head -n 1)"
           APP_PATH="$(find "$BUNDLE_DIR/macos" -maxdepth 1 -name '*.app' | head -n 1)"
           test -n "$DMG_PATH" && test -d "$APP_PATH"
           test -d "$APP_PATH/Contents/Frameworks/Chromium Embedded Framework.framework"
           test -x "$APP_PATH/Contents/Resources/CuaDriver.app/Contents/MacOS/cua-driver"
+          test -x "$APP_PATH/Contents/Resources/agent-browser/agent-browser"
           RG_BIN_DIR="$APP_PATH/Contents/Resources/ripgrep/bin"
           RG_LIC_DIR="$APP_PATH/Contents/Resources/ripgrep/licenses"
           test -x "$RG_BIN_DIR/rg"
@@ -753,17 +606,104 @@ jobs:
             cp "$UPDATER_SIG" "$OUT_DIR/Bricks_${CALVER}_macos-arm64.app.tar.gz.sig"
           fi
 
+      - name: Record pre-scan SHA-256 checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "${{ github.workspace }}/release-artifacts"
+          SUMS_FILE="../sha256sums-build-macos-arm64.txt"
+          shasum -a 256 -- * | sed 's/^\([0-9a-f]\{64\}\) \*/\1  /' > "$SUMS_FILE"
+          mv "$SUMS_FILE" "sha256sums-build-macos-arm64.txt"
+          cat "sha256sums-build-macos-arm64.txt"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: build-macos-arm64
+          path: release-artifacts/*
+          if-no-files-found: error
+          retention-days: 3
+
+  build_windows:
+    name: 4b. Build (windows-x64)
+    needs: [init, frontend_build]
+    if: needs.init.outputs.should_run == 'true'
+    runs-on: ${{ needs.init.outputs.windows_runner }}
+    timeout-minutes: 90
+    env:
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: ${{ needs.init.outputs.opt_level }}
+      CARGO_PROFILE_RELEASE_LTO: ${{ needs.init.outputs.lto }}
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ needs.init.outputs.cgu }}
+      CARGO_PROFILE_RELEASE_STRIP: "true"
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.init.outputs.commit_sha }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: apps/bricks-desktop/dist
+
+      - name: Rust toolchain (rust-toolchain.toml)
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup toolchain install
+          rustup target add x86_64-pc-windows-msvc
+          rustc --version
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: "build-${{ needs.init.outputs.release_kind }}-windows-x64"
+
+      - name: Resolve CEF version and CTauri revision
+        id: ctauri
+        shell: bash
+        run: |
+          set -euo pipefail
+          CEF_VER="$(awk '/^name = "cef"$/{f=1;next} f && /^version = /{gsub(/"/,"",$3); print $3; exit}' Cargo.lock)"
+          CTAURI_REV="$(awk '/^name = "tauri"$/{f=1;next} f && /^source = /{sub(/.*#/,"",$3); gsub(/"/,"",$3); print $3; exit}' Cargo.lock)"
+          test -n "$CEF_VER" && test -n "$CTAURI_REV"
+          echo "cef_version=${CEF_VER}" >> "$GITHUB_OUTPUT"
+          echo "rev=${CTAURI_REV}" >> "$GITHUB_OUTPUT"
+          echo "CEF_PATH=${USERPROFILE:-$HOME}/.cache/tauri-cef" >> "$GITHUB_ENV"
+
+      - name: Cache CEF distribution
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/tauri-cef
+          key: cef-windows-x64-${{ steps.ctauri.outputs.cef_version }}
+
+      - name: Cache CTauri CLI
+        id: cache-tauri-cli
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-tauri.exe
+          key: cargo-tauri-windows-x64-${{ steps.ctauri.outputs.rev }}
+
+      - name: Install CTauri CLI
+        if: steps.cache-tauri-cli.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo install --locked --git https://github.com/AshlarAI/CTauri.git --rev "${{ steps.ctauri.outputs.rev }}" --force tauri-cli
+          cargo tauri --version
+
       - name: Build Bricks Desktop (Windows x64)
-        if: matrix.platform == 'windows-x64'
         working-directory: apps/bricks-desktop
         shell: pwsh
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ needs.init.outputs.release_kind == 'release' && secrets.TAURI_SIGNING_PRIVATE_KEY || '' }}
         run: |
           $ErrorActionPreference = "Stop"
+          if (-not (Test-Path "dist\index.html")) { throw "Missing frontend-dist: dist\index.html" }
           $CalVer = "${{ needs.init.outputs.calver }}"
           $Kind = "${{ needs.init.outputs.release_kind }}"
-          $Target = "${{ matrix.target }}"
+          $Target = "x86_64-pc-windows-msvc"
           $Bundles = "${{ needs.init.outputs.bundles_win }}"
           $ZipLevel = "${{ needs.init.outputs.zip_level }}"
           $UpdaterFlag = ($Kind -eq "release")
@@ -773,6 +713,8 @@ jobs:
           $CuaDir = Join-Path $env:RUNNER_TEMP "cua-driver"
           $CuaCfgFile = Join-Path $env:RUNNER_TEMP "tauri-cua.json"
           $RgDir = Join-Path $env:RUNNER_TEMP "ripgrep"
+          $RgCfgFile = Join-Path $env:RUNNER_TEMP "tauri-ripgrep.json"
+          $AbDir = Join-Path $env:RUNNER_TEMP "agent-browser"
           $BundleCfgFile = Join-Path $env:RUNNER_TEMP "tauri-bundle.json"
           python scripts\prepare_cua_driver.py `
             --platform windows-x64 `
@@ -786,7 +728,18 @@ jobs:
             --platform windows-x64 `
             --out-dir $RgDir `
             --merge-tauri-config $CuaCfgFile `
+            --tauri-config-out $RgCfgFile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          python scripts\prepare_agent_browser.py `
+            --platform windows-x64 `
+            --out-dir $AbDir `
+            --merge-tauri-config $RgCfgFile `
             --tauri-config-out $BundleCfgFile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          # Reuse frontend-dist downloaded from frontend_build without re-running npm run build.
+          python -c "import json, pathlib, sys; p = pathlib.Path(sys.argv[1]); d = json.loads(p.read_text(encoding='utf-8')); d.setdefault('build', {})['beforeBuildCommand'] = ''; p.write_text(json.dumps(d, indent=2), encoding='utf-8')" $BundleCfgFile
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           cargo tauri build `
@@ -808,6 +761,7 @@ jobs:
           $NsisListing = (& 7z l $NsisExe.FullName) -join "`n"
           if ($LASTEXITCODE -ne 0) { throw "Failed to inspect NSIS installer contents with 7z" }
           foreach ($RelPath in @(
+            "agent-browser\agent-browser.exe",
             "ripgrep\bin\rg.exe",
             "ripgrep\licenses\COPYING",
             "ripgrep\licenses\LICENSE-MIT",
@@ -921,78 +875,27 @@ jobs:
         run: |
           set -euo pipefail
           cd "${{ github.workspace }}/release-artifacts"
-          SUMS_FILE="../sha256sums-build-${{ matrix.platform }}.txt"
-          {
-            if command -v sha256sum >/dev/null 2>&1; then
-              sha256sum *
-            else
-              shasum -a 256 *
-            fi
-          } | sed 's/^\([0-9a-f]\{64\}\) \*/\1  /' > "$SUMS_FILE"
-          mv "$SUMS_FILE" "sha256sums-build-${{ matrix.platform }}.txt"
-          cat "sha256sums-build-${{ matrix.platform }}.txt"
+          SUMS_FILE="../sha256sums-build-windows-x64.txt"
+          sha256sum -- * | sed 's/^\([0-9a-f]\{64\}\) \*/\1  /' > "$SUMS_FILE"
+          mv "$SUMS_FILE" "sha256sums-build-windows-x64.txt"
+          cat "sha256sums-build-windows-x64.txt"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: build-${{ matrix.platform }}
+          name: build-windows-x64
           path: release-artifacts/*
           if-no-files-found: error
           retention-days: 3
 
-  scan_clamav:
-    name: 6a. ClamAV scan (${{ matrix.platform }})
-    needs: [init, build]
+  scan_macos:
+    name: 5a. Scan (macos-arm64)
+    needs: [init, build_macos]
     if: needs.init.outputs.should_run == 'true'
-    strategy:
-      fail-fast: false
-      matrix:
-        platform: [macos-arm64, windows-x64]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: build-${{ matrix.platform }}
-          path: downloaded-builds
-
-      - name: Verify pre-scan SHA-256 integrity
-        run: |
-          set -euo pipefail
-          mkdir -p dist
-          cd downloaded-builds
-          sha256sum -c "sha256sums-build-${{ matrix.platform }}.txt"
-          cp "sha256sums-build-${{ matrix.platform }}.txt" ../
-          find . -maxdepth 1 -type f ! -name 'sha256sums-build-*.txt' -exec mv {} ../dist/ \;
-
-      - name: Cache ClamAV virus definitions
-        uses: actions/cache@v4
-        with:
-          path: /var/lib/clamav
-          key: clamav-db-${{ runner.os }}-${{ needs.init.outputs.calver }}
-          restore-keys: |
-            clamav-db-${{ runner.os }}-
-
-      - name: Install ClamAV and scan artifacts
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clamav
-          sudo systemctl stop clamav-freshclam || true
-          sudo mkdir -p /var/lib/clamav
-          sudo chown -R clamav:clamav /var/lib/clamav
-          sudo freshclam --log=/tmp/freshclam.log || echo "Warning: freshclam update failed; using cached/packaged database."
-          sudo chmod -R a+rX /var/lib/clamav
-          clamscan --database=/var/lib/clamav --recursive --infected --no-summary dist/
-
-      - name: Re-verify post-ClamAV SHA-256 integrity
-        run: |
-          set -euo pipefail
-          (cd dist && sha256sum -c "../sha256sums-build-${{ matrix.platform }}.txt")
-
-  scan_virustotal:
-    name: 6b. VirusTotal scan & SHA-256 re-check
-    needs: [init, build]
-    if: needs.init.outputs.should_run == 'true'
+    # Serialize VirusTotal API calls within a run to avoid free-tier 4 req/min 429 collisions
+    # while still starting Windows scanning as soon as build_windows finishes.
+    concurrency:
+      group: vt-scan-${{ github.run_id }}
+      cancel-in-progress: false
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -1000,20 +903,10 @@ jobs:
         with:
           ref: ${{ needs.init.outputs.commit_sha }}
 
-      - uses: actions/download-artifact@v4
+      - uses: ./.github/actions/scan-artifacts
         with:
-          path: downloaded-builds
-          pattern: build-*
-          merge-multiple: true
-
-      - name: Verify pre-scan SHA-256 integrity
-        run: |
-          set -euo pipefail
-          mkdir -p dist
-          cd downloaded-builds
-          sha256sum -c sha256sums-build-*.txt
-          cp sha256sums-build-*.txt ../
-          find . -maxdepth 1 -type f ! -name 'sha256sums-build-*.txt' -exec mv {} ../dist/ \;
+          platform: macos-arm64
+          calver: ${{ needs.init.outputs.calver }}
 
       - name: Scan artifacts with VirusTotal API
         env:
@@ -1022,37 +915,76 @@ jobs:
         run: |
           set -euo pipefail
           python3 -u .github/scripts/virustotal_scan.py dist \
-            --summary-out vt-summary.md \
+            --summary-out vt-summary-macos-arm64.md \
             --max-malicious 5
 
       - name: Re-verify post-VirusTotal SHA-256 integrity
         run: |
           set -euo pipefail
-          cat sha256sums-build-*.txt | LC_ALL=C sort -k2 > expected-sums.txt
-          (cd dist && sha256sum -c ../expected-sums.txt)
+          (cd dist && sha256sum -c ../sha256sums-build-macos-arm64.txt)
 
       - uses: actions/upload-artifact@v4
         with:
-          name: vt-summary
-          path: vt-summary.md
+          name: vt-summary-macos-arm64
+          path: vt-summary-macos-arm64.md
+          if-no-files-found: error
+          retention-days: 3
+
+  scan_windows:
+    name: 5b. Scan (windows-x64)
+    needs: [init, build_windows]
+    if: needs.init.outputs.should_run == 'true'
+    concurrency:
+      group: vt-scan-${{ github.run_id }}
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.init.outputs.commit_sha }}
+
+      - uses: ./.github/actions/scan-artifacts
+        with:
+          platform: windows-x64
+          calver: ${{ needs.init.outputs.calver }}
+
+      - name: Scan artifacts with VirusTotal API
+        env:
+          VT_API_KEY: ${{ secrets.VT_API_KEY }}
+          PYTHONUNBUFFERED: "1"
+        run: |
+          set -euo pipefail
+          python3 -u .github/scripts/virustotal_scan.py dist \
+            --summary-out vt-summary-windows-x64.md \
+            --max-malicious 5
+
+      - name: Re-verify post-VirusTotal SHA-256 integrity
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum -c ../sha256sums-build-windows-x64.txt)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vt-summary-windows-x64
+          path: vt-summary-windows-x64.md
           if-no-files-found: error
           retention-days: 3
 
   publish:
-    name: 8. Attest & publish release
+    name: 6. Attest & publish release
     needs:
       [
         init,
-        rust_fmt,
-        frontend_checks,
+        checks,
         frontend_build,
-        security_static,
-        security_gitleaks,
+        frontend_checks,
         rust_clippy,
         tests_gate,
-        build,
-        scan_clamav,
-        scan_virustotal,
+        build_macos,
+        build_windows,
+        scan_macos,
+        scan_windows,
       ]
     if: needs.init.outputs.should_run == 'true'
     runs-on: ubuntu-24.04
@@ -1074,10 +1006,11 @@ jobs:
 
       - uses: actions/download-artifact@v4
         with:
-          name: vt-summary
-          path: .
+          path: vt-summaries
+          pattern: vt-summary-*
+          merge-multiple: true
 
-      - name: 7. Verify SHA-256 integrity & prepare assets
+      - name: Verify SHA-256 integrity & prepare assets
         run: |
           set -euo pipefail
           mkdir -p assets
@@ -1088,9 +1021,12 @@ jobs:
           cd ..
           cat sha256sums-build-*.txt | LC_ALL=C sort -k2 > expected-sums.txt
           (cd assets && sha256sum -c ../expected-sums.txt)
-          (cd assets && sha256sum *) | LC_ALL=C sort -k2 > assets/SHA256SUMS.txt
+          (cd assets && sha256sum -- *) | LC_ALL=C sort -k2 > assets/SHA256SUMS.txt
           diff -u expected-sums.txt assets/SHA256SUMS.txt
-          test -f vt-summary.md
+          test -s vt-summaries/vt-summary-macos-arm64.md
+          test -s vt-summaries/vt-summary-windows-x64.md
+          find vt-summaries -maxdepth 1 -type f -name 'vt-summary-*.md' | LC_ALL=C sort | xargs cat > vt-summary.md
+          test -s vt-summary.md
 
       - name: Generate Tauri updater manifest (latest.json)
         if: needs.init.outputs.release_kind == 'release'

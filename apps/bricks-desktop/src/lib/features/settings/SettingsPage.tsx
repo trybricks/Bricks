@@ -1,10 +1,8 @@
-// Settings of Bricks, over the whole window: on the left « Retour à l'espace de travail », a
-// search and the sections by group; on the right the section, under its title. The workspace
-// stays mounted underneath (its conversations, drafts and scroll wait for the way back).
-import { useCallback, useEffect, useRef, useState, type ComponentType } from 'react'
+// Settings of Bricks: a compact icon rail on the left for the 11 categories, and a
+// rounded scrollable content panel on the right inside the AppShell route frame.
+import { Fragment, useEffect, useRef, useState, type ComponentType } from 'react'
 import {
   AppWindowIcon,
-  ArrowLeftIcon,
   BinocularsIcon,
   BrainIcon,
   ChartColumnIcon,
@@ -12,30 +10,20 @@ import {
   GlobeIcon,
   PaletteIcon,
   PlugIcon,
-  SearchIcon,
   SlidersHorizontalIcon,
   SparklesIcon,
   UsersIcon,
 } from 'lucide-react'
-import { InputGroup, InputGroupAddon, InputGroupInput } from '$lib/components/ui/input-group'
+import { Button } from '$lib/components/ui/button'
 import { ScrollArea } from '$lib/components/ui/scroll-area'
 import {
-  Sidebar,
-  SidebarContent,
-  SidebarGroup,
-  SidebarGroupContent,
-  SidebarGroupLabel,
-  SidebarHeader,
-  SidebarInset,
-  SidebarMenu,
-  SidebarMenuButton,
-  SidebarMenuItem,
-  SidebarProvider,
-} from '$lib/components/ui/sidebar'
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from '$lib/components/ui/tooltip'
 import { t, useLanguage } from '$lib/i18n/i18n'
-import { TOP_BAR } from '$lib/layout/constants'
-import WindowControls from '$lib/layout/WindowControls'
-import { useApp } from '$lib/state/app'
+import { router } from '$lib/state/router'
 import { ui, useUi } from '$lib/state/ui'
 import { cn } from '$lib/utils'
 import AgentProfilesSettings from './AgentProfilesSettings'
@@ -68,59 +56,32 @@ interface Section {
   label: string
   icon: ComponentType<{ className?: string }>
   content: ComponentType
+  groupBreakBefore?: boolean
 }
 
-const GROUPS: { label: string; sections: Section[] }[] = [
-  {
-    get label() { return t('settings.groupBasics') },
-    sections: [
-      { id: 'general', get label() { return t('settings.general') }, icon: SlidersHorizontalIcon, content: GeneralSettings },
-      { id: 'appearance', get label() { return t('settings.appearance') }, icon: PaletteIcon, content: AppearanceSettings },
-      { id: 'models', get label() { return t('settings.models') }, icon: CpuIcon, content: ModelSettings },
-      { id: 'browser', get label() { return t('settings.browser') }, icon: GlobeIcon, content: BrowserSettings },
-      { id: 'webSearch', get label() { return t('settings.webSearch') }, icon: BinocularsIcon, content: WebSearchSettings },
-      { id: 'application', get label() { return t('settings.application') }, icon: AppWindowIcon, content: ApplicationSettings },
-    ],
-  },
-  {
-    get label() { return t('settings.groupAgent') },
-    sections: [
-      { id: 'profiles', get label() { return t('settings.profiles') }, icon: UsersIcon, content: AgentProfilesSettings },
-      { id: 'memory', get label() { return t('common.memory') }, icon: BrainIcon, content: MemorySettings },
-      { id: 'skills', get label() { return t('common.skills') }, icon: SparklesIcon, content: SkillsSettings },
-      { id: 'extensions', get label() { return t('settings.extensions') }, icon: PlugIcon, content: ExtensionsSettings },
-    ],
-  },
-  {
-    get label() { return t('settings.groupData') },
-    sections: [
-      { id: 'usage', get label() { return t('common.usage') }, icon: ChartColumnIcon, content: UsageSettings },
-    ],
-  },
+const SECTIONS: Section[] = [
+  { id: 'general', get label() { return t('settings.general') }, icon: SlidersHorizontalIcon, content: GeneralSettings },
+  { id: 'appearance', get label() { return t('settings.appearance') }, icon: PaletteIcon, content: AppearanceSettings },
+  { id: 'models', get label() { return t('settings.models') }, icon: CpuIcon, content: ModelSettings },
+  { id: 'browser', get label() { return t('settings.browser') }, icon: GlobeIcon, content: BrowserSettings },
+  { id: 'webSearch', get label() { return t('settings.webSearch') }, icon: BinocularsIcon, content: WebSearchSettings },
+  { id: 'application', get label() { return t('settings.application') }, icon: AppWindowIcon, content: ApplicationSettings },
+  { id: 'profiles', get label() { return t('settings.profiles') }, icon: UsersIcon, content: AgentProfilesSettings, groupBreakBefore: true },
+  { id: 'memory', get label() { return t('common.memory') }, icon: BrainIcon, content: MemorySettings },
+  { id: 'skills', get label() { return t('common.skills') }, icon: SparklesIcon, content: SkillsSettings },
+  { id: 'extensions', get label() { return t('settings.extensions') }, icon: PlugIcon, content: ExtensionsSettings },
+  { id: 'usage', get label() { return t('common.usage') }, icon: ChartColumnIcon, content: UsageSettings, groupBreakBefore: true },
 ]
 
-const SECTIONS = GROUPS.flatMap((g) => g.sections)
-
-/** Lower case, accents removed: « mémoire » matches « memoire ». */
-const fold = (text: string) =>
-  text.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
-
-export interface SettingsPageProps {
-  /** macOS draws its window buttons over the top left corner. */
-  systemButtons?: boolean
-}
-
-export function SettingsPage({ systemButtons = false }: SettingsPageProps) {
+export function SettingsPage() {
   useLanguage()
-  const platform = useApp((s) => s.info?.platform)
   const settingsSection = useUi((s) => s.settingsSection)
-  const containerRef = useRef<HTMLDivElement | null>(null)
+  const railRef = useRef<HTMLElement | null>(null)
 
   const [section, setSection] = useState<SectionId>(() => {
     const wanted = SECTIONS.find((s) => s.id === ui.settingsSection)?.id
     return wanted ?? 'general'
   })
-  const [query, setQuery] = useState('')
 
   useEffect(() => {
     if (!settingsSection) return
@@ -129,16 +90,11 @@ export function SettingsPage({ systemButtons = false }: SettingsPageProps) {
     ui.clearSettingsSection()
   }, [settingsSection])
 
-  /** The workspace behind is inert: focus starts on « Retour à l'espace de travail ». */
   useEffect(() => {
-    containerRef.current?.querySelector<HTMLElement>('[data-sidebar="menu-button"]')?.focus()
+    railRef.current?.querySelector<HTMLElement>('[aria-current="page"]')?.focus()
   }, [])
 
-  const close = useCallback(() => {
-    ui.setSettingsOpen(false)
-  }, [])
-
-  /** Escape goes back to the workspace; a dialog, menu or list open over the page keeps its own. */
+  /** Escape closes settings; a dialog, menu or list open over the page keeps its own. */
   useEffect(() => {
     function onKeydown(event: KeyboardEvent) {
       if (event.key !== 'Escape' || event.defaultPrevented) return
@@ -146,110 +102,78 @@ export function SettingsPage({ systemButtons = false }: SettingsPageProps) {
       if (target?.closest('[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')) {
         return
       }
-      close()
+      void router.closeSettings()
     }
     window.addEventListener('keydown', onKeydown)
     return () => window.removeEventListener('keydown', onKeydown)
-  }, [close])
-
-  const wantedQuery = fold(query.trim())
-  const groups =
-    wantedQuery === ''
-      ? GROUPS
-      : GROUPS.map((g) => ({
-          label: g.label,
-          sections: g.sections.filter((s) => fold(s.label).includes(wantedQuery)),
-        })).filter((g) => g.sections.length > 0)
+  }, [])
 
   const current = SECTIONS.find((s) => s.id === section) ?? SECTIONS[0]
   const CurrentContent = current.content
 
   return (
     <div
-      ref={containerRef}
-      className="fixed inset-0 z-40 flex bg-sidebar"
+      className="flex h-full min-h-0 w-full gap-4 px-4 pt-2 pb-4"
       role="region"
       aria-label={t('common.bricksSettings')}
     >
-      <SidebarProvider className="min-h-0">
-        <Sidebar collapsible="none">
-          <div
-            data-tauri-drag-region
-            className="shrink-0"
-            style={{
-              height: `${TOP_BAR.height}px`,
-              marginLeft: systemButtons ? `${TOP_BAR.macSystemButtons}px` : undefined,
-            }}
-          />
-          <SidebarHeader className="pt-0">
-            <SidebarMenu>
-              <SidebarMenuItem>
-                <SidebarMenuButton onClick={close}>
-                  <ArrowLeftIcon />
-                  <span>{t('settings.backToWorkspace')}</span>
-                </SidebarMenuButton>
-              </SidebarMenuItem>
-            </SidebarMenu>
-            <InputGroup className="bg-background">
-              <InputGroupAddon>
-                <SearchIcon />
-              </InputGroupAddon>
-              <InputGroupInput
-                type="search"
-                placeholder={t('settings.searchSettings')}
-                aria-label={t('settings.searchSettings')}
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-              />
-            </InputGroup>
-          </SidebarHeader>
-          <SidebarContent>
-            {groups.map((group) => (
-              <SidebarGroup key={group.label}>
-                <SidebarGroupLabel>{group.label}</SidebarGroupLabel>
-                <SidebarGroupContent>
-                  <SidebarMenu>
-                    {group.sections.map((item) => {
-                      const Icon = item.icon
-                      return (
-                        <SidebarMenuItem key={item.id}>
-                          <SidebarMenuButton
-                            isActive={section === item.id}
-                            onClick={() => setSection(item.id)}
-                          >
-                            <Icon />
-                            <span>{item.label}</span>
-                          </SidebarMenuButton>
-                        </SidebarMenuItem>
-                      )
-                    })}
-                  </SidebarMenu>
-                </SidebarGroupContent>
-              </SidebarGroup>
-            ))}
-          </SidebarContent>
-        </Sidebar>
-
-        <SidebarInset className="m-2 ml-0 min-h-0 overflow-hidden rounded-xl border border-border">
-          <div
-            data-tauri-drag-region
-            className={cn(
-              'flex shrink-0 items-center justify-end',
-              platform === 'windows' ? 'h-10 pt-1 pr-2.5' : 'h-8 pr-1',
-            )}
-          >
-            {platform === 'windows' && <WindowControls divider={false} />}
-          </div>
-          <ScrollArea className="min-h-0 flex-1">
-            <div className="mx-auto flex w-full max-w-5xl flex-col gap-8 px-10 pb-16">
-              <h1 className="text-3xl font-semibold tracking-tight text-foreground">
-                {current.label}
-              </h1>
-              <CurrentContent key={current.id} />
+      <TooltipProvider delayDuration={300}>
+        <nav
+          ref={railRef}
+          aria-label={t('settings.railLabel')}
+          className="flex h-full min-h-0 w-[68px] shrink-0 flex-col overflow-hidden rounded-2xl border border-border bg-card/60 shadow-sm"
+        >
+          <ScrollArea className="min-h-0 flex-1 overflow-hidden">
+            <div className="flex flex-col items-center gap-1.5 px-2 py-3">
+              {SECTIONS.map((item) => {
+                const Icon = item.icon
+                const active = section === item.id
+                return (
+                  <Fragment key={item.id}>
+                    {item.groupBreakBefore && (
+                      <div className="my-1 h-px w-7 shrink-0 bg-border" aria-hidden="true" />
+                    )}
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          aria-label={item.label}
+                          aria-current={active ? 'page' : undefined}
+                          onClick={() => setSection(item.id)}
+                          className={cn(
+                            'size-10 rounded-xl transition-colors',
+                            active
+                              ? 'bg-primary text-primary-foreground shadow-xs hover:bg-primary/90 hover:text-primary-foreground dark:hover:bg-primary/90'
+                              : 'text-muted-foreground hover:bg-element-hover hover:text-foreground',
+                          )}
+                        >
+                          <Icon className="size-[18px]" aria-hidden="true" />
+                        </Button>
+                      </TooltipTrigger>
+                      <TooltipContent side="right" sideOffset={8}>
+                        {item.label}
+                      </TooltipContent>
+                    </Tooltip>
+                  </Fragment>
+                )
+              })}
             </div>
           </ScrollArea>
-        </SidebarInset>
-      </SidebarProvider>
+        </nav>
+      </TooltipProvider>
+
+      <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border bg-card/60 shadow-sm">
+        <ScrollArea className="min-h-0 flex-1 overflow-hidden">
+          <div className="mx-auto flex w-full max-w-4xl flex-col gap-6 px-8 py-7 pb-14">
+            <h1 className="text-2xl font-semibold tracking-tight text-foreground">
+              {current.label}
+            </h1>
+            <CurrentContent key={current.id} />
+          </div>
+        </ScrollArea>
+      </section>
     </div>
   )
 }

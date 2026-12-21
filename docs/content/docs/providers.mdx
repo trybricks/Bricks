@@ -177,8 +177,9 @@ of the conversation, which OpenCode uses for routing and prompt caching.
 | `stream_usage` | `true` | `chat_completions`: ask for usage in the stream. |
 | `prompt_cache_markers` | `true` | `anthropic_messages`: place cache breakpoints on the stable prefix. |
 
-Keys are held in a type whose `Debug` output is redacted, and they are removed
-from every error Bricks produces, including an API error body that echoes them.
+Keys are held in a type whose `Debug` output is redacted, and `SecretRedactionMiddleware` removes them from every error and streamed `StreamPart::Error` that Bricks produces, including an API error body that echoes them. Configured providers run through the `LanguageModelMiddleware` pipeline (`WrappedProvider`, `SecretRedactionMiddleware`, `PricingMiddleware`, and `WireTraceMiddleware`). See [bricks-provider](/docs/api-provider#middleware).
+
+On `CompletionRequest`, system prompts are passed in `instructions` rather than `system`. When `allow_system_in_messages` is `true` (the default from `CompletionRequest::new`), in-place `Role::System` notes such as `<plan>`, `<memory_update>`, and `<background_job_update>` stay inside `messages` and are never hoisted into `instructions`.
 
 ## Reasoning profiles
 
@@ -220,9 +221,10 @@ server may still run another model behind an alias.
 ## Capabilities
 
 The capabilities of a request are the ones the model declares **and** the
-adapter can transport. A request that needs anything else fails with
-`Unsupported`, naming the model and the block, before anything is sent. No
-attachment is dropped or converted silently.
+adapter can transport. Media blocks carry their payload as `FilePart` with an
+exclusive `FileData` (`Data`, `Url`, or `Reference`). A request that needs
+anything else fails with `Unsupported`, naming the model and the block, before
+anything is sent. No attachment is dropped or converted silently.
 
 | Input | `chat_completions` | `responses` | `anthropic_messages` |
 |---|---|---|---|

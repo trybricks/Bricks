@@ -1,18 +1,30 @@
-//! Stream accumulator: collects SSE stream events into a complete response.
+//! Stream accumulator: collects canonical [`StreamPart`]s into a complete response.
 
 use bricks_types::*;
 use std::collections::{BTreeMap, HashMap};
 
-/// Accumulates streaming events into content blocks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PartKind {
+    Text,
+    Thinking,
+    RedactedThinking,
+    ToolUse { server_tool: bool },
+}
+
+/// Accumulates streaming [`StreamPart`]s into ordered content blocks.
 pub struct StreamAccumulator {
-    /// Finished blocks keyed by stream index, so output order follows the
-    /// provider's indexes and unused indexes leave no placeholder block.
+    /// Deterministic first-seen part order mapping part `id` -> dense slot index.
+    order: Vec<String>,
+    id_to_slot: HashMap<String, usize>,
+    /// Finished blocks keyed by slot index so output order follows emission order
+    /// with no gaps.
     content_blocks: BTreeMap<usize, ContentBlock>,
-    partial_text: HashMap<usize, String>,
+    part_kinds: HashMap<usize, PartKind>,
+    partial_text: BTreeMap<usize, String>,
     partial_json: HashMap<usize, String>,
     partial_thinking: HashMap<usize, String>,
     partial_signature: HashMap<usize, String>,
-    block_types: HashMap<usize, String>,
+    redacted_data: HashMap<usize, String>,
     tool_use_ids: HashMap<usize, String>,
     tool_use_names: HashMap<usize, String>,
     stop_reason: Option<StopReason>,
@@ -23,21 +35,24 @@ pub struct StreamAccumulator {
     /// First mid-stream provider error, if any. Recorded rather than discarded so
     /// `into_response` can fail loudly instead of returning a clean turn (F-03b).
     stream_error: Option<(StreamErrorKind, String)>,
-    /// True once a terminal event arrived: `MessageStop`, or a `MessageDelta`
-    /// carrying a `stop_reason`. Distinguishes a turn the provider actually ended
-    /// from a stream that was cut off mid-flight (F-03c).
+    /// True once a terminal part arrived: `Finish`, or a `StepFinish` carrying
+    /// a `stop_reason`. Distinguishes a turn the provider actually ended from a
+    /// stream that was cut off mid-flight (F-03c).
     saw_terminal: bool,
 }
 
 impl StreamAccumulator {
     pub fn new() -> Self {
         Self {
+            order: Vec::new(),
+            id_to_slot: HashMap::new(),
             content_blocks: BTreeMap::new(),
-            partial_text: HashMap::new(),
+            part_kinds: HashMap::new(),
+            partial_text: BTreeMap::new(),
             partial_json: HashMap::new(),
             partial_thinking: HashMap::new(),
             partial_signature: HashMap::new(),
-            block_types: HashMap::new(),
+            redacted_data: HashMap::new(),
             tool_use_ids: HashMap::new(),
             tool_use_names: HashMap::new(),
             stop_reason: None,
@@ -50,9 +65,20 @@ impl StreamAccumulator {
         }
     }
 
-    /// The tool call whose block closed at `index`: `(id, name, input)`.
-    pub fn tool_use(&self, index: usize) -> Option<(String, String, serde_json::Value)> {
-        match self.content_blocks.get(&index)? {
+    fn slot_for(&mut self, id: &str) -> usize {
+        if let Some(&slot) = self.id_to_slot.get(id) {
+            return slot;
+        }
+        let slot = self.order.len();
+        self.order.push(id.to_string());
+        self.id_to_slot.insert(id.to_string(), slot);
+        slot
+    }
+
+    /// The completed tool call with part/tool `id`: `(id, name, input)`.
+    pub fn tool_use(&self, id: &str) -> Option<(String, String, serde_json::Value)> {
+        let slot = *self.id_to_slot.get(id)?;
+        match self.content_blocks.get(&slot)? {
             ContentBlock::ToolUse { id, name, input } => {
                 Some((id.clone(), name.clone(), input.clone()))
             }
@@ -60,180 +86,211 @@ impl StreamAccumulator {
         }
     }
 
-    /// The blocks finished so far, in the provider's order, whether or not
-    /// the answer ever completes: blocks closed by `ContentBlockStop` and
-    /// protocol items, which arrive whole. A block still open is left out.
+    /// The blocks finished so far, in emission order, whether or not the answer
+    /// ever completes: closed blocks plus `ToolCall` and `ProtocolItem` parts,
+    /// which arrive whole. A block still open is left out.
     pub fn finished_blocks(&self) -> Vec<ContentBlock> {
         self.content_blocks.values().cloned().collect()
     }
 
-    /// Closed blocks plus any non-empty open text blocks, in provider index
-    /// order. Open thinking blocks (which lack a complete signature) and empty
-    /// text blocks are excluded.
+    /// Closed blocks plus any non-empty open text blocks, in emission order.
+    /// Open thinking blocks (which lack a complete signature) and empty text
+    /// blocks are excluded.
     pub fn partial_blocks(&self) -> Vec<ContentBlock> {
-        let mut by_index: BTreeMap<usize, ContentBlock> = self
+        let mut by_slot: BTreeMap<usize, ContentBlock> = self
             .content_blocks
             .iter()
             .filter(|(_, b)| !matches!(b, ContentBlock::Text { text } if text.is_empty()))
             .map(|(i, b)| (*i, b.clone()))
             .collect();
-        let mut open_indices: Vec<usize> = self.partial_text.keys().copied().collect();
-        open_indices.sort_unstable();
-        for index in open_indices {
-            if by_index.contains_key(&index) {
+        for (&slot, text) in &self.partial_text {
+            if by_slot.contains_key(&slot) || text.is_empty() {
                 continue;
             }
-            let is_text = self.block_types.get(&index).is_none_or(|t| {
-                t == "text"
-                    || !matches!(
-                        t.as_str(),
-                        "tool_use" | "server_tool_use" | "thinking" | "redacted_thinking"
-                    )
-            });
-            if !is_text {
-                continue;
-            }
-            if let Some(text) = self.partial_text.get(&index)
-                && !text.is_empty()
-            {
-                by_index.insert(index, ContentBlock::Text { text: text.clone() });
+            let is_text = self
+                .part_kinds
+                .get(&slot)
+                .is_none_or(|k| matches!(k, PartKind::Text));
+            if is_text {
+                by_slot.insert(slot, ContentBlock::Text { text: text.clone() });
             }
         }
-        by_index.into_values().collect()
+        by_slot.into_values().collect()
     }
 
-    pub fn process_event(&mut self, event: StreamEvent) {
-        match event {
-            StreamEvent::MessageStart { id, model, usage } => {
+    fn finish_slot(&mut self, slot: usize) {
+        if self.content_blocks.contains_key(&slot) {
+            return;
+        }
+        let kind = self
+            .part_kinds
+            .get(&slot)
+            .copied()
+            .unwrap_or(PartKind::Text);
+        let block = match kind {
+            PartKind::Text => ContentBlock::Text {
+                text: self.partial_text.remove(&slot).unwrap_or_default(),
+            },
+            PartKind::ToolUse { server_tool: true } => {
+                let json_str = self.partial_json.remove(&slot).unwrap_or_default();
+                let input = serde_json::from_str::<serde_json::Value>(&json_str)
+                    .unwrap_or_else(|_| serde_json::json!({}));
+                ContentBlock::ProtocolItem {
+                    protocol: "anthropic_server_tool_use".to_string(),
+                    item: serde_json::json!({
+                        "id": self.tool_use_ids.remove(&slot).unwrap_or_default(),
+                        "name": self.tool_use_names.remove(&slot).unwrap_or_default(),
+                        "input": input,
+                    }),
+                }
+            }
+            PartKind::ToolUse { server_tool: false } => {
+                let json_str = self.partial_json.remove(&slot).unwrap_or_default();
+                let input = if json_str.trim().is_empty() {
+                    // No ToolInputDelta parts at all: this is a no-argument
+                    // call, which is `{}`, never `null` (F-05).
+                    serde_json::Value::Object(serde_json::Map::new())
+                } else {
+                    match serde_json::from_str::<serde_json::Value>(&json_str) {
+                        // A literal `null` arguments payload is also a
+                        // no-argument call, not a type error.
+                        Ok(serde_json::Value::Null) => {
+                            serde_json::Value::Object(serde_json::Map::new())
+                        }
+                        Ok(value) => value,
+                        // Preserve BOTH the parse error and the raw text so
+                        // the dispatch layer can echo them plus the tool's
+                        // own schema back to the model (F-05).
+                        Err(err) => serde_json::json!({
+                            "__parse_error": err.to_string(),
+                            "__raw": json_str,
+                        }),
+                    }
+                };
+                ContentBlock::ToolUse {
+                    id: self.tool_use_ids.remove(&slot).unwrap_or_default(),
+                    name: self.tool_use_names.remove(&slot).unwrap_or_default(),
+                    input,
+                }
+            }
+            PartKind::RedactedThinking => ContentBlock::RedactedThinking {
+                data: self.redacted_data.remove(&slot).unwrap_or_default(),
+            },
+            PartKind::Thinking => ContentBlock::Thinking {
+                thinking: self.partial_thinking.remove(&slot).unwrap_or_default(),
+                // Captured from `ReasoningSignatureDelta` parts. When the
+                // provider sent none, this stays empty and the serde gate on
+                // `ContentBlock::Thinking` omits the field from echoed history
+                // instead of sending `""`.
+                signature: self.partial_signature.remove(&slot).unwrap_or_default(),
+            },
+        };
+        self.content_blocks.insert(slot, block);
+    }
+
+    pub fn process_part(&mut self, part: StreamPart) {
+        match part {
+            StreamPart::StreamStart { id, model, usage } => {
                 self.message_id = Some(id);
                 self.model = Some(model);
                 // Anthropic reports the input/cache side of usage only here;
                 // merge_cumulative (not additive merge) because the final
-                // message_delta repeats output_tokens as a cumulative total.
+                // StepFinish repeats output_tokens as a cumulative total.
                 if let Some(u) = usage {
                     self.saw_usage = true;
                     self.usage.merge_cumulative(&u);
                 }
             }
-            StreamEvent::ContentBlockStart {
-                index,
-                block_type,
-                id,
-                name,
-            } => {
-                self.block_types.insert(index, block_type);
-                if let Some(id) = id {
-                    self.tool_use_ids.insert(index, id);
+            StreamPart::TextStart { id } => {
+                let slot = self.slot_for(&id);
+                self.part_kinds.insert(slot, PartKind::Text);
+            }
+            StreamPart::TextDelta { id, delta } => {
+                let slot = self.slot_for(&id);
+                self.partial_text.entry(slot).or_default().push_str(&delta);
+            }
+            StreamPart::TextEnd { id } => {
+                let slot = self.slot_for(&id);
+                self.finish_slot(slot);
+            }
+            StreamPart::ReasoningStart { id, redacted_data } => {
+                let slot = self.slot_for(&id);
+                if let Some(data) = redacted_data {
+                    self.part_kinds.insert(slot, PartKind::RedactedThinking);
+                    self.redacted_data.insert(slot, data);
+                } else {
+                    self.part_kinds.insert(slot, PartKind::Thinking);
                 }
-                if let Some(name) = name {
-                    self.tool_use_names.insert(index, name);
-                }
             }
-            StreamEvent::TextDelta { index, text } => {
-                self.partial_text.entry(index).or_default().push_str(&text);
-            }
-            StreamEvent::InputJsonDelta {
-                index,
-                partial_json,
-            } => {
-                self.partial_json
-                    .entry(index)
-                    .or_default()
-                    .push_str(&partial_json);
-            }
-            StreamEvent::ThinkingDelta { index, thinking } => {
+            StreamPart::ReasoningDelta { id, delta } => {
+                let slot = self.slot_for(&id);
                 self.partial_thinking
-                    .entry(index)
+                    .entry(slot)
                     .or_default()
-                    .push_str(&thinking);
+                    .push_str(&delta);
             }
-            StreamEvent::SignatureDelta { index, signature } => {
+            StreamPart::ReasoningSignatureDelta { id, signature } => {
+                let slot = self.slot_for(&id);
                 self.partial_signature
-                    .entry(index)
+                    .entry(slot)
                     .or_default()
                     .push_str(&signature);
             }
-            StreamEvent::ContentBlockStop { index } => {
-                if self.content_blocks.contains_key(&index) {
+            StreamPart::ReasoningEnd { id } => {
+                let slot = self.slot_for(&id);
+                self.finish_slot(slot);
+            }
+            StreamPart::ToolInputStart {
+                id,
+                tool_name,
+                server_tool,
+            } => {
+                let slot = self.slot_for(&id);
+                self.part_kinds
+                    .insert(slot, PartKind::ToolUse { server_tool });
+                self.tool_use_ids.insert(slot, id);
+                self.tool_use_names.insert(slot, tool_name);
+            }
+            StreamPart::ToolInputDelta { id, delta } => {
+                let slot = self.slot_for(&id);
+                self.partial_json.entry(slot).or_default().push_str(&delta);
+            }
+            StreamPart::ToolInputEnd { id } => {
+                let slot = self.slot_for(&id);
+                self.finish_slot(slot);
+            }
+            StreamPart::ToolCall {
+                id,
+                tool_name,
+                input,
+            } => {
+                let slot = self.slot_for(&id);
+                if self.content_blocks.contains_key(&slot) {
                     return;
                 }
-                let block_type = self.block_types.get(&index).cloned().unwrap_or_default();
-                let block = match block_type.as_str() {
-                    "text" => ContentBlock::Text {
-                        text: self.partial_text.remove(&index).unwrap_or_default(),
-                    },
-                    "server_tool_use" => {
-                        let json_str = self.partial_json.remove(&index).unwrap_or_default();
-                        let input = serde_json::from_str::<serde_json::Value>(&json_str)
-                            .unwrap_or_else(|_| serde_json::json!({}));
-                        ContentBlock::ProtocolItem {
-                            protocol: "anthropic_server_tool_use".to_string(),
-                            item: serde_json::json!({
-                                "id": self.tool_use_ids.remove(&index).unwrap_or_default(),
-                                "name": self.tool_use_names.remove(&index).unwrap_or_default(),
-                                "input": input,
-                            }),
-                        }
-                    }
-                    "tool_use" => {
-                        let json_str = self.partial_json.remove(&index).unwrap_or_default();
-                        let input = if json_str.trim().is_empty() {
-                            // No input_json_delta events at all: this is a
-                            // no-argument call, which is `{}`, never `null` (F-05).
-                            serde_json::Value::Object(serde_json::Map::new())
-                        } else {
-                            match serde_json::from_str::<serde_json::Value>(&json_str) {
-                                // A literal `null` arguments payload is also a
-                                // no-argument call, not a type error.
-                                Ok(serde_json::Value::Null) => {
-                                    serde_json::Value::Object(serde_json::Map::new())
-                                }
-                                Ok(value) => value,
-                                // Preserve BOTH the parse error and the raw text so
-                                // the dispatch layer can echo them plus the tool's
-                                // own schema back to the model (F-05).
-                                Err(err) => serde_json::json!({
-                                    "__parse_error": err.to_string(),
-                                    "__raw": json_str,
-                                }),
-                            }
-                        };
-                        ContentBlock::ToolUse {
-                            id: self.tool_use_ids.remove(&index).unwrap_or_default(),
-                            name: self.tool_use_names.remove(&index).unwrap_or_default(),
-                            input,
-                        }
-                    }
-                    "redacted_thinking" => ContentBlock::RedactedThinking {
-                        // The opaque payload arrives on the start event (id slot).
-                        data: self.tool_use_ids.remove(&index).unwrap_or_default(),
-                    },
-                    "thinking" => ContentBlock::Thinking {
-                        thinking: self.partial_thinking.remove(&index).unwrap_or_default(),
-                        // Captured from `signature_delta` events. When the
-                        // provider sent none, this stays empty and the serde
-                        // gate on `ContentBlock::Thinking` omits the field
-                        // from echoed history instead of sending `""`.
-                        signature: self.partial_signature.remove(&index).unwrap_or_default(),
-                    },
-                    _ => ContentBlock::Text {
-                        text: self.partial_text.remove(&index).unwrap_or_default(),
-                    },
+                let input = if input.is_null() {
+                    serde_json::Value::Object(serde_json::Map::new())
+                } else {
+                    input
                 };
-                self.content_blocks.insert(index, block);
+                self.content_blocks.insert(
+                    slot,
+                    ContentBlock::ToolUse {
+                        id,
+                        name: tool_name,
+                        input,
+                    },
+                );
             }
-            StreamEvent::ProtocolItem {
-                index,
-                protocol,
-                item,
-            } => {
+            StreamPart::ProtocolItem { id, protocol, item } => {
+                let slot = self.slot_for(&id);
                 self.content_blocks
-                    .insert(index, ContentBlock::ProtocolItem { protocol, item });
+                    .insert(slot, ContentBlock::ProtocolItem { protocol, item });
             }
-            StreamEvent::MessageDelta { stop_reason, usage } => {
+            StreamPart::StepFinish { stop_reason, usage } => {
                 if let Some(sr) = stop_reason {
                     // The provider told us why the turn ended: that is a terminal
-                    // signal even if `MessageStop` never arrives.
+                    // signal even if `Finish` never arrives.
                     self.saw_terminal = true;
                     self.stop_reason = Some(sr);
                 }
@@ -245,11 +302,11 @@ impl StreamAccumulator {
                     self.usage.merge_cumulative(&u);
                 }
             }
-            StreamEvent::MessageStop => {
+            StreamPart::Finish => {
                 self.saw_terminal = true;
             }
-            StreamEvent::Ping => {}
-            StreamEvent::Error { message, kind } => {
+            StreamPart::Ping => {}
+            StreamPart::Error { message, kind } => {
                 // Do not swallow it (F-03b). Keep the first error: later ones on the
                 // same stream are usually cascade noise.
                 if self.stream_error.is_none() {
@@ -274,7 +331,7 @@ impl StreamAccumulator {
                 return Err(BricksError::StreamInterrupted {
                     kind: StreamErrorKind::Network,
                     message: format!(
-                        "stream ended without a terminal event (no stop_reason, no message_stop); \
+                        "stream ended without a terminal event (no stop_reason, no finish); \
                          the response is incomplete ({} content block(s) accumulated)",
                         self.content_blocks.len()
                     ),
@@ -306,7 +363,7 @@ impl StreamAccumulator {
         })
     }
 
-    /// Get accumulated text so far (for streaming display).
+    /// Get accumulated open text so far (for streaming display).
     pub fn current_text(&self) -> String {
         self.partial_text.values().cloned().collect()
     }
@@ -338,43 +395,37 @@ impl Default for StreamAccumulator {
     }
 }
 
-// These tests bind the shared accumulator itself, not any one provider's SSE
-// reader. `sse_pathologies` covers the openai.rs copy of the F-03 logic, but
-// Anthropic and Gemini stream through this struct, and the mutation audit
-// (TOOL-CALLING-RELIABILITY.md §10.3) showed both F-03 halves here could be
-// reverted with the whole workspace suite green.
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn tool_use_events(json_deltas: &[&str]) -> Vec<StreamEvent> {
-        let mut events = vec![
-            StreamEvent::MessageStart {
+    fn tool_use_parts(json_deltas: &[&str]) -> Vec<StreamPart> {
+        let mut parts = vec![
+            StreamPart::StreamStart {
                 id: "msg_1".into(),
                 model: "test-model".into(),
                 usage: None,
             },
-            StreamEvent::ContentBlockStart {
-                index: 0,
-                block_type: "tool_use".into(),
-                id: Some("tu_1".into()),
-                name: Some("Read".into()),
+            StreamPart::ToolInputStart {
+                id: "tu_1".into(),
+                tool_name: "Read".into(),
+                server_tool: false,
             },
         ];
         for d in json_deltas {
-            events.push(StreamEvent::InputJsonDelta {
-                index: 0,
-                partial_json: (*d).into(),
+            parts.push(StreamPart::ToolInputDelta {
+                id: "tu_1".into(),
+                delta: (*d).into(),
             });
         }
-        events.push(StreamEvent::ContentBlockStop { index: 0 });
-        events
+        parts.push(StreamPart::ToolInputEnd { id: "tu_1".into() });
+        parts
     }
 
-    fn accumulate(events: Vec<StreamEvent>) -> StreamAccumulator {
+    fn accumulate(parts: Vec<StreamPart>) -> StreamAccumulator {
         let mut acc = StreamAccumulator::new();
-        for e in events {
-            acc.process_event(e);
+        for p in parts {
+            acc.process_part(p);
         }
         acc
     }
@@ -396,15 +447,15 @@ mod tests {
 
     #[test]
     fn stream_error_fails_the_turn_even_with_a_terminal_event() {
-        let mut events = tool_use_events(&[r#"{"file_path":"/a.rs"}"#]);
-        events.push(StreamEvent::Error {
+        let mut parts = tool_use_parts(&[r#"{"file_path":"/a.rs"}"#]);
+        parts.push(StreamPart::Error {
             message: "provider exploded mid-stream".into(),
             kind: StreamErrorKind::Server,
         });
         // A terminal event after the error must not launder it into success.
-        events.push(StreamEvent::MessageStop);
+        parts.push(StreamPart::Finish);
 
-        let err = accumulate(events)
+        let err = accumulate(parts)
             .into_response()
             .expect_err("an errored stream must not become a clean response");
         assert!(
@@ -421,18 +472,18 @@ mod tests {
 
     #[test]
     fn first_stream_error_wins_over_cascade_noise() {
-        let mut events = tool_use_events(&[]);
-        events.push(StreamEvent::Error {
+        let mut parts = tool_use_parts(&[]);
+        parts.push(StreamPart::Error {
             message: "root cause".into(),
             kind: StreamErrorKind::RateLimited,
         });
-        events.push(StreamEvent::Error {
+        parts.push(StreamPart::Error {
             message: "cascade noise".into(),
             kind: StreamErrorKind::Other,
         });
-        events.push(StreamEvent::MessageStop);
+        parts.push(StreamPart::Finish);
 
-        let err = accumulate(events).into_response().expect_err("must fail");
+        let err = accumulate(parts).into_response().expect_err("must fail");
         assert!(
             matches!(
                 &err,
@@ -449,11 +500,9 @@ mod tests {
 
     #[test]
     fn terminal_less_stream_is_an_error_not_end_turn() {
-        // Identical to a healthy tool-call stream except no MessageStop and no
-        // stop_reason ever arrive: the connection was cut mid-flight.
-        let events = tool_use_events(&[r#"{"file_path":"/a.rs"}"#]);
+        let parts = tool_use_parts(&[r#"{"file_path":"/a.rs"}"#]);
 
-        let err = accumulate(events)
+        let err = accumulate(parts)
             .into_response()
             .expect_err("an unterminated stream must not report a clean turn");
         assert!(
@@ -463,28 +512,25 @@ mod tests {
     }
 
     #[test]
-    fn message_stop_alone_is_a_clean_end_turn() {
-        // Control: the same stream with a proper terminal event succeeds.
-        let mut events = tool_use_events(&[r#"{"file_path":"/a.rs"}"#]);
-        events.push(StreamEvent::MessageStop);
+    fn finish_alone_is_a_clean_end_turn() {
+        let mut parts = tool_use_parts(&[r#"{"file_path":"/a.rs"}"#]);
+        parts.push(StreamPart::Finish);
 
-        let response = accumulate(events)
+        let response = accumulate(parts)
             .into_response()
             .expect("a properly terminated stream is a valid response");
         assert_eq!(response.stop_reason, StopReason::EndTurn);
     }
 
     #[test]
-    fn stop_reason_via_message_delta_counts_as_terminal() {
-        // Providers may send stop_reason in a MessageDelta and never a
-        // MessageStop; that is still a provider-ended turn.
-        let mut events = tool_use_events(&[r#"{"file_path":"/a.rs"}"#]);
-        events.push(StreamEvent::MessageDelta {
+    fn stop_reason_via_step_finish_counts_as_terminal() {
+        let mut parts = tool_use_parts(&[r#"{"file_path":"/a.rs"}"#]);
+        parts.push(StreamPart::StepFinish {
             stop_reason: Some(StopReason::ToolUse),
             usage: None,
         });
 
-        let response = accumulate(events)
+        let response = accumulate(parts)
             .into_response()
             .expect("stop_reason is a terminal signal");
         assert_eq!(response.stop_reason, StopReason::ToolUse);
@@ -494,74 +540,90 @@ mod tests {
 
     #[test]
     fn tool_use_with_no_argument_deltas_yields_empty_object() {
-        let mut events = tool_use_events(&[]);
-        events.push(StreamEvent::MessageStop);
+        let mut parts = tool_use_parts(&[]);
+        parts.push(StreamPart::Finish);
 
-        let response = accumulate(events).into_response().expect("valid stream");
-        assert_eq!(
-            sole_tool_use_input(&response),
-            serde_json::json!({}),
-            "zero input_json_delta events is a no-argument call, not null"
-        );
+        let response = accumulate(parts).into_response().expect("valid stream");
+        assert_eq!(sole_tool_use_input(&response), serde_json::json!({}));
     }
 
     #[test]
     fn literal_null_arguments_yield_empty_object() {
-        let mut events = tool_use_events(&["null"]);
-        events.push(StreamEvent::MessageStop);
+        let mut parts = tool_use_parts(&["null"]);
+        parts.push(StreamPart::Finish);
 
-        let response = accumulate(events).into_response().expect("valid stream");
-        assert_eq!(
-            sole_tool_use_input(&response),
-            serde_json::json!({}),
-            "a literal `null` payload is a no-argument call, not a type error"
-        );
+        let response = accumulate(parts).into_response().expect("valid stream");
+        assert_eq!(sole_tool_use_input(&response), serde_json::json!({}));
     }
 
     #[test]
     fn whitespace_only_arguments_yield_empty_object() {
-        let mut events = tool_use_events(&["  \n"]);
-        events.push(StreamEvent::MessageStop);
+        let mut parts = tool_use_parts(&["  \n"]);
+        parts.push(StreamPart::Finish);
 
-        let response = accumulate(events).into_response().expect("valid stream");
+        let response = accumulate(parts).into_response().expect("valid stream");
         assert_eq!(sole_tool_use_input(&response), serde_json::json!({}));
+    }
+
+    #[test]
+    fn direct_tool_call_and_lookup_by_id() {
+        let acc = accumulate(vec![
+            StreamPart::ToolCall {
+                id: "call_direct".into(),
+                tool_name: "Glob".into(),
+                input: serde_json::json!({"pattern": "*.rs"}),
+            },
+            StreamPart::ToolCall {
+                id: "call_null".into(),
+                tool_name: "Status".into(),
+                input: serde_json::Value::Null,
+            },
+            StreamPart::Finish,
+        ]);
+        assert_eq!(
+            acc.tool_use("call_direct"),
+            Some((
+                "call_direct".into(),
+                "Glob".into(),
+                serde_json::json!({"pattern": "*.rs"})
+            ))
+        );
+        assert_eq!(
+            acc.tool_use("call_null"),
+            Some(("call_null".into(), "Status".into(), serde_json::json!({})))
+        );
+        assert!(acc.tool_use("missing").is_none());
     }
 
     // ── §10.5 #7: thinking signatures round-trip; empty ones never serialize ──
 
     #[test]
     fn signature_delta_round_trips_into_the_thinking_block() {
-        let mut acc = StreamAccumulator::new();
-        for e in [
-            StreamEvent::MessageStart {
+        let acc = accumulate(vec![
+            StreamPart::StreamStart {
                 id: "msg_1".into(),
                 model: "test-model".into(),
                 usage: None,
             },
-            StreamEvent::ContentBlockStart {
-                index: 0,
-                block_type: "thinking".into(),
-                id: None,
-                name: None,
+            StreamPart::ReasoningStart {
+                id: "r0".into(),
+                redacted_data: None,
             },
-            StreamEvent::ThinkingDelta {
-                index: 0,
-                thinking: "reasoning...".into(),
+            StreamPart::ReasoningDelta {
+                id: "r0".into(),
+                delta: "reasoning...".into(),
             },
-            // Signatures may arrive split across deltas; they must concatenate.
-            StreamEvent::SignatureDelta {
-                index: 0,
+            StreamPart::ReasoningSignatureDelta {
+                id: "r0".into(),
                 signature: "EqQBCgIY".into(),
             },
-            StreamEvent::SignatureDelta {
-                index: 0,
+            StreamPart::ReasoningSignatureDelta {
+                id: "r0".into(),
                 signature: "Ahb8xyz=".into(),
             },
-            StreamEvent::ContentBlockStop { index: 0 },
-            StreamEvent::MessageStop,
-        ] {
-            acc.process_event(e);
-        }
+            StreamPart::ReasoningEnd { id: "r0".into() },
+            StreamPart::Finish,
+        ]);
         let response = acc.into_response().expect("valid stream");
         let MessageContent::Blocks(blocks) = &response.message.content else {
             panic!("expected blocks");
@@ -574,28 +636,18 @@ mod tests {
             panic!("expected a thinking block, got {:?}", blocks[0]);
         };
         assert_eq!(thinking, "reasoning...");
-        assert_eq!(
-            signature, "EqQBCgIYAhb8xyz=",
-            "the signature must be captured and echoed verbatim — an empty or \
-             partial one 400s when history is sent back to an adaptive model"
-        );
+        assert_eq!(signature, "EqQBCgIYAhb8xyz=");
     }
 
     #[test]
     fn uncaptured_signature_is_omitted_from_serialized_history() {
-        // A provider that sent no signature_delta must not put `"signature": ""`
-        // on the wire when this block is echoed back in history.
         let without = serde_json::to_value(ContentBlock::Thinking {
             thinking: "t".into(),
             signature: String::new(),
         })
         .unwrap();
-        assert!(
-            without.get("signature").is_none(),
-            "empty signature must be omitted, got {without}"
-        );
+        assert!(without.get("signature").is_none());
 
-        // A captured signature must survive serialization untouched.
         let with = serde_json::to_value(ContentBlock::Thinking {
             thinking: "t".into(),
             signature: "EqQB".into(),
@@ -603,7 +655,6 @@ mod tests {
         .unwrap();
         assert_eq!(with["signature"], "EqQB");
 
-        // And deserializing a signatureless block still works (serde default).
         let back: ContentBlock = serde_json::from_value(without).unwrap();
         assert!(matches!(back, ContentBlock::Thinking { .. }));
     }
@@ -612,106 +663,100 @@ mod tests {
 
     #[test]
     fn malformed_arguments_preserve_raw_text_and_parse_error() {
-        let raw = r#"{'file_path': '/a.rs'}"#; // single quotes: invalid JSON
-        let mut events = tool_use_events(&[raw]);
-        events.push(StreamEvent::MessageStop);
+        let raw = r#"{'file_path': '/a.rs'}"#;
+        let mut parts = tool_use_parts(&[raw]);
+        parts.push(StreamPart::Finish);
 
-        let response = accumulate(events).into_response().expect("valid stream");
+        let response = accumulate(parts).into_response().expect("valid stream");
         let input = sole_tool_use_input(&response);
-        assert_eq!(
-            input["__raw"].as_str(),
-            Some(raw),
-            "the model's exact bytes must survive so dispatch can echo them"
-        );
+        assert_eq!(input["__raw"].as_str(), Some(raw));
         assert!(
             input["__parse_error"]
                 .as_str()
-                .is_some_and(|e| !e.is_empty()),
-            "the parse error must survive alongside the raw text: {input}"
+                .is_some_and(|e| !e.is_empty())
         );
     }
 
-    // ── P3 #2: cache accounting flows from message_start to the response ─────
+    // ── P3 #2: cache accounting flows from StreamStart to the response ─────
 
-    /// Anthropic reports the input/cache side of usage on `message_start` and
-    /// the cumulative output total on the final `message_delta`. The response
-    /// must carry all four fields, and output must be the delta's total —
-    /// NOT start + delta (they are snapshots, not increments).
     #[test]
-    fn cache_usage_from_message_start_survives_to_the_response() {
-        let mut acc = StreamAccumulator::new();
-        for e in [
-            StreamEvent::MessageStart {
+    fn cache_usage_from_stream_start_survives_to_the_response() {
+        let acc = accumulate(vec![
+            StreamPart::StreamStart {
                 id: "msg_1".into(),
                 model: "claude-sonnet-4-6".into(),
-                usage: Some(Usage {
-                    input_tokens: 3571,
-                    cache_creation_input_tokens: 3815,
-                    cache_read_input_tokens: 6656,
-                    output_tokens: 2, // initial snapshot, superseded by the delta
-                    ..Default::default()
-                }),
+                usage: Some(Usage::from_counts(3571, 2, 6656, 3815, 0)),
             },
-            StreamEvent::MessageDelta {
+            StreamPart::StepFinish {
                 stop_reason: Some(StopReason::EndTurn),
-                usage: Some(Usage {
-                    output_tokens: 727, // cumulative total for the message
-                    ..Default::default()
-                }),
+                usage: Some(Usage::from_counts(0, 727, 0, 0, 0)),
             },
-            StreamEvent::MessageStop,
-        ] {
-            acc.process_event(e);
-        }
+            StreamPart::Finish,
+        ]);
 
         let response = acc.into_response().expect("valid stream");
         assert_eq!(response.usage.input_tokens, 3571);
-        assert_eq!(response.usage.cache_creation_input_tokens, 3815);
-        assert_eq!(response.usage.cache_read_input_tokens, 6656);
-        assert_eq!(
-            response.usage.output_tokens, 727,
-            "output must be the cumulative snapshot, not start+delta (729)"
-        );
+        assert_eq!(response.usage.cache_write_tokens(), 3815);
+        assert_eq!(response.usage.cache_read_tokens(), 6656);
+        assert_eq!(response.usage.output_tokens, 727);
     }
 
-    /// Protocol items and redacted thinking occupy their own index; blocks are
-    /// ordered by index and unused indexes leave no placeholder behind.
     #[test]
-    fn protocol_items_and_redacted_thinking_keep_order_without_placeholders() {
-        let mut acc = StreamAccumulator::new();
-        for ev in [
-            StreamEvent::MessageStart {
+    fn server_tool_use_produces_protocol_item() {
+        let acc = accumulate(vec![
+            StreamPart::ToolInputStart {
+                id: "srv_1".into(),
+                tool_name: "web_search".into(),
+                server_tool: true,
+            },
+            StreamPart::ToolInputDelta {
+                id: "srv_1".into(),
+                delta: r#"{"query":"rust"}"#.into(),
+            },
+            StreamPart::ToolInputEnd { id: "srv_1".into() },
+            StreamPart::Finish,
+        ]);
+        let r = acc.into_response().unwrap();
+        let MessageContent::Blocks(b) = &r.message.content else {
+            panic!()
+        };
+        assert_eq!(b.len(), 1);
+        assert!(matches!(
+            &b[0],
+            ContentBlock::ProtocolItem { protocol, item }
+                if protocol == "anthropic_server_tool_use"
+                    && item["id"] == "srv_1"
+                    && item["name"] == "web_search"
+                    && item["input"]["query"] == "rust"
+        ));
+    }
+
+    #[test]
+    fn protocol_items_and_redacted_thinking_keep_emission_order_without_placeholders() {
+        let acc = accumulate(vec![
+            StreamPart::StreamStart {
                 id: "m".into(),
                 model: "x".into(),
                 usage: None,
             },
-            StreamEvent::ContentBlockStart {
-                index: 4,
-                block_type: "redacted_thinking".into(),
-                id: Some("OPAQUE".into()),
-                name: None,
-            },
-            StreamEvent::ContentBlockStop { index: 4 },
-            StreamEvent::ProtocolItem {
-                index: 1,
+            StreamPart::ProtocolItem {
+                id: "proto_1".into(),
                 protocol: "responses".into(),
                 item: serde_json::json!({"type": "reasoning"}),
             },
-            StreamEvent::ContentBlockStart {
-                index: 7,
-                block_type: "text".into(),
-                id: None,
-                name: None,
+            StreamPart::ReasoningStart {
+                id: "red_1".into(),
+                redacted_data: Some("OPAQUE".into()),
             },
-            StreamEvent::TextDelta {
-                index: 7,
-                text: "hi".into(),
+            StreamPart::ReasoningEnd { id: "red_1".into() },
+            StreamPart::TextStart { id: "t_1".into() },
+            StreamPart::TextDelta {
+                id: "t_1".into(),
+                delta: "hi".into(),
             },
-            StreamEvent::ContentBlockStop { index: 7 },
-            StreamEvent::MessageStop,
-        ] {
-            acc.process_event(ev);
-        }
+            StreamPart::TextEnd { id: "t_1".into() },
+            StreamPart::Finish,
+        ]);
         let r = acc.into_response().unwrap();
         let MessageContent::Blocks(b) = &r.message.content else {
             panic!()
@@ -724,40 +769,31 @@ mod tests {
         assert!(matches!(&b[2], ContentBlock::Text { text } if text == "hi"));
     }
 
-    /// An answer stopped mid-stream: the finished blocks are recovered in
-    /// order, protocol items included (they have no `ContentBlockStop`),
-    /// and the open ones are not, without any terminal event.
     #[test]
     fn finished_blocks_of_an_unterminated_answer() {
-        let mut events = tool_use_events(&[r#"{"path":"a"}"#]);
-        events.extend([
-            StreamEvent::ProtocolItem {
-                index: 1,
+        let mut parts = tool_use_parts(&[r#"{"path":"a"}"#]);
+        parts.extend([
+            StreamPart::ProtocolItem {
+                id: "rs_1".into(),
                 protocol: "responses".into(),
                 item: serde_json::json!({"type": "reasoning"}),
             },
-            StreamEvent::ContentBlockStart {
-                index: 2,
-                block_type: "text".into(),
-                id: None,
-                name: None,
+            StreamPart::TextStart { id: "t_1".into() },
+            StreamPart::TextDelta {
+                id: "t_1".into(),
+                delta: "half".into(),
             },
-            StreamEvent::TextDelta {
-                index: 2,
-                text: "half".into(),
+            StreamPart::ToolInputStart {
+                id: "tu_2".into(),
+                tool_name: "Read".into(),
+                server_tool: false,
             },
-            StreamEvent::ContentBlockStart {
-                index: 3,
-                block_type: "tool_use".into(),
-                id: Some("tu_2".into()),
-                name: Some("Read".into()),
-            },
-            StreamEvent::InputJsonDelta {
-                index: 3,
-                partial_json: r#"{"pa"#.into(),
+            StreamPart::ToolInputDelta {
+                id: "tu_2".into(),
+                delta: r#"{"pa"#.into(),
             },
         ]);
-        let acc = accumulate(events);
+        let acc = accumulate(parts);
         let blocks = acc.finished_blocks();
         assert_eq!(blocks.len(), 2, "{blocks:?}");
         assert!(matches!(
@@ -767,57 +803,44 @@ mod tests {
         assert!(
             matches!(&blocks[1], ContentBlock::ProtocolItem { protocol, .. } if protocol == "responses")
         );
-        // The answer itself is still incomplete.
+        assert!(acc.tool_use("tu_1").is_some());
+        assert!(acc.tool_use("tu_2").is_none());
         assert!(acc.into_response().is_err());
     }
 
     #[test]
     fn partial_blocks_keep_closed_and_open_text_but_exclude_open_thinking_and_empty_text() {
         let mut acc = StreamAccumulator::new();
-        acc.process_event(StreamEvent::ContentBlockStart {
-            index: 0,
-            block_type: "thinking".into(),
-            id: None,
-            name: None,
+        acc.process_part(StreamPart::ReasoningStart {
+            id: "r0".into(),
+            redacted_data: None,
         });
-        acc.process_event(StreamEvent::ThinkingDelta {
-            index: 0,
-            thinking: "closed thought".into(),
+        acc.process_part(StreamPart::ReasoningDelta {
+            id: "r0".into(),
+            delta: "closed thought".into(),
         });
-        acc.process_event(StreamEvent::SignatureDelta {
-            index: 0,
+        acc.process_part(StreamPart::ReasoningSignatureDelta {
+            id: "r0".into(),
             signature: "sig".into(),
         });
-        acc.process_event(StreamEvent::ContentBlockStop { index: 0 });
+        acc.process_part(StreamPart::ReasoningEnd { id: "r0".into() });
 
-        acc.process_event(StreamEvent::ContentBlockStart {
-            index: 1,
-            block_type: "text".into(),
-            id: None,
-            name: None,
-        });
-        acc.process_event(StreamEvent::ContentBlockStop { index: 1 });
+        acc.process_part(StreamPart::TextStart { id: "t0".into() });
+        acc.process_part(StreamPart::TextEnd { id: "t0".into() });
 
-        acc.process_event(StreamEvent::ContentBlockStart {
-            index: 2,
-            block_type: "text".into(),
-            id: None,
-            name: None,
-        });
-        acc.process_event(StreamEvent::TextDelta {
-            index: 2,
-            text: "partial answer".into(),
+        acc.process_part(StreamPart::TextStart { id: "t1".into() });
+        acc.process_part(StreamPart::TextDelta {
+            id: "t1".into(),
+            delta: "partial answer".into(),
         });
 
-        acc.process_event(StreamEvent::ContentBlockStart {
-            index: 3,
-            block_type: "thinking".into(),
-            id: None,
-            name: None,
+        acc.process_part(StreamPart::ReasoningStart {
+            id: "r1".into(),
+            redacted_data: None,
         });
-        acc.process_event(StreamEvent::ThinkingDelta {
-            index: 3,
-            thinking: "incomplete thought without signature".into(),
+        acc.process_part(StreamPart::ReasoningDelta {
+            id: "r1".into(),
+            delta: "incomplete thought without signature".into(),
         });
 
         let blocks = acc.partial_blocks();

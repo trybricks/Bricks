@@ -167,6 +167,22 @@ function formatMaskedText(obj: Record<string, unknown>, raw: string): string {
 }
 
 function summarizeComputerUseInput(action: string, input: Record<string, unknown>): string | null {
+  if (action === 'apps') {
+    const launch = firstString(input, ['launch'])
+    if (launch) return truncate(oneLine(launch), 160)
+    if (typeof input.select === 'number') return `pid ${input.select}`
+    return null
+  }
+
+  if (action === 'computer' && Array.isArray(input.actions)) {
+    const names = input.actions
+      .map((step) => (isRecord(step) ? stepActionName(step) : null))
+      .filter((name): name is string => Boolean(name))
+    const countLabel = t('conversation.stepCount', { count: input.actions.length })
+    const preview = names.slice(0, 4).join(' → ') + (names.length > 4 ? ' → …' : '')
+    return truncate([countLabel, preview].filter(Boolean).join(' · '), 160)
+  }
+
   if (action === 'run_steps' && Array.isArray(input.steps)) {
     const actions: string[] = []
     let firstTarget: string | null = formatAppWindow(input)

@@ -97,17 +97,20 @@ export function McpServers() {
     return (
       <div
         key={`${server.source}:${server.name}`}
-        className="flex flex-col gap-1.5 p-3"
+        className="flex flex-col gap-2 px-4 py-3 transition-colors hover:bg-element-hover/40"
         data-testid={`mcp-server-${server.name}`}
       >
         <div className="flex items-center gap-3">
-          <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <div className="flex size-8 shrink-0 items-center justify-center rounded-xl border border-border-subtle/70 bg-muted/40 text-muted-foreground">
+            <Icon className="size-4" aria-hidden="true" />
+          </div>
           <div className="flex min-w-0 flex-1 flex-col gap-0.5">
             <span className="truncate text-ui font-medium text-foreground">{server.name}</span>
             <span className="truncate font-mono text-caption text-muted-foreground" title={server.target}>
               {server.target}
             </span>
           </div>
+          <div className="flex shrink-0 items-center gap-1.5">
           {server.source === 'project' && server.decision !== 'approved' ? (
             server.shadowed ? (
               <span className="text-caption text-muted-foreground">{t('settings.mcpShadowed')}</span>
@@ -178,11 +181,12 @@ export function McpServers() {
               ) : null}
             </>
           )}
+          </div>
         </div>
         {result &&
           (result.ok ? (
             <>
-              <p className="flex items-center gap-1.5 pl-7 text-caption text-foreground">
+              <p className="flex items-center gap-1.5 pl-11 text-caption text-foreground">
                 <CircleCheckIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                 <span className="min-w-0 truncate">
                   {result.tools.length === 1
@@ -192,7 +196,7 @@ export function McpServers() {
                 </span>
               </p>
               {result.apps.map((tool) => (
-                <div key={tool} className="pl-7">
+                <div key={tool} className="pl-11">
                   <Button
                     size="compact"
                     variant="outline"
@@ -205,7 +209,7 @@ export function McpServers() {
               ))}
             </>
           ) : (
-            <p role="alert" className="flex items-start gap-1.5 pl-7 text-caption text-pretty text-destructive">
+            <p role="alert" className="flex items-start gap-1.5 pl-11 text-caption text-pretty text-destructive">
               <CircleXIcon className="mt-px size-3.5 shrink-0" aria-hidden="true" />
               <span>{result.error}</span>
             </p>
@@ -234,7 +238,7 @@ export function McpServers() {
         {mine.length > 0 ? (
           mine.map(renderRow)
         ) : (
-          <p className="p-3 text-ui text-muted-foreground">{t('settings.mcpNone')}</p>
+          <p className="px-4 py-4 text-ui text-muted-foreground">{t('settings.mcpNone')}</p>
         )}
       </SettingsGroup>
 
@@ -245,7 +249,11 @@ export function McpServers() {
       )}
 
       {[...(list?.errors ?? []), ...(error ? [error] : [])].map((message, index) => (
-        <p key={`${index}:${message}`} role="alert" className="text-ui text-pretty text-destructive">
+        <p
+          key={`${index}:${message}`}
+          role="alert"
+          className="rounded-2xl border border-destructive/30 bg-destructive/5 px-4 py-3 text-ui text-pretty text-destructive"
+        >
           {message}
         </p>
       ))}

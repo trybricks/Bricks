@@ -2,7 +2,7 @@
 //!
 //! Each adapter turns a [`CompletionRequest`](crate::CompletionRequest) into the
 //! protocol's request body, and turns the response (streamed or not) into
-//! [`StreamEvent`](bricks_types::StreamEvent)s. Adapters know nothing about
+//! [`StreamPart`](bricks_types::StreamPart)s. Adapters know nothing about
 //! providers, model names or prices: everything provider-specific arrives
 //! through configuration.
 

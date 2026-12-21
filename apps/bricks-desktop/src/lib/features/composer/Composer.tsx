@@ -22,6 +22,8 @@ import { ArrowUpIcon, SquareIcon } from 'lucide-react'
 import AttachMenu from './AttachMenu'
 import AttachmentChip from './AttachmentChip'
 import ModelSelect from './ModelSelect'
+import ProjectDock from './ProjectDock'
+import SkillPicker from './SkillPicker'
 import { InlineComposerEditor, type InlineComposerHandle } from './InlineComposerEditor'
 import {
   segmentsFromDraftFields,
@@ -943,11 +945,21 @@ export function Composer({ conversation }: ComposerProps) {
         return
       }
       const prompt = skills.length > 0 ? { blocks, skills } : { blocks }
-      const error = await app.command(target.sessionId, { type: 'submit', prompt })
+      const pending = target.pendingRevision
+      const error = pending
+        ? await app.command(target.sessionId, {
+            type: 'revise',
+            user_index: pending.userIndex,
+            original: pending.item.text,
+            prompt,
+          })
+        : await app.command(target.sessionId, { type: 'submit', prompt })
       if (error) {
         setRefusal(error)
+        if (pending) target.rollbackPendingRevision()
         return
       }
+      if (pending) target.pendingRevision = null
       spendProjectDraft()
       // A recalled entry was sent: the draft kept aside comes back once its run starts.
       const restore = cursor.end()
@@ -1101,13 +1113,13 @@ export function Composer({ conversation }: ComposerProps) {
     }
   }
 
-  /** Progress and result of the `/compact` sent from this composer. */
+  /** Progress of the `/compact` sent from this composer; cleared once it finishes. */
   const compactStatus = (() => {
     const w = compactWatch
     if (!w || conversation?.sessionId !== w.sessionId) return null
     const conv = app.conversations.get(w.sessionId)
     const done = conv?.lastCompaction
-    if (done && done.at >= w.sentAt) return t('composer.compaction', { outcome: done.outcome })
+    if (done && done.at >= w.sentAt) return null
     const refusedNow = conv?.lastRejection
     if (refusedNow && refusedNow.command === 'compact' && refusedNow.at >= w.sentAt) return null
     return t('common.compacting')
@@ -1316,6 +1328,7 @@ export function Composer({ conversation }: ComposerProps) {
   const [mentionIndex, setMentionIndex] = useState(0)
   /** The `@` popover hides after Esc until the draft changes. */
   const [mentionDismissedFor, setMentionDismissedFor] = useState<string | null>(null)
+  const [skillPickerOpen, setSkillPickerOpen] = useState(false)
 
   const effectiveCaret = draft.segments === undefined ? draft.text.length : caret
   const mention: MentionToken | null = editable
@@ -1655,6 +1668,7 @@ export function Composer({ conversation }: ComposerProps) {
     setMentionIndex(0)
     setDismissedFor(null)
     setMentionDismissedFor(null)
+    setSkillPickerOpen(false)
     setCaret(caretInfo.start)
     setTextBeforeCaret(caretInfo.textBeforeCaret)
     if (slashTokenBeforeCaret(caretInfo.textBeforeCaret)) void slashRegistry.load()
@@ -1687,6 +1701,7 @@ export function Composer({ conversation }: ComposerProps) {
     setDismissedFor(null)
     setMentionDismissedFor(null)
     setQuickPicker(null)
+    setSkillPickerOpen(false)
     // A new conversation's text: the caret is at its end until the editor reports otherwise.
     setCaret(draftTextRef.current.length)
     editorRef.current?.focus()
@@ -1808,10 +1823,46 @@ export function Composer({ conversation }: ComposerProps) {
     empty: t('composer.noModelConfigured'),
   } : undefined
 
+  useEffect(() => {
+    const onFocusComposer = () => {
+      requestAnimationFrame(() => editorRef.current?.focus())
+    }
+    window.addEventListener('bricks:focus-composer', onFocusComposer)
+    return () => window.removeEventListener('bricks:focus-composer', onFocusComposer)
+  }, [])
+
+  function insertTriggerToken(token: '@' | '/') {
+    setSkillPickerOpen(false)
+    const sel = editorRef.current?.getSelectionRange()
+    const before = sel?.textBeforeCaret ?? effectiveTextBeforeCaret
+    const needsSpace = before.length > 0 && !/\s$/.test(before)
+    editorRef.current?.replaceBackwardWithText(0, needsSpace ? ` ${token}` : token)
+    requestAnimationFrame(() => editorRef.current?.focus())
+  }
+
+  function toggleSkillFromPicker(name: string) {
+    if (draft.skills.includes(name)) {
+      const nextSegments = currentSegments.filter(
+        (seg) => !(seg.kind === 'token' && seg.tokenType === 'skill' && seg.name === name),
+      )
+      const nextSummary = summarizeSegments(nextSegments)
+      updateDraft(owner, () => ({
+        text: nextSummary.plainText,
+        skills: nextSummary.skills,
+        browser: nextSummary.browser,
+        segments: nextSegments,
+      }))
+    } else {
+      editorRef.current?.insertTokenAtCaret('skill', name)
+    }
+    setSkillPickerOpen(false)
+    requestAnimationFrame(() => editorRef.current?.focus())
+  }
+
   return (
     <>
       <section ref={rootRef} aria-label={t('common.messageInput')} className="shrink-0 px-4 pt-1 pb-3">
-        <div className="mx-auto flex max-w-3xl flex-col">
+        <div className="mx-auto flex w-full max-w-[var(--conversation-max-width)] flex-col">
           {chatError && (
             <div className="mb-3 w-full shrink-0">
               <ChatErrorBanner
@@ -1824,23 +1875,21 @@ export function Composer({ conversation }: ComposerProps) {
             </div>
           )}
 
+          <div className="mx-2 mb-1 flex items-center justify-between gap-2">
+            <ProjectDock conversation={conversation} />
+          </div>
+
           {/* Notices sit on a strip tucked under the card: the card overlaps its lower edge. */}
           {compactStatus && (
             <div className="relative z-0 mx-2 -mb-3.5 flex flex-col gap-1 rounded-t-2xl bg-popover px-3.5 pt-1.5 pb-5 text-xs">
-              {compactStatus === t('common.compacting') ? (
-                <Marker role="status" className="py-0.5">
-                  <MarkerIcon>
-                    <Spinner aria-hidden="true" />
-                  </MarkerIcon>
-                  <MarkerContent className="shimmer motion-reduce:shimmer-none">
-                    {compactStatus}
-                  </MarkerContent>
-                </Marker>
-              ) : (
-                <Marker role="status" className="py-0.5">
-                  <MarkerContent>{compactStatus}</MarkerContent>
-                </Marker>
-              )}
+              <Marker role="status" className="py-0.5">
+                <MarkerIcon>
+                  <Spinner aria-hidden="true" />
+                </MarkerIcon>
+                <MarkerContent className="shimmer motion-reduce:shimmer-none">
+                  {compactStatus}
+                </MarkerContent>
+              </Marker>
             </div>
           )}
 
@@ -1856,7 +1905,7 @@ export function Composer({ conversation }: ComposerProps) {
 
           <Card
             className={cn(
-              'relative z-10 mx-1 mt-1 flex flex-col rounded-xl gap-0 border-border py-0 shadow-composer transition-[border-color,box-shadow] duration-200 focus-within:border-border-strong focus-within:shadow-md',
+              'relative z-10 mx-1 mt-1 flex flex-col rounded-xl gap-0 border-border bg-card/95 py-0 shadow-composer transition-[border-color,box-shadow] duration-200 focus-within:border-border-strong',
               dragging && 'border-ring bg-element-hover',
             )}
           >
@@ -1888,15 +1937,28 @@ export function Composer({ conversation }: ComposerProps) {
               />
             )}
 
+            {skillPickerOpen && editable && !paletteOpen && !mentionOpen && (
+              <SkillPicker
+                conversation={conversation}
+                projectId={projectId}
+                selected={draft.skills}
+                onToggle={toggleSkillFromPicker}
+                onClose={(restoreFocus = true) => {
+                  setSkillPickerOpen(false)
+                  if (restoreFocus) requestAnimationFrame(() => editorRef.current?.focus())
+                }}
+              />
+            )}
+
             {dragging && (
-              <p className={cn('px-4 pt-3 text-sm text-muted-foreground', running ? 'pr-20' : 'pr-12')}>
+              <p className="px-4 pt-3 text-sm text-muted-foreground">
                 {t('composer.dropTheFilesToAttachThem')}
               </p>
             )}
 
             {draft.attachments.length > 0 && (
               <ul
-                className={cn('flex flex-wrap gap-1.5 px-3 pt-2.5', running ? 'pr-20' : 'pr-12')}
+                className="flex flex-wrap gap-1.5 px-3 pt-2.5"
                 aria-label={t('common.attachments')}
               >
                 {draft.attachments.map((attachment) => (
@@ -1930,7 +1992,7 @@ export function Composer({ conversation }: ComposerProps) {
                 ariaExpanded={paletteOpen || mentionOpen}
                 ariaControls={popupShown && popupId ? popupId : undefined}
                 ariaActivedescendant={popupShown && popupId ? `${popupId}-opt-${popupActive}` : undefined}
-                className={cn('text-start', running ? 'pr-20' : 'pr-12')}
+                className="px-4 text-start"
                 onSegmentsChange={onSegmentsChange}
                 onCaretMove={(caretInfo) => {
                   if (quickPicker?.beforeCaret != null && (
@@ -1944,8 +2006,23 @@ export function Composer({ conversation }: ComposerProps) {
                 onKeyDown={onKeyDown}
                 onPasteTextOrImage={onPaste}
               />
+            </div>
 
-              <div className="absolute top-0 right-2 flex h-11 items-center gap-1">
+            <CardFooter className="flex items-center justify-between gap-2 rounded-b-[inherit] border-t border-border/60 bg-panel-input/50 px-2.5 py-1.5 [.border-t]:pt-1.5">
+              <AttachMenu
+                disabled={!editable || sending}
+                onPick={(paths, kind) => addPicked(paths, kind === 'folder')}
+                onError={(message) => setRefusal(message)}
+                onBrowser={pickBrowserFromPalette}
+                onInsertToken={insertTriggerToken}
+                onOpenSkills={() => {
+                  setDismissedFor(draft.text)
+                  setMentionDismissedFor(draft.text)
+                  setSkillPickerOpen((prev) => !prev)
+                }}
+              />
+
+              <div className="flex items-center gap-1">
                 {running ? (
                   <>
                     <Tooltip>
@@ -1999,36 +2076,28 @@ export function Composer({ conversation }: ComposerProps) {
                   </Tooltip>
                 )}
               </div>
-            </div>
-
-            <CardFooter className="flex-wrap gap-1.5 rounded-b-[inherit] border-t border-border bg-panel-input px-3 py-1.5 [.border-t]:pt-1.5">
-              <AttachMenu
-                disabled={!editable || sending}
-                onPick={(paths, kind) => addPicked(paths, kind === 'folder')}
-                onError={(message) => setRefusal(message)}
-                onBrowser={pickBrowserFromPalette}
-              />
-              <ModelSelect
-                open={modelOpen}
-                onOpenChange={setModelOpen}
-                value={selection}
-                level={effortEffective}
-                models={app.models}
-                disabled={!editable}
-                rejectedAt={
-                  conversation?.lastRejection &&
-                  (conversation.lastRejection.command === 'set_model' ||
-                    conversation.lastRejection.command === 'set_reasoning')
-                    ? conversation.lastRejection.at
-                    : null
-                }
-                onPick={pickModel}
-              />
-              <div className="ml-auto flex items-center gap-1.5">
-                <ContextGauge conversation={conversation} />
-              </div>
             </CardFooter>
           </Card>
+
+          <div className="mx-2 mt-1.5 flex items-center justify-between gap-2 px-1">
+            <ModelSelect
+              open={modelOpen}
+              onOpenChange={setModelOpen}
+              value={selection}
+              level={effortEffective}
+              models={app.models}
+              disabled={!editable}
+              rejectedAt={
+                conversation?.lastRejection &&
+                (conversation.lastRejection.command === 'set_model' ||
+                  conversation.lastRejection.command === 'set_reasoning')
+                  ? conversation.lastRejection.at
+                  : null
+              }
+              onPick={pickModel}
+            />
+            <ContextGauge conversation={conversation} />
+          </div>
         </div>
       </section>
     </>

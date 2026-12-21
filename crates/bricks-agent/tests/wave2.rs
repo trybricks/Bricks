@@ -15,7 +15,6 @@ use bricks_agent::control::{
     Command, Controller, EngineConfig, Envelope, Event, ModelCatalog, ModelChoice, OpenOptions,
     Prompt, SessionChoice,
 };
-use bricks_agent::deferred::LOAD_TOOLS;
 use bricks_agent::events::AgentEvent;
 use bricks_agent::system_prompt::{SYSTEM_PROMPT_DYNAMIC_BOUNDARY, SystemPromptOptions};
 use bricks_agent::{Agent, BricksConfig, ToolLender};
@@ -26,7 +25,7 @@ use bricks_tools::permissions::{
 };
 use bricks_tools::{PermissionLevel, Tool, ToolCategory, ToolContext, ToolResult};
 use bricks_types::{
-    BricksError, ContentBlock, Message, OutputSchema, StopReason, StreamErrorKind, StreamEvent,
+    BricksError, ContentBlock, Message, OutputSchema, StopReason, StreamErrorKind, StreamPart,
     ToolChoice, ToolResultContent, Usage,
 };
 use serde::Deserialize;
@@ -112,7 +111,7 @@ impl Tool for CountingReadTool {
     }
 }
 
-type StreamScript = Vec<(Duration, StreamEvent)>;
+type StreamScript = Vec<(Duration, StreamPart)>;
 
 struct ScriptedStreamProvider {
     async_tools: bool,
@@ -161,37 +160,29 @@ impl Provider for ScriptedStreamProvider {
                 vec![
                     (
                         Duration::ZERO,
-                        StreamEvent::MessageStart {
+                        StreamPart::StreamStart {
                             id: "m_end".into(),
                             model: "test-model".into(),
                             usage: None,
                         },
                     ),
+                    (Duration::ZERO, StreamPart::TextStart { id: "t0".into() }),
                     (
                         Duration::ZERO,
-                        StreamEvent::ContentBlockStart {
-                            index: 0,
-                            block_type: "text".into(),
-                            id: None,
-                            name: None,
+                        StreamPart::TextDelta {
+                            id: "t0".into(),
+                            delta: "done".into(),
                         },
                     ),
+                    (Duration::ZERO, StreamPart::TextEnd { id: "t0".into() }),
                     (
                         Duration::ZERO,
-                        StreamEvent::TextDelta {
-                            index: 0,
-                            text: "done".into(),
-                        },
-                    ),
-                    (Duration::ZERO, StreamEvent::ContentBlockStop { index: 0 }),
-                    (
-                        Duration::ZERO,
-                        StreamEvent::MessageDelta {
+                        StreamPart::StepFinish {
                             stop_reason: Some(StopReason::EndTurn),
                             usage: Some(Usage::default()),
                         },
                     ),
-                    (Duration::ZERO, StreamEvent::MessageStop),
+                    (Duration::ZERO, StreamPart::Finish),
                 ]
             } else {
                 guard.remove(0)
@@ -441,27 +432,9 @@ impl Hook for ForceToolChoiceNoneHook {
     }
 }
 
-struct DeferredProbeLender(Arc<AtomicUsize>);
-
-impl ToolLender for DeferredProbeLender {
-    fn tools(&self) -> Vec<Arc<dyn Tool>> {
-        Vec::new()
-    }
-    fn deferred_tools(&self) -> Vec<Arc<dyn Tool>> {
-        let calls = Arc::clone(&self.0);
-        vec![Arc::new(CountingReadTool {
-            name: "DeferredSecretTool",
-            level: PermissionLevel::ReadOnly,
-            calls,
-            seen_inputs: Arc::new(parking_lot::Mutex::new(Vec::new())),
-        })]
-    }
-}
-
 #[tokio::test]
-async fn tool_choice_none_refuses_execution_in_stream_and_round_and_skips_deferred_load() {
+async fn tool_choice_none_refuses_execution_in_stream_and_round() {
     let async_calls = Arc::new(AtomicUsize::new(0));
-    let deferred_calls = Arc::new(AtomicUsize::new(0));
 
     let provider = ScriptedStreamProvider::new(
         true,
@@ -469,7 +442,7 @@ async fn tool_choice_none_refuses_execution_in_stream_and_round_and_skips_deferr
             vec![
                 (
                     Duration::ZERO,
-                    StreamEvent::MessageStart {
+                    StreamPart::StreamStart {
                         id: "m1".into(),
                         model: "test/stream".into(),
                         usage: None,
@@ -477,81 +450,60 @@ async fn tool_choice_none_refuses_execution_in_stream_and_round_and_skips_deferr
                 ),
                 (
                     Duration::ZERO,
-                    StreamEvent::ContentBlockStart {
-                        index: 0,
-                        block_type: "tool_use".into(),
-                        id: Some("call_async_1".into()),
-                        name: Some("ReadProbe".into()),
+                    StreamPart::ToolInputStart {
+                        id: "call_async_1".into(),
+                        tool_name: "ReadProbe".into(),
+                        server_tool: false,
                     },
                 ),
                 (
                     Duration::ZERO,
-                    StreamEvent::InputJsonDelta {
-                        index: 0,
-                        partial_json: r#"{"file_path":"a.txt"}"#.into(),
-                    },
-                ),
-                (Duration::ZERO, StreamEvent::ContentBlockStop { index: 0 }),
-                (
-                    Duration::ZERO,
-                    StreamEvent::ContentBlockStart {
-                        index: 1,
-                        block_type: "tool_use".into(),
-                        id: Some("call_def_2".into()),
-                        name: Some("DeferredSecretTool".into()),
+                    StreamPart::ToolInputDelta {
+                        id: "call_async_1".into(),
+                        delta: r#"{"file_path":"a.txt"}"#.into(),
                     },
                 ),
                 (
                     Duration::ZERO,
-                    StreamEvent::InputJsonDelta {
-                        index: 1,
-                        partial_json: r#"{"file_path":"b.txt"}"#.into(),
+                    StreamPart::ToolInputEnd {
+                        id: "call_async_1".into(),
                     },
                 ),
-                (Duration::ZERO, StreamEvent::ContentBlockStop { index: 1 }),
                 (
                     Duration::ZERO,
-                    StreamEvent::MessageDelta {
+                    StreamPart::StepFinish {
                         stop_reason: Some(StopReason::ToolUse),
                         usage: Some(Usage::default()),
                     },
                 ),
-                (Duration::ZERO, StreamEvent::MessageStop),
+                (Duration::ZERO, StreamPart::Finish),
             ],
             vec![
                 (
                     Duration::ZERO,
-                    StreamEvent::MessageStart {
+                    StreamPart::StreamStart {
                         id: "m2".into(),
                         model: "test/stream".into(),
                         usage: None,
                     },
                 ),
+                (Duration::ZERO, StreamPart::TextStart { id: "t0".into() }),
                 (
                     Duration::ZERO,
-                    StreamEvent::ContentBlockStart {
-                        index: 0,
-                        block_type: "text".into(),
-                        id: None,
-                        name: None,
+                    StreamPart::TextDelta {
+                        id: "t0".into(),
+                        delta: "understood, no tools".into(),
                     },
                 ),
+                (Duration::ZERO, StreamPart::TextEnd { id: "t0".into() }),
                 (
                     Duration::ZERO,
-                    StreamEvent::TextDelta {
-                        index: 0,
-                        text: "understood, no tools".into(),
-                    },
-                ),
-                (Duration::ZERO, StreamEvent::ContentBlockStop { index: 0 }),
-                (
-                    Duration::ZERO,
-                    StreamEvent::MessageDelta {
+                    StreamPart::StepFinish {
                         stop_reason: Some(StopReason::EndTurn),
                         usage: Some(Usage::default()),
                     },
                 ),
-                (Duration::ZERO, StreamEvent::MessageStop),
+                (Duration::ZERO, StreamPart::Finish),
             ],
         ],
     );
@@ -567,7 +519,6 @@ async fn tool_choice_none_refuses_execution_in_stream_and_round_and_skips_deferr
             calls: Arc::clone(&async_calls),
             seen_inputs: Arc::new(parking_lot::Mutex::new(Vec::new())),
         })
-        .tool_lender(Arc::new(DeferredProbeLender(Arc::clone(&deferred_calls))))
         .hook(ForceToolChoiceNoneHook)
         .permission_policy(AllowAll)
         .on_event(move |ev| ev_sink.lock().push(ev.clone()))
@@ -577,15 +528,6 @@ async fn tool_choice_none_refuses_execution_in_stream_and_round_and_skips_deferr
     let out = agent.run("try calling tools").await.unwrap();
     assert_eq!(out.text(), "understood, no tools");
     assert_eq!(async_calls.load(Ordering::SeqCst), 0);
-    assert_eq!(deferred_calls.load(Ordering::SeqCst), 0);
-
-    // Deferred tool must NOT have been loaded by the refused call.
-    assert!(
-        !agent
-            .tool_list()
-            .iter()
-            .any(|t| t.name() == "DeferredSecretTool")
-    );
 
     // Verify ToolEnd events reported executed=false, is_error=true, and exact refusal text.
     let tool_ends: Vec<(String, bool, bool, String)> = recorded_events
@@ -602,7 +544,7 @@ async fn tool_choice_none_refuses_execution_in_stream_and_round_and_skips_deferr
             _ => None,
         })
         .collect();
-    assert_eq!(tool_ends.len(), 2);
+    assert_eq!(tool_ends.len(), 1);
     for (_, is_error, executed, result) in &tool_ends {
         assert!(*is_error);
         assert!(!*executed);
@@ -630,7 +572,7 @@ async fn tool_choice_none_refuses_execution_in_stream_and_round_and_skips_deferr
             _ => None,
         })
         .collect();
-    assert_eq!(results.len(), 2);
+    assert_eq!(results.len(), 1);
     for (_, is_err, text) in &results {
         assert_eq!(*is_err, Some(true));
         assert!(
@@ -727,7 +669,7 @@ async fn run_structured_returns_provider_error_on_bad_json_stream_error_and_canc
         vec![vec![
             (
                 Duration::ZERO,
-                StreamEvent::MessageStart {
+                StreamPart::StreamStart {
                     id: "m1".into(),
                     model: "test".into(),
                     usage: None,
@@ -735,7 +677,7 @@ async fn run_structured_returns_provider_error_on_bad_json_stream_error_and_canc
             ),
             (
                 Duration::ZERO,
-                StreamEvent::Error {
+                StreamPart::Error {
                     kind: StreamErrorKind::Network,
                     message: "upstream reset".into(),
                 },
@@ -785,7 +727,7 @@ async fn streaming_tool_inputs_emit_start_and_batched_deltas_and_flush_on_stop()
             vec![
                 (
                     Duration::ZERO,
-                    StreamEvent::MessageStart {
+                    StreamPart::StreamStart {
                         id: "m1".into(),
                         model: "test/stream".into(),
                         usage: None,
@@ -793,81 +735,77 @@ async fn streaming_tool_inputs_emit_start_and_batched_deltas_and_flush_on_stop()
                 ),
                 (
                     Duration::ZERO,
-                    StreamEvent::ContentBlockStart {
-                        index: 0,
-                        block_type: "tool_use".into(),
-                        id: Some("tc_stream".into()),
-                        name: Some("ReadProbe".into()),
+                    StreamPart::ToolInputStart {
+                        id: "tc_stream".into(),
+                        tool_name: "ReadProbe".into(),
+                        server_tool: false,
                     },
                 ),
                 // Chunk 1: < 512 bytes, immediate -> buffered.
                 (
                     Duration::ZERO,
-                    StreamEvent::InputJsonDelta {
-                        index: 0,
-                        partial_json: chunk1.clone(),
+                    StreamPart::ToolInputDelta {
+                        id: "tc_stream".into(),
+                        delta: chunk1.clone(),
                     },
                 ),
                 // Chunk 2: pushes pending buffer >= 512 bytes -> flushes immediately!
                 (
                     Duration::ZERO,
-                    StreamEvent::InputJsonDelta {
-                        index: 0,
-                        partial_json: chunk2.clone(),
+                    StreamPart::ToolInputDelta {
+                        id: "tc_stream".into(),
+                        delta: chunk2.clone(),
                     },
                 ),
-                // Chunk 3: small tail -> flushed cleanly on ContentBlockStop.
+                // Chunk 3: small tail -> flushed cleanly on ToolInputEnd.
                 (
                     Duration::from_millis(10),
-                    StreamEvent::InputJsonDelta {
-                        index: 0,
-                        partial_json: chunk3.clone(),
+                    StreamPart::ToolInputDelta {
+                        id: "tc_stream".into(),
+                        delta: chunk3.clone(),
                     },
                 ),
-                (Duration::ZERO, StreamEvent::ContentBlockStop { index: 0 }),
                 (
                     Duration::ZERO,
-                    StreamEvent::MessageDelta {
+                    StreamPart::ToolInputEnd {
+                        id: "tc_stream".into(),
+                    },
+                ),
+                (
+                    Duration::ZERO,
+                    StreamPart::StepFinish {
                         stop_reason: Some(StopReason::ToolUse),
                         usage: Some(Usage::default()),
                     },
                 ),
-                (Duration::ZERO, StreamEvent::MessageStop),
+                (Duration::ZERO, StreamPart::Finish),
             ],
             vec![
                 (
                     Duration::ZERO,
-                    StreamEvent::MessageStart {
+                    StreamPart::StreamStart {
                         id: "m2".into(),
                         model: "test/stream".into(),
                         usage: None,
                     },
                 ),
+                (Duration::ZERO, StreamPart::TextStart { id: "t0".into() }),
                 (
                     Duration::ZERO,
-                    StreamEvent::ContentBlockStart {
-                        index: 0,
-                        block_type: "text".into(),
-                        id: None,
-                        name: None,
+                    StreamPart::TextDelta {
+                        id: "t0".into(),
+                        delta: "ok".into(),
                     },
                 ),
+                (Duration::ZERO, StreamPart::TextEnd { id: "t0".into() }),
                 (
                     Duration::ZERO,
-                    StreamEvent::TextDelta {
-                        index: 0,
-                        text: "ok".into(),
-                    },
-                ),
-                (Duration::ZERO, StreamEvent::ContentBlockStop { index: 0 }),
-                (
-                    Duration::ZERO,
-                    StreamEvent::MessageDelta {
+                    StreamPart::StepFinish {
                         stop_reason: Some(StopReason::EndTurn),
                         usage: Some(Usage::default()),
                     },
                 ),
-                (Duration::ZERO, StreamEvent::MessageStop),
+                (Duration::ZERO, StreamPart::Finish),
             ],
         ],
     );
@@ -933,7 +871,7 @@ async fn streaming_tool_inputs_flush_on_100ms_interval_and_wire_through_controll
             vec![
                 (
                     Duration::ZERO,
-                    StreamEvent::MessageStart {
+                    StreamPart::StreamStart {
                         id: "m1".into(),
                         model: "test/stream".into(),
                         usage: None,
@@ -941,71 +879,67 @@ async fn streaming_tool_inputs_flush_on_100ms_interval_and_wire_through_controll
                 ),
                 (
                     Duration::ZERO,
-                    StreamEvent::ContentBlockStart {
-                        index: 0,
-                        block_type: "tool_use".into(),
-                        id: Some("tc_slow".into()),
-                        name: Some("ReadProbe".into()),
+                    StreamPart::ToolInputStart {
+                        id: "tc_slow".into(),
+                        tool_name: "ReadProbe".into(),
+                        server_tool: false,
                     },
                 ),
                 (
                     Duration::ZERO,
-                    StreamEvent::InputJsonDelta {
-                        index: 0,
-                        partial_json: r#"{"file_path":"#.into(),
+                    StreamPart::ToolInputDelta {
+                        id: "tc_slow".into(),
+                        delta: r#"{"file_path":"#.into(),
                     },
                 ),
                 (
                     Duration::from_millis(120),
-                    StreamEvent::InputJsonDelta {
-                        index: 0,
-                        partial_json: r#""slow.rs"}"#.into(),
+                    StreamPart::ToolInputDelta {
+                        id: "tc_slow".into(),
+                        delta: r#""slow.rs"}"#.into(),
                     },
                 ),
-                (Duration::ZERO, StreamEvent::ContentBlockStop { index: 0 }),
                 (
                     Duration::ZERO,
-                    StreamEvent::MessageDelta {
+                    StreamPart::ToolInputEnd {
+                        id: "tc_slow".into(),
+                    },
+                ),
+                (
+                    Duration::ZERO,
+                    StreamPart::StepFinish {
                         stop_reason: Some(StopReason::ToolUse),
                         usage: Some(Usage::default()),
                     },
                 ),
-                (Duration::ZERO, StreamEvent::MessageStop),
+                (Duration::ZERO, StreamPart::Finish),
             ],
             vec![
                 (
                     Duration::ZERO,
-                    StreamEvent::MessageStart {
+                    StreamPart::StreamStart {
                         id: "m2".into(),
                         model: "test/stream".into(),
                         usage: None,
                     },
                 ),
+                (Duration::ZERO, StreamPart::TextStart { id: "t0".into() }),
                 (
                     Duration::ZERO,
-                    StreamEvent::ContentBlockStart {
-                        index: 0,
-                        block_type: "text".into(),
-                        id: None,
-                        name: None,
+                    StreamPart::TextDelta {
+                        id: "t0".into(),
+                        delta: "slow ok".into(),
                     },
                 ),
+                (Duration::ZERO, StreamPart::TextEnd { id: "t0".into() }),
                 (
                     Duration::ZERO,
-                    StreamEvent::TextDelta {
-                        index: 0,
-                        text: "slow ok".into(),
-                    },
-                ),
-                (Duration::ZERO, StreamEvent::ContentBlockStop { index: 0 }),
-                (
-                    Duration::ZERO,
-                    StreamEvent::MessageDelta {
+                    StreamPart::StepFinish {
                         stop_reason: Some(StopReason::EndTurn),
                         usage: Some(Usage::default()),
                     },
                 ),
-                (Duration::ZERO, StreamEvent::MessageStop),
+                (Duration::ZERO, StreamPart::Finish),
             ],
         ],
     );
@@ -1363,7 +1297,7 @@ async fn pre_model_turn_and_post_tool_use_hooks_work_together_preserving_pairing
     let turn1_tools: Vec<&str> = reqs[0].1.tools.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(turn1_tools, vec!["ReadProbe", "AlphaTool"]);
     assert_eq!(reqs[0].1.tool_choice, Some(ToolChoice::Required));
-    let sys1 = reqs[0].1.system.as_deref().unwrap();
+    let sys1 = reqs[0].1.instructions.as_deref().unwrap();
     assert!(sys1.contains(SYSTEM_PROMPT_DYNAMIC_BOUNDARY), "{sys1}");
     assert!(sys1.ends_with("TURN1_EXTRA"), "{sys1}");
     assert!(
@@ -1378,7 +1312,7 @@ async fn pre_model_turn_and_post_tool_use_hooks_work_together_preserving_pairing
     let turn2_tools: Vec<&str> = reqs[1].1.tools.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(turn2_tools, vec!["BetaTool", "ReadProbe", "AlphaTool"]);
     assert_eq!(reqs[1].1.tool_choice, None);
-    let sys2 = reqs[1].1.system.as_deref().unwrap();
+    let sys2 = reqs[1].1.instructions.as_deref().unwrap();
     assert!(!sys2.contains("TURN1_EXTRA"), "{sys2}");
 
     // PostToolUse hook saw repaired input and tool result.
@@ -1408,7 +1342,7 @@ async fn pre_model_turn_and_post_tool_use_hooks_work_together_preserving_pairing
 }
 
 #[tokio::test]
-async fn canonical_tool_order_across_runs_keeps_deferred_activation_order() {
+async fn canonical_tool_order_across_runs_sorts_lent_tools() {
     struct NamedTool(&'static str);
     #[async_trait]
     impl Tool for NamedTool {
@@ -1434,20 +1368,9 @@ async fn canonical_tool_order_across_runs_keeps_deferred_activation_order() {
         fn tools(&self) -> Vec<Arc<dyn Tool>> {
             vec![Arc::new(NamedTool("LentZ")), Arc::new(NamedTool("LentA"))]
         }
-        fn deferred_tools(&self) -> Vec<Arc<dyn Tool>> {
-            vec![
-                Arc::new(NamedTool("DefA")),
-                Arc::new(NamedTool("DefC")),
-                Arc::new(NamedTool("DefB")),
-            ]
-        }
     }
 
-    let script = Script::new(vec![
-        Reply::tool("l1", LOAD_TOOLS, json!({"query": "select:DefC"})),
-        Reply::tool("l2", LOAD_TOOLS, json!({"query": "select:DefA"})),
-        Reply::text("loaded"),
-    ]);
+    let script = Script::new(vec![Reply::text("ok")]);
 
     let agent = Agent::builder()
         .provider(ScriptedProvider::new("a", script.clone()))
@@ -1458,9 +1381,9 @@ async fn canonical_tool_order_across_runs_keeps_deferred_activation_order() {
         .build()
         .unwrap();
 
-    agent.run("load C then A").await.unwrap();
+    agent.run("check order").await.unwrap();
     let reqs = script.requests();
-    assert_eq!(reqs.len(), 3);
+    assert_eq!(reqs.len(), 1);
 
     let tool_names = |req: &CompletionRequest| -> Vec<String> {
         req.tools.iter().map(|t| t.name.clone()).collect()
@@ -1468,23 +1391,7 @@ async fn canonical_tool_order_across_runs_keeps_deferred_activation_order() {
 
     assert_eq!(
         tool_names(&reqs[0].1),
-        vec!["OwnZ", "OwnA", "LentA", "LentZ", "LoadTools"]
-    );
-    assert_eq!(
-        tool_names(&reqs[1].1),
-        vec!["OwnZ", "OwnA", "LentA", "LentZ", "LoadTools", "DefC"]
-    );
-    assert_eq!(
-        tool_names(&reqs[2].1),
-        vec![
-            "OwnZ",
-            "OwnA",
-            "LentA",
-            "LentZ",
-            "LoadTools",
-            "DefC",
-            "DefA"
-        ]
+        vec!["OwnZ", "OwnA", "LentA", "LentZ"]
     );
 }
 

@@ -206,7 +206,7 @@ describe('Conversation streaming tool input lifecycle', () => {
 });
 
 describe('ToolRow live streaming indicator', () => {
-	it('displays live line and byte counters while inputStreaming is active, then clears them', () => {
+	it('does not show line or byte counters while inputStreaming is active', () => {
 		const { conv, feed } = openRun();
 		conv.apply(feed.next({ type: 'tool_input_start', tool_call_id: 'tc-ui', name: 'Write' }));
 
@@ -217,7 +217,7 @@ describe('ToolRow live streaming indicator', () => {
 		});
 
 		expect(plain(target.textContent ?? '')).toContain('Write');
-		expect(plain(target.textContent ?? '')).toContain('0 ligne · 0 o');
+		expect(plain(target.textContent ?? '')).not.toMatch(/\b\d+\s*(o|B|Ko|KB|Mo|MB)\b/);
 
 		flushReact(() => {
 			conv.apply(
@@ -231,21 +231,8 @@ describe('ToolRow live streaming indicator', () => {
 			);
 		});
 
-		expect(plain(target.textContent ?? '')).toContain('Modifie hello.ts');
-		expect(plain(target.textContent ?? '')).toContain('3 lignes · 42 o');
-
-		flushReact(() => {
-			conv.apply(
-				feed.next({
-					type: 'tool_started',
-					tool_call_id: 'tc-ui',
-					name: 'Write',
-					input: { file_path: 'src/hello.ts', content: 'a\nb\nc' },
-				}),
-			);
-		});
-
-		expect(plain(target.textContent ?? '')).toContain('Modifie hello.ts');
-		expect(plain(target.textContent ?? '')).not.toContain('3 lignes · 42 o');
+		expect(plain(target.textContent ?? '')).toContain('Write');
+		expect(plain(target.textContent ?? '')).not.toMatch(/\b\d+\s*(o|B|Ko|KB|Mo|MB)\b/);
+		expect(plain(target.textContent ?? '')).not.toContain('3 lignes');
 	});
 });

@@ -54,40 +54,33 @@ struct Interrupted {
     ending: Ending,
 }
 
-async fn tool_block(tx: &mpsc::Sender<StreamEvent>, index: usize, id: &str, n: u64) {
+async fn tool_block(tx: &mpsc::Sender<StreamPart>, _index: usize, id: &str, n: u64) {
     let _ = tx
-        .send(StreamEvent::ContentBlockStart {
-            index,
-            block_type: "tool_use".into(),
-            id: Some(id.into()),
-            name: Some("Probe".into()),
+        .send(StreamPart::ToolInputStart {
+            id: id.into(),
+            tool_name: "Probe".into(),
+            server_tool: false,
         })
         .await;
     let _ = tx
-        .send(StreamEvent::InputJsonDelta {
-            index,
-            partial_json: json!({ "n": n }).to_string(),
+        .send(StreamPart::ToolInputDelta {
+            id: id.into(),
+            delta: json!({ "n": n }).to_string(),
         })
         .await;
-    let _ = tx.send(StreamEvent::ContentBlockStop { index }).await;
+    let _ = tx.send(StreamPart::ToolInputEnd { id: id.into() }).await;
 }
 
-async fn text_block(tx: &mpsc::Sender<StreamEvent>, index: usize, text: &str) {
+async fn text_block(tx: &mpsc::Sender<StreamPart>, index: usize, text: &str) {
+    let id = format!("t{index}");
+    let _ = tx.send(StreamPart::TextStart { id: id.clone() }).await;
     let _ = tx
-        .send(StreamEvent::ContentBlockStart {
-            index,
-            block_type: "text".into(),
-            id: None,
-            name: None,
+        .send(StreamPart::TextDelta {
+            id: id.clone(),
+            delta: text.into(),
         })
         .await;
-    let _ = tx
-        .send(StreamEvent::TextDelta {
-            index,
-            text: text.into(),
-        })
-        .await;
-    let _ = tx.send(StreamEvent::ContentBlockStop { index }).await;
+    let _ = tx.send(StreamPart::TextEnd { id }).await;
 }
 
 #[async_trait]
@@ -110,7 +103,7 @@ impl Provider for Interrupted {
         let (tx, rx) = mpsc::channel(1);
         tokio::spawn(async move {
             let _ = tx
-                .send(StreamEvent::MessageStart {
+                .send(StreamPart::StreamStart {
                     id: "m".into(),
                     model: "interrupted".into(),
                     usage: None,
@@ -119,12 +112,12 @@ impl Provider for Interrupted {
             if !first {
                 text_block(&tx, 0, "done").await;
                 let _ = tx
-                    .send(StreamEvent::MessageDelta {
+                    .send(StreamPart::StepFinish {
                         stop_reason: Some(StopReason::EndTurn),
                         usage: None,
                     })
                     .await;
-                let _ = tx.send(StreamEvent::MessageStop).await;
+                let _ = tx.send(StreamPart::Finish).await;
                 return;
             }
             text_block(&tx, 0, "Looking.").await;
@@ -136,30 +129,29 @@ impl Provider for Interrupted {
             shared.b_started.notified().await;
             // 3. A third call, never closed.
             let _ = tx
-                .send(StreamEvent::ContentBlockStart {
-                    index: 3,
-                    block_type: "tool_use".into(),
-                    id: Some("c".into()),
-                    name: Some("Probe".into()),
+                .send(StreamPart::ToolInputStart {
+                    id: "c".into(),
+                    tool_name: "Probe".into(),
+                    server_tool: false,
                 })
                 .await;
             let _ = tx
-                .send(StreamEvent::InputJsonDelta {
-                    index: 3,
-                    partial_json: r#"{"n": 3"#.into(),
+                .send(StreamPart::ToolInputDelta {
+                    id: "c".into(),
+                    delta: r#"{"n": 3"#.into(),
                 })
                 .await;
             if ending == Ending::Finished {
                 let _ = tx
-                    .send(StreamEvent::MessageDelta {
+                    .send(StreamPart::StepFinish {
                         stop_reason: Some(StopReason::ToolUse),
                         usage: None,
                     })
                     .await;
-                let _ = tx.send(StreamEvent::MessageStop).await;
+                let _ = tx.send(StreamPart::Finish).await;
             }
             // Returns once the runner took the event above.
-            let _ = tx.send(StreamEvent::Ping).await;
+            let _ = tx.send(StreamPart::Ping).await;
             shared.streamed.notify_one();
             match ending {
                 Ending::Cancel => {
@@ -168,7 +160,7 @@ impl Provider for Interrupted {
                 }
                 Ending::Error => {
                     let _ = tx
-                        .send(StreamEvent::Error {
+                        .send(StreamPart::Error {
                             message: "overloaded".into(),
                             kind: StreamErrorKind::Overloaded,
                         })

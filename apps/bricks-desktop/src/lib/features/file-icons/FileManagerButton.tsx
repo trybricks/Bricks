@@ -33,12 +33,6 @@ function loadFileManagerIcon(): Promise<string | null> {
   return inflightIconRequest
 }
 
-/** Resets the module-level icon cache (used by unit tests). */
-export function resetFileManagerIconCache(): void {
-  cachedIconUrl = undefined
-  inflightIconRequest = null
-}
-
 /** True when the desktop app is running on Windows. */
 export function isWindowsPlatform(platform?: string | null): boolean {
   if (platform) return platform.toLowerCase().includes('win')

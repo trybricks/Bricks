@@ -48,13 +48,13 @@ export function AppearanceSettings() {
       <SettingsGroup title={t('settings.theme')}>
         <fieldset className="flex flex-col gap-0 p-0">
           <legend className="sr-only">{t('settings.theme')}</legend>
-          <div className="grid gap-2 p-3 sm:grid-cols-3">
+          <div className="grid gap-2.5 px-4 py-3.5 sm:grid-cols-3">
             {OPTIONS.map((option) => {
               const Icon = option.icon
               return (
                 <label
                   key={option.value}
-                  className="flex cursor-pointer items-center gap-2 rounded-lg border border-border-subtle bg-transparent px-3 py-2 text-ui font-medium text-muted-foreground transition-colors hover:bg-element-hover hover:text-foreground has-[:checked]:border-border-strong has-[:checked]:bg-element-selected has-[:checked]:text-foreground has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring"
+                  className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-border-subtle bg-background/40 px-3.5 py-2.5 text-ui font-medium text-muted-foreground transition-colors hover:border-border hover:bg-element-hover hover:text-foreground has-[:checked]:border-border-strong has-[:checked]:bg-element-selected has-[:checked]:text-foreground has-[:checked]:shadow-2xs has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring"
                 >
                   <input
                     type="radio"
@@ -64,7 +64,7 @@ export function AppearanceSettings() {
                     checked={current === option.value}
                     onChange={() => choose(option.value)}
                   />
-                  <Icon className="size-4" aria-hidden="true" />
+                  <Icon className="size-4 shrink-0" aria-hidden="true" />
                   {option.label}
                 </label>
               )
@@ -76,13 +76,13 @@ export function AppearanceSettings() {
       <SettingsGroup title={t('settings.appIcon')}>
         <fieldset className="flex flex-col gap-0 p-0">
           <legend className="sr-only">{t('settings.appIcon')}</legend>
-          <div className="grid gap-2 p-3 sm:grid-cols-3">
+          <div className="grid gap-2.5 px-4 py-3.5 sm:grid-cols-3">
             {ICON_OPTIONS.map((option) => {
               const Icon = option.icon
               return (
                 <label
                   key={option.value}
-                  className="flex cursor-pointer items-center gap-2 rounded-lg border border-border-subtle bg-transparent px-3 py-2 text-ui font-medium text-muted-foreground transition-colors hover:bg-element-hover hover:text-foreground has-[:checked]:border-border-strong has-[:checked]:bg-element-selected has-[:checked]:text-foreground has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring"
+                  className="flex cursor-pointer items-center gap-2.5 rounded-xl border border-border-subtle bg-background/40 px-3.5 py-2.5 text-ui font-medium text-muted-foreground transition-colors hover:border-border hover:bg-element-hover hover:text-foreground has-[:checked]:border-border-strong has-[:checked]:bg-element-selected has-[:checked]:text-foreground has-[:checked]:shadow-2xs has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring"
                 >
                   <input
                     type="radio"
@@ -92,7 +92,7 @@ export function AppearanceSettings() {
                     checked={appIcon === option.value}
                     onChange={() => app.setPrefs({ app_icon: option.value })}
                   />
-                  <Icon className="size-4" aria-hidden="true" />
+                  <Icon className="size-4 shrink-0" aria-hidden="true" />
                   {option.label}
                 </label>
               )

@@ -1,12 +1,13 @@
 // « Modèles » of the settings: the providers of the providers file in two columns (the list,
 // then the selected provider or « Ajouter un fournisseur »). Reads and writes the file through
 // the IPC; every write carries the revision last read.
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { PlusIcon, TriangleAlertIcon } from 'lucide-react'
 import { RefreshCWIcon, useIconHover, type RefreshCWIconHandle } from '$lib/components/icons'
 import { Alert, AlertDescription } from '$lib/components/ui/alert'
 import { Button } from '$lib/components/ui/button'
 import { t, useLanguage } from '$lib/i18n/i18n'
+import type { CatalogProviderView } from '$lib/ipc/bindings/CatalogProviderView'
 import type { ModelPatch } from '$lib/ipc/bindings/ModelPatch'
 import type { ModelView } from '$lib/ipc/bindings/ModelView'
 import type { ProviderPatch } from '$lib/ipc/bindings/ProviderPatch'
@@ -18,6 +19,7 @@ import {
   modelCreate,
   modelDelete,
   modelUpdate,
+  providerAddCatalogModels,
   providerCreate,
   providerCreateFromTemplate,
   providerDelete,
@@ -27,6 +29,7 @@ import {
   providersFillMissingPrices,
 } from '$lib/ipc/client'
 import { app } from '$lib/state/app'
+import { catalogStore } from '$lib/state/catalog'
 import { cn } from '$lib/utils'
 import DeleteDialog from './DeleteDialog'
 import ModelFormDialog from './ModelFormDialog'
@@ -38,6 +41,7 @@ import {
   CONFLICT_MESSAGE,
   displayName,
   enabledPatch,
+  findCatalogProviderForView,
   providerDeletionDetail,
   unpricedModels,
   writeFailure,
@@ -97,6 +101,14 @@ export function ModelSettings() {
     selected === 'add' ? null : (providers.find((p) => p.id === selected) ?? providers[0] ?? null)
   const adding = selected === 'add' || (file !== null && providers.length === 0)
   const unpriced = unpricedModels(providers)
+  const catalog = useSyncExternalStore(
+    (cb) => catalogStore.subscribe(cb),
+    () => catalogStore.state,
+  )
+  const refreshingCatalog = useSyncExternalStore(
+    (cb) => catalogStore.subscribe(cb),
+    () => catalogStore.refreshing,
+  )
 
   const loadTemplates = useCallback(async () => {
     try {
@@ -127,6 +139,7 @@ export function ModelSettings() {
   useEffect(() => {
     void load()
     void loadTemplates()
+    void catalogStore.ensureLoaded()
   }, [load, loadTemplates])
 
   function openDialog(next: DialogState) {
@@ -220,15 +233,31 @@ export function ModelSettings() {
   async function createFromTemplate(
     template: ProviderTemplate,
     apiKey: string,
+    selectedModelIds?: string[],
   ): Promise<string | null> {
     let before = new Set<string>()
     const outcome = await write((revision) => {
       before = new Set((fileRef.current?.providers ?? []).map((p) => p.id))
-      return providerCreateFromTemplate(template.id, apiKey === '' ? null : apiKey, revision)
+      return providerCreateFromTemplate(
+        template.id,
+        apiKey === '' ? null : apiKey,
+        revision,
+        selectedModelIds,
+      )
     })
     if (!outcome.ok) return outcome.message
     setSelected(fileRef.current?.providers.find((p) => !before.has(p.id))?.id ?? null)
     return null
+  }
+
+  function addCatalogModels(
+    provider: ProviderView,
+    catalogProvider: CatalogProviderView,
+    selectedIds: string[],
+  ): Promise<WriteOutcome> {
+    return write((revision) =>
+      providerAddCatalogModels(provider.id, catalogProvider.id, selectedIds, revision),
+    )
   }
 
   async function fillMissingPrices() {
@@ -410,7 +439,11 @@ export function ModelSettings() {
                 <div className="min-w-0 p-4 sm:p-6">
                   {adding ? (
                     <ProviderTemplatePicker
-                      templates={templates}
+                      templates={templates ?? []}
+                      configuredProviders={providers}
+                      catalog={catalog}
+                      refreshingCatalog={refreshingCatalog}
+                      onRefreshCatalog={() => void catalogStore.refresh()}
                       loadError={templatesError}
                       canGoBack={providers.length > 0}
                       onBack={() => setSelected(null)}
@@ -421,6 +454,7 @@ export function ModelSettings() {
                     <ProviderDetail
                       key={current.id}
                       provider={current}
+                      catalogProvider={findCatalogProviderForView(catalog?.providers, current)}
                       onSave={(patch) => saveProvider(current, patch)}
                       onToggleModel={(model, enabled) =>
                         saveModel(current, model, enabledPatch(enabled))
@@ -436,6 +470,7 @@ export function ModelSettings() {
                         openDialog({ kind: 'delete-model', provider: current, model })
                       }
                       onAddModel={() => openDialog({ kind: 'create-model', provider: current })}
+                      onAddFromCatalog={(cp, ids) => addCatalogModels(current, cp, ids)}
                     />
                   ) : null}
                 </div>

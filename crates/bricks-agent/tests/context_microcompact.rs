@@ -60,7 +60,7 @@ impl Provider for CustomToolProvider {
         let (tx, rx) = tokio::sync::mpsc::channel(16);
         tokio::spawn(async move {
             let _ = tx
-                .send(StreamEvent::MessageStart {
+                .send(StreamPart::StreamStart {
                     id: "m".into(),
                     model: "m".into(),
                     usage: None,
@@ -70,35 +70,32 @@ impl Provider for CustomToolProvider {
             for block in msg.content_blocks() {
                 match block {
                     ContentBlock::Text { text } => {
+                        let id = format!("t{idx}");
+                        let _ = tx.send(StreamPart::TextStart { id: id.clone() }).await;
                         let _ = tx
-                            .send(StreamEvent::ContentBlockStart {
-                                index: idx,
-                                block_type: "text".into(),
-                                id: None,
-                                name: None,
+                            .send(StreamPart::TextDelta {
+                                id: id.clone(),
+                                delta: text,
                             })
                             .await;
-                        let _ = tx.send(StreamEvent::TextDelta { index: idx, text }).await;
-                        let _ = tx.send(StreamEvent::ContentBlockStop { index: idx }).await;
+                        let _ = tx.send(StreamPart::TextEnd { id }).await;
                         idx += 1;
                     }
                     ContentBlock::ToolUse { id, name, input } => {
                         let _ = tx
-                            .send(StreamEvent::ContentBlockStart {
-                                index: idx,
-                                block_type: "tool_use".into(),
-                                id: Some(id),
-                                name: Some(name),
+                            .send(StreamPart::ToolInputStart {
+                                id: id.clone(),
+                                tool_name: name,
+                                server_tool: false,
                             })
                             .await;
                         let _ = tx
-                            .send(StreamEvent::InputJsonDelta {
-                                index: idx,
-                                partial_json: input.to_string(),
+                            .send(StreamPart::ToolInputDelta {
+                                id: id.clone(),
+                                delta: input.to_string(),
                             })
                             .await;
-                        let _ = tx.send(StreamEvent::ContentBlockStop { index: idx }).await;
-                        idx += 1;
+                        let _ = tx.send(StreamPart::ToolInputEnd { id }).await;
                     }
                     _ => {}
                 }
@@ -109,12 +106,12 @@ impl Provider for CustomToolProvider {
                 StopReason::EndTurn
             };
             let _ = tx
-                .send(StreamEvent::MessageDelta {
+                .send(StreamPart::StepFinish {
                     stop_reason: Some(stop_reason),
                     usage: Some(usage),
                 })
                 .await;
-            let _ = tx.send(StreamEvent::MessageStop).await;
+            let _ = tx.send(StreamPart::Finish).await;
         });
         Ok(CompletionStream::new(rx))
     }
@@ -664,13 +661,7 @@ async fn compaction_and_title_aux_calls_set_skip_cache_write_and_preserve_image_
     assert_eq!(parsed.microcompact_keep_recent_groups, 5);
 
     let img = ContentBlock::Image {
-        source: ImageSource {
-            source_type: "base64".into(),
-            media_type: Some("image/png".into()),
-            data: Some(minimal_png_base64(1500, 1000)),
-            url: None,
-            file_id: None,
-        },
+        source: FilePart::from_data(Some("image/png".into()), minimal_png_base64(1500, 1000)),
     };
     assert_eq!(est.block(&img).tokens, (1500 * 1000) / 750);
 

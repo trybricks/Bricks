@@ -6,7 +6,7 @@
 //! per provider and model, in local time.
 
 use crate::contract::{GoQuota, GoQuotaWindow, UsageRow, UsageStats};
-use bricks_types::{Billing, Usage};
+use bricks_types::{Billing, InputTokenDetails, OutputTokenDetails, Usage};
 use chrono::{Local, TimeZone};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,9 +26,9 @@ pub struct UsageEntry {
     pub input_tokens: u64,
     pub output_tokens: u64,
     #[serde(default)]
-    pub cache_read_input_tokens: u64,
+    pub input_token_details: InputTokenDetails,
     #[serde(default)]
-    pub cache_creation_input_tokens: u64,
+    pub output_token_details: OutputTokenDetails,
     /// `None`: no price was known.
     #[serde(default)]
     pub cost_usd: Option<f64>,
@@ -40,11 +40,7 @@ impl UsageEntry {
     /// The entry of a response of model `selection` (`provider/model`), or
     /// `None` when it consumed nothing.
     pub fn new(at: i64, session_id: &str, selection: &str, usage: &Usage) -> Option<UsageEntry> {
-        let tokens = usage.input_tokens
-            + usage.output_tokens
-            + usage.cache_read_input_tokens
-            + usage.cache_creation_input_tokens;
-        if tokens == 0 {
+        if usage.total_with_cache_tokens() == 0 {
             return None;
         }
         let (provider, model) = selection.split_once('/').unwrap_or(("", selection));
@@ -55,8 +51,8 @@ impl UsageEntry {
             model: model.to_string(),
             input_tokens: usage.input_tokens,
             output_tokens: usage.output_tokens,
-            cache_read_input_tokens: usage.cache_read_input_tokens,
-            cache_creation_input_tokens: usage.cache_creation_input_tokens,
+            input_token_details: usage.input_token_details.clone(),
+            output_token_details: usage.output_token_details.clone(),
             cost_usd: usage.cost_usd,
             billing: usage.billing.clone(),
         })
@@ -174,8 +170,8 @@ fn stats_in<Tz: TimeZone>(entries: &[UsageEntry], tz: &Tz) -> UsageStats {
         row.sessions = sessions.len() as u32;
         row.input_tokens += e.input_tokens;
         row.output_tokens += e.output_tokens;
-        row.cache_read_input_tokens += e.cache_read_input_tokens;
-        row.cache_creation_input_tokens += e.cache_creation_input_tokens;
+        row.cache_read_input_tokens += e.input_token_details.cache_read_tokens;
+        row.cache_creation_input_tokens += e.input_token_details.cache_write_tokens;
         match e.cost_usd {
             Some(cost) => row.cost_usd += cost,
             None => row.unpriced_requests += 1,
@@ -250,12 +246,9 @@ mod tests {
     use serde_json::json;
 
     fn usage(input: u64, output: u64, cost: Option<f64>) -> Usage {
-        Usage {
-            input_tokens: input,
-            output_tokens: output,
-            cost_usd: cost,
-            ..Default::default()
-        }
+        let mut u = Usage::from_counts(input, output, 0, 0, 0);
+        u.cost_usd = cost;
+        u
     }
 
     #[test]

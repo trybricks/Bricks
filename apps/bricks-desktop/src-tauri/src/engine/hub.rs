@@ -468,7 +468,7 @@ mod tests {
         DesktopEvent::Engine {
             project_id: Some("p1".into()),
             envelope: serde_json::json!({
-                "schema": 10,
+                "schema": 11,
                 "session_id": session_id,
                 "run_id": run_id,
                 "seq": seq,
@@ -561,7 +561,7 @@ mod tests {
         let retry = DesktopEvent::Engine {
             project_id: Some("p1".into()),
             envelope: serde_json::json!({
-                "schema": 10,
+                "schema": 11,
                 "session_id": "s1",
                 "run_id": "r1",
                 "seq": 7,
@@ -664,7 +664,7 @@ mod tests {
         hub.publish(DesktopEvent::Engine {
             project_id: Some("p1".into()),
             envelope: serde_json::json!({
-                "schema": 10,
+                "schema": 11,
                 "session_id": "s1",
                 "run_id": "r1",
                 "seq": seq,
@@ -722,7 +722,7 @@ mod tests {
         let start = DesktopEvent::Engine {
             project_id: Some("p1".into()),
             envelope: serde_json::json!({
-                "schema": 10,
+                "schema": 11,
                 "session_id": "s1",
                 "run_id": "r1",
                 "seq": 3,
@@ -735,7 +735,7 @@ mod tests {
         let delta = DesktopEvent::Engine {
             project_id: Some("p1".into()),
             envelope: serde_json::json!({
-                "schema": 10,
+                "schema": 11,
                 "session_id": "s1",
                 "run_id": "r1",
                 "seq": 4,

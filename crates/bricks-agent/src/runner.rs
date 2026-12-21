@@ -3,7 +3,7 @@
 use crate::compact;
 use crate::context::{ContextBreakdown, ContextChars, ModelView, RequestView};
 use crate::events::{AgentEvent, CompactReason};
-use crate::{Agent, AgentOutput, ToolCallRecord, UserInput};
+use crate::{Agent, AgentOutput, StepResult, ToolCallRecord, UserInput};
 use bricks_hooks::{HookAction, HookContext, HookEvent};
 use bricks_provider::{CompletionRequest, ProviderOptions};
 use bricks_tools::{ToolContext, ToolResult};
@@ -13,10 +13,14 @@ use tokio::sync::mpsc;
 
 mod attempt;
 mod context;
+mod context_handles;
 mod dispatch;
 mod history;
+mod prepare_step;
 mod skills;
+mod stop_when;
 mod stream;
+mod tool_approval;
 mod tools;
 
 /// Marker extension telling `runner` that non-daemon background jobs owned
@@ -38,6 +42,10 @@ pub(crate) use context::{compact_now, context_status, offered_tool_names, tool_d
 pub(crate) use history::{clear_context, load_session_history, revise_context, save_session};
 use history::{inject_pending, inject_pending_controls, push_message, repair_interrupted};
 use skills::{activate_user_skills, commit_skill_activation, is_skill_proposal};
+use stop_when::{
+    MAX_TOKENS_RETRY_LIMIT, NO_PROGRESS_WARN, ProgressTracker, StopCondition, StopState,
+    has_visible_text, round_signature,
+};
 #[cfg(test)]
 use tools::MAX_TOOL_ERRORS_PER_TOOL;
 use tools::{
@@ -800,11 +808,10 @@ async fn run_loop(
     capture.start_idx = agent.messages.lock().len();
     let mut turn: u32 = 0;
     let mut last_stop_reason: StopReason;
-    let mut _last_usage = Usage::default();
+    let mut last_step: StepResult;
     // Continuations after an answer cut by the output-token limit (each one
     // is a turn of its own).
     let mut max_tokens_retries: u32 = 0;
-    const MAX_TOKENS_RETRY_LIMIT: u32 = 3;
     // Why the loop stopped: every `break` sets it.
     let termination: crate::Termination;
     // Benchmark mode only (explicit, bounded): verification nudges.
@@ -816,28 +823,16 @@ async fn run_loop(
     let mut tool_error_counts: std::collections::HashMap<String, u32> =
         std::collections::HashMap::new();
 
-    // Build tool context
-    // Progress of long tool calls (shell commands) reaches the event stream.
-    // Weak: the agent's extensions outlive the run, the stream must not.
-    {
-        let sink = make_progress_sink(&event_tx, agent.emit_handle());
-        agent.extensions.insert(sink);
-    }
-    // Sub-agents started by this run are cancelled with it.
-    agent
-        .extensions
-        .insert(crate::subagent::RunCancellation(cancel.clone()));
-    // Who this agent is, its model as of this run (a sub-agent inherits
-    // it), and where its sub-agents report.
-    {
+    // Build typed runtime & tool-scoped handles and install them into
+    // `agent.extensions` for compatibility with all existing tools/callers.
+    let (runtime_ctx, tools_ctx) = {
         let current = agent.extensions.get::<crate::agents::AgentIdentity>();
+        let root_run_hint = agent.extensions.get::<RootRunHint>().map(|h| h.0.clone());
         // The run's id as its starter knows it (the controller's run id), so
         // usage totals, sub-agents and records name the same run; a fresh one
         // otherwise.
-        let run_id = agent
-            .extensions
-            .get::<RootRunHint>()
-            .map(|h| h.0.clone())
+        let run_id = root_run_hint
+            .clone()
             .unwrap_or_else(|| format!("run_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]));
         let identity = match current {
             Some(i) if i.parent_id.is_some() => (*i).clone(),
@@ -852,16 +847,39 @@ async fn run_loop(
                 root_run_id: run_id,
             },
         };
-        agent.extensions.insert(bricks_tools::jobs::JobOwner {
+        let job_owner = bricks_tools::jobs::JobOwner {
             agent_id: identity.agent_id.clone(),
             root_run_id: identity.root_run_id.clone(),
             workspace: agent.working_dir.clone(),
-        });
-        agent.extensions.insert(identity);
-        agent.extensions.insert(crate::agents::ParentModel {
+        };
+        let parent_model = crate::agents::ParentModel {
             selection: agent.model_label(),
             reasoning: agent.reasoning_profile(),
-        });
+        };
+        let runtime_ctx = context_handles::RuntimeContext {
+            cancellation: crate::subagent::RunCancellation(cancel.clone()),
+            job_owner: Some(job_owner),
+            agent_identity: Some(identity),
+            parent_model: Some(parent_model),
+            live_children: Some(crate::agents::spawn::LiveChildren::default()),
+            long_term_memory: Some(crate::memory_files::RunLongTermMemory(long_term.clone())),
+            await_non_daemon_jobs: agent.extensions.get::<AwaitNonDaemonJobs>().is_some(),
+            root_run_hint,
+        };
+        // Progress of long tool calls (shell commands) reaches the event stream.
+        // Weak: the agent's extensions outlive the run, the stream must not.
+        let tools_ctx = context_handles::ToolsContext {
+            read_file_state: Arc::clone(&agent.read_file_state),
+            video_support: bricks_tools::VideoSupport(
+                agent.provider().video_transport() != bricks_provider::VideoTransport::None,
+            ),
+            native_web_search: bricks_tools::web_runtime::NativeWebSearchHandle(Arc::new(
+                crate::native_web_search::AgentNativeWebSearch::new(Arc::clone(&agent.selection)),
+            )),
+            progress_sink: make_progress_sink(&event_tx, agent.emit_handle()),
+        };
+        runtime_ctx.install_into_extensions(&agent.extensions);
+        tools_ctx.install_into_extensions(&agent.extensions);
         // In order, through one forwarder; listeners see them too. The
         // forwarder only holds a weak reference to this run's stream: it
         // never keeps the stream open after the run.
@@ -884,23 +902,9 @@ async fn run_loop(
                     let _ = sub_tx.send(ev);
                 },
             )));
-    }
-    agent
-        .extensions
-        .insert(crate::agents::spawn::LiveChildren::default());
-    // So are code-understanding queries.
-    agent
-        .extensions
-        .insert(bricks_tools::RunCancel(cancel.clone()));
-    agent.extensions.insert(bricks_tools::VideoSupport(
-        agent.provider().video_transport() != bricks_provider::VideoTransport::None,
-    ));
-    agent
-        .extensions
-        .insert(bricks_tools::web_runtime::NativeWebSearchHandle(Arc::new(
-            crate::native_web_search::AgentNativeWebSearch::new(Arc::clone(&agent.selection)),
-        )));
-    agent.extensions.insert(Arc::clone(&agent.read_file_state));
+        (runtime_ctx, tools_ctx)
+    };
+    let _ = &tools_ctx;
     let tool_ctx = ToolContext {
         working_dir: agent.working_dir.clone(),
         // One shell session per agent (not per run): state persists across
@@ -1032,20 +1036,17 @@ async fn run_loop(
         sync_plan_reinject(agent);
 
         // Fire PreModelTurn hooks before assembling the request
-        let pre_hook_ctx = HookContext {
-            event: HookEvent::PreModelTurn,
-            tool_name: None,
-            tool_input: None,
-            tool_result: None,
-            tool_is_error: None,
+        let cumulative_cost_usd = agent.cumulative_usage.lock().cost_usd.unwrap_or(0.0);
+        let message_count = agent.messages.lock().len();
+        let prepared = prepare_step::run_prepare_step(prepare_step::PrepareStepInput {
+            hooks: &agent.hooks,
             turn,
-            cumulative_cost_usd: agent.cumulative_usage.lock().cost_usd.unwrap_or(0.0),
-            message_count: agent.messages.lock().len(),
-        };
-        let (pre_injected_msgs, turn_adjustment) =
-            bricks_hooks::run_pre_model_turn_hooks(&agent.hooks, &pre_hook_ctx).await;
-        if !pre_injected_msgs.is_empty() {
-            for msg in pre_injected_msgs {
+            cumulative_cost_usd,
+            message_count,
+        })
+        .await;
+        if !prepared.injected_messages.is_empty() {
+            for msg in prepared.injected_messages {
                 push_message(agent, msg);
             }
             agent
@@ -1057,7 +1058,7 @@ async fn run_loop(
         // Build completion request
         let messages = agent.messages.lock().clone();
         let mut tool_defs = tool_definitions(agent);
-        if let Some(active) = &turn_adjustment.active_tools {
+        if let Some(active) = &prepared.active_tools {
             tool_defs.retain(|d| active.iter().any(|name| name == &d.name));
         }
 
@@ -1082,18 +1083,10 @@ async fn run_loop(
         // its own date, environment, git state, and model, built before
         // the budget measures it.
         let announced: Vec<String> = tool_defs.iter().map(|d| d.name.clone()).collect();
-        let mut system_with_nudge = agent.request_system(&announced, &selection, &options).await;
-        if let Some(extra) = turn_adjustment
-            .extra_instructions
-            .as_deref()
-            .filter(|s| !s.trim().is_empty())
-        {
-            let sanitized = extra.replace(SYSTEM_PROMPT_DYNAMIC_BOUNDARY, "");
-            system_with_nudge = Some(match system_with_nudge {
-                Some(existing) if !existing.is_empty() => format!("{existing}\n\n{sanitized}"),
-                _ => sanitized,
-            });
-        }
+        let system_with_nudge = prepare_step::apply_extra_instructions(
+            agent.request_system(&announced, &selection, &options).await,
+            prepared.extra_instructions.as_deref(),
+        );
 
         // F-04: last line of defence. Compaction is the known way to sever a
         // tool_use/tool_result pair, but anything that rewrites history can do
@@ -1127,12 +1120,13 @@ async fn run_loop(
         let mut request = CompletionRequest {
             model: model.clone(),
             messages: messages.clone(),
-            system: system_with_nudge,
+            instructions: system_with_nudge,
+            allow_system_in_messages: true,
             tools: tool_defs,
             max_tokens: agent.output_limit_for(&*provider),
             temperature: agent.temperature,
             stop_sequences: Vec::new(),
-            tool_choice: turn_adjustment.tool_choice.clone(),
+            tool_choice: prepared.tool_choice.clone(),
             output_schema: None,
             trace: Some(bricks_provider::trace::WireTraceCapture {
                 turn,
@@ -1179,7 +1173,11 @@ async fn run_loop(
             }
         };
         last_stop_reason = response.stop_reason.clone();
-        _last_usage = response.usage.clone();
+        last_step = StepResult {
+            usage: response.usage.clone(),
+            stop_reason: Some(response.stop_reason.clone()),
+            provider_metadata: serde_json::Value::Null,
+        };
 
         // Update cumulative usage
         agent.cumulative_usage.lock().merge(&response.usage);
@@ -1346,7 +1344,12 @@ async fn run_loop(
                 };
                 blocks.push(block);
             }
-            if max_tokens_retries > MAX_TOKENS_RETRY_LIMIT {
+            if let Some(reason) = StopCondition::MaxTokensContinuations(MAX_TOKENS_RETRY_LIMIT)
+                .evaluate(&StopState {
+                    max_tokens_retries,
+                    ..Default::default()
+                })
+            {
                 if !blocks.is_empty() {
                     push_message(agent, Message::user_blocks(blocks));
                 }
@@ -1359,9 +1362,7 @@ async fn run_loop(
                         .lock()
                         .invalidate("post-tool-use hook injected message(s)");
                 }
-                termination = crate::Termination::OutputTruncated {
-                    continuations: MAX_TOKENS_RETRY_LIMIT,
-                };
+                termination = reason;
                 break;
             }
             blocks.push(ContentBlock::Text {
@@ -1421,7 +1422,7 @@ async fn run_loop(
                 agent.extensions.get::<bricks_tools::jobs::JobsHandle>(),
                 agent.extensions.get::<crate::agents::AgentIdentity>(),
             ) {
-                let include_explicit = agent.extensions.get::<AwaitNonDaemonJobs>().is_some();
+                let include_explicit = runtime_ctx.await_non_daemon_jobs;
                 if jobs.0.has_unnotified_finished(&identity.agent_id) {
                     continue;
                 }
@@ -1856,8 +1857,11 @@ async fn run_loop(
             {
                 agent.memory_files.lock().mark_stale();
             }
-            if repeats >= NO_PROGRESS_STOP {
-                termination = crate::Termination::NoProgress { repeats };
+            if let Some(reason) = StopCondition::NoProgress.evaluate(&StopState {
+                no_progress_repeats: repeats,
+                ..Default::default()
+            }) {
+                termination = reason;
                 break;
             }
         }
@@ -1947,6 +1951,7 @@ async fn run_loop(
         turns: turn,
         tool_calls: std::mem::take(&mut capture.tool_calls),
         termination,
+        final_step: last_step,
     };
 
     // Notify reporters
@@ -2065,61 +2070,7 @@ pub fn make_progress_sink(
     }))
 }
 
-// ─── Progress check ──────────────────────────────────────────────────────────
-
-/// Consecutive rounds that repeat a recent round exactly before the model
-/// is told, once.
-const NO_PROGRESS_WARN: u32 = 3;
-/// Consecutive repeated rounds after which the run stops, incomplete.
-const NO_PROGRESS_STOP: u32 = 5;
-/// Rounds remembered: repeating any of them (an A, B, A, B cycle too)
-/// counts.
-const PROGRESS_WINDOW: usize = 4;
-
-/// The rounds of tool calls of one run, as signatures.
-#[derive(Default)]
-struct ProgressTracker {
-    recent: std::collections::VecDeque<u64>,
-    repeats: u32,
-}
-
-impl ProgressTracker {
-    /// Record a round; returns how many consecutive rounds, this one
-    /// included, repeated one of the rounds before them.
-    fn record(&mut self, signature: u64) -> u32 {
-        if self.recent.contains(&signature) {
-            self.repeats += 1;
-        } else {
-            self.repeats = 0;
-        }
-        self.recent.push_back(signature);
-        if self.recent.len() > PROGRESS_WINDOW {
-            self.recent.pop_front();
-        }
-        self.repeats
-    }
-}
-
-/// A round's calls (name, arguments, error flag, output), in a stable
-/// order: the same calls with the same results give the same signature.
-fn round_signature(round: &[(String, String, bool, String)]) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut calls: Vec<&(String, String, bool, String)> = round.iter().collect();
-    calls.sort();
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    calls.hash(&mut h);
-    h.finish()
-}
-
-/// The message has a text block with something visible in it.
-fn has_visible_text(message: &Message) -> bool {
-    match &message.content {
-        MessageContent::Text(t) => !crate::subagent::is_blank(t),
-        MessageContent::Blocks(blocks) => blocks
-            .iter()
-            .any(|b| matches!(b, ContentBlock::Text { text } if !crate::subagent::is_blank(text))),
-    }
-}
+// ─── Benchmark nudges ────────────────────────────────────────────────────────
 
 /// Benchmark mode only: the verification asked for before a final answer
 /// is accepted, as (message, status). Bounded: one completion check, then
@@ -2411,56 +2362,6 @@ mod dispatch_tests {
         );
         assert_eq!(tool_result_budget(None, &model(0)), MIN_TOOL_RESULT_BUDGET);
         assert_eq!(tool_result_budget(Some(20_000), &model(1_000_000)), 20_000);
-    }
-
-    #[test]
-    fn load_tools_results_are_protected_from_budget_eviction() {
-        let mut msgs = vec![
-            Message::assistant_blocks(vec![ContentBlock::ToolUse {
-                id: "load1".into(),
-                name: crate::deferred::LOAD_TOOLS.into(),
-                input: json!({"names": ["WebFetch"]}),
-            }]),
-            Message::user_blocks(vec![ContentBlock::ToolResult {
-                tool_use_id: "load1".into(),
-                content: ToolResultContent::Text("schema ".repeat(2_000)),
-                is_error: Some(false),
-            }]),
-        ];
-        // Even with a tiny budget, `LoadTools` alone is neither counted nor evicted
-        // once followed by 6 recent messages.
-        for i in 0..8 {
-            msgs.push(Message::assistant_blocks(vec![ContentBlock::ToolUse {
-                id: format!("r{i}"),
-                name: "Read".into(),
-                input: json!({}),
-            }]));
-            msgs.push(Message::user_blocks(vec![ContentBlock::ToolResult {
-                tool_use_id: format!("r{i}"),
-                content: ToolResultContent::Text("y".repeat(600)),
-                is_error: Some(false),
-            }]));
-        }
-        let changed = apply_tool_result_budget_protected(
-            &mut msgs,
-            2_500,
-            MediaWeights::default(),
-            &[],
-            |id, len| format!("[removed {id} ({len})]"),
-        );
-        assert!(changed);
-        assert!(
-            matches!(
-                &msgs[1].content,
-                MessageContent::Blocks(b)
-                    if matches!(
-                        &b[0],
-                        ContentBlock::ToolResult { content: ToolResultContent::Text(t), .. }
-                            if t.starts_with("schema ") && !t.contains("[removed")
-                    )
-            ),
-            "LoadTools output must never be evicted"
-        );
     }
 
     #[test]

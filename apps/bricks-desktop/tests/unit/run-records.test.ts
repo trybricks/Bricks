@@ -203,7 +203,7 @@ describe('files of a run', () => {
 		expect(run.files.get(`${RUN_1}|logo.png`)).toMatchObject({ binary: true, added: 0, removed: 0 });
 	});
 
-	it('the same operation of a sub-agent is counted once, and each sub-agent is listed', () => {
+	it('excludes sub-agent edits from the main run files map', () => {
 		const conv = openConversation();
 		const feed = new EnvelopeFeed({ runId: RUN_1 });
 		startRun(conv, feed);
@@ -212,7 +212,7 @@ describe('files of a run', () => {
 		edit(conv, feed, 'tc-5', files, 'ag-1');
 		edit(conv, feed, 'tc-5', files, 'ag-1');
 		endRun(conv, feed);
-		expect(conv.run(RUN_1)?.files.get(`${RUN_1}|a.ts`)).toMatchObject({ operations: 1, added: 1, agentIds: ['ag-1'] });
+		expect(conv.run(RUN_1)?.files.get(`${RUN_1}|a.ts`)).toBeUndefined();
 	});
 });
 

@@ -1,10 +1,12 @@
-import { Fragment, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
-import { CheckIcon, GlobeIcon, PencilIcon } from 'lucide-react'
+import { Fragment, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from 'react'
+import { CheckIcon, CornerDownLeftIcon, GlobeIcon, SparklesIcon, TerminalIcon, Undo2Icon } from 'lucide-react'
+import '$lib/components/react-bits/MentionDeck.css'
 import { CopyIcon, useIconHover, type CopyIconHandle } from '$lib/components/icons'
-import { t, useLanguage } from '$lib/i18n/i18n'
+import { localeTag, t, useLanguage } from '$lib/i18n/i18n'
+import { useClock } from '$lib/features/navigation/clock'
+import { shortRelativeDate } from '$lib/features/navigation/format'
 import FileIcon from '$lib/features/file-icons/FileIcon'
-import { Button } from '$lib/components/ui/button'
-import { Textarea } from '$lib/components/ui/textarea'
+import { Dialog, DialogContent, DialogTitle } from '$lib/components/ui/dialog'
 import * as Attachment from '$lib/components/ui/attachment'
 import * as Bubble from '$lib/components/ui/bubble'
 import * as Message from '$lib/components/ui/message'
@@ -39,6 +41,7 @@ function shownName(a: AttachmentInfo): string {
 
 export function UserMessage({ item, conversation = null }: UserMessageProps) {
   useLanguage()
+  const now = useClock()
   const liveConversation =
     conversation && typeof conversation.subscribe === 'function' ? conversation : null
   const subscribedRunning = useConversation(liveConversation, (c) => c.running)
@@ -79,8 +82,22 @@ export function UserMessage({ item, conversation = null }: UserMessageProps) {
     }
   }, [sessionId, item.attachments])
 
+  const skillsListing = useConversation(liveConversation, (c) => c.skillsListing)
   const browserTask = browserMessageTask(item.text, item.commandLabel)
-  const bodyText = browserTask ?? item.text
+  const skillLead = useMemo(() => {
+    if (browserTask !== null || item.commandLabel) return null
+    const entries = skillsListing?.listing.entries ?? conversation?.skillsListing?.listing.entries ?? []
+    if (entries.length === 0) return null
+    const trimmed = item.text.trimStart()
+    const match = trimmed.match(/^([a-z0-9][a-z0-9._-]*)(?=\s|$)/i)
+    if (!match) return null
+    const candidate = match[1]
+    const exists = entries.some((entry) => entry.name === candidate)
+    if (!exists) return null
+    const rest = trimmed.slice(candidate.length).trimStart()
+    return { name: candidate, rest }
+  }, [browserTask, item.commandLabel, item.text, skillsListing, conversation])
+  const bodyText = browserTask ?? (skillLead ? skillLead.rest : item.text)
   const lines = useMemo(() => messageFormat(bodyText), [bodyText])
   /** Error of the last link that could not be opened; cleared by the next successful open. */
   const [linkError, setLinkError] = useState<string | null>(null)
@@ -104,63 +121,29 @@ export function UserMessage({ item, conversation = null }: UserMessageProps) {
     }
   }
 
-  // « Modifier »: the text in a field, saved by replacing this turn and running again.
-  const [editing, setEditing] = useState(false)
-  const [draft, setDraft] = useState('')
-  const [saving, setSaving] = useState(false)
-  const [editError, setEditError] = useState<string | null>(null)
+  // « Undo / edit »: opens the Confirm Undo dialog, then drops the raw message into the composer.
+  const [undoOpen, setUndoOpen] = useState(false)
+  const [undoError, setUndoError] = useState<string | null>(null)
+  const [rewinding, setRewinding] = useState(false)
   const editButtonRef = useRef<HTMLButtonElement | null>(null)
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null)
-  const restoreFocusRef = useRef(false)
-
-  useEffect(() => {
-    if (editing) {
-      const element = textareaRef.current
-      if (!element) return
-      element.focus()
-      element.setSelectionRange(element.value.length, element.value.length)
-    } else if (restoreFocusRef.current) {
-      restoreFocusRef.current = false
-      editButtonRef.current?.focus()
-    }
-  }, [editing])
-
-  const canSave = !saving && !running && (draft.trim() !== '' || item.attachments.length > 0)
 
   function startEdit() {
-    setDraft(item.text)
-    setEditError(null)
-    setEditing(true)
+    setUndoError(null)
+    setUndoOpen(true)
   }
 
-  function cancelEdit() {
-    restoreFocusRef.current = true
-    setEditing(false)
-    setEditError(null)
-  }
-
-  async function save() {
-    if (!conversation || !canSave) return
-    setSaving(true)
-    const error = await app.reviseMessage(conversation, item, draft)
-    setSaving(false)
-    if (error) {
-      setEditError(error)
+  async function confirmUndoToComposer() {
+    if (!conversation || running || rewinding) return
+    const rawText = displayedUserText(item)
+    setRewinding(true)
+    const ok = await conversation.rewindToDraft(item, rawText)
+    setRewinding(false)
+    if (!ok) {
+      setUndoError(t('app.thisMessageCantBeEditedReopen'))
       return
     }
-    setEditing(false)
-  }
-
-  function onEditKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
-    if (event.nativeEvent.isComposing) return
-    if (event.key === 'Escape') {
-      event.preventDefault()
-      event.stopPropagation()
-      cancelEdit()
-    } else if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
-      event.preventDefault()
-      void save()
-    }
+    setUndoOpen(false)
+    window.dispatchEvent(new CustomEvent('bricks:focus-composer'))
   }
 
   function openLink(event: MouseEvent<HTMLAnchorElement>, href: string) {
@@ -235,33 +218,29 @@ export function UserMessage({ item, conversation = null }: UserMessageProps) {
     return body
   }
 
+  const subscribedItems = useConversation(liveConversation, (c) => c.items)
+  const timelineItems = liveConversation ? (subscribedItems ?? []) : (conversation?.items ?? [])
+  const hasFileChanges = useMemo(() => {
+    const idx = timelineItems.findIndex((entry) => entry.kind === 'user' && entry.id === item.id)
+    if (idx < 0) return false
+    for (let i = idx + 1; i < timelineItems.length; i += 1) {
+      const entry = timelineItems[i]
+      if (entry.kind === 'user') break
+      if (
+        entry.kind === 'tool' &&
+        /^(edit|multiedit|write|applypatch|patch|create|delete|docbuild|notebookedit|str_replace)/i.test(
+          entry.name,
+        )
+      ) {
+        return true
+      }
+    }
+    return false
+  }, [timelineItems, item.id])
+
   return (
     <div className="flex flex-col items-end gap-1.5">
-      {editing ? (
-        <div className="flex w-full max-w-[85%] flex-col gap-2">
-          <Textarea
-            ref={textareaRef}
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            aria-label={t('conversation.messageEdited')}
-            className="max-h-[40vh] min-h-20 text-sm"
-            onKeyDown={onEditKeyDown}
-          />
-          {editError && (
-            <p className="text-xs break-words text-destructive" role="alert">
-              {editError}
-            </p>
-          )}
-          <div className="flex justify-end gap-2">
-            <Button variant="outline" size="sm" onClick={cancelEdit}>
-              {t('common.cancel')}
-            </Button>
-            <Button size="sm" disabled={!canSave} onClick={() => void save()}>
-              {t('conversation.saveAndRerun')}
-            </Button>
-          </div>
-        </div>
-      ) : bodyText || browserTask !== null ? (
+      {bodyText || browserTask !== null || skillLead !== null ? (
         <>
           <Message.Root align="end">
             <Message.Content className="gap-1">
@@ -269,17 +248,50 @@ export function UserMessage({ item, conversation = null }: UserMessageProps) {
                 <Bubble.Content dir="auto" className="text-start whitespace-pre-wrap">
                   {browserTask !== null ? (
                     <>
-                      <span className="inline-block max-w-full align-baseline font-semibold text-foreground" dir="auto">
-                        <GlobeIcon className="me-1 inline size-[1em] align-[-0.125em] text-muted-foreground" aria-hidden="true" />
+                      <span
+                        className="me-1.5 inline-flex h-[22px] max-w-full items-center gap-1.5 rounded-md bg-background/80 px-1.5 align-middle text-xs font-medium text-foreground shadow-2xs ring-1 ring-border/70"
+                        dir="ltr"
+                      >
+                        <span
+                          className="mention-deck__badge"
+                          aria-hidden="true"
+                          style={{ width: 15, height: 15, borderRadius: 4, '--md-tint': '#92e0c8' } as CSSProperties}
+                        >
+                          <GlobeIcon className="size-2.5" aria-hidden="true" />
+                        </span>
                         browser
                       </span>
                       {browserTask && ' '}
                     </>
+                  ) : skillLead ? (
+                    <>
+                      <span
+                        className="me-1.5 inline-flex h-[22px] max-w-full items-center gap-1.5 rounded-md bg-background/80 px-1.5 align-middle text-xs font-medium text-foreground shadow-2xs ring-1 ring-border/70"
+                        dir="ltr"
+                      >
+                        <span
+                          className="mention-deck__badge"
+                          aria-hidden="true"
+                          style={{ width: 15, height: 15, borderRadius: 4, '--md-tint': '#bea4ff' } as CSSProperties}
+                        >
+                          <SparklesIcon className="size-2.5" aria-hidden="true" />
+                        </span>
+                        {skillLead.name}
+                      </span>
+                      {skillLead.rest && ' '}
+                    </>
                   ) : item.commandLabel && (
                     <span
-                      className="mr-1.5 inline-block rounded-sm bg-background/70 px-1.5 align-baseline font-mono text-xs text-muted-foreground"
+                      className="me-1.5 inline-flex h-[22px] max-w-full items-center gap-1.5 rounded-md bg-background/80 px-1.5 align-middle font-mono text-xs font-medium text-foreground shadow-2xs ring-1 ring-border/70"
                       dir="ltr"
                     >
+                      <span
+                        className="mention-deck__badge"
+                        aria-hidden="true"
+                        style={{ width: 15, height: 15, borderRadius: 4, '--md-tint': '#91bfff' } as CSSProperties}
+                      >
+                        <TerminalIcon className="size-2.5" aria-hidden="true" />
+                      </span>
                       {item.commandLabel}
                     </span>
                   )}
@@ -289,6 +301,15 @@ export function UserMessage({ item, conversation = null }: UserMessageProps) {
               {/* Present at rest (no shift when they show), visible on hover, focus or touch. */}
               <TooltipProvider delayDuration={400}>
                 <Message.Footer className="gap-0.5 px-0 opacity-0 transition-opacity group-hover/message:opacity-100 group-focus-within/message:opacity-100 [@media(hover:none)]:opacity-100">
+                  {typeof item.at === 'number' && Number.isFinite(item.at) && (
+                    <time
+                      dateTime={new Date(item.at).toISOString()}
+                      title={new Date(item.at).toLocaleString(localeTag())}
+                      className="mr-1 text-caption tabular-nums text-muted-foreground"
+                    >
+                      {shortRelativeDate(item.at, now)}
+                    </time>
+                  )}
                   {/* A message sent by a typed command (`/skill …`) or mid-run steering cannot be revised live. */}
                   {conversation && !readOnly && browserTask === null && !item.commandLabel && !item.steered && (
                     <MessageAction
@@ -297,7 +318,7 @@ export function UserMessage({ item, conversation = null }: UserMessageProps) {
                       disabled={running}
                       onclick={startEdit}
                     >
-                      <PencilIcon aria-hidden="true" />
+                      <Undo2Icon aria-hidden="true" />
                     </MessageAction>
                   )}
                   <MessageAction
@@ -375,6 +396,51 @@ export function UserMessage({ item, conversation = null }: UserMessageProps) {
           })}
         </ul>
       )}
+      <Dialog open={undoOpen} onOpenChange={setUndoOpen}>
+        <DialogContent
+          className="w-[calc(100vw-2rem)] max-w-[400px] gap-0 rounded-[22px] border border-border/70 bg-card p-5 shadow-float sm:max-w-[400px] sm:rounded-[22px]"
+          onKeyDown={(event) => {
+            const target = event.target as HTMLElement | null
+            if (target?.closest('button, input, [role="checkbox"]')) return
+            if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+              event.preventDefault()
+              void confirmUndoToComposer()
+            }
+          }}
+        >
+          <DialogTitle className="pr-6 text-[15px] font-semibold tracking-tight text-foreground">
+            {t('conversation.confirmUndoTitle')}
+          </DialogTitle>
+          <p className="mt-2.5 text-[13.5px] leading-snug text-muted-foreground">
+            {hasFileChanges
+              ? t('conversation.confirmUndoHasCodeChanges')
+              : t('conversation.confirmUndoNoCodeChanges')}
+          </p>
+          {undoError && (
+            <p role="alert" className="mt-2.5 text-xs break-words text-destructive">
+              {undoError}
+            </p>
+          )}
+          <div className="mt-5 flex items-center justify-end gap-2">
+            <button
+              type="button"
+              className="inline-flex h-8 cursor-pointer items-center justify-center rounded-full px-3 text-[13px] font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+              onClick={() => setUndoOpen(false)}
+            >
+              {t('common.cancel')}
+            </button>
+            <button
+              type="button"
+              disabled={rewinding}
+              className="inline-flex h-8 cursor-pointer items-center justify-center gap-1.5 rounded-full bg-foreground px-4 text-[13px] font-medium text-background transition-all hover:opacity-90 active:scale-[0.97] disabled:opacity-60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+              onClick={() => void confirmUndoToComposer()}
+            >
+              {t('conversation.confirmUndoConfirm')}
+              <CornerDownLeftIcon className="size-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   )
 }

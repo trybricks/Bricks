@@ -120,10 +120,10 @@ describe('WorkBlock while the run works', () => {
 		show(conv);
 		expect(text()).toMatch(/Travaille depuis \d/);
 		expect(expanded()).toBe('true');
-		// Open, the steps are in their own lines: the current step is not repeated on the bar.
-		expect(text()).not.toContain('Bash');
-		expect(text()).toContain('A lu a.ts');
-		expect(text()).toContain('Exécute rg -n x');
+		// Open, both raw tool names are shown in their own lines.
+		expect(text()).toContain('Read');
+		expect(text()).toContain('Bash');
+		expect(text()).not.toContain('rg -n x');
 	});
 
 	it('folded by its arrow, the bar names the current step and hides the others', () => {
@@ -135,7 +135,7 @@ describe('WorkBlock while the run works', () => {
 		expect(expanded()).toBe('false');
 		expect(text()).toMatch(/Travaille depuis \d/);
 		expect(text()).toContain('Bash');
-		expect(text()).not.toContain('A lu a.ts');
+		expect(text()).not.toContain('Read');
 	});
 
 	it('an empty run has no arrow to fold: its bar is the status alone', () => {
@@ -153,16 +153,17 @@ describe('WorkBlock while the run works', () => {
 		expect(expanded()).toBe('true');
 		toggle();
 		expect(expanded()).toBe('false');
-		expect(text()).toContain('Lancer les tests');
-		// The steps stay folded: the finished call is not on screen.
-		expect(text()).not.toContain('A lu a.ts');
+		expect(text()).toContain('Une commande attend votre approbation.');
+		// The steps stay folded: the finished call is not listed in collapsible content (only its name appears on the bar as currentStep).
+		const openContent = target.querySelector('[data-slot="collapsible-content"][data-state="open"]');
+		expect(openContent).toBeNull();
 
 		sync(conv, () => {
 			conv.apply(
 				feed.next({ type: 'approval_resolved', approval_id: 'ap-1', tool_call_id: 'tc-9', decision: 'allow', by: 'user' }),
 			);
 		});
-		expect(text()).not.toContain('Lancer les tests');
+		expect(text()).not.toContain('Une commande attend votre approbation.');
 	});
 });
 

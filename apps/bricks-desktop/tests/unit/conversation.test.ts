@@ -443,4 +443,53 @@ describe('Conversation.apply: stream_retry', () => {
 		expect(conv.items.map((i) => i.kind)).toEqual(['user', 'assistant', 'tool', 'notice', 'assistant']);
 		expect(itemOfKind(conv.items, 4, 'assistant').text).toBe('final reply');
 	});
+
+	it('hides engine context notes appended onto stored user messages without breaking run attachment', () => {
+		const conv = new Conversation(
+			openedSession({
+				history: [
+					{
+						role: 'user',
+						attachments: [],
+						blocks: [
+							{ type: 'text', text: 'Inspect timeline' },
+							{
+								type: 'text',
+								text: '<project_instructions>\n<instruction_file path="AGENTS.md">rules</instruction_file>\n</project_instructions>',
+							},
+							{
+								type: 'text',
+								text: '<git_status_delta>\nM src/lib.rs\n</git_status_delta>',
+							},
+						],
+					},
+					{
+						role: 'assistant',
+						attachments: [],
+						blocks: [{ type: 'text', text: 'Done.' }],
+					},
+				],
+				run_records: [
+					{
+						version: 1,
+						run_id: RUN_1,
+						user_index: 0,
+						started_at: T0,
+						finished_at: T0 + 5_000,
+						outcome: 'succeeded',
+						files: [],
+						commands: [],
+						assistant_text: 'Done.',
+						usage: null,
+					},
+				],
+			}),
+			PROJECT_ID,
+		);
+
+		expect(conv.items.map((i) => i.kind)).toEqual(['user', 'assistant', 'run_end']);
+		expect(itemOfKind(conv.items, 0, 'user').text).toBe('Inspect timeline');
+		expect(conv.items[0].runId).toBe(RUN_1);
+		expect(conv.items[1].runId).toBe(RUN_1);
+	});
 });

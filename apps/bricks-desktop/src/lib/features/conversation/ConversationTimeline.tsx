@@ -520,7 +520,7 @@ export function ConversationTimeline({ conversation }: ConversationTimelineProps
           role="log"
           aria-live="off"
           aria-label={t('conversation.conversationMessages')}
-          className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 pt-6 pb-10"
+          className="mx-auto flex w-full max-w-[var(--conversation-max-width)] flex-col gap-6 px-4 pt-6 pb-10"
         >
           {hiddenTurns > 0 && (
             <div ref={topSentinelRef} className="flex justify-center">
@@ -569,6 +569,10 @@ export function ConversationTimeline({ conversation }: ConversationTimelineProps
                     items={block.items}
                     answerReasoning={block.answerReasoning}
                     showPlan={block.runId === planWorkRunId}
+                    active={block.active}
+                    segmented={block.segmented}
+                    startedAt={block.startedAt}
+                    finishedAt={block.finishedAt}
                   />
                 ) : (
                   <TimelineEntry item={block.item} conversation={conversation} answer={block.answer} />

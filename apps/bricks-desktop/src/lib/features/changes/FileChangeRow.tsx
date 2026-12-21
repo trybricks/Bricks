@@ -29,6 +29,10 @@ export interface FileChangeRowProps {
   patches?: PatchSource[]
   /** Controls shown beside the row, outside its toggle (e.g. a link). */
   actions?: ReactNode
+  /** Opens this row's diff automatically (e.g. clicked from a turn summary card). */
+  defaultExpanded?: boolean
+  /** Incremented when the parent re-targets this row so its diff opens again. */
+  expandSignal?: number
 }
 
 export function FileChangeRow({
@@ -43,14 +47,20 @@ export function FileChangeRow({
   note,
   patches = [],
   actions,
+  defaultExpanded = false,
+  expandSignal = 0,
 }: FileChangeRowProps) {
   useLanguage()
 
-  const [expanded, setExpanded] = useState(false)
+  const [expanded, setExpanded] = useState(defaultExpanded)
   const [loaded, setLoaded] = useState<Record<string, { diff?: FileDiff; error?: string }>>({})
   /** Keys already requested. Ref, not state: it only prevents duplicate loads. */
   const requestedRef = useRef<Set<string>>(new Set())
   const mountedRef = useRef(true)
+
+  useEffect(() => {
+    if (defaultExpanded) setExpanded(true)
+  }, [defaultExpanded, expandSignal])
 
   useEffect(() => {
     mountedRef.current = true

@@ -26,7 +26,6 @@ import type { Project } from './bindings/Project'
 import type { PtyEvent } from './bindings/PtyEvent'
 import type { PtyInfo } from './bindings/PtyInfo'
 import type { PtyOpenRequest } from './bindings/PtyOpenRequest'
-import type { SavedAttachment } from './bindings/SavedAttachment'
 import type { AttachmentScope } from './bindings/AttachmentScope'
 import type { AttachmentRef } from './bindings/AttachmentRef'
 import type { AttachmentPreview } from './bindings/AttachmentPreview'
@@ -235,9 +234,6 @@ export const sessionCommand = (sessionId: string, command: Command, display: str
   call<void>('session_command', { sessionId, command, display })
 export const sessionSnapshot = (sessionId: string) =>
   call<Snapshot>('session_snapshot', { sessionId })
-/** Compatibility: pasted bytes as a draft copy, by its absolute path. Use `attachmentImportBytes`. */
-export const attachmentSave = (name: string, mediaType: string, dataBase64: string) =>
-  call<SavedAttachment>('attachment_save', { name, mediaType, dataBase64 })
 
 // ─── Attachment copies (drafts, sessions) ────────────────────────────────────
 // The desktop copies each attachment at import and keeps the copy under an
@@ -256,12 +252,9 @@ export const discardDraftAttachment = (draftId: string, attachmentId: string) =>
 /** Removes a copy of a session, refused when a sent message refers to it. */
 export const discardSessionAttachment = (sessionId: string, attachmentId: string) =>
   call<void>('discard_session_attachment', { sessionId, attachmentId })
-/** Removes a draft and its copies. */
-export const discardDraft = (draftId: string) => call<void>('discard_draft', { draftId })
 /** Moves a draft's copies into the session, before its submit. */
 export const promoteDraft = (draftId: string, sessionId: string) =>
   call<AttachmentRef[]>('promote_draft', { draftId, sessionId })
-/** Absolute paths of a session's copies, in the order given: what a submit sends. */
 /** The image a tool call showed the model, as a data URL; null when it showed none. */
 export const sessionToolImage = (sessionId: string, toolCallId: string) =>
   call<string | null>('session_tool_image', { sessionId, toolCallId })
@@ -352,6 +345,10 @@ export type * from './bindings/PermissionsDefault'
 export type * from './bindings/ProvidersFile'
 export type * from './bindings/ProviderView'
 export type * from './bindings/ProviderTemplate'
+export type * from './bindings/CatalogStateView'
+export type * from './bindings/CatalogProviderView'
+export type * from './bindings/CatalogModelView'
+export type * from './bindings/CatalogPricingView'
 export type * from './bindings/UsageStats'
 export type * from './bindings/UsageRow'
 export type * from './bindings/GoQuota'
@@ -362,6 +359,7 @@ export type * from './bindings/ProviderPatch'
 export type * from './bindings/ModelPatch'
 export type * from './bindings/PricingView'
 export type * from './bindings/PricingEdit'
+import type { CatalogStateView } from './bindings/CatalogStateView'
 import type { ProvidersFile } from './bindings/ProvidersFile'
 import type { ProviderTemplate } from './bindings/ProviderTemplate'
 import type { UsageStats } from './bindings/UsageStats'
@@ -389,11 +387,38 @@ export const modelCreate = (providerId: string, modelId: string, patch: ModelPat
 /** Writes 0 for every missing input, output and cache-read price, in one edit. */
 export const providersFillMissingPrices = (revision: string) =>
   call<ProvidersFile>('providers_fill_missing_prices', { revision })
-/** The providers Bricks adds in one step (OpenCode Go and Zen, one API each). */
+/** Curated models.dev snapshot + local cache state. */
+export const catalogState = () => call<CatalogStateView>('catalog_state')
+/** Manually refreshes models.dev into `<bricks_home>/catalog-cache.json`. */
+export const catalogRefresh = () => call<CatalogStateView>('catalog_refresh')
+/** The native provider templates in display order. */
 export const providerTemplates = () => call<ProviderTemplate[]>('provider_templates')
-/** Adds a template's provider with its current models (read from models.dev) and the key. */
-export const providerCreateFromTemplate = (templateId: string, apiKey: string | null, revision: string) =>
-  call<ProvidersFile>('provider_create_from_template', { templateId, apiKey, revision })
+/** Adds a template's provider with its selected (or all curated) models and the key. */
+export const providerCreateFromTemplate = (
+  templateId: string,
+  apiKey: string | null,
+  revision: string,
+  selectedModelIds?: string[] | null,
+) =>
+  call<ProvidersFile>('provider_create_from_template', {
+    templateId,
+    apiKey,
+    selectedModelIds: selectedModelIds ?? null,
+    revision,
+  })
+/** Appends selected curated models from a native template to an existing provider. */
+export const providerAddCatalogModels = (
+  providerId: string,
+  templateId: string,
+  selectedModelIds: string[],
+  revision: string,
+) =>
+  call<ProvidersFile>('provider_add_catalog_models', {
+    providerId,
+    templateId,
+    selectedModelIds,
+    revision,
+  })
 /** Daily usage per provider and model, from the usage ledger. */
 export const usageStats = () => call<UsageStats>('usage_stats')
 /** How much of OpenCode Go's limits the provider's key has used; null when unknown. */

@@ -40,15 +40,23 @@ afterEach(() => {
 describe('CodeFence', () => {
 	it('names the file of its info string, with its icon, and numbers every line', () => {
 		const root = show({ source: 'print(1)\nprint(2)\n', lang: 'ts src/app.py', complete: true });
-		const title = root.querySelector('[data-slot="code-block-title"]')!;
+		const header = root.querySelector('[data-slot="artifact-header"]')!;
+		const title = header.querySelector('[data-slot="artifact-title"]')!;
 		expect(title.textContent).toBe('src/app.py');
-		expect(title.querySelector('img')?.getAttribute('src')).toMatch(/python\.svg$/);
+		expect(header.querySelector('img')?.getAttribute('src')).toMatch(/python\.svg$/);
 		expect(root.querySelectorAll('[data-slot="code-block-line"]')).toHaveLength(2);
 		expect(root.querySelector('[data-slot="code-block-content"]')?.hasAttribute('data-numbered')).toBe(true);
 	});
 
 	it('names its language when no file is given, and « text » when there is none', () => {
-		expect(show({ source: 'ls', lang: 'bash', complete: true }).textContent).toContain('bash');
+		const root = show({ source: 'ls', lang: 'bash', complete: true });
+		const header = root.querySelector('[data-slot="artifact-header"]')!;
+		const title = header.querySelector('[data-slot="artifact-title"]')!;
+		expect(title.textContent).toBe('bash');
+		expect(title.className).toContain('font-sans');
+		expect(title.className).not.toContain('font-mono');
+		expect(header.querySelector('svg')).not.toBeNull();
+		expect(header.querySelector('img[src*="fmt-console"]')).toBeNull();
 		app?.unmount();
 		target?.remove();
 		expect(show({ source: 'x', lang: '', complete: true }).textContent).toContain('texte');
@@ -91,7 +99,7 @@ describe('a long CodeFence', () => {
 	it('keeps the same CodeBlock frame past 30 lines, shows its line count, and toggles full height', () => {
 		const long = Array.from({ length: 31 }, (_, i) => `let v${i} = ${i};`).join('\n');
 		let root = show({ source: long, lang: 'rust', complete: true });
-		expect(root.querySelector('[data-slot="artifact"]')).toBeNull();
+		expect(root.querySelector('[data-slot="artifact"]')?.getAttribute('data-variant')).toBe('code');
 		expect(root.querySelector('[data-slot="code-block"]')).not.toBeNull();
 		expect(root.querySelector('[data-slot="code-block-line-count"]')?.textContent).toBe('31 lignes');
 		expect(root.querySelectorAll('[data-slot="code-block-line"]')).toHaveLength(31);

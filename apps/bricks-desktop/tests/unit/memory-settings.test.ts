@@ -75,7 +75,8 @@ afterEach(() => {
 
 describe('the settings section', () => {
 	const page = src(PAGE);
-	const agentGroup = page.slice(page.indexOf("t('settings.groupAgent')"), page.indexOf("t('settings.groupData')"));
+	const sectionsStart = page.indexOf('const SECTIONS: Section[] = [');
+	const agentGroup = page.slice(page.indexOf("id: 'profiles'", sectionsStart), page.indexOf("id: 'usage'", sectionsStart));
 
 	it('is one section of the settings, named Mémoire, showing MemorySettings', () => {
 		expect(page).toContain(`{ id: 'memory', get label() { return ${call('Mémoire')} }, icon: BrainIcon, content: MemorySettings }`);

@@ -52,10 +52,34 @@ describe('the cost of a run, live', () => {
 		startRun(conv, feed);
 		expect(conv.run(RUN_1)?.usage).toBeNull();
 
-		runUsage(conv, feed, { input_tokens: 1_000, output_tokens: 250, cache_read_input_tokens: 300, cost_usd: 0.2, cost_estimate: estimate(0.2) }, false, 1);
+		runUsage(
+			conv,
+			feed,
+			{
+				input_tokens: 1_000,
+				output_tokens: 250,
+				input_token_details: { no_cache_tokens: 1_000, cache_read_tokens: 300, cache_write_tokens: 0 },
+				cost_usd: 0.2,
+				cost_estimate: estimate(0.2),
+			},
+			false,
+			1,
+		);
 		expect(conv.run(RUN_1)?.usage).toEqual({ input: 1_000, output: 250, cacheRead: 300, costUsd: 0.2, partial: false, final: false });
 
-		runUsage(conv, feed, { input_tokens: 1_500, output_tokens: 300, cache_read_input_tokens: 310, cost_usd: 0.3, cost_estimate: estimate(0.3) }, true, 0);
+		runUsage(
+			conv,
+			feed,
+			{
+				input_tokens: 1_500,
+				output_tokens: 300,
+				input_token_details: { no_cache_tokens: 1_500, cache_read_tokens: 310, cache_write_tokens: 0 },
+				cost_usd: 0.3,
+				cost_estimate: estimate(0.3),
+			},
+			true,
+			0,
+		);
 		expect(conv.run(RUN_1)?.usage).toEqual({ input: 1_500, output: 300, cacheRead: 310, costUsd: 0.3, partial: false, final: true });
 	});
 

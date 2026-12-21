@@ -37,12 +37,22 @@ function forSession(env: Envelope, sessionId: string): Envelope {
 }
 
 function usage(input: number, output: number, extra: Partial<Usage> = {}): Usage {
+	const { input_token_details, output_token_details, ...rest } = extra;
 	return {
 		...ZERO_USAGE,
 		input_tokens: input,
 		output_tokens: output,
-		total_tokens: input + output,
-		...extra
+		input_token_details: {
+			...ZERO_USAGE.input_token_details,
+			no_cache_tokens: input,
+			...input_token_details
+		},
+		output_token_details: {
+			...ZERO_USAGE.output_token_details,
+			text_tokens: output,
+			...output_token_details
+		},
+		...rest
 	};
 }
 
@@ -525,22 +535,29 @@ describe('/clear, /compact, /skill and command answers', () => {
 
 		conv.apply(
 			feed.next(
-				{ type: 'compaction', reason: 'manual', outcome: 'ok', compacted: true },
+				{
+					type: 'compaction',
+					reason: 'ManualTrigger',
+					outcome: 'compacted: 331 → 12 messages, ~148668 → ~29753 tokens',
+					compacted: true
+				},
 				{ at: T0 + 400 }
 			)
 		);
 
 		expect(conv.lastCompaction).toEqual({
 			at: T0 + 400,
-			reason: 'manual',
-			outcome: 'ok',
+			reason: 'ManualTrigger',
+			outcome: 'compacted: 331 → 12 messages, ~148668 → ~29753 tokens',
 			compacted: true
 		});
 		expect(conv.contextStale).toBe(true);
-		expect(conv.items.at(-1)).toMatchObject({
-			kind: 'notice',
-			message: 'Compaction (manual) : ok'
-		});
+		const notice = conv.items.at(-1) as { kind: string; message: string };
+		expect(notice.kind).toBe('notice');
+		expect(notice.message).toMatch(/148[, \u202f]668.+29[, \u202f]753 tokens$/);
+		expect(notice.message).not.toContain('ManualTrigger');
+		expect(notice.message).not.toContain('messages');
+		expect(notice.message).not.toContain('~');
 	});
 
 	it('a compaction that compacted nothing leaves the context fresh', () => {

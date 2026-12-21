@@ -13,6 +13,16 @@ use bricks_provider::config::{ProvidersConfig, SCHEMA_VERSION};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 
+/// One curated model created from a catalog template, optionally
+/// overriding the provider's default protocol/endpoint.
+#[derive(Debug, Clone)]
+pub struct CatalogModelEntry {
+    pub id: String,
+    pub patch: ModelPatch,
+    pub protocol: Option<String>,
+    pub endpoint: Option<String>,
+}
+
 /// One change of the providers section, addressed by ids.
 #[derive(Debug, Clone)]
 pub enum Edit {
@@ -51,7 +61,13 @@ pub enum Edit {
     ProviderCreateWithModels {
         base_id: String,
         patch: ProviderPatch,
-        models: Vec<(String, ModelPatch)>,
+        models: Vec<CatalogModelEntry>,
+    },
+    /// Appends curated catalog models whose id is not already declared under
+    /// `provider_id`.
+    ProviderAddCatalogModels {
+        provider_id: String,
+        models: Vec<CatalogModelEntry>,
     },
     /// Every model without a price for input, output or cache read gets `"0"`
     /// for it (USD per million tokens). Prices already written are kept.
@@ -237,19 +253,20 @@ pub fn apply(text: &str, edit: &Edit, origin: &str) -> IpcResult<String> {
             set_str(&mut table, "id", &id);
             apply_provider_patch(&mut table, &patch)?;
             let list = models_array_mut(&mut table)?;
-            for (model_id, model) in models {
-                let model_id = new_id(&tr!(msg::MODEL_IDENTIFIER), model_id)?;
-                if model_index(list, model_id).is_ok() {
-                    continue;
-                }
-                let mut entry = Map::new();
-                set_str(&mut entry, "id", model_id);
-                entry.insert("limits".into(), Value::Object(Map::new()));
-                apply_model_patch(&mut entry, model)?;
-                entry.insert("streaming".into(), Value::Bool(true));
-                list.push(Value::Object(entry));
-            }
+            insert_catalog_models(list, models)?;
             providers.push(Value::Object(table));
+        }
+        Edit::ProviderAddCatalogModels {
+            provider_id,
+            models,
+        } => {
+            let providers = providers_array_mut(root)?;
+            let index = provider_index(providers, provider_id)?;
+            let table = providers[index]
+                .as_object_mut()
+                .ok_or_else(|| not_found(tr!(msg::UNKNOWN_PROVIDER)))?;
+            let list = models_array_mut(table)?;
+            insert_catalog_models(list, models)?;
         }
         Edit::FillMissingPrices => {
             if let Some(providers) = root.get_mut("providers").and_then(Value::as_array_mut) {
@@ -304,6 +321,28 @@ fn models_mut(provider: &mut Map<String, Value>) -> IpcResult<&mut Vec<Value>> {
             .as_array_mut()
             .ok_or_else(|| error(IpcErrorCode::Config, "models must be a JSON array")),
     }
+}
+
+fn insert_catalog_models(list: &mut Vec<Value>, models: &[CatalogModelEntry]) -> IpcResult<()> {
+    for model in models {
+        let model_id = new_id(&tr!(msg::MODEL_IDENTIFIER), &model.id)?;
+        if model_index(list, model_id).is_ok() {
+            continue;
+        }
+        let mut entry = Map::new();
+        set_str(&mut entry, "id", model_id);
+        entry.insert("limits".into(), Value::Object(Map::new()));
+        apply_model_patch(&mut entry, &model.patch)?;
+        if let Some(proto) = &model.protocol {
+            set_str(&mut entry, "protocol", filled("protocol", proto)?);
+        }
+        if let Some(endpoint) = &model.endpoint {
+            set_str(&mut entry, "endpoint", filled("endpoint", endpoint)?);
+        }
+        entry.insert("streaming".into(), Value::Bool(true));
+        list.push(Value::Object(entry));
+    }
+    Ok(())
 }
 
 fn models_array_mut(provider: &mut Map<String, Value>) -> IpcResult<&mut Vec<Value>> {
@@ -917,5 +956,143 @@ mod tests {
         assert!(reasoning.get("default").is_none());
         assert_eq!(reasoning["profiles"].as_array().unwrap().len(), 2);
         assert_eq!(reasoning["profiles"][0]["remove"][0], "/temperature");
+    }
+
+    #[test]
+    fn template_create_and_add_catalog_models_stay_compatible_with_bricks_provider() {
+        let store =
+            crate::services::provider_catalog::CatalogStore::load_at(std::path::PathBuf::new());
+        let state = store.state_view();
+        let mut raw = json!({ "schema_version": SCHEMA_VERSION, "providers": [] }).to_string();
+
+        for tpl in crate::services::provider_catalog::templates() {
+            let (auth, auth_header) = crate::services::provider_catalog::template_auth(&tpl.id);
+            let models = tokio::runtime::Runtime::new()
+                .unwrap()
+                .block_on(store.models_for_template(&tpl, None))
+                .unwrap();
+            let first = models.into_iter().take(3).collect::<Vec<_>>();
+            raw = apply(
+                &raw,
+                &Edit::ProviderCreateWithModels {
+                    base_id: tpl.id.clone(),
+                    patch: ProviderPatch {
+                        name: Some(tpl.name.clone()),
+                        endpoint: Some(tpl.endpoint.clone()),
+                        protocol: Some(tpl.protocol.clone()),
+                        auth: Some(auth.to_string()),
+                        auth_header: auth_header.map(str::to_string),
+                        api_key: Some("test-key".into()),
+                    },
+                    models: first
+                        .into_iter()
+                        .map(|m| CatalogModelEntry {
+                            id: m.id,
+                            patch: m.patch,
+                            protocol: m.protocol,
+                            endpoint: m.endpoint,
+                        })
+                        .collect(),
+                },
+                "test",
+            )
+            .unwrap();
+        }
+
+        let reg = bricks_provider::ProviderRegistry::from_json_str(&raw, "test").unwrap();
+        assert_eq!(reg.config().providers.len(), state.providers.len());
+
+        // Appending another model to openai keeps existing ones and validates cleanly.
+        let next = apply(
+            &raw,
+            &Edit::ProviderAddCatalogModels {
+                provider_id: "openai".into(),
+                models: vec![CatalogModelEntry {
+                    id: "extra-model".into(),
+                    patch: ModelPatch {
+                        name: Some("Extra".into()),
+                        api_model: Some("gpt-6-luna".into()),
+                        max_input_tokens: Some(128_000),
+                        max_output_tokens: Some(16_384),
+                        input_modalities: Some(vec!["text".into()]),
+                        pricing: None,
+                        profiles: None,
+                        async_tool_calls: None,
+                        enabled: Some(true),
+                    },
+                    protocol: Some("chat_completions".into()),
+                    endpoint: None,
+                }],
+            },
+            "test",
+        )
+        .unwrap();
+        let reg2 = bricks_provider::ProviderRegistry::from_json_str(&next, "test").unwrap();
+        let resolved = reg2.resolve("openai/extra-model").unwrap();
+        assert_eq!(
+            resolved.url.as_str(),
+            "https://api.openai.com/v1/chat/completions"
+        );
+    }
+
+    #[test]
+    fn deepseek_and_zai_preserve_configured_anthropic_messages_endpoint() {
+        let existing = json!({
+            "schema_version": SCHEMA_VERSION,
+            "providers": [
+                {
+                    "id": "deepseek-anthropic",
+                    "name": "DeepSeek Anthropic",
+                    "endpoint": "https://api.deepseek.com/anthropic",
+                    "protocol": "anthropic_messages",
+                    "auth": "api_key_header",
+                    "auth_header": "x-api-key",
+                    "models": [{
+                        "id": "deepseek-flash",
+                        "name": "DeepSeek Flash",
+                        "api_model": "deepseek-flash",
+                        "limits": { "max_input_tokens": 1000000, "max_output_tokens": 64000 }
+                    }]
+                },
+                {
+                    "id": "zai-anthropic",
+                    "name": "Z.AI Anthropic",
+                    "endpoint": "https://api.z.ai/api/anthropic",
+                    "protocol": "anthropic_messages",
+                    "auth": "api_key_header",
+                    "auth_header": "x-api-key",
+                    "models": [{
+                        "id": "glm-5.4",
+                        "name": "GLM 5.4",
+                        "api_model": "glm-5.4",
+                        "limits": { "max_input_tokens": 1000000, "max_output_tokens": 64000 }
+                    }]
+                }
+            ]
+        })
+        .to_string();
+
+        let next = apply(
+            &existing,
+            &Edit::ProviderUpdate {
+                provider_id: "zai-anthropic".into(),
+                patch: ProviderPatch {
+                    api_key: Some("zai-secret".into()),
+                    ..Default::default()
+                },
+            },
+            "test",
+        )
+        .unwrap();
+        let reg = bricks_provider::ProviderRegistry::from_json_str(&next, "test").unwrap();
+        let ds = reg.resolve("deepseek-anthropic/deepseek-flash").unwrap();
+        assert_eq!(
+            ds.url.as_str(),
+            "https://api.deepseek.com/anthropic/messages"
+        );
+        assert!(ds.native_web_search);
+        let zai = reg.resolve("zai-anthropic/glm-5.4").unwrap();
+        assert_eq!(zai.url.as_str(), "https://api.z.ai/api/anthropic/messages");
+        assert!(zai.native_web_search);
     }
 }

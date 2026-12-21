@@ -41,52 +41,52 @@ impl Provider for EchoProvider {
             "[Echo] Received: \"{}\"\nModel: {}\nSystem: {}\nTools available: {}",
             last_msg,
             request.model,
-            request.system.as_deref().unwrap_or("(none)"),
+            request.instructions.as_deref().unwrap_or("(none)"),
             request.tools.len()
         );
 
         // Emit as a streaming response
         let (tx, rx) = mpsc::channel(16);
         tokio::spawn(async move {
+            let text_id = "text_0".to_string();
             let _ = tx
-                .send(StreamEvent::MessageStart {
+                .send(StreamPart::StreamStart {
                     id: "echo-1".into(),
                     model: "echo".into(),
                     usage: None,
                 })
                 .await;
             let _ = tx
-                .send(StreamEvent::ContentBlockStart {
-                    index: 0,
-                    block_type: "text".into(),
-                    id: None,
-                    name: None,
+                .send(StreamPart::TextStart {
+                    id: text_id.clone(),
                 })
                 .await;
 
             // Stream word by word for demonstration
             for word in response_text.split_inclusive(' ') {
                 let _ = tx
-                    .send(StreamEvent::TextDelta {
-                        index: 0,
-                        text: word.to_string(),
+                    .send(StreamPart::TextDelta {
+                        id: text_id.clone(),
+                        delta: word.to_string(),
                     })
                     .await;
                 tokio::time::sleep(std::time::Duration::from_millis(20)).await;
             }
 
-            let _ = tx.send(StreamEvent::ContentBlockStop { index: 0 }).await;
+            let _ = tx.send(StreamPart::TextEnd { id: text_id }).await;
             let _ = tx
-                .send(StreamEvent::MessageDelta {
+                .send(StreamPart::StepFinish {
                     stop_reason: Some(StopReason::EndTurn),
-                    usage: Some(Usage {
-                        input_tokens: last_msg.len() as u64 / 4,
-                        output_tokens: response_text.len() as u64 / 4,
-                        ..Default::default()
-                    }),
+                    usage: Some(Usage::from_counts(
+                        last_msg.len() as u64 / 4,
+                        response_text.len() as u64 / 4,
+                        0,
+                        0,
+                        0,
+                    )),
                 })
                 .await;
-            let _ = tx.send(StreamEvent::MessageStop).await;
+            let _ = tx.send(StreamPart::Finish).await;
         });
 
         Ok(CompletionStream::new(rx))

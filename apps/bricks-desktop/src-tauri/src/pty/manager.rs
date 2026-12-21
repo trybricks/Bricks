@@ -70,6 +70,7 @@ pub struct OpenParams {
 }
 
 struct Session {
+    #[cfg(test)]
     info: PtyInfo,
     /// Open order, for stable listings.
     seq: u64,
@@ -157,6 +158,7 @@ impl PtyManager {
         self.inner.sessions.lock().insert(
             info.id.clone(),
             Arc::new(Session {
+                #[cfg(test)]
                 info: info.clone(),
                 seq,
                 control: Arc::clone(&control),
@@ -256,6 +258,7 @@ impl PtyManager {
     }
 
     /// Open terminals, oldest first, optionally for one project.
+    #[cfg(test)]
     pub fn list(&self, project_id: Option<&str>) -> Vec<PtyInfo> {
         let sessions = self.inner.sessions.lock();
         let mut found: Vec<(u64, PtyInfo)> = sessions

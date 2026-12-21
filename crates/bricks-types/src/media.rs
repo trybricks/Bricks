@@ -1,8 +1,8 @@
 //! High-level constructors for multimodal content blocks.
 //!
-//! The wire types (`ContentBlock::Image` / `ContentBlock::Document` and their
-//! `ImageSource` / `DocumentSource` payloads) have always existed, but building
-//! them by hand — reading a file, sniffing its MIME type, base64-encoding the
+//! The canonical types (`ContentBlock::Image` / `ContentBlock::Document` /
+//! `ContentBlock::Audio` / `ContentBlock::Video` and their [`crate::FilePart`]
+//! payloads) are straightforward, but building them by hand — reading a file, sniffing its MIME type, base64-encoding the
 //! bytes — is tedious and easy to get wrong. This module adds ergonomic
 //! constructors so a caller can attach an image, video, audio clip, or document
 //! to a message in one line:
@@ -25,10 +25,7 @@
 //! transport a block refuses the request with an explicit error before anything
 //! is sent — it never drops an attachment silently.
 
-use crate::{
-    BricksError, ContentBlock, DocumentSource, ImageSource, MediaSource, Message, MessageContent,
-    Result, Role,
-};
+use crate::{BricksError, ContentBlock, FilePart, Message, MessageContent, Result, Role};
 use base64::Engine;
 use std::path::Path;
 
@@ -155,13 +152,7 @@ impl ContentBlock {
     /// Image block from already-base64-encoded data and an explicit MIME type.
     pub fn image_base64(media_type: impl Into<String>, data: impl Into<String>) -> Self {
         ContentBlock::Image {
-            source: ImageSource {
-                source_type: "base64".into(),
-                media_type: Some(media_type.into()),
-                data: Some(data.into()),
-                url: None,
-                file_id: None,
-            },
+            source: FilePart::from_data(Some(media_type.into()), data),
         }
     }
 
@@ -173,39 +164,21 @@ impl ContentBlock {
     /// Image block referencing a remote URL (provider must support URL sources).
     pub fn image_url(url: impl Into<String>) -> Self {
         ContentBlock::Image {
-            source: ImageSource {
-                source_type: "url".into(),
-                media_type: None,
-                data: None,
-                url: Some(url.into()),
-                file_id: None,
-            },
+            source: FilePart::from_url(url),
         }
     }
 
     /// Image block referencing a file already uploaded to the provider.
     pub fn image_file_id(file_id: impl Into<String>) -> Self {
         ContentBlock::Image {
-            source: ImageSource {
-                source_type: "file".into(),
-                media_type: None,
-                data: None,
-                url: None,
-                file_id: Some(file_id.into()),
-            },
+            source: FilePart::from_reference(file_id),
         }
     }
 
     /// Document block (PDF, text, …) from already-base64-encoded data.
     pub fn document_base64(media_type: impl Into<String>, data: impl Into<String>) -> Self {
         ContentBlock::Document {
-            source: DocumentSource {
-                source_type: "base64".into(),
-                media_type: Some(media_type.into()),
-                data: Some(data.into()),
-                url: None,
-                file_id: None,
-            },
+            source: FilePart::from_data(Some(media_type.into()), data),
             title: None,
             context: None,
             citations: None,
@@ -220,13 +193,7 @@ impl ContentBlock {
     /// Document block referencing a remote URL.
     pub fn document_url(url: impl Into<String>) -> Self {
         ContentBlock::Document {
-            source: DocumentSource {
-                source_type: "url".into(),
-                media_type: None,
-                data: None,
-                url: Some(url.into()),
-                file_id: None,
-            },
+            source: FilePart::from_url(url),
             title: None,
             context: None,
             citations: None,
@@ -236,13 +203,7 @@ impl ContentBlock {
     /// Document block referencing a file already uploaded to the provider.
     pub fn document_file_id(file_id: impl Into<String>) -> Self {
         ContentBlock::Document {
-            source: DocumentSource {
-                source_type: "file".into(),
-                media_type: None,
-                data: None,
-                url: None,
-                file_id: Some(file_id.into()),
-            },
+            source: FilePart::from_reference(file_id),
             title: None,
             context: None,
             citations: None,
@@ -252,13 +213,7 @@ impl ContentBlock {
     /// Audio block from already-base64-encoded data and an explicit MIME type.
     pub fn audio_base64(media_type: impl Into<String>, data: impl Into<String>) -> Self {
         ContentBlock::Audio {
-            source: MediaSource {
-                source_type: "base64".into(),
-                media_type: Some(media_type.into()),
-                data: Some(data.into()),
-                url: None,
-                file_id: None,
-            },
+            source: FilePart::from_data(Some(media_type.into()), data),
         }
     }
 
@@ -270,26 +225,14 @@ impl ContentBlock {
     /// Audio block referencing a remote URL.
     pub fn audio_url(url: impl Into<String>) -> Self {
         ContentBlock::Audio {
-            source: MediaSource {
-                source_type: "url".into(),
-                media_type: None,
-                data: None,
-                url: Some(url.into()),
-                file_id: None,
-            },
+            source: FilePart::from_url(url),
         }
     }
 
     /// Video block from already-base64-encoded data and an explicit MIME type.
     pub fn video_base64(media_type: impl Into<String>, data: impl Into<String>) -> Self {
         ContentBlock::Video {
-            source: MediaSource {
-                source_type: "base64".into(),
-                media_type: Some(media_type.into()),
-                data: Some(data.into()),
-                url: None,
-                file_id: None,
-            },
+            source: FilePart::from_data(Some(media_type.into()), data),
         }
     }
 
@@ -301,13 +244,7 @@ impl ContentBlock {
     /// Video block referencing a remote URL.
     pub fn video_url(url: impl Into<String>) -> Self {
         ContentBlock::Video {
-            source: MediaSource {
-                source_type: "url".into(),
-                media_type: None,
-                data: None,
-                url: Some(url.into()),
-                file_id: None,
-            },
+            source: FilePart::from_url(url),
         }
     }
 
@@ -423,30 +360,30 @@ mod tests {
     fn image_bytes_base64_roundtrip() {
         let block = ContentBlock::image_bytes("image/png", b"hello");
         if let ContentBlock::Image { source } = block {
-            assert_eq!(source.source_type, "base64");
             assert_eq!(source.media_type.as_deref(), Some("image/png"));
-            assert_eq!(source.data.as_deref(), Some("aGVsbG8="));
+            assert_eq!(source.as_data(), Some("aGVsbG8="));
         } else {
             panic!("expected image block");
         }
     }
 
     #[test]
-    fn image_block_serializes_to_anthropic_shape() {
-        // Anthropic serializes message content via direct serde, so the block's
-        // JSON must already match the provider's `image`/`source` wire format.
+    fn media_blocks_serialize_to_canonical_file_part_shape() {
+        // Canonical FilePart shape; provider adapters translate this to each
+        // wire protocol format.
         let block = ContentBlock::image_base64("image/png", "QUJD");
         let v = serde_json::to_value(&block).unwrap();
         assert_eq!(v["type"], "image");
-        assert_eq!(v["source"]["type"], "base64");
         assert_eq!(v["source"]["media_type"], "image/png");
-        assert_eq!(v["source"]["data"], "QUJD");
+        assert_eq!(v["source"]["data"]["type"], "data");
+        assert_eq!(v["source"]["data"]["value"], "QUJD");
 
         let doc = ContentBlock::document_base64("application/pdf", "UERG");
         let v = serde_json::to_value(&doc).unwrap();
         assert_eq!(v["type"], "document");
-        assert_eq!(v["source"]["type"], "base64");
         assert_eq!(v["source"]["media_type"], "application/pdf");
+        assert_eq!(v["source"]["data"]["type"], "data");
+        assert_eq!(v["source"]["data"]["value"], "UERG");
     }
 
     #[test]

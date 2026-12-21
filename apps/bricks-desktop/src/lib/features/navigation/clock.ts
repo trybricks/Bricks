@@ -45,14 +45,6 @@ export class Clock extends ObservableStore {
 	}
 }
 
-/**
- * Creates a `Clock` store that refreshes every `intervalMs` milliseconds when started.
- * In React components, prefer `useClock(intervalMs)`.
- */
-export function createClock(intervalMs = 60_000): Clock {
-	return new Clock(intervalMs);
-}
-
 /** Subscribes a React component to a reactive `Date.now()` refreshed every `intervalMs`. */
 export function useClock(intervalMs = 60_000): number {
 	const [clock] = useState(() => new Clock(intervalMs));

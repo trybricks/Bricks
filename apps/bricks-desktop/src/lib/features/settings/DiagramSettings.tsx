@@ -99,13 +99,13 @@ export function DiagramSettings() {
   }
 
   return (
-    <>
-      <Field className="gap-3">
-        <FieldLabel htmlFor={`${uid}-security`} className="text-ui font-semibold text-foreground">
+    <SettingsGroup title={t('settings.diagramsAndSvg')}>
+      <div className="flex items-center justify-between gap-4 px-4 py-3">
+        <FieldLabel htmlFor={`${uid}-security`} className="text-ui font-medium text-foreground">
           {t('settings.mermaidSecurity')}
         </FieldLabel>
         <Select value={settings.mermaid.securityLevel} onValueChange={chooseSecurity}>
-          <SelectTrigger id={`${uid}-security`} className="w-full max-w-72">
+          <SelectTrigger id={`${uid}-security`} className="w-44 shrink-0 rounded-xl">
             <span className="truncate">{SECURITY_LABEL[settings.mermaid.securityLevel]}</span>
           </SelectTrigger>
           <SelectContent>
@@ -116,56 +116,56 @@ export function DiagramSettings() {
             ))}
           </SelectContent>
         </Select>
-      </Field>
-
-      <SettingsGroup title={t('settings.diagramsAndSvg')}>
-        <div className="flex flex-wrap items-center gap-3 p-3 text-ui">
-          <Field orientation="horizontal" className="w-auto">
-            <FieldLabel htmlFor={`${uid}-theme`} className="text-ui">
-              {t('settings.theme')}
-            </FieldLabel>
-            <Select value={theme} onValueChange={chooseTheme}>
-              <SelectTrigger id={`${uid}-theme`} className="w-44">
-                <span className="truncate">{THEME_LABEL[theme]}</span>
-              </SelectTrigger>
-              <SelectContent>
-                {THEMES.map((value) => (
-                  <SelectItem key={value} value={value}>
-                    {THEME_LABEL[value]}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </Field>
-          <Field orientation="horizontal" className="w-auto">
-            <FieldLabel htmlFor={`${uid}-look`} className="text-ui">
-              {t('settings.style')}
-            </FieldLabel>
-            <Select value={settings.mermaid.look} onValueChange={chooseLook}>
-              <SelectTrigger id={`${uid}-look`} className="w-36">
-                <span className="truncate">{LOOK_LABEL[settings.mermaid.look]}</span>
-              </SelectTrigger>
-              <SelectContent>
-                {MERMAID_LOOKS.map((look) => (
-                  <SelectItem key={look} value={look}>
-                    {LOOK_LABEL[look]}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </Field>
-        </div>
-        {CONTROLS.map((control) => (
-          <label key={control.key} className="flex items-center justify-between gap-3 p-3 text-ui">
-            {control.label}
-            <Switch
-              checked={settings.diagramViewer[control.key]}
-              onCheckedChange={(on) => toggle(control.key, on)}
-            />
-          </label>
-        ))}
-      </SettingsGroup>
-    </>
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 px-4 py-3 text-ui">
+        <Field orientation="horizontal" className="w-auto gap-2.5">
+          <FieldLabel htmlFor={`${uid}-theme`} className="text-ui font-medium text-foreground">
+            {t('settings.theme')}
+          </FieldLabel>
+          <Select value={theme} onValueChange={chooseTheme}>
+            <SelectTrigger id={`${uid}-theme`} className="w-44 rounded-xl">
+              <span className="truncate">{THEME_LABEL[theme]}</span>
+            </SelectTrigger>
+            <SelectContent>
+              {THEMES.map((value) => (
+                <SelectItem key={value} value={value}>
+                  {THEME_LABEL[value]}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </Field>
+        <Field orientation="horizontal" className="w-auto gap-2.5">
+          <FieldLabel htmlFor={`${uid}-look`} className="text-ui font-medium text-foreground">
+            {t('settings.style')}
+          </FieldLabel>
+          <Select value={settings.mermaid.look} onValueChange={chooseLook}>
+            <SelectTrigger id={`${uid}-look`} className="w-36 rounded-xl">
+              <span className="truncate">{LOOK_LABEL[settings.mermaid.look]}</span>
+            </SelectTrigger>
+            <SelectContent>
+              {MERMAID_LOOKS.map((look) => (
+                <SelectItem key={look} value={look}>
+                  {LOOK_LABEL[look]}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </Field>
+      </div>
+      {CONTROLS.map((control) => (
+        <label
+          key={control.key}
+          className="flex cursor-pointer items-center justify-between gap-4 px-4 py-3 text-ui font-medium text-foreground transition-colors hover:bg-element-hover/40"
+        >
+          {control.label}
+          <Switch
+            checked={settings.diagramViewer[control.key]}
+            onCheckedChange={(on) => toggle(control.key, on)}
+          />
+        </label>
+      ))}
+    </SettingsGroup>
   )
 }
 

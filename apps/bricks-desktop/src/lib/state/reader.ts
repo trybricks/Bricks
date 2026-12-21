@@ -367,6 +367,73 @@ export class ReaderStore extends ObservableStore {
    */
   open(target: ReaderTarget): ReaderTab {
     this.openRequests += 1
+    const { tab, range } = this.prepareTab(target)
+    if (!tab.window || range.line !== null || tab.window.error !== null) {
+      this.fetch(tab, range)
+    }
+    this.emit()
+    return tab
+  }
+
+  /**
+   * Probes the file before opening a tab or revealing the reader panel. When
+   * the file cannot be read, no tab is created and `openRequests` is unchanged
+   * so callers can surface a discreet notice instead of an empty error panel.
+   */
+  async openIfReadable(
+    target: ReaderTarget,
+  ): Promise<{ ok: true; tab: ReaderTab } | { ok: false; error: string }> {
+    const sessionId = target.sessionId ?? null
+    const projectId = target.projectId ?? null
+    const agentId = target.agentId ?? ''
+    const request = normalizePath(target.absolute || target.path)
+    const range = { line: target.line ?? null, endLine: target.endLine ?? null }
+
+    let read: ReaderFileWindow
+    try {
+      read = await this.read({
+        projectId,
+        sessionId,
+        agentId: agentId === '' ? null : agentId,
+        path: request,
+        line: range.line,
+        endLine: range.endLine,
+      })
+    } catch (e: unknown) {
+      return { ok: false, error: messageOf(e) }
+    }
+
+    const scopeKey = scopeKeyFor({ sessionId, projectId })
+    const canonical = normalizePath(read.absolute)
+    const existing = this.tabsOfScope(scopeKey).find(
+      (tab) => tab.agentId === agentId && (tab.hasKey(request) || tab.hasKey(canonical)),
+    )
+    let tab: ReaderTab
+    if (existing) {
+      tab = existing
+      tab.applyTargetRange(range.line, range.endLine)
+    } else {
+      const path = normalizePath(target.path || request)
+      tab = new ReaderTab(
+        { scopeKey, sessionId, projectId, agentId, path, request },
+        (owner) => this.operationsOf(owner),
+        (sid) => this.itemsOf(sid),
+      )
+      tab.applyTargetRange(range.line, range.endLine)
+      this.tabsByScope.set(scopeKey, [...this.tabsOfScope(scopeKey), tab])
+    }
+    this.show(tab)
+    tab.receive(read)
+    const kept = this.adopt(tab)
+    this.openRequests += 1
+    this.emit()
+    return { ok: true, tab: kept }
+  }
+
+  private prepareTab(target: ReaderTarget): {
+    tab: ReaderTab
+    range: { line: number | null; endLine: number | null }
+  } {
     const sessionId = target.sessionId ?? null
     const projectId = target.projectId ?? null
     const scopeKey = scopeKeyFor({ sessionId, projectId })
@@ -380,11 +447,7 @@ export class ReaderStore extends ObservableStore {
     if (existing) {
       this.show(existing)
       existing.applyTargetRange(range.line, range.endLine)
-      if (range.line !== null || existing.window === null || existing.window.error !== null) {
-        this.fetch(existing, range)
-      }
-      this.emit()
-      return existing
+      return { tab: existing, range }
     }
 
     const path = normalizePath(target.path || request)
@@ -396,9 +459,7 @@ export class ReaderStore extends ObservableStore {
     tab.applyTargetRange(range.line, range.endLine)
     this.tabsByScope.set(scopeKey, [...this.tabsOfScope(scopeKey), tab])
     this.show(tab)
-    this.fetch(tab, range)
-    this.emit()
-    return tab
+    return { tab, range }
   }
 
   /** Migrates open project-scoped tabs into `sessionId` once a session starts or opens. */
@@ -542,12 +603,12 @@ export class ReaderStore extends ObservableStore {
    * under another spelling (relative, or another absolute path) is the same
    * tab: this one goes away and the other one takes the view.
    */
-  private adopt(tab: ReaderTab): void {
+  private adopt(tab: ReaderTab): ReaderTab {
     const canonical = tab.fullPath
     const twin = this.tabsOfScope(tab.scopeKey).find(
       (other) => other !== tab && other.agentId === tab.agentId && other.hasKey(canonical),
     )
-    if (!twin) return
+    if (!twin) return tab
     if (tab.highlightRange) {
       twin.highlightRange = tab.highlightRange
       twin.focusSeq += 1
@@ -557,6 +618,7 @@ export class ReaderStore extends ObservableStore {
     }
     if (this.activeByScope.get(tab.scopeKey) === tab.id) this.show(twin)
     this.remove(tab)
+    return twin
   }
 
   private operationsOf(tab: ReaderTab): PatchOperation[] {

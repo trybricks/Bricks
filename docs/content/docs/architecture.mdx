@@ -22,7 +22,7 @@ engine       bricks-agent: Controller → Agent (loop, approvals, context, sessi
 services     bricks-provider · bricks-tools · bricks-docs · bricks-memory · bricks-compression
              bricks-web · bricks-mcp · bricks-skills · bricks-hooks · bricks-lsp
                       │
-foundation   bricks-types (messages, errors, stream events, the shared HTTP client)
+foundation   bricks-types (ModelMessage, UIMessage, FilePart, Usage v7, errors, StreamPart, the shared HTTP client)
 ```
 
 The engine never depends on a frontend. `bricks-config` assembles the engine
@@ -39,14 +39,23 @@ calls the loaders it needs, such as `provider_from_config`.
    reasoning profiles come from `providers.toml`. Project settings come from
    `bricks.toml`. Nothing is built in: a model is never chosen silently, and no
    model catalogue is compiled into the engine.
-3. **One contract for every frontend.** The `bricks_agent::control` module takes
-   typed commands and emits versioned events. Bricks Desktop and any custom
-   frontend use the same contract, so every client presents the same events and
-   accepts the same commands.
-4. **Permissions belong to the engine.** Each session's policy (ASK, EXECUTE or
+3. **One contract for every frontend.** The `bricks_agent::control` module
+   (protocol `SCHEMA_VERSION = 11`) takes typed commands and emits versioned
+   events. Bricks Desktop and any custom frontend use the same contract, so
+   every client presents the same events and accepts the same commands.
+   Internally, the engine stores `ModelMessage` transcripts (which may include
+   in-place `<plan>`, `<memory_update>`, and `<background_job_update>` notes)
+   and projects display-facing `UIMessage` values for frontends.
+4. **Provider pipeline and canonical types.** Providers stream `StreamPart`
+   items, carry media through `FilePart`/`FileData`, and report `Usage` v7
+   token breakdowns (`InputTokenDetails`, `OutputTokenDetails`).
+   `bricks-provider` wraps providers with composable
+   `LanguageModelMiddleware` stages (`WrappedProvider`,
+   `SecretRedactionMiddleware`, `PricingMiddleware`, `WireTraceMiddleware`).
+5. **Permissions belong to the engine.** Each session's policy (ASK, EXECUTE or
    CUSTOM) is applied by the engine for every frontend. A frontend only shows
    the calls the engine asks about and answers for one call.
-5. **Few subprocesses.** File, document (`bricks-docs`), image compression (`image_prep`), search, and web tools run in-process in pure Rust with zero external runtimes. A subprocess starts for a command the agent runs (`Bash`, `PowerShell`, a background job), and for a language server when one is configured.
+6. **Few subprocesses.** File, document (`bricks-docs`), image compression (`image_prep`), search, and web tools run in-process in pure Rust with zero external runtimes. A subprocess starts for a command the agent runs (`Bash`, `PowerShell`, a background job), and for a language server when one is configured.
 
 ## What the ADK provides, and what a session is given
 

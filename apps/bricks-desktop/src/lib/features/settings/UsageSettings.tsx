@@ -4,7 +4,7 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import { TriangleAlertIcon } from 'lucide-react'
 import { RefreshCWIcon, useIconHover, type RefreshCWIconHandle } from '$lib/components/icons'
-import { Bar, BarChart, CartesianGrid, Label, Pie, PieChart, XAxis } from 'recharts'
+import { ActivityRibbon, type ActivityRibbonPoint } from '$lib/components/react-bits/ActivityRibbon'
 import { Alert, AlertDescription } from '$lib/components/ui/alert'
 import { Button } from '$lib/components/ui/button'
 import {
@@ -15,12 +15,6 @@ import {
   CardHeader,
   CardTitle,
 } from '$lib/components/ui/card'
-import {
-  ChartContainer,
-  ChartTooltip,
-  ChartTooltipContent,
-  type ChartConfig,
-} from '$lib/components/ui/chart'
 import { Empty, EmptyHeader, EmptyTitle } from '$lib/components/ui/empty'
 import { Progress } from '$lib/components/ui/progress'
 import { Select, SelectContent, SelectItem, SelectTrigger } from '$lib/components/ui/select'
@@ -62,17 +56,6 @@ const LEVELS = [
 const isGoProvider = (id: string, list: ProviderView[]) => {
   const p = list.find((x) => x.id === id)
   return !!p && /^https:\/\/opencode\.ai\/(inference|zen)\/go(\/|$)/i.test(p.endpoint.trim())
-}
-
-/** Space between two stacked segments of a day, in px. */
-const STACK_GAP = 2
-
-/** One segment of a day's stacked bar: rounded, a small gap above the one under it. */
-function StackSegment(props: { x?: number; y?: number; width?: number; height?: number; fill?: string }) {
-  const { x = 0, y = 0, width = 0, fill } = props
-  const height = (props.height ?? 0) - STACK_GAP
-  if (height <= 0 || width <= 0) return null
-  return <rect x={x} y={y} width={width} height={height} rx={Math.min(3, width / 2, height / 2)} fill={fill} />
 }
 
 export function UsageSettings() {
@@ -152,27 +135,39 @@ export function UsageSettings() {
     label: s.key === OTHER ? t('usage.other') : s.model,
     color: `var(--chart-${i + 1})`,
   }))
-  const chartConfig = Object.fromEntries(
-    series.map((s) => [s.key, { label: s.label, color: s.color }]),
-  ) satisfies ChartConfig
-  const chartData = points.map((p) => {
-    // A model unused that day has no segment and no line in the tooltip.
-    const out: Record<string, string | number | null> = { date: p.date }
-    for (const s of series) out[s.key] = p[s.share.key] || null
-    return out
-  })
-  const pieData = series.map((s) => ({
-    key: s.key,
-    tokens: s.share.tokens,
-    fill: `var(--color-${s.key})`,
-  }))
-
   const isGo = isGoProvider(provider, providers)
   const rangeLabel = range === '7' ? t('usage.last7') : t('usage.last30')
 
   const dayLabel = (key: string) =>
     dateTimeFormat({ day: 'numeric', month: 'short' }).format(fromKey(key))
   const monthLabel = (key: string) => dateTimeFormat({ month: 'short' }).format(fromKey(key))
+
+  const ribbonData: ActivityRibbonPoint[] = points.map((p) => {
+    const date = String(p.date)
+    let total = 0
+    let topLabel: string | undefined
+    let topVal = 0
+    for (const s of series) {
+      const val = Number(p[s.share.key] ?? 0)
+      total += val
+      if (val > topVal) {
+        topVal = val
+        topLabel = s.label
+      }
+    }
+    return {
+      date,
+      label: dayLabel(date),
+      value: total,
+      secondaryLabel: topLabel,
+    }
+  })
+
+  const deltaFormat = numberFormat({
+    style: 'percent',
+    maximumFractionDigits: 0,
+    signDisplay: 'exceptZero',
+  })
 
   /** A month label above the first column of each month. */
   let lastMonth = -3
@@ -221,9 +216,9 @@ export function UsageSettings() {
       : null
 
   return (
-    <div className="flex w-full min-w-0 flex-col gap-4">
-      <div className="flex flex-wrap items-center justify-end gap-2">
-        <div className="flex items-center gap-1.5">
+    <div className="flex w-full min-w-0 flex-col gap-6">
+      <div className="flex flex-wrap items-center justify-end gap-2 px-1">
+        <div className="flex items-center gap-2">
           <Select
             value={provider === ALL_PROVIDERS ? ALL_SENTINEL : provider}
             onValueChange={(value) => {
@@ -233,7 +228,7 @@ export function UsageSettings() {
               void pick(id)
             }}
           >
-            <SelectTrigger size="sm" className="min-w-44">
+            <SelectTrigger size="sm" className="min-w-44 bg-card/75">
               {provider === ALL_PROVIDERS ? (
                 t('usage.allProviders')
               ) : (
@@ -268,7 +263,7 @@ export function UsageSettings() {
       </div>
 
       {error && (
-        <Alert variant="destructive">
+        <Alert variant="destructive" className="rounded-2xl">
           <TriangleAlertIcon aria-hidden="true" />
           <AlertDescription>{t('usage.couldNotRead', { error })}</AlertDescription>
         </Alert>
@@ -276,15 +271,17 @@ export function UsageSettings() {
 
       {rows && (
         <>
-          <div className="flex rounded-xl bg-muted/50 py-4">
+          <div className="flex rounded-2xl border border-border bg-card/75 py-4 shadow-xs">
             {figures.map((figure, index) => (
               <Fragment key={figure.label}>
-                {index > 0 && <Separator orientation="vertical" className="h-auto self-stretch" />}
+                {index > 0 && (
+                  <Separator orientation="vertical" className="h-auto self-stretch bg-border-subtle/70" />
+                )}
                 <div
-                  className="flex min-w-0 flex-1 flex-col items-center gap-1 px-2 text-center"
+                  className="flex min-w-0 flex-1 flex-col items-center gap-1 px-3 text-center"
                   title={figure.title}
                 >
-                  <span className="text-lg font-semibold text-foreground tabular-nums">
+                  <span className="text-lg font-semibold tracking-tight text-foreground tabular-nums">
                     {figure.value}
                   </span>
                   <span className="text-xs text-muted-foreground">{figure.label}</span>
@@ -294,11 +291,13 @@ export function UsageSettings() {
           </div>
 
           {isGo && quota && (
-            <Card className="gap-3 py-4">
-              <CardHeader className="px-4">
-                <CardTitle className="text-ui">{t('usage.goLimits')}</CardTitle>
+            <Card className="gap-3 rounded-2xl border-border bg-card/75 py-4 shadow-xs">
+              <CardHeader className="px-5">
+                <CardTitle className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                  {t('usage.goLimits')}
+                </CardTitle>
               </CardHeader>
-              <CardContent className="grid gap-4 px-4 sm:grid-cols-3">
+              <CardContent className="grid gap-4 px-5 sm:grid-cols-3">
                 {quota.windows.map((w) => {
                   const resetLabel = resets(w.resets_at)
                   return (
@@ -328,9 +327,11 @@ export function UsageSettings() {
             </Card>
           )}
 
-          <Card className="gap-3 py-4">
-            <CardHeader className="flex flex-row items-center justify-between gap-2 px-4">
-              <CardTitle className="text-ui">{t('usage.activity')}</CardTitle>
+          <Card className="gap-3 rounded-2xl border-border bg-card/75 py-4 shadow-xs">
+            <CardHeader className="flex flex-row items-center justify-between gap-2 px-5">
+              <CardTitle className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                {t('usage.activity')}
+              </CardTitle>
               <ToggleGroup
                 type="single"
                 size="sm"
@@ -345,7 +346,7 @@ export function UsageSettings() {
                 <ToggleGroupItem value="cumulative">{t('usage.cumulative')}</ToggleGroupItem>
               </ToggleGroup>
             </CardHeader>
-            <CardContent className="px-4">
+            <CardContent className="px-5">
               <div className="flex w-full min-w-0 flex-col gap-1">
                 <div
                   className="grid grid-cols-[repeat(53,minmax(0,1fr))] gap-[2px] text-caption text-muted-foreground"
@@ -388,164 +389,122 @@ export function UsageSettings() {
             </CardContent>
           </Card>
 
-          <div className="flex items-center justify-between gap-2">
-            <h4 className="text-ui text-foreground">{t('usage.range')}</h4>
-            <ToggleGroup
-              type="single"
-              size="sm"
-              variant="outline"
-              value={range}
-              onValueChange={(v) => {
-                if (v) setRange(v)
-              }}
-            >
-              <ToggleGroupItem value="7">{t('usage.last7')}</ToggleGroupItem>
-              <ToggleGroupItem value="30">{t('usage.last30')}</ToggleGroupItem>
-            </ToggleGroup>
-          </div>
+          <div className="flex flex-col gap-4">
+            <div className="flex items-center justify-between gap-2 px-1">
+              <h4 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                {t('usage.range')}
+              </h4>
+              <ToggleGroup
+                type="single"
+                size="sm"
+                variant="outline"
+                value={range}
+                onValueChange={(v) => {
+                  if (v) setRange(v)
+                }}
+              >
+                <ToggleGroupItem value="7">{t('usage.last7')}</ToggleGroupItem>
+                <ToggleGroupItem value="30">{t('usage.last30')}</ToggleGroupItem>
+              </ToggleGroup>
+            </div>
 
-          <Card>
-            <CardHeader>
-              <CardTitle>{t('usage.dailyTokens')}</CardTitle>
-              <CardDescription>{rangeLabel}</CardDescription>
-            </CardHeader>
-            <CardContent>
-              {rangeTokens === 0 ? (
-                <Empty className="h-40 border border-dashed">
-                  <EmptyHeader>
-                    <EmptyTitle>{t('usage.noData')}</EmptyTitle>
-                  </EmptyHeader>
-                </Empty>
-              ) : (
-                <ChartContainer config={chartConfig} className="aspect-auto h-64 w-full">
-                  <BarChart accessibilityLayer data={chartData}>
-                    <CartesianGrid vertical={false} />
-                    <XAxis
-                      dataKey="date"
-                      tickLine={false}
-                      axisLine={false}
-                      tickMargin={8}
-                      interval={0}
-                      tickFormatter={(value: string, index: number) =>
-                        days <= 7 || index % 5 === 0 ? dayLabel(value) : ''
-                      }
-                    />
-                    <ChartTooltip
-                      cursor={false}
-                      content={
-                        <ChartTooltipContent
-                          indicator="dot"
-                          labelFormatter={(value) =>
-                            typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)
-                              ? dayLabel(value)
-                              : String(value ?? '')
-                          }
-                        />
-                      }
-                    />
-                    {series.map((s) => (
-                      <Bar
-                        key={s.key}
-                        dataKey={s.key}
-                        stackId="tokens"
-                        fill={`var(--color-${s.key})`}
-                        shape={<StackSegment />}
-                        maxBarSize={56}
-                        isAnimationActive={false}
-                      />
-                    ))}
-                  </BarChart>
-                </ChartContainer>
-              )}
-            </CardContent>
-          </Card>
-
-          <Card className="flex flex-col">
-            <CardHeader className="items-center pb-0 text-center">
-              <CardTitle>{t('usage.byModel')}</CardTitle>
-              <CardDescription>{rangeLabel}</CardDescription>
-            </CardHeader>
-            {rangeTokens === 0 ? (
-              <CardContent>
-                <Empty className="h-40 border border-dashed">
-                  <EmptyHeader>
-                    <EmptyTitle>{t('usage.noData')}</EmptyTitle>
-                  </EmptyHeader>
-                </Empty>
+            <Card className="gap-4 rounded-2xl border-border bg-card/75 py-5 shadow-xs">
+              <CardHeader className="px-5">
+                <CardTitle className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                  {t('usage.dailyTokens')}
+                </CardTitle>
+                <CardDescription className="text-xs text-muted-foreground/85">{rangeLabel}</CardDescription>
+              </CardHeader>
+              <CardContent className="px-5">
+                {rangeTokens === 0 ? (
+                  <Empty className="h-40 rounded-xl border border-dashed border-border-subtle bg-muted/20">
+                    <EmptyHeader>
+                      <EmptyTitle>{t('usage.noData')}</EmptyTitle>
+                    </EmptyHeader>
+                  </Empty>
+                ) : (
+                  <ActivityRibbon
+                    data={ribbonData}
+                    height={220}
+                    color="var(--chart-1)"
+                    unitLabel={t('usage.tokensUnit')}
+                    ariaLabel={t('usage.dailyTokens')}
+                    formatValue={count}
+                    formatDelta={(r) => deltaFormat.format(r)}
+                  />
+                )}
               </CardContent>
-            ) : (
-              <>
-                <CardContent className="flex-1 pb-0">
-                  <ChartContainer config={chartConfig} className="mx-auto aspect-square max-h-[250px]">
-                    <PieChart>
-                      <ChartTooltip cursor={false} content={<ChartTooltipContent hideLabel />} />
-                      <Pie
-                        data={pieData}
-                        dataKey="tokens"
-                        nameKey="key"
-                        innerRadius={60}
-                        strokeWidth={5}
-                        isAnimationActive={false}
-                      >
-                        <Label
-                          content={({ viewBox }) => {
-                            if (viewBox && 'cx' in viewBox && 'cy' in viewBox) {
-                              return (
-                                <text
-                                  x={viewBox.cx}
-                                  y={viewBox.cy}
-                                  textAnchor="middle"
-                                  dominantBaseline="middle"
-                                >
-                                  <tspan
-                                    x={viewBox.cx}
-                                    y={viewBox.cy}
-                                    className="fill-foreground text-3xl font-bold"
-                                  >
-                                    {count(rangeTokens)}
-                                  </tspan>
-                                  <tspan
-                                    x={viewBox.cx}
-                                    y={(viewBox.cy ?? 0) + 24}
-                                    className="fill-muted-foreground"
-                                  >
-                                    {t('usage.tokensUnit')}
-                                  </tspan>
-                                </text>
-                              )
-                            }
-                            return null
+            </Card>
+
+            <Card className="flex flex-col gap-4 rounded-2xl border-border bg-card/75 py-5 shadow-xs">
+              <CardHeader className="items-center px-5 pb-0 text-center">
+                <CardTitle className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+                  {t('usage.byModel')}
+                </CardTitle>
+                <CardDescription className="text-xs text-muted-foreground/85">{rangeLabel}</CardDescription>
+              </CardHeader>
+              {rangeTokens === 0 ? (
+                <CardContent className="px-5">
+                  <Empty className="h-40 rounded-xl border border-dashed border-border-subtle bg-muted/20">
+                    <EmptyHeader>
+                      <EmptyTitle>{t('usage.noData')}</EmptyTitle>
+                    </EmptyHeader>
+                  </Empty>
+                </CardContent>
+              ) : (
+                <>
+                  <CardContent className="flex flex-col gap-3 px-5 pb-1">
+                    <div className="flex items-baseline justify-center gap-2">
+                      <span className="text-3xl font-bold tracking-tight text-foreground tabular-nums">
+                        {count(rangeTokens)}
+                      </span>
+                      <span className="text-sm text-muted-foreground">{t('usage.tokensUnit')}</span>
+                    </div>
+                    <div
+                      className="flex h-3 w-full overflow-hidden rounded-full bg-muted"
+                      role="img"
+                      aria-label={t('usage.byModel')}
+                    >
+                      {series.map((s) => (
+                        <div
+                          key={s.key}
+                          title={`${s.label}: ${share.format(s.share.tokens / rangeTokens)}`}
+                          style={{
+                            width: `${(s.share.tokens / rangeTokens) * 100}%`,
+                            backgroundColor: s.color,
                           }}
                         />
-                      </Pie>
-                    </PieChart>
-                  </ChartContainer>
-                </CardContent>
-                <CardFooter className="flex-col items-stretch gap-2 text-sm">
-                  {series.map((s) => (
-                    <div
-                      key={s.key}
-                      className="flex items-center gap-2 leading-none"
-                      title={t('usage.requests', { count: s.share.requests })}
-                    >
-                      <span
-                        className="size-2.5 shrink-0 rounded-[2px]"
-                        style={{ backgroundColor: s.color }}
-                        aria-hidden="true"
-                      />
-                      <span className="min-w-0 flex-1 truncate font-medium">{s.label}</span>
-                      <span className="text-muted-foreground tabular-nums">
-                        {count(s.share.tokens)}
-                      </span>
-                      <span className="w-12 text-right text-muted-foreground tabular-nums">
-                        {share.format(s.share.tokens / rangeTokens)}
-                      </span>
+                      ))}
                     </div>
-                  ))}
-                </CardFooter>
-              </>
-            )}
-          </Card>
+                  </CardContent>
+                  <CardFooter className="flex-col items-stretch px-5 text-ui">
+                    <div className="flex flex-col divide-y divide-border-subtle/70 border-t border-border-subtle/70 pt-1">
+                      {series.map((s) => (
+                        <div
+                          key={s.key}
+                          className="flex items-center gap-2.5 py-2 leading-none first:pt-2.5 last:pb-0"
+                          title={t('usage.requests', { count: s.share.requests })}
+                        >
+                          <span
+                            className="size-2.5 shrink-0 rounded-[2px]"
+                            style={{ backgroundColor: s.color }}
+                            aria-hidden="true"
+                          />
+                          <span className="min-w-0 flex-1 truncate font-medium">{s.label}</span>
+                          <span className="text-muted-foreground tabular-nums">
+                            {count(s.share.tokens)}
+                          </span>
+                          <span className="w-12 text-right text-muted-foreground tabular-nums">
+                            {share.format(s.share.tokens / rangeTokens)}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </CardFooter>
+                </>
+              )}
+            </Card>
+          </div>
         </>
       )}
     </div>

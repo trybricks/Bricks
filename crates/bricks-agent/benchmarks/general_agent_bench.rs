@@ -275,29 +275,22 @@ impl Provider for StubProvider {
         let (tx, rx) = mpsc::channel(8);
         tokio::spawn(async move {
             let _ = tx
-                .send(StreamEvent::MessageStart {
+                .send(StreamPart::StreamStart {
                     id: "stub-1".into(),
                     model: "stub".into(),
                     usage: None,
                 })
                 .await;
+            let _ = tx.send(StreamPart::TextStart { id: "t0".into() }).await;
             let _ = tx
-                .send(StreamEvent::ContentBlockStart {
-                    index: 0,
-                    block_type: "text".into(),
-                    id: None,
-                    name: None,
+                .send(StreamPart::TextDelta {
+                    id: "t0".into(),
+                    delta: "ok".into(),
                 })
                 .await;
+            let _ = tx.send(StreamPart::TextEnd { id: "t0".into() }).await;
             let _ = tx
-                .send(StreamEvent::TextDelta {
-                    index: 0,
-                    text: "ok".into(),
-                })
-                .await;
-            let _ = tx.send(StreamEvent::ContentBlockStop { index: 0 }).await;
-            let _ = tx
-                .send(StreamEvent::MessageDelta {
+                .send(StreamPart::StepFinish {
                     stop_reason: Some(StopReason::EndTurn),
                     usage: Some(Usage {
                         input_tokens: 1,
@@ -306,7 +299,7 @@ impl Provider for StubProvider {
                     }),
                 })
                 .await;
-            let _ = tx.send(StreamEvent::MessageStop).await;
+            let _ = tx.send(StreamPart::Finish).await;
         });
         Ok(CompletionStream::new(rx))
     }

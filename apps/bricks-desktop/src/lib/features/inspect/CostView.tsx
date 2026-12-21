@@ -141,28 +141,28 @@ export function CostView({ args }: { args: InspectorState['args'] }) {
               <div className="flex items-baseline justify-between gap-4 py-2">
                 <dt className="text-muted-foreground">{t('inspect.includingReasoning')}</dt>
                 <dd className="font-mono text-compact tabular-nums">
-                  {t('common.tokens', { tokens: formatInt(total.reasoning_tokens) })}
+                  {t('common.tokens', { tokens: formatInt(total.output_token_details.reasoning_tokens) })}
                 </dd>
               </div>
 
               <div className="flex items-baseline justify-between gap-4 py-2">
                 <dt className="text-muted-foreground">{t('inspect.cacheRead')}</dt>
                 <dd className="font-mono text-compact tabular-nums">
-                  {t('common.tokens', { tokens: formatInt(total.cache_read_input_tokens) })}
+                  {t('common.tokens', { tokens: formatInt(total.input_token_details.cache_read_tokens) })}
                 </dd>
               </div>
 
               <div className="flex items-baseline justify-between gap-4 py-2">
                 <dt className="text-muted-foreground">{t('inspect.cacheWrite')}</dt>
                 <dd className="font-mono text-compact tabular-nums">
-                  {t('common.tokens', { tokens: formatInt(total.cache_creation_input_tokens) })}
+                  {t('common.tokens', { tokens: formatInt(total.input_token_details.cache_write_tokens) })}
                 </dd>
               </div>
 
               <div className="flex items-baseline justify-between gap-4 py-2">
                 <dt className="text-muted-foreground">{t('inspect.total')}</dt>
                 <dd className="font-mono text-compact tabular-nums">
-                  {t('common.tokens', { tokens: formatInt(total.total_tokens) })}
+                  {t('common.tokens', { tokens: formatInt(consumedTokens(total)) })}
                 </dd>
               </div>
 
@@ -241,9 +241,9 @@ export function CostView({ args }: { args: InspectorState['args'] }) {
                       <th scope="row" className="py-1 text-left font-normal text-muted-foreground">
                         {t('inspect.total')}
                       </th>
-                      <td className="py-1 text-right">{formatInt(ru.own.total_tokens)}</td>
-                      <td className="py-1 text-right">{formatInt(ru.descendants.total_tokens)}</td>
-                      <td className="py-1 text-right">{formatInt(ru.total.total_tokens)}</td>
+                      <td className="py-1 text-right">{formatInt(consumedTokens(ru.own))}</td>
+                      <td className="py-1 text-right">{formatInt(consumedTokens(ru.descendants))}</td>
+                      <td className="py-1 text-right">{formatInt(consumedTokens(ru.total))}</td>
                     </tr>
                     <tr className="border-t border-border-subtle">
                       <th scope="row" className="py-1 text-left font-normal text-muted-foreground">
@@ -314,7 +314,7 @@ export function CostView({ args }: { args: InspectorState['args'] }) {
                         </td>
                         <td className="py-1.5 text-right">{formatInt(turn.usage.input_tokens)}</td>
                         <td className="py-1.5 text-right">{formatInt(turn.usage.output_tokens)}</td>
-                        <td className="py-1.5 text-right">{formatInt(turn.usage.cache_read_input_tokens)}</td>
+                        <td className="py-1.5 text-right">{formatInt(turn.usage.input_token_details.cache_read_tokens)}</td>
                         <td className="py-1.5 text-right">{costCell(costOf(turn.usage))}</td>
                       </tr>
                     ))}

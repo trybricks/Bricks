@@ -9,7 +9,6 @@ description = "Structural and command-aware compression for tool outputs in the 
 
 [dependencies]
 bricks-types = { workspace = true }
-anyhow = { workspace = true }
 dirs = { workspace = true }
 once_cell = { workspace = true }
 regex = { workspace = true }

@@ -28,7 +28,7 @@ fn plan_call(id: &str) -> Reply {
 }
 
 fn system(r: &CompletionRequest) -> &str {
-    r.system.as_deref().unwrap_or("")
+    r.instructions.as_deref().unwrap_or("")
 }
 
 /// Published plan updates, as the event handler saw them.

@@ -88,7 +88,7 @@ It runs natively on CTauri v3 and CEF, without Electron, so it opens in a blink 
 - **Code understanding.** Lexical search, Tree-sitter syntax support for Rust, TypeScript, JavaScript, Python, and Go, optional language servers (`bricks-lsp`), and `CodeStats` (`kodestats 0.3.1` with directory breakdowns, `code_only`, `no_tests`, git filters, `max_file_size`, `timeout_secs`, and `.kodestatsignore`).
 - **Context management.** Track usage by source, run late token-pressure and idle-time microcompaction with Anthropic prompt-cache breakpoints, compact or clear conversations (`12,000`-token summary budget with post-compaction restoration of recently read files), query pre-compaction history via `ReadSessionHistory`, and shrink noisy tool outputs (`minimal` compression by default) while keeping originals one click away.
 - **Memory and skills.** Optional long-term memory stored in one `MEMORY.md` file per scope (`project` and `global`), read and updated directly with `Read`, `Edit`, and `Write`, plus Agent Skills installed in Bricks' store (project skills run only once trusted).
-- **Computer Use.** Optional desktop and screen control powered by Cua Driver (`0.73.7`), bundled for macOS ARM64 and Windows x64 and enabled in Settings.
+- **Computer Use.** Optional desktop and screen control powered by Cua Driver (`0.79.3`, packed `computer` and `apps` tools), bundled for macOS ARM64 and Windows x64 and enabled in Settings.
 
 ### 🌗 Made to feel like home
 
@@ -119,7 +119,7 @@ The portable `.zip` needs no installation and no admin rights: unzip it, double-
 
 ### Run from source
 
-You need a recent stable Rust toolchain, Node.js and npm, Python 3 (to stage Cua Driver `0.73.7` and `ripgrep 16.0.0`), and the native build dependencies for CTauri/CEF. From the desktop app folder:
+You need a recent stable Rust toolchain, Node.js and npm, Python 3 (to stage Cua Driver `0.79.3`, `ripgrep 16.0.0`, and `agent-browser 0.45.1`), and the native build dependencies for CTauri/CEF. From the desktop app folder:
 
 ```bash
 cd apps/bricks-desktop
@@ -127,7 +127,7 @@ npm ci
 npm run tauri dev
 ```
 
-For a release desktop bundle (preparing Cua Driver `0.73.7`, `ripgrep 16.0.0`, and building the app):
+For a release desktop bundle (preparing Cua Driver `0.79.3`, `ripgrep 16.0.0`, `agent-browser 0.45.1`, and building the app):
 
 ```bash
 cd apps/bricks-desktop
@@ -149,7 +149,7 @@ Everything is configured from the app:
 | **Agent capabilities** | **Profiles** | Built-in (`general`, `explore`, `browser`) and custom Markdown sub-agent profiles |
 | **Agent capabilities** | **Memory** | Enable long-term memory and edit, reload, or clear global and project `MEMORY.md` files |
 | **Agent capabilities** | **Skills** | Import, trust, inspect, and remove Agent Skills |
-| **Agent capabilities** | **Extensions** | Computer Use (Cua Driver `0.73.7`) and permissions |
+| **Agent capabilities** | **Extensions** | Computer Use (Cua Driver `0.79.3`) and permissions |
 | **Data and statistics** | **Usage** | Token totals, cost, streaks, activity heatmap, per-day and per-model charts, and OpenCode Go limits |
 
 Each conversation keeps its own permission policy, and active runs can be stopped at any time.

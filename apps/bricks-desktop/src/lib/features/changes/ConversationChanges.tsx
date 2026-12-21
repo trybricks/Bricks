@@ -1,24 +1,35 @@
 import { useEffect } from 'react'
+import { FileDiffIcon, XIcon } from 'lucide-react'
 import { t, useLanguage } from '$lib/i18n/i18n'
 import { changeLogDiff } from '$lib/ipc/client'
+import { Badge } from '$lib/components/ui/badge'
 import { Button } from '$lib/components/ui/button'
+import { BranchedMenu } from '$lib/components/react-bits/BranchedMenu'
 import EmptyState from '$lib/layout/EmptyState'
-import { useApp } from '$lib/state/app'
+import { app, useApp } from '$lib/state/app'
 import { useConversation } from '$lib/state/conversation'
 import { useUi } from '$lib/state/ui'
 import { changesetIdsOf, changesetLinkLabel } from '$lib/features/catalog/changeset-links'
 import { conversationChanges, type FileView } from './conversation-changes'
 import FileChangeRow from './FileChangeRow'
-import ChangeTree from './ChangeTree'
 import { buildFileTree } from './tree'
 import { useSessionJournal } from './journal'
 import { formatDateTime, kindLabel, shortId } from './format'
 import type { PatchSource } from './types'
 
+function matchesFocusedFile(entry: FileView, target: string | null | undefined): boolean {
+  if (!target) return false
+  const norm = (p: string) => p.replace(/\\/g, '/')
+  const a = norm(entry.path)
+  const b = norm(target)
+  return a === b || a.endsWith(`/${b}`) || b.endsWith(`/${a}`)
+}
+
 export function ConversationChanges() {
   useLanguage()
   const ui = useUi()
   const currentConv = useApp((s) => s.current)
+  const changesFocus = useApp((s) => s.changesFocus)
   const conv = useConversation(currentConv)
   const journal = useSessionJournal(conv?.projectId, conv?.sessionId)
 
@@ -29,8 +40,17 @@ export function ConversationChanges() {
     }
   }, [journal])
 
+  const focusedRunId = changesFocus?.runId ?? null
+  const focusedFilePath = changesFocus?.filePath ?? null
+  const focusSeq = changesFocus?.seq ?? 0
+
   const groups = conv
-    ? conversationChanges(conv.items, journal?.records ?? [], (runId) => conv.runs.get(runId)?.startedAt)
+    ? conversationChanges(
+        conv.items,
+        journal?.records ?? [],
+        (runId) => conv.runs.get(runId)?.startedAt,
+        focusedRunId ? { runId: focusedRunId, excludeSubagents: true } : undefined,
+      )
     : []
 
   const fileCount = new Set(groups.flatMap((g) => g.files.map((f) => f.path))).size
@@ -82,12 +102,39 @@ export function ConversationChanges() {
     if (!journal?.loaded) {
       return <p className="px-3 py-6 text-center text-sm text-muted-foreground">{t('common.loading')}</p>
     }
-    return null
+    return (
+      <EmptyState
+        icon={FileDiffIcon}
+        title={t('changes.noConversationChanges')}
+        description={t('changes.noConversationChangesDescription')}
+      />
+    )
   }
 
   return (
     <div className="flex flex-col gap-4">
-      <p className="text-xs text-muted-foreground">{t('common.filesChanged', { count: fileCount })}</p>
+      <div className="flex items-center justify-between gap-2">
+        <p className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+          {focusedRunId && (
+            <Badge variant="secondary" className="h-5 shrink-0 px-1.5 text-[11px] font-normal">
+              {t('changes.thisTurn')}
+            </Badge>
+          )}
+          <span className="truncate">{t('common.filesChanged', { count: fileCount })}</span>
+        </p>
+        {focusedRunId && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            className="shrink-0 gap-1 text-muted-foreground hover:text-foreground"
+            onClick={() => app.clearChangesFocus()}
+          >
+            <span>{t('changes.allTurns')}</span>
+            <XIcon className="size-3" aria-hidden="true" />
+          </Button>
+        )}
+      </div>
 
       {groups.map((group) => (
         <section
@@ -100,9 +147,9 @@ export function ConversationChanges() {
             {group.startedAt ? <time className="shrink-0 tabular-nums">{formatDateTime(group.startedAt)}</time> : null}
           </header>
           <div className="rounded-lg border border-border bg-card p-1">
-            <ChangeTree
+            <BranchedMenu
               nodes={buildFileTree(group.files, (entry) => entry.path)}
-              file={(entry, name) => {
+              renderFile={(entry, name) => {
                 const ids = changesetIdsOf(entry.operations)
                 return (
                   <FileChangeRow
@@ -114,6 +161,8 @@ export function ConversationChanges() {
                     binary={entry.binary}
                     agents={entry.agents.map((id) => t('common.agent', { profile: shortId(id) }))}
                     patches={patchesOf(entry)}
+                    defaultExpanded={matchesFocusedFile(entry, focusedFilePath)}
+                    expandSignal={focusSeq}
                     actions={
                       ids.length > 0 ? (
                         <>

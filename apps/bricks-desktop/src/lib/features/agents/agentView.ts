@@ -35,12 +35,6 @@ export function isLive(state: InstanceState): boolean {
 	return !TERMINAL_AGENT_STATES.includes(state);
 }
 
-/** The person may ask the engine to stop this agent. */
-export function canCancel(state: InstanceState): boolean {
-	return isLive(state) && state !== 'cancelling';
-}
-
-
 export { formatDuration } from '../conversation/format';
 
 const TIME = dateTimeFormat({
@@ -66,38 +60,6 @@ export function formatUsd(amount: number): string {
 
 export function formatCount(n: number): string {
 	return COUNT.format(n);
-}
-
-/** Heading of a successful engine answer to a control action. */
-export function controlDoneLabel(action: string): string {
-	switch (action) {
-		case 'cancel':
-			return t('agents.stopRequested');
-		case 'apply_changes':
-			return t('agents.changesApplied');
-		case 'discard_changes':
-			return t('agents.changesDiscarded');
-		default:
-			return t('agents.actionCompleted');
-	}
-}
-
-/** Heading of a failed engine answer; the engine's own text follows it. */
-export function controlFailedLabel(action: string): string {
-	switch (action) {
-		case 'cancel':
-			return t('agents.couldNotStop');
-		case 'apply_changes':
-			return t('common.couldNotApply');
-		case 'discard_changes':
-			return t('common.couldNotDiscard');
-		default:
-			return t('agents.actionFailed');
-	}
-}
-
-export function isolationLabel(isolation: string): string {
-	return isolation === 'worktree' ? t('agents.isolatedWorktree') : t('agents.sharedWorkspace');
 }
 
 export function terminationLabel(end: Termination | undefined): string | null {

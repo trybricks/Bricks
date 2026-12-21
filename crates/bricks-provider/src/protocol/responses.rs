@@ -12,19 +12,23 @@
 
 use super::*;
 use crate::CompletionRequest;
-use bricks_types::{Result, StopReason, StreamEvent, Usage};
+use bricks_types::{FileData, Result, StopReason, StreamPart, Usage};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 
 const PROTOCOL: &str = "responses";
 
-/// Block index of the primary block of output item `oi`.
-fn primary(oi: usize) -> usize {
-    oi * 2
+fn message_id(oi: usize) -> String {
+    format!("msg_{oi}")
 }
-/// Block index of the protocol item (verbatim copy) of output item `oi`.
-fn protocol_slot(oi: usize) -> usize {
-    oi * 2 + 1
+fn reasoning_id(oi: usize) -> String {
+    format!("reasoning_{oi}")
+}
+fn reasoning_item_id(oi: usize) -> String {
+    format!("reasoning_item_{oi}")
+}
+fn fallback_call_id(oi: usize) -> String {
+    format!("call_{oi}")
 }
 
 // ─── Request ─────────────────────────────────────────────────────────────────
@@ -53,8 +57,8 @@ pub(crate) fn build_body(ctx: &BuildCtx, req: &CompletionRequest) -> Result<Valu
         "max_output_tokens": ctx.max_tokens(req.max_tokens),
         "stream": ctx.stream,
     });
-    if let Some(system) = &req.system {
-        let s = plain_system(system);
+    if let Some(instructions) = &req.instructions {
+        let s = plain_system(instructions);
         if !s.trim().is_empty() {
             body["instructions"] = json!(s);
         }
@@ -151,32 +155,28 @@ fn push_user(out: &mut Vec<Value>, msg: &Message) -> Result<()> {
                 parts.push(json!({ "type": "input_text", "text": text }));
             }
             ContentBlock::Image { source } => {
-                let part = if let Some(id) = &source.file_id {
-                    json!({ "type": "input_image", "file_id": id })
-                } else if let Some(data) = &source.data {
-                    let mt = source.media_type.as_deref().unwrap_or("image/png");
-                    json!({ "type": "input_image", "image_url": data_url(mt, data) })
-                } else if let Some(url) = &source.url {
-                    json!({ "type": "input_image", "image_url": url })
-                } else {
-                    return Err(unsupported("an image block has no data, url or file_id"));
+                let part = match &source.data {
+                    FileData::Reference(id) => json!({ "type": "input_image", "file_id": id }),
+                    FileData::Data(data) => {
+                        let mt = source.media_type.as_deref().unwrap_or("image/png");
+                        json!({ "type": "input_image", "image_url": data_url(mt, data) })
+                    }
+                    FileData::Url(url) => json!({ "type": "input_image", "image_url": url }),
                 };
                 parts.push(part);
             }
             ContentBlock::Document { source, title, .. } => {
-                let part = if let Some(id) = &source.file_id {
-                    json!({ "type": "input_file", "file_id": id })
-                } else if let Some(data) = &source.data {
-                    let mt = source.media_type.as_deref().unwrap_or("application/pdf");
-                    json!({
-                        "type": "input_file",
-                        "filename": document_filename(title.as_deref(), Some(mt)),
-                        "file_data": data_url(mt, data),
-                    })
-                } else if let Some(url) = &source.url {
-                    json!({ "type": "input_file", "file_url": url })
-                } else {
-                    return Err(unsupported("a document block has no data, url or file_id"));
+                let part = match &source.data {
+                    FileData::Reference(id) => json!({ "type": "input_file", "file_id": id }),
+                    FileData::Data(data) => {
+                        let mt = source.media_type.as_deref().unwrap_or("application/pdf");
+                        json!({
+                            "type": "input_file",
+                            "filename": document_filename(title.as_deref(), Some(mt)),
+                            "file_data": data_url(mt, data),
+                        })
+                    }
+                    FileData::Url(url) => json!({ "type": "input_file", "file_url": url }),
                 };
                 parts.push(part);
             }
@@ -242,28 +242,34 @@ pub(crate) fn parse_usage(u: &Value) -> Usage {
     let n = |v: &Value| v.as_u64().unwrap_or(0);
     let input = n(&u["input_tokens"]);
     let cached = n(&u["input_tokens_details"]["cached_tokens"]);
-    Usage {
-        input_tokens: input.saturating_sub(cached),
-        output_tokens: n(&u["output_tokens"]),
-        cache_read_input_tokens: cached,
-        reasoning_tokens: n(&u["output_tokens_details"]["reasoning_tokens"]),
-        provider_usage: u.clone(),
-        billing: bricks_types::Billing::from_usage(u),
-        ..Default::default()
-    }
+    let output = n(&u["output_tokens"]);
+    let reasoning = n(&u["output_tokens_details"]["reasoning_tokens"]);
+    let mut usage = Usage::from_counts(input.saturating_sub(cached), output, cached, 0, reasoning);
+    usage.provider_usage = u.clone();
+    usage.billing = bricks_types::Billing::from_usage(u);
+    usage
 }
 
 // ─── Stream state machine ────────────────────────────────────────────────────
 
 enum Item {
-    Message { started: bool },
-    Reasoning { started: bool },
-    Call { started: bool, saw_delta: bool },
+    Message {
+        started: bool,
+    },
+    Reasoning {
+        started: bool,
+    },
+    Call {
+        id: String,
+        started: bool,
+        saw_delta: bool,
+    },
 }
 
 #[derive(Default)]
 pub(crate) struct StreamState {
     items: HashMap<usize, Item>,
+    call_ids: HashMap<usize, String>,
     call_args: BTreeMap<usize, String>,
     started: bool,
     has_call: bool,
@@ -276,17 +282,17 @@ impl StreamState {
         Self::default()
     }
 
-    pub fn on_data(&mut self, data: &str) -> Vec<StreamEvent> {
+    pub fn on_data(&mut self, data: &str) -> Vec<StreamPart> {
         let Ok(json) = serde_json::from_str::<Value>(data) else {
             return Vec::new();
         };
         self.on_event(&json)
     }
 
-    fn start(&mut self, out: &mut Vec<StreamEvent>, id: &str, model: &str) {
+    fn start(&mut self, out: &mut Vec<StreamPart>, id: &str, model: &str) {
         if !self.started {
             self.started = true;
-            out.push(StreamEvent::MessageStart {
+            out.push(StreamPart::StreamStart {
                 id: id.to_string(),
                 model: model.to_string(),
                 usage: None,
@@ -294,7 +300,7 @@ impl StreamState {
         }
     }
 
-    fn on_event(&mut self, ev: &Value) -> Vec<StreamEvent> {
+    fn on_event(&mut self, ev: &Value) -> Vec<StreamPart> {
         let mut out = Vec::new();
         let kind = ev["type"].as_str().unwrap_or("");
         let oi = ev["output_index"].as_u64().unwrap_or(0) as usize;
@@ -316,18 +322,18 @@ impl StreamState {
             "response.output_text.delta" | "response.refusal.delta" => {
                 if let Some(d) = ev["delta"].as_str() {
                     self.ensure_message(&mut out, oi);
-                    out.push(StreamEvent::TextDelta {
-                        index: primary(oi),
-                        text: d.to_string(),
+                    out.push(StreamPart::TextDelta {
+                        id: message_id(oi),
+                        delta: d.to_string(),
                     });
                 }
             }
             "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
                 if let Some(d) = ev["delta"].as_str() {
                     self.ensure_reasoning(&mut out, oi);
-                    out.push(StreamEvent::ThinkingDelta {
-                        index: primary(oi),
-                        thinking: d.to_string(),
+                    out.push(StreamPart::ReasoningDelta {
+                        id: reasoning_id(oi),
+                        delta: d.to_string(),
                     });
                 }
             }
@@ -336,10 +342,15 @@ impl StreamState {
                     if let Some(Item::Call { saw_delta, .. }) = self.items.get_mut(&oi) {
                         *saw_delta = true;
                     }
+                    let id = self
+                        .call_ids
+                        .get(&oi)
+                        .cloned()
+                        .unwrap_or_else(|| fallback_call_id(oi));
                     self.call_args.entry(oi).or_default().push_str(d);
-                    out.push(StreamEvent::InputJsonDelta {
-                        index: primary(oi),
-                        partial_json: d.to_string(),
+                    out.push(StreamPart::ToolInputDelta {
+                        id,
+                        delta: d.to_string(),
                     });
                 }
             }
@@ -359,7 +370,7 @@ impl StreamState {
                         msg,
                         StreamErrorKind::Server,
                     );
-                    out.push(StreamEvent::Error {
+                    out.push(StreamPart::Error {
                         message: msg.to_string(),
                         kind,
                     });
@@ -384,8 +395,8 @@ impl StreamState {
                     &msg,
                     StreamErrorKind::Server,
                 );
-                out.push(StreamEvent::Error { message: msg, kind });
-                out.push(StreamEvent::MessageStop);
+                out.push(StreamPart::Error { message: msg, kind });
+                out.push(StreamPart::Finish);
             }
             "error" => {
                 self.terminal = true;
@@ -403,14 +414,14 @@ impl StreamState {
                     &msg,
                     StreamErrorKind::Other,
                 );
-                out.push(StreamEvent::Error { message: msg, kind });
+                out.push(StreamPart::Error { message: msg, kind });
             }
             _ => {}
         }
         out
     }
 
-    fn ensure_message(&mut self, out: &mut Vec<StreamEvent>, oi: usize) {
+    fn ensure_message(&mut self, out: &mut Vec<StreamPart>, oi: usize) {
         let item = self
             .items
             .entry(oi)
@@ -419,16 +430,11 @@ impl StreamState {
             && !*started
         {
             *started = true;
-            out.push(StreamEvent::ContentBlockStart {
-                index: primary(oi),
-                block_type: "text".into(),
-                id: None,
-                name: None,
-            });
+            out.push(StreamPart::TextStart { id: message_id(oi) });
         }
     }
 
-    fn ensure_reasoning(&mut self, out: &mut Vec<StreamEvent>, oi: usize) {
+    fn ensure_reasoning(&mut self, out: &mut Vec<StreamPart>, oi: usize) {
         let item = self
             .items
             .entry(oi)
@@ -437,47 +443,64 @@ impl StreamState {
             && !*started
         {
             *started = true;
-            out.push(StreamEvent::ContentBlockStart {
-                index: primary(oi),
-                block_type: "thinking".into(),
-                id: None,
-                name: None,
+            out.push(StreamPart::ReasoningStart {
+                id: reasoning_id(oi),
+                redacted_data: None,
             });
         }
     }
 
-    fn ensure_call(&mut self, out: &mut Vec<StreamEvent>, oi: usize, item: &Value) {
+    fn ensure_call(&mut self, out: &mut Vec<StreamPart>, oi: usize, item: &Value) -> String {
+        let raw_id = item["call_id"]
+            .as_str()
+            .or_else(|| item["id"].as_str())
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let default_id = raw_id
+            .clone()
+            .or_else(|| self.call_ids.get(&oi).cloned())
+            .unwrap_or_else(|| fallback_call_id(oi));
         let entry = self.items.entry(oi).or_insert(Item::Call {
+            id: default_id.clone(),
             started: false,
             saw_delta: false,
         });
-        if let Item::Call { started, .. } = entry
-            && !*started
-        {
-            *started = true;
-            let id = item["call_id"]
-                .as_str()
-                .or_else(|| item["id"].as_str())
-                .unwrap_or("");
-            let name = item["name"].as_str().unwrap_or("");
-            out.push(StreamEvent::ContentBlockStart {
-                index: primary(oi),
-                block_type: "tool_use".into(),
-                id: Some(id.to_string()),
-                name: Some(name.to_string()),
-            });
+        if let Item::Call { id, started, .. } = entry {
+            if !*started {
+                *started = true;
+                let part_id = raw_id.unwrap_or_else(|| id.clone());
+                *id = part_id.clone();
+                self.call_ids.insert(oi, part_id.clone());
+                let name = item["name"].as_str().unwrap_or("").to_string();
+                out.push(StreamPart::ToolInputStart {
+                    id: part_id.clone(),
+                    tool_name: name,
+                    server_tool: false,
+                });
+                return part_id;
+            }
+            return id.clone();
         }
+        default_id
     }
 
-    fn item_added(&mut self, out: &mut Vec<StreamEvent>, oi: usize, item: &Value) {
+    fn item_added(&mut self, out: &mut Vec<StreamPart>, oi: usize, item: &Value) {
         match item["type"].as_str() {
             Some("message") => self.ensure_message(out, oi),
             Some("reasoning") => self.ensure_reasoning(out, oi),
             Some("function_call") => {
                 self.has_call = true;
+                let id = item["call_id"]
+                    .as_str()
+                    .or_else(|| item["id"].as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .unwrap_or_else(|| fallback_call_id(oi));
+                self.call_ids.insert(oi, id.clone());
                 self.items.insert(
                     oi,
                     Item::Call {
+                        id,
                         started: false,
                         saw_delta: false,
                     },
@@ -488,7 +511,7 @@ impl StreamState {
         }
     }
 
-    fn item_done(&mut self, out: &mut Vec<StreamEvent>, oi: usize, item: &Value) {
+    fn item_done(&mut self, out: &mut Vec<StreamPart>, oi: usize, item: &Value) {
         match item["type"].as_str() {
             Some("message") => {
                 // Servers that never sent deltas deliver the text here.
@@ -508,29 +531,31 @@ impl StreamState {
                         .unwrap_or_default();
                     if !text.is_empty() {
                         self.ensure_message(out, oi);
-                        out.push(StreamEvent::TextDelta {
-                            index: primary(oi),
-                            text,
+                        out.push(StreamPart::TextDelta {
+                            id: message_id(oi),
+                            delta: text,
                         });
                     }
                 }
                 if matches!(self.items.get(&oi), Some(Item::Message { started: true })) {
-                    out.push(StreamEvent::ContentBlockStop { index: primary(oi) });
+                    out.push(StreamPart::TextEnd { id: message_id(oi) });
                 }
             }
             Some("reasoning") => {
                 if matches!(self.items.get(&oi), Some(Item::Reasoning { started: true })) {
-                    out.push(StreamEvent::ContentBlockStop { index: primary(oi) });
+                    out.push(StreamPart::ReasoningEnd {
+                        id: reasoning_id(oi),
+                    });
                 }
-                out.push(StreamEvent::ProtocolItem {
-                    index: protocol_slot(oi),
+                out.push(StreamPart::ProtocolItem {
+                    id: reasoning_item_id(oi),
                     protocol: PROTOCOL.to_string(),
                     item: item.clone(),
                 });
             }
             Some("function_call") => {
                 self.has_call = true;
-                self.ensure_call(out, oi, item);
+                let id = self.ensure_call(out, oi, item);
                 let saw_delta = matches!(
                     self.items.get(&oi),
                     Some(Item::Call {
@@ -540,9 +565,9 @@ impl StreamState {
                 );
                 if !saw_delta && let Some(args) = item["arguments"].as_str() {
                     self.call_args.entry(oi).or_default().push_str(args);
-                    out.push(StreamEvent::InputJsonDelta {
-                        index: primary(oi),
-                        partial_json: args.to_string(),
+                    out.push(StreamPart::ToolInputDelta {
+                        id: id.clone(),
+                        delta: args.to_string(),
                     });
                 }
                 let args = self.call_args.get(&oi).map(String::as_str).unwrap_or("");
@@ -554,19 +579,19 @@ impl StreamState {
                 if routable && args_are_executable(args) {
                     self.executable_call = true;
                 }
-                out.push(StreamEvent::ContentBlockStop { index: primary(oi) });
+                out.push(StreamPart::ToolInputEnd { id });
             }
             _ => {}
         }
     }
 
-    /// The closing events for a finished response.
+    /// The closing parts for a finished response.
     fn terminal_events(
         &mut self,
         incomplete: bool,
         incomplete_reason: Option<&str>,
         usage: Option<Usage>,
-    ) -> Vec<StreamEvent> {
+    ) -> Vec<StreamPart> {
         let stop = if self.executable_call {
             // A runnable call must be dispatched whatever the status says.
             StopReason::ToolUse
@@ -581,29 +606,29 @@ impl StreamState {
             StopReason::EndTurn
         };
         vec![
-            StreamEvent::MessageDelta {
+            StreamPart::StepFinish {
                 stop_reason: Some(stop),
                 usage,
             },
-            StreamEvent::MessageStop,
+            StreamPart::Finish,
         ]
     }
 
     /// Called when the byte stream ends. A stream with no terminal event was
     /// cut off: that is an error, not a clean turn.
-    pub fn finish(&mut self) -> Vec<StreamEvent> {
+    pub fn finish(&mut self) -> Vec<StreamPart> {
         if self.terminal {
             return Vec::new();
         }
-        vec![StreamEvent::Error {
+        vec![StreamPart::Error {
             message: "stream ended without response.completed (the response is incomplete)".into(),
             kind: StreamErrorKind::Network,
         }]
     }
 }
 
-/// Convert a complete (non-streamed) response into events.
-pub(crate) fn response_to_events(json: &Value) -> Result<Vec<StreamEvent>> {
+/// Convert a complete (non-streamed) response into canonical stream parts.
+pub(crate) fn response_to_parts(json: &Value) -> Result<Vec<StreamPart>> {
     if let Some(msg) = json["error"]["message"].as_str() {
         return Err(BricksError::Provider(msg.to_string()));
     }
@@ -630,9 +655,9 @@ pub(crate) fn response_to_events(json: &Value) -> Result<Vec<StreamEvent>> {
                     .join("\n");
                 if !text.is_empty() {
                     state.ensure_reasoning(&mut out, oi);
-                    out.push(StreamEvent::ThinkingDelta {
-                        index: primary(oi),
-                        thinking: text,
+                    out.push(StreamPart::ReasoningDelta {
+                        id: reasoning_id(oi),
+                        delta: text,
                     });
                 }
                 state.item_done(&mut out, oi, item);
@@ -682,12 +707,12 @@ mod tests {
         let mut st = StreamState::new();
         let mut acc = StreamAccumulator::new();
         for e in events {
-            for ev in st.on_data(&e.to_string()) {
-                acc.process_event(ev);
+            for p in st.on_data(&e.to_string()) {
+                acc.process_part(p);
             }
         }
-        for ev in st.finish() {
-            acc.process_event(ev);
+        for p in st.finish() {
+            acc.process_part(p);
         }
         acc.into_response()
     }
@@ -695,7 +720,7 @@ mod tests {
     #[test]
     fn request_shape_is_responses_not_chat() {
         let mut r = CompletionRequest::new("expert");
-        r.system = Some("be brief".into());
+        r.instructions = Some("be brief".into());
         r.messages.push(Message::user("hi"));
         r.max_tokens = 100_000;
         r.tools.push(ToolDefinition {
@@ -878,9 +903,9 @@ mod tests {
         assert_eq!(
             (
                 u.input_tokens,
-                u.cache_read_input_tokens,
+                u.cache_read_tokens(),
                 u.output_tokens,
-                u.reasoning_tokens
+                u.reasoning_tokens()
             ),
             (300, 200, 90, 60)
         );
@@ -957,7 +982,7 @@ mod tests {
             matches!(&b[2], ContentBlock::ToolUse { id, name, input } if id == "call_1" && name == "read" && *input == json!({"path":"é"}))
         );
         assert_eq!(b.len(), 3, "no placeholder blocks");
-        assert_eq!(r.usage.reasoning_tokens, 12);
+        assert_eq!(r.usage.reasoning_tokens(), 12);
         assert_eq!(r.usage.output_tokens, 20);
     }
 
@@ -1029,16 +1054,13 @@ mod tests {
             "usage": {"input_tokens": 10, "output_tokens": 5, "input_tokens_details": {"cached_tokens": 4}}
         });
         let mut acc = StreamAccumulator::new();
-        for e in response_to_events(&resp).unwrap() {
-            acc.process_event(e);
+        for p in response_to_parts(&resp).unwrap() {
+            acc.process_part(p);
         }
         let r = acc.into_response().unwrap();
         assert_eq!(r.stop_reason, StopReason::ToolUse);
         assert_eq!(r.message.get_all_text(), "answer");
-        assert_eq!(
-            (r.usage.input_tokens, r.usage.cache_read_input_tokens),
-            (6, 4)
-        );
+        assert_eq!((r.usage.input_tokens, r.usage.cache_read_tokens()), (6, 4));
         let MessageContent::Blocks(b) = &r.message.content else {
             panic!()
         };
@@ -1046,8 +1068,8 @@ mod tests {
             b.iter()
                 .any(|x| matches!(x, ContentBlock::ProtocolItem { .. }))
         );
-        assert!(response_to_events(&json!({"error":{"message":"bad"}})).is_err());
-        assert!(response_to_events(&json!({"status":"failed"})).is_err());
+        assert!(response_to_parts(&json!({"error":{"message":"bad"}})).is_err());
+        assert!(response_to_parts(&json!({"status":"failed"})).is_err());
     }
 
     #[test]

@@ -2634,9 +2634,7 @@ async fn translate(
                     status: Some(tool_status_name(status).into()),
                 }
             }
-            AgentEvent::MessageInjected { id, text } => {
-                Event::MessageInjected { id: Some(id), text }
-            }
+            AgentEvent::MessageInjected { id, text } => Event::MessageInjected { id, text },
             AgentEvent::TurnComplete { usage, .. } => {
                 turns += 1;
                 Event::Usage {

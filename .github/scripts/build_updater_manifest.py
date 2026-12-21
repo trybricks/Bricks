@@ -66,7 +66,7 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--assets-dir", required=True, type=pathlib.Path)
     parser.add_argument("--version", required=True)
     parser.add_argument("--tag", required=True)
-    parser.add_argument("--repo", default="AshlarAI/Bricks")
+    parser.add_argument("--repo", default="trybricks/Bricks")
     parser.add_argument(
         "--pub-date",
         default=dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),

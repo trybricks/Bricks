@@ -99,44 +99,39 @@ impl Provider for SpyProvider {
         let (tx, rx) = mpsc::channel(32);
         tokio::spawn(async move {
             let _ = tx
-                .send(StreamEvent::MessageStart {
+                .send(StreamPart::StreamStart {
                     id: "m".into(),
                     model: "spy".into(),
                     usage: None,
                 })
                 .await;
-            let mut index = 0;
             if let Some(t) = step.text {
+                let id = "t0".to_string();
+                let _ = tx.send(StreamPart::TextStart { id: id.clone() }).await;
                 let _ = tx
-                    .send(StreamEvent::ContentBlockStart {
-                        index,
-                        block_type: "text".into(),
-                        id: None,
-                        name: None,
+                    .send(StreamPart::TextDelta {
+                        id: id.clone(),
+                        delta: t,
                     })
                     .await;
-                let _ = tx.send(StreamEvent::TextDelta { index, text: t }).await;
-                let _ = tx.send(StreamEvent::ContentBlockStop { index }).await;
-                index += 1;
+                let _ = tx.send(StreamPart::TextEnd { id }).await;
             }
             let has_calls = !step.calls.is_empty();
             for (id, name, input) in step.calls {
                 let _ = tx
-                    .send(StreamEvent::ContentBlockStart {
-                        index,
-                        block_type: "tool_use".into(),
-                        id: Some(id),
-                        name: Some(name),
+                    .send(StreamPart::ToolInputStart {
+                        id: id.clone(),
+                        tool_name: name,
+                        server_tool: false,
                     })
                     .await;
                 let _ = tx
-                    .send(StreamEvent::InputJsonDelta {
-                        index,
-                        partial_json: input.to_string(),
+                    .send(StreamPart::ToolInputDelta {
+                        id: id.clone(),
+                        delta: input.to_string(),
                     })
                     .await;
-                let _ = tx.send(StreamEvent::ContentBlockStop { index }).await;
-                index += 1;
+                let _ = tx.send(StreamPart::ToolInputEnd { id }).await;
             }
             let stop = step.stop.unwrap_or(if has_calls {
                 StopReason::ToolUse
@@ -144,7 +139,7 @@ impl Provider for SpyProvider {
                 StopReason::EndTurn
             });
             let _ = tx
-                .send(StreamEvent::MessageDelta {
+                .send(StreamPart::StepFinish {
                     stop_reason: Some(stop),
                     usage: Some(Usage {
                         input_tokens: 10,
@@ -153,7 +148,7 @@ impl Provider for SpyProvider {
                     }),
                 })
                 .await;
-            let _ = tx.send(StreamEvent::MessageStop).await;
+            let _ = tx.send(StreamPart::Finish).await;
         });
         Ok(CompletionStream::new(rx))
     }
@@ -247,13 +242,7 @@ async fn an_image_only_prompt_is_sent() {
     let input = UserInput {
         text: "  ".into(),
         attachments: vec![ContentBlock::Image {
-            source: ImageSource {
-                source_type: "base64".into(),
-                media_type: Some("image/png".into()),
-                data: Some("iVBORw0KGgo=".into()),
-                url: None,
-                file_id: None,
-            },
+            source: FilePart::from_data(Some("image/png".into()), "iVBORw0KGgo="),
         }],
         skills: Vec::new(),
     };

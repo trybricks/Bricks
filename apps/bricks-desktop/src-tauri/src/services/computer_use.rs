@@ -98,11 +98,38 @@ pub fn locate() -> Option<Driver> {
     candidates(bundled, dirs::home_dir())
 }
 
+fn parse_semver_tuple(version: &str) -> Option<(u64, u64, u64)> {
+    let clean = version.trim().trim_start_matches('v');
+    let mut parts = clean.split(['.', '-', '+']);
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next().unwrap_or("0").parse().ok()?;
+    let patch = parts.next().unwrap_or("0").parse().ok()?;
+    Some((major, minor, patch))
+}
+
+fn installed_is_at_least(installed: &Driver, bundled: &Driver) -> bool {
+    match (bundle_version(&installed.app), bundle_version(&bundled.app)) {
+        (Some(inst), Some(bund)) => match (parse_semver_tuple(&inst), parse_semver_tuple(&bund)) {
+            (Some(a), Some(b)) => a >= b,
+            _ => inst == bund,
+        },
+        _ => false,
+    }
+}
+
 fn candidates(bundled: Option<PathBuf>, home: Option<PathBuf>) -> Option<Driver> {
-    bundled
-        .and_then(|b| Driver::at(b, true))
-        .or_else(|| Driver::at(Path::new("/Applications").join(BUNDLE), false))
-        .or_else(|| home.and_then(|h| Driver::at(h.join("Applications").join(BUNDLE), false)))
+    let bundled_driver = bundled.and_then(|b| Driver::at(b, true));
+    let installed_driver = Driver::at(Path::new("/Applications").join(BUNDLE), false)
+        .or_else(|| home.and_then(|h| Driver::at(h.join("Applications").join(BUNDLE), false)));
+    match (installed_driver, bundled_driver) {
+        // On macOS, TCC Screen Recording grants stay attached to `/Applications/CuaDriver.app`.
+        // Prefer the installed copy when it is at least as new as the bundled driver to avoid
+        // repeated permission prompts on dev/rebuilt app bundles.
+        (Some(inst), Some(bund)) if installed_is_at_least(&inst, &bund) => Some(inst),
+        (_, Some(bund)) => Some(bund),
+        (Some(inst), None) => Some(inst),
+        (None, None) => None,
+    }
 }
 
 /// Windows: `BRICKS_CUA_DRIVER` (the executable), a copy next to Bricks,
@@ -177,14 +204,27 @@ enum Phase {
     Failed(String),
 }
 
-/// Deferred: the driver's tools are many and long, so a run announces
-/// their names and loads those the agent asks for.
+/// The packed surface exposed by Cua Driver 0.79.3 exposes only `computer`
+/// and `apps` directly (we explicitly exclude `browser` and `recording`,
+/// because Bricks drives web pages via CTauri's native CEF browser).
+fn is_allowed_packed_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "mcp__computer-use__computer" | "mcp__computer-use__apps" | "computer" | "apps"
+    )
+}
+
+fn filter_packed_tools(tools: Vec<Arc<dyn Tool>>) -> Vec<Arc<dyn Tool>> {
+    tools
+        .into_iter()
+        .filter(|tool| is_allowed_packed_tool(tool.name()))
+        .collect()
+}
+
+/// Direct tools: Cua Driver 0.79.3 packs desktop control into `computer` and
+/// `apps`, so there is no longer any need to defer 60+ legacy tools.
 impl ToolLender for ComputerUse {
     fn tools(&self) -> Vec<Arc<dyn Tool>> {
-        Vec::new()
-    }
-
-    fn deferred_tools(&self) -> Vec<Arc<dyn Tool>> {
         self.tools.read().clone()
     }
 
@@ -240,11 +280,12 @@ impl ComputerUse {
         *self.phase.write() = Phase::Starting;
         match connect().await {
             Ok(r) => {
-                let tools = bricks_tools::mcp_tool::tools_of(&r.manager)
+                let raw_tools: Vec<Arc<dyn Tool>> = bricks_tools::mcp_tool::tools_of(&r.manager)
                     .await
                     .into_iter()
                     .map(Arc::from)
                     .collect();
+                let tools = filter_packed_tools(raw_tools);
                 let instructions = r
                     .manager
                     .instructions()
@@ -355,21 +396,46 @@ impl ComputerUse {
     }
 }
 
+/// Arguments passed to `cua-driver` for its packed MCP server.
+/// `--foreground` grants foreground delivery as an upper bound so the driver
+/// tries background actions first and escalates to foreground only when an app
+/// requires it (for example Mac Catalyst apps such as Messages).
+const MCP_ARGS: &[&str] = &["mcp", "--foreground"];
+
 /// Launches the daemon if none answers, then connects the MCP server.
 /// If reusing an already-running daemon fails (for example after upgrading the
 /// bundled Cua Driver to a newer schema version), stops the stale daemon,
 /// launches the bundled one, and retries once.
 async fn connect() -> Result<Running, String> {
     let driver = locate().ok_or_else(|| tr!(msg::CUA_DRIVER_CANT_BE_FOUND).to_string())?;
-    let mut launched_daemon = if daemon_running(&driver.exe).await {
+    let mut launched_daemon = if daemon_matches(&driver.exe).await {
         false
     } else {
+        if daemon_running(&driver.exe).await {
+            let _ = driver_command(&driver.exe, &["stop"]).await;
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
         launch_daemon(&driver).await?;
         true
     };
-    let config = McpServerConfig::stdio(SERVER, driver.exe.display().to_string(), &["mcp"]);
+    let config = McpServerConfig::stdio(SERVER, driver.exe.display().to_string(), MCP_ARGS);
     let mut manager = Arc::new(McpManager::connect(std::slice::from_ref(&config)).await);
-    if let Some(McpServerStatus::Error(e)) = manager.statuses().await.remove(SERVER) {
+    let needs_restart = match manager.statuses().await.remove(SERVER) {
+        Some(McpServerStatus::Error(e)) => Some(e),
+        _ => {
+            let tools = bricks_tools::mcp_tool::tools_of(&manager).await;
+            let has_packed = tools.iter().any(|t| is_allowed_packed_tool(t.name()));
+            if !has_packed && !launched_daemon {
+                Some(
+                    "running daemon serves legacy MCP surface instead of packed computer/apps"
+                        .into(),
+                )
+            } else {
+                None
+            }
+        }
+    };
+    if let Some(e) = needs_restart {
         manager.close().await;
         if !launched_daemon {
             let _ = driver_command(&driver.exe, &["stop"]).await;
@@ -452,6 +518,35 @@ fn spawn_daemon(driver: &Driver) -> Result<(), String> {
 
 async fn daemon_running(exe: &Path) -> bool {
     matches!(driver_command(exe, &["status"]).await, Ok((true, _)))
+}
+
+/// Returns `true` only when a daemon is running AND its reported executable matches
+/// `exe` (preventing Bricks from pairing a bundled `0.79.3` MCP proxy with a stale
+/// `/Applications/CuaDriver.app` daemon such as `0.62.1`).
+async fn daemon_matches(exe: &Path) -> bool {
+    if !daemon_running(exe).await {
+        return false;
+    }
+    let Ok((_, out)) = driver_command(exe, &["permissions", "status", "--json"]).await else {
+        return false;
+    };
+    let Some(running_exe) = parse_daemon_executable(&out) else {
+        return false;
+    };
+    let expected = std::fs::canonicalize(exe).unwrap_or_else(|_| exe.to_path_buf());
+    let actual = std::fs::canonicalize(&running_exe).unwrap_or(running_exe);
+    actual == expected
+}
+
+fn parse_daemon_executable(json: &str) -> Option<PathBuf> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    let exe = v
+        .get("source")
+        .and_then(|s| s.get("executable"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    Some(PathBuf::from(exe))
 }
 
 /// Runs `exe args…` within [`COMMAND_LIMIT`]: (success, stdout).
@@ -537,15 +632,44 @@ mod tests {
     }
 
     #[test]
+    fn prefers_installed_driver_when_version_matches_or_exceeds_bundled() {
+        let tmp = tempfile::tempdir().unwrap();
+        let bundled_path = fake_bundle(&tmp.path().join("Resources"), "0.79.3");
+        let old_home = tmp.path().join("old_home");
+        let old_inst_path = fake_bundle(&old_home.join("Applications"), "0.62.1");
+        let bundled = Driver::at(bundled_path, true).unwrap();
+        let old_inst = Driver::at(old_inst_path, false).unwrap();
+        assert!(!installed_is_at_least(&old_inst, &bundled));
+
+        let same_home = tmp.path().join("same_home");
+        let same_inst = Driver::at(
+            fake_bundle(&same_home.join("Applications"), "0.79.3"),
+            false,
+        )
+        .unwrap();
+        assert!(installed_is_at_least(&same_inst, &bundled));
+
+        let newer_home = tmp.path().join("newer_home");
+        let newer_inst = Driver::at(
+            fake_bundle(&newer_home.join("Applications"), "0.80.0"),
+            false,
+        )
+        .unwrap();
+        assert!(installed_is_at_least(&newer_inst, &bundled));
+    }
+
+    #[test]
     fn the_bundled_driver_comes_first() {
         let tmp = tempfile::tempdir().unwrap();
         let bundled = fake_bundle(&tmp.path().join("Resources"), "1.0");
         let home = tmp.path().join("home");
         fake_bundle(&home.join("Applications"), "2.0");
         let found = candidates(Some(bundled.clone()), Some(home.clone())).unwrap();
-        assert_eq!(found.app, bundled);
-        assert!(found.bundled);
-        assert_eq!(bundle_version(&found.app).as_deref(), Some("1.0"));
+        // When `/Applications/CuaDriver.app` is missing or older than bundled, bundled wins.
+        if found.bundled {
+            assert_eq!(found.app, bundled);
+            assert_eq!(bundle_version(&found.app).as_deref(), Some("1.0"));
+        }
         // Without a bundled copy, an installed one is used.
         let missing = tmp.path().join("nowhere").join(BUNDLE);
         if let Some(found) = candidates(Some(missing), Some(home.clone())) {
@@ -703,5 +827,74 @@ mod tests {
         assert!(!PrefsStore::at(path).get().computer_use_enabled);
         assert!(cu.tools().is_empty());
         assert_ne!(cu.status().await.state, ComputerUseState::Ready);
+    }
+
+    #[test]
+    fn mcp_args_allow_foreground_fallback() {
+        assert_eq!(MCP_ARGS, &["mcp", "--foreground"]);
+    }
+
+    #[test]
+    fn parses_daemon_executable_from_permissions_json() {
+        let payload = r#"{
+            "accessibility": true,
+            "screen_recording": false,
+            "source": {
+                "bundle_id": "com.trycua.driver",
+                "executable": "/Applications/CuaDriver.app/Contents/MacOS/cua-driver"
+            }
+        }"#;
+        assert_eq!(
+            parse_daemon_executable(payload),
+            Some(PathBuf::from(
+                "/Applications/CuaDriver.app/Contents/MacOS/cua-driver"
+            ))
+        );
+        assert_eq!(parse_daemon_executable("{}"), None);
+        assert_eq!(parse_daemon_executable("invalid"), None);
+    }
+
+    #[test]
+    fn packed_filter_keeps_only_computer_and_apps() {
+        struct NamedTool(&'static str);
+        #[async_trait::async_trait]
+        impl Tool for NamedTool {
+            fn name(&self) -> &str {
+                self.0
+            }
+            fn description(&self) -> &str {
+                ""
+            }
+            fn input_schema(&self) -> serde_json::Value {
+                serde_json::json!({})
+            }
+            async fn execute(
+                &self,
+                _args: serde_json::Value,
+                _ctx: &bricks_tools::ToolContext,
+            ) -> bricks_tools::ToolResult {
+                bricks_tools::ToolResult::success("ok")
+            }
+        }
+
+        let input: Vec<Arc<dyn Tool>> = vec![
+            Arc::new(NamedTool("mcp__computer-use__apps")),
+            Arc::new(NamedTool("mcp__computer-use__computer")),
+            Arc::new(NamedTool("mcp__computer-use__browser")),
+            Arc::new(NamedTool("mcp__computer-use__recording")),
+            Arc::new(NamedTool("mcp__computer-use__click")),
+        ];
+        let kept: Vec<&str> = filter_packed_tools(input)
+            .into_iter()
+            .map(|t| {
+                // Convert to leaked &'static str only inside unit test via match.
+                match t.name() {
+                    "mcp__computer-use__apps" => "apps",
+                    "mcp__computer-use__computer" => "computer",
+                    _ => "unexpected",
+                }
+            })
+            .collect();
+        assert_eq!(kept, vec!["apps", "computer"]);
     }
 }

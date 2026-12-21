@@ -328,7 +328,7 @@ impl Provider for MockCodingProvider {
             let cache_read = if turn > 0 { base_input / 3 } else { 0 };
 
             let _ = tx
-                .send(StreamEvent::MessageStart {
+                .send(StreamPart::StreamStart {
                     id: format!("msg_{turn}"),
                     model: "claude-sonnet-4-6".into(),
                     usage: None,
@@ -338,22 +338,20 @@ impl Provider for MockCodingProvider {
             match turn {
                 0 => {
                     // Turn 1: Write todo.py
+                    let text_id = format!("text_{turn}");
                     let _ = tx
-                        .send(StreamEvent::ContentBlockStart {
-                            index: 0,
-                            block_type: "text".into(),
-                            id: None,
-                            name: None,
+                        .send(StreamPart::TextStart {
+                            id: text_id.clone(),
                         })
                         .await;
                     let _ = tx
-                        .send(StreamEvent::TextDelta {
-                            index: 0,
-                            text: "I'll create the todo CLI app. Let me write `todo.py` first.\n"
+                        .send(StreamPart::TextDelta {
+                            id: text_id.clone(),
+                            delta: "I'll create the todo CLI app. Let me write `todo.py` first.\n"
                                 .into(),
                         })
                         .await;
-                    let _ = tx.send(StreamEvent::ContentBlockStop { index: 0 }).await;
+                    let _ = tx.send(StreamPart::TextEnd { id: text_id }).await;
 
                     // Tool use: Write todo.py
                     let file_path = ws.join("todo.py").display().to_string();
@@ -361,159 +359,146 @@ impl Provider for MockCodingProvider {
                         "file_path": file_path,
                         "content": TODO_PY,
                     });
+                    let tool_id = "tu_write1".to_string();
                     let _ = tx
-                        .send(StreamEvent::ContentBlockStart {
-                            index: 1,
-                            block_type: "tool_use".into(),
-                            id: Some("tu_write1".into()),
-                            name: Some("Write".into()),
+                        .send(StreamPart::ToolInputStart {
+                            id: tool_id.clone(),
+                            tool_name: "Write".into(),
+                            server_tool: false,
                         })
                         .await;
                     let _ = tx
-                        .send(StreamEvent::InputJsonDelta {
-                            index: 1,
-                            partial_json: serde_json::to_string(&tool_input).unwrap(),
+                        .send(StreamPart::ToolInputDelta {
+                            id: tool_id.clone(),
+                            delta: serde_json::to_string(&tool_input).unwrap(),
                         })
                         .await;
-                    let _ = tx.send(StreamEvent::ContentBlockStop { index: 1 }).await;
+                    let _ = tx.send(StreamPart::ToolInputEnd { id: tool_id }).await;
 
                     let output_tokens = 1250;
                     let cost =
                         (base_input as f64 / 1e6) * 3.0 + (output_tokens as f64 / 1e6) * 15.0;
                     let _ = tx
-                        .send(StreamEvent::MessageDelta {
+                        .send(StreamPart::StepFinish {
                             stop_reason: Some(StopReason::ToolUse),
                             usage: Some(Usage {
-                                input_tokens: base_input - cache_read,
-                                output_tokens,
-                                total_tokens: base_input + output_tokens,
-                                cache_creation_input_tokens: 1200,
-                                cache_read_input_tokens: cache_read,
                                 cost_usd: Some(cost),
-                                ..Default::default()
+                                ..Usage::from_counts(
+                                    base_input - cache_read,
+                                    output_tokens,
+                                    cache_read,
+                                    1200,
+                                    0,
+                                )
                             }),
                         })
                         .await;
                 }
                 1 => {
                     // Turn 2: Write README.md
+                    let text_id = format!("text_{turn}");
                     let _ = tx
-                        .send(StreamEvent::ContentBlockStart {
-                            index: 0,
-                            block_type: "text".into(),
-                            id: None,
-                            name: None,
+                        .send(StreamPart::TextStart {
+                            id: text_id.clone(),
                         })
                         .await;
                     let _ = tx
-                        .send(StreamEvent::TextDelta {
-                            index: 0,
-                            text: "Now I'll create a README.md.\n".into(),
+                        .send(StreamPart::TextDelta {
+                            id: text_id.clone(),
+                            delta: "Now I'll create a README.md.\n".into(),
                         })
                         .await;
-                    let _ = tx.send(StreamEvent::ContentBlockStop { index: 0 }).await;
+                    let _ = tx.send(StreamPart::TextEnd { id: text_id }).await;
 
                     let file_path = ws.join("README.md").display().to_string();
                     let tool_input = serde_json::json!({
                         "file_path": file_path,
                         "content": README_CONTENT,
                     });
+                    let tool_id = "tu_write2".to_string();
                     let _ = tx
-                        .send(StreamEvent::ContentBlockStart {
-                            index: 1,
-                            block_type: "tool_use".into(),
-                            id: Some("tu_write2".into()),
-                            name: Some("Write".into()),
+                        .send(StreamPart::ToolInputStart {
+                            id: tool_id.clone(),
+                            tool_name: "Write".into(),
+                            server_tool: false,
                         })
                         .await;
                     let _ = tx
-                        .send(StreamEvent::InputJsonDelta {
-                            index: 1,
-                            partial_json: serde_json::to_string(&tool_input).unwrap(),
+                        .send(StreamPart::ToolInputDelta {
+                            id: tool_id.clone(),
+                            delta: serde_json::to_string(&tool_input).unwrap(),
                         })
                         .await;
-                    let _ = tx.send(StreamEvent::ContentBlockStop { index: 1 }).await;
+                    let _ = tx.send(StreamPart::ToolInputEnd { id: tool_id }).await;
 
                     let output_tokens = 380;
                     let cost =
                         (base_input as f64 / 1e6) * 3.0 + (output_tokens as f64 / 1e6) * 15.0;
                     let _ = tx
-                        .send(StreamEvent::MessageDelta {
+                        .send(StreamPart::StepFinish {
                             stop_reason: Some(StopReason::ToolUse),
                             usage: Some(Usage {
-                                input_tokens: base_input - cache_read,
-                                output_tokens: 380,
-                                total_tokens: base_input + 380,
-                                cache_read_input_tokens: cache_read,
                                 cost_usd: Some(cost),
-                                ..Default::default()
+                                ..Usage::from_counts(base_input - cache_read, 380, cache_read, 0, 0)
                             }),
                         })
                         .await;
                 }
                 2 => {
                     // Turn 3: Verify with python3
+                    let text_id = format!("text_{turn}");
                     let _ = tx
-                        .send(StreamEvent::ContentBlockStart {
-                            index: 0,
-                            block_type: "text".into(),
-                            id: None,
-                            name: None,
+                        .send(StreamPart::TextStart {
+                            id: text_id.clone(),
                         })
                         .await;
                     let _ = tx
-                        .send(StreamEvent::TextDelta {
-                            index: 0,
-                            text: "Let me verify the Python syntax.\n".into(),
+                        .send(StreamPart::TextDelta {
+                            id: text_id.clone(),
+                            delta: "Let me verify the Python syntax.\n".into(),
                         })
                         .await;
-                    let _ = tx.send(StreamEvent::ContentBlockStop { index: 0 }).await;
+                    let _ = tx.send(StreamPart::TextEnd { id: text_id }).await;
 
                     let py_path = ws.join("todo.py").display().to_string();
                     let tool_input = serde_json::json!({
                         "command": format!("python3 -c \"import ast; ast.parse(open('{}').read()); print('Syntax OK')\"", py_path),
                     });
+                    let tool_id = "tu_bash1".to_string();
                     let _ = tx
-                        .send(StreamEvent::ContentBlockStart {
-                            index: 1,
-                            block_type: "tool_use".into(),
-                            id: Some("tu_bash1".into()),
-                            name: Some("Bash".into()),
+                        .send(StreamPart::ToolInputStart {
+                            id: tool_id.clone(),
+                            tool_name: "Bash".into(),
+                            server_tool: false,
                         })
                         .await;
                     let _ = tx
-                        .send(StreamEvent::InputJsonDelta {
-                            index: 1,
-                            partial_json: serde_json::to_string(&tool_input).unwrap(),
+                        .send(StreamPart::ToolInputDelta {
+                            id: tool_id.clone(),
+                            delta: serde_json::to_string(&tool_input).unwrap(),
                         })
                         .await;
-                    let _ = tx.send(StreamEvent::ContentBlockStop { index: 1 }).await;
+                    let _ = tx.send(StreamPart::ToolInputEnd { id: tool_id }).await;
 
                     let output_tokens = 195;
                     let cost =
                         (base_input as f64 / 1e6) * 3.0 + (output_tokens as f64 / 1e6) * 15.0;
                     let _ = tx
-                        .send(StreamEvent::MessageDelta {
+                        .send(StreamPart::StepFinish {
                             stop_reason: Some(StopReason::ToolUse),
                             usage: Some(Usage {
-                                input_tokens: base_input - cache_read,
-                                output_tokens: 195,
-                                total_tokens: base_input + 195,
-                                cache_read_input_tokens: cache_read,
                                 cost_usd: Some(cost),
-                                ..Default::default()
+                                ..Usage::from_counts(base_input - cache_read, 195, cache_read, 0, 0)
                             }),
                         })
                         .await;
                 }
                 _ => {
                     // Turn 4: Final summary
+                    let text_id = format!("text_{turn}");
                     let _ = tx
-                        .send(StreamEvent::ContentBlockStart {
-                            index: 0,
-                            block_type: "text".into(),
-                            id: None,
-                            name: None,
+                        .send(StreamPart::TextStart {
+                            id: text_id.clone(),
                         })
                         .await;
                     let summary = "I've created the Python todo CLI application:\n\n\
@@ -529,35 +514,31 @@ impl Provider for MockCodingProvider {
                     let summary_chars: Vec<char> = summary.chars().collect();
                     for chunk in summary_chars.chunks(50) {
                         let _ = tx
-                            .send(StreamEvent::TextDelta {
-                                index: 0,
-                                text: chunk.iter().collect(),
+                            .send(StreamPart::TextDelta {
+                                id: text_id.clone(),
+                                delta: chunk.iter().collect(),
                             })
                             .await;
                         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
                     }
-                    let _ = tx.send(StreamEvent::ContentBlockStop { index: 0 }).await;
+                    let _ = tx.send(StreamPart::TextEnd { id: text_id }).await;
 
                     let output_tokens = 285;
                     let cost =
                         (base_input as f64 / 1e6) * 3.0 + (output_tokens as f64 / 1e6) * 15.0;
                     let _ = tx
-                        .send(StreamEvent::MessageDelta {
+                        .send(StreamPart::StepFinish {
                             stop_reason: Some(StopReason::EndTurn),
                             usage: Some(Usage {
-                                input_tokens: base_input - cache_read,
-                                output_tokens: 285,
-                                total_tokens: base_input + 285,
-                                cache_read_input_tokens: cache_read,
                                 cost_usd: Some(cost),
-                                ..Default::default()
+                                ..Usage::from_counts(base_input - cache_read, 285, cache_read, 0, 0)
                             }),
                         })
                         .await;
                 }
             }
 
-            let _ = tx.send(StreamEvent::MessageStop).await;
+            let _ = tx.send(StreamPart::Finish).await;
         });
 
         Ok(CompletionStream::new(rx))

@@ -3,7 +3,7 @@
 // the main conversation with the same components. Built from the steps the
 // parent conversation keeps for it (`AgentInfo.log`); nothing is sent from it.
 import { t } from '$lib/i18n/i18n'
-import type { Envelope, Snapshot } from '$lib/ipc/engine'
+import type { Envelope, Snapshot, Usage } from '$lib/ipc/engine'
 import { Conversation, type AgentInfo, type AgentStep } from '$lib/state/conversation'
 import { SCHEMA_VERSION } from '$lib/ipc/engine'
 
@@ -20,13 +20,18 @@ export function agentName(agent: Pick<AgentInfo, 'spawn'>): string {
 
 /** The branch of `agent`, as it stands now. */
 export function agentBranch(parent: Conversation, agent: AgentInfo): Conversation {
-  const zero = {
+  const zero: Usage = {
     input_tokens: 0,
     output_tokens: 0,
-    total_tokens: 0,
-    cache_creation_input_tokens: 0,
-    cache_read_input_tokens: 0,
-    reasoning_tokens: 0,
+    input_token_details: {
+      no_cache_tokens: 0,
+      cache_read_tokens: 0,
+      cache_write_tokens: 0,
+    },
+    output_token_details: {
+      text_tokens: 0,
+      reasoning_tokens: 0,
+    },
   }
   const snapshot = {
     session_id: parent.sessionId,

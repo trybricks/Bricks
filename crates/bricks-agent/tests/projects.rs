@@ -209,7 +209,13 @@ async fn resuming_another_projects_session_loads_that_project() {
     assert_eq!(std::fs::read_to_string(b.join("rel.txt")).unwrap(), "b");
     assert!(!w.dir("A").join("rel.txt").exists());
     let reqs = w.script.requests();
-    let sys = reqs.last().unwrap().1.system.clone().unwrap_or_default();
+    let sys = reqs
+        .last()
+        .unwrap()
+        .1
+        .instructions
+        .clone()
+        .unwrap_or_default();
     assert!(
         sys.contains("PROJECT-B") && !sys.contains("PROJECT-A"),
         "{sys}"

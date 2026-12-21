@@ -299,13 +299,6 @@ pub fn tool_shell(
     config: &ShellConfig,
     ext: &crate::Extensions,
 ) -> Option<(Option<PathBuf>, bool)> {
-    #[cfg(feature = "vms")]
-    if ext
-        .get::<std::sync::Arc<dyn bricks_vms::Sandbox>>()
-        .is_some()
-    {
-        return Some((None, false));
-    }
     let _ = ext;
     // Outside a sandbox, Bash runs only on Unix (elsewhere the tool refuses
     // every command): no shell to announce. On Windows the `bash` on `PATH`

@@ -1,0 +1,230 @@
+@layer components {
+  .key-reveal {
+    --kr-accent: var(--success, #91dfbf);
+    --kr-ink: var(--foreground);
+    --kr-surface: var(--background);
+    position: relative;
+    display: flex;
+    align-items: center;
+    padding: 5px 5px 5px 12px;
+    box-sizing: border-box;
+    gap: 5px;
+    max-width: 100%;
+    min-height: 46px;
+    background: var(--kr-surface);
+    color: var(--kr-ink);
+    font-family: inherit;
+    font-size: 14px;
+    line-height: 1;
+    box-shadow:
+      0 2px 6px #0000000a,
+      0 0 0 1px var(--border, light-dark(#00000010, transparent));
+    transition:
+      box-shadow 150ms ease,
+      background-color 150ms ease,
+      opacity 150ms ease;
+  }
+
+  .dark .key-reveal {
+    --kr-surface: color-mix(in oklch, var(--input) 26%, var(--background));
+    box-shadow:
+      0 2px 8px #00000028,
+      0 0 0 1px color-mix(in oklch, var(--border) 70%, transparent);
+  }
+
+  .key-reveal:focus-within {
+    box-shadow:
+      0 0 0 1px var(--ring),
+      0 0 0 3px color-mix(in oklch, var(--ring) 25%, transparent);
+  }
+
+  .key-reveal[data-invalid='true'] {
+    box-shadow: 0 0 0 1px var(--destructive);
+  }
+
+  .key-reveal[data-invalid='true']:focus-within {
+    box-shadow:
+      0 0 0 1px var(--destructive),
+      0 0 0 3px color-mix(in oklch, var(--destructive) 22%, transparent);
+  }
+
+  .key-reveal[data-disabled='true'] {
+    opacity: 0.5;
+  }
+
+  .key-reveal__icon {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    pointer-events: none;
+  }
+
+  .key-reveal__lead-icon {
+    padding: 0 2px;
+  }
+
+  .key-reveal__text {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    min-width: 0;
+    flex: 1;
+    padding: 6px;
+    line-height: 20px;
+    letter-spacing: 0;
+    font-family: var(--code-font-family, ui-monospace, SFMono-Regular, Consolas, monospace);
+    font-size: 13.5px;
+    user-select: none;
+    overflow-wrap: anywhere;
+  }
+
+  .key-reveal__text-button {
+    border: 0;
+    background: transparent;
+    color: inherit;
+    text-align: left;
+    cursor: text;
+    border-radius: calc(var(--kr-button, 11px) - 2px);
+    outline: none;
+  }
+
+  .key-reveal__text-button:focus-visible {
+    box-shadow: 0 0 0 1px color-mix(in srgb, currentColor 40%, transparent);
+  }
+
+  .key-reveal__cell {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.04ch;
+    height: 20px;
+  }
+
+  .key-reveal__digit {
+    display: block;
+  }
+
+  .key-reveal__dot {
+    display: block;
+    width: 4px;
+    height: 4px;
+    background: currentColor;
+    border-radius: 999px;
+    opacity: 0.63;
+  }
+
+  .key-reveal__input {
+    flex: 1 1 auto;
+    min-width: 0;
+    height: 34px;
+    padding: 0 6px;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font-family: var(--code-font-family, ui-monospace, SFMono-Regular, Consolas, monospace);
+    font-size: 13.5px;
+    line-height: 20px;
+    outline: none;
+  }
+
+  .key-reveal__input::placeholder {
+    color: var(--muted-foreground);
+    font-family: var(--ui-font-family, inherit);
+  }
+
+  .key-reveal__input:disabled {
+    cursor: not-allowed;
+  }
+
+  .key-reveal__sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .key-reveal__actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+
+  .key-reveal__button {
+    position: relative;
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    cursor: pointer;
+    width: 34px;
+    height: 34px;
+    padding: 0;
+    outline-offset: 2px;
+    background: color-mix(in srgb, currentColor 6%, transparent);
+    transition: background 0.15s;
+    border: 0;
+    border-radius: var(--kr-button, 11px);
+    color: inherit;
+    touch-action: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+
+  .key-reveal__button:hover:not(:disabled) {
+    background: color-mix(in srgb, currentColor 12%, transparent);
+  }
+
+  .key-reveal__button:active:not(:disabled) {
+    background: color-mix(in srgb, currentColor 17%, transparent);
+  }
+
+  .key-reveal__button:focus-visible {
+    outline: 1px solid color-mix(in srgb, currentColor 45%, transparent);
+  }
+
+  .key-reveal__button:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .key-reveal__timer {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    opacity: 0.8;
+  }
+
+  .key-reveal__feedback {
+    display: flex;
+    position: absolute;
+    right: 0;
+    bottom: calc(100% + 7px);
+    pointer-events: none;
+    z-index: 20;
+  }
+
+  .key-reveal__bubble {
+    display: block;
+    padding: 8px 11px;
+    border-radius: 10px;
+    background: var(--popover, var(--kr-surface));
+    color: var(--popover-foreground, var(--kr-ink));
+    font-size: 12px;
+    font-weight: 500;
+    box-shadow:
+      0 4px 14px #00000018,
+      0 0 0 1px var(--border, transparent);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .key-reveal,
+    .key-reveal__button {
+      transition: none;
+    }
+  }
+}

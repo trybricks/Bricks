@@ -248,7 +248,8 @@ async fn log_is_paginated_newest_first() {
 
     let commit = ops::log(d, 1, 0).await.unwrap().remove(0);
     assert_eq!(commit.author, "Test");
-    assert!(commit.at > 0);
+    // Must be Unix milliseconds, not seconds (which displayed as January 1970).
+    assert!(commit.at >= 1_000_000_000_000);
     assert_eq!(commit.short.len(), 7);
     assert_eq!(commit.hash.len(), 40);
 }

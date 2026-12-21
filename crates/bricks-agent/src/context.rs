@@ -239,18 +239,18 @@ pub struct SessionTotals {
 }
 
 impl SessionTotals {
-    /// Every token billed: prompt (uncached + cache read + cache write) plus
-    /// output.
+    /// Every token billed, including prompt cache reads and writes
+    /// (matches [`Usage::total_with_cache_tokens`]).
     pub fn total_tokens(&self) -> u64 {
         self.input_tokens + self.cache_read_tokens + self.cache_write_tokens + self.output_tokens
     }
 
     fn add(&mut self, u: &Usage) {
         self.input_tokens += u.input_tokens;
-        self.cache_read_tokens += u.cache_read_input_tokens;
-        self.cache_write_tokens += u.cache_creation_input_tokens;
+        self.cache_read_tokens += u.cache_read_tokens();
+        self.cache_write_tokens += u.cache_write_tokens();
         self.output_tokens += u.output_tokens;
-        self.reasoning_tokens += u.reasoning_tokens;
+        self.reasoning_tokens += u.reasoning_tokens();
     }
 }
 
@@ -348,7 +348,7 @@ impl ContextChars {
     /// protocol sends it back (`reasoning_resent`).
     pub fn of(request: &CompletionRequest, reasoning_resent: bool) -> Self {
         let mut c = Self {
-            instructions: request.system.as_deref().map(chars).unwrap_or(0),
+            instructions: request.instructions.as_deref().map(chars).unwrap_or(0),
             tool_definitions: request
                 .tools
                 .iter()
@@ -393,19 +393,9 @@ impl ContextChars {
             ContentBlock::Thinking { thinking, .. } if reasoning_resent => {
                 self.add(source, chars(thinking))
             }
-            // A document's text, inside a tool result where it comes from one.
-            ContentBlock::Document {
-                source: doc,
-                title,
-                context,
-                ..
-            } => {
-                let text = (doc.source_type == "text")
-                    .then(|| doc.data.as_deref().map(chars))
-                    .flatten()
-                    .unwrap_or(0);
-                let n = text
-                    + title.as_deref().map(chars).unwrap_or(0)
+            // A document's text metadata, inside a tool result where it comes from one.
+            ContentBlock::Document { title, context, .. } => {
+                let n = title.as_deref().map(chars).unwrap_or(0)
                     + context.as_deref().map(chars).unwrap_or(0);
                 match source {
                     Source::ToolResults => self.tool_results += n,
@@ -517,8 +507,7 @@ impl Estimator {
             }
             ContentBlock::Image { source } => {
                 let cost = source
-                    .data
-                    .as_deref()
+                    .as_data()
                     .and_then(bricks_tools::image_prep::estimate_image_tokens_from_base64)
                     .unwrap_or(self.image_tokens);
                 tokens::fixed_cost(cost)
@@ -595,7 +584,7 @@ pub struct RequestView<'a> {
 impl<'a> RequestView<'a> {
     pub fn of(r: &'a CompletionRequest) -> Self {
         Self {
-            system: r.system.as_deref(),
+            system: r.instructions.as_deref(),
             tools: &r.tools,
             messages: &r.messages,
             max_output: r.max_tokens,
@@ -773,8 +762,7 @@ impl ContextManager {
         sent_version: u64,
     ) -> bool {
         self.mark_response_received();
-        let prompt =
-            usage.input_tokens + usage.cache_read_input_tokens + usage.cache_creation_input_tokens;
+        let prompt = usage.input_tokens + usage.cache_read_tokens() + usage.cache_write_tokens();
         if prompt == 0 && usage.output_tokens == 0 {
             self.totals.requests_without_usage += 1;
             return false;
@@ -804,8 +792,8 @@ impl ContextManager {
             }
             let dropped = if model.reasoning_resent {
                 0
-            } else if usage.reasoning_tokens > 0 {
-                usage.reasoning_tokens
+            } else if usage.reasoning_tokens() > 0 {
+                usage.reasoning_tokens()
             } else {
                 // Reasoning not reported separately: estimate the thinking text.
                 let est = Estimator::new(&self.policy, true, 1.0);
@@ -859,8 +847,7 @@ impl ContextManager {
     /// Record the usage of a compaction summary call: it counts in the session
     /// totals exactly once and does not describe the active context.
     pub fn record_compaction_usage(&mut self, usage: &Usage) {
-        let prompt =
-            usage.input_tokens + usage.cache_read_input_tokens + usage.cache_creation_input_tokens;
+        let prompt = usage.input_tokens + usage.cache_read_tokens() + usage.cache_write_tokens();
         if prompt == 0 && usage.output_tokens == 0 {
             self.totals.requests_without_usage += 1;
             return;
@@ -1062,13 +1049,7 @@ mod tests {
     }
 
     fn usage(input: u64, read: u64, write: u64, output: u64) -> Usage {
-        Usage {
-            input_tokens: input,
-            cache_read_input_tokens: read,
-            cache_creation_input_tokens: write,
-            output_tokens: output,
-            ..Default::default()
-        }
+        Usage::from_counts(input, output, read, write, 0)
     }
 
     #[test]
@@ -1126,8 +1107,7 @@ mod tests {
                     text: "answer".into(),
                 },
             ]);
-            let mut u = usage(1_000, 0, 0, 500);
-            u.reasoning_tokens = 400;
+            let u = Usage::from_counts(1_000, 500, 0, 0, 400);
             mgr.record_response(
                 &m,
                 &view(&msgs[..req_len], &tools),
@@ -1345,7 +1325,7 @@ mod tests {
         messages: Vec<Message>,
     ) -> CompletionRequest {
         let mut r = CompletionRequest::new("m");
-        r.system = Some(system.into());
+        r.instructions = Some(system.into());
         r.tools = tools;
         r.messages = messages;
         r
@@ -1398,13 +1378,7 @@ mod tests {
     #[test]
     fn images_and_unsent_reasoning_carry_no_characters() {
         let image = ContentBlock::Image {
-            source: ImageSource {
-                source_type: "base64".into(),
-                media_type: Some("image/png".into()),
-                data: Some("iVBORw0KGgo".repeat(1000)),
-                url: None,
-                file_id: None,
-            },
+            source: FilePart::from_data(Some("image/png".into()), "iVBORw0KGgo".repeat(1000)),
         };
         let r = request(
             "",
@@ -1488,45 +1462,24 @@ mod tests {
         let est = Estimator::new(&policy, true, 1.0);
 
         let png = ContentBlock::Image {
-            source: ImageSource {
-                source_type: "base64".into(),
-                media_type: Some("image/png".into()),
-                data: Some(minimal_png_base64(1500, 1000)),
-                url: None,
-                file_id: None,
-            },
+            source: FilePart::from_data(Some("image/png".into()), minimal_png_base64(1500, 1000)),
         };
         assert_eq!(est.block(&png).tokens, (1500 * 1000) / 750);
 
         let jpeg = ContentBlock::Image {
-            source: ImageSource {
-                source_type: "base64".into(),
-                media_type: Some("image/jpeg".into()),
-                data: Some(minimal_jpeg_base64(640, 480)),
-                url: None,
-                file_id: None,
-            },
+            source: FilePart::from_data(Some("image/jpeg".into()), minimal_jpeg_base64(640, 480)),
         };
         assert_eq!(est.block(&jpeg).tokens, (640 * 480) / 750);
 
         let invalid = ContentBlock::Image {
-            source: ImageSource {
-                source_type: "base64".into(),
-                media_type: Some("image/png".into()),
-                data: Some("AAAA".into()),
-                url: None,
-                file_id: None,
-            },
+            source: FilePart::from_data(Some("image/png".into()), "AAAA"),
         };
         assert_eq!(est.block(&invalid).tokens, 1_234);
 
         let url_only = ContentBlock::Image {
-            source: ImageSource {
-                source_type: "url".into(),
+            source: FilePart {
                 media_type: Some("image/png".into()),
-                data: None,
-                url: Some("https://example.com/a.png".into()),
-                file_id: None,
+                ..FilePart::from_url("https://example.com/a.png")
             },
         };
         assert_eq!(est.block(&url_only).tokens, 1_234);

@@ -57,7 +57,10 @@ export function shortText(text: string, max: number): string {
 export function consumedTokens(u: Usage | null | undefined): number {
 	if (!u) return 0;
 	return (
-		u.input_tokens + u.output_tokens + u.cache_creation_input_tokens + u.cache_read_input_tokens
+		u.input_tokens +
+		u.output_tokens +
+		u.input_token_details.cache_write_tokens +
+		u.input_token_details.cache_read_tokens
 	);
 }
 
@@ -91,41 +94,4 @@ export function costCell(c: CostReading): string {
 		case 'partial':
 			return t('inspect.partial', { usd: formatUsd(c.usd) });
 	}
-}
-
-/** Maintenance counters, read from the engine's report (`unknown` on the wire). */
-export interface MaintenanceCounts {
-	extracted: number | null;
-	factsCreated: number | null;
-	factsUpdated: number | null;
-	embedded: number | null;
-	failed: number | null;
-	embeddingErrors: number | null;
-	pending: number | null;
-	cancelled: boolean | null;
-	errors: string[];
-}
-
-export function readMaintenanceReport(v: unknown): MaintenanceCounts | null {
-	if (typeof v !== 'object' || v === null) return null;
-	const o = v as Record<string, unknown>;
-	const num = (key: string): number | null => (typeof o[key] === 'number' ? (o[key] as number) : null);
-	return {
-		extracted: num('extracted'),
-		factsCreated: num('facts_created'),
-		factsUpdated: num('facts_updated'),
-		embedded: num('embedded'),
-		failed: num('failed'),
-		embeddingErrors: num('embedding_errors'),
-		pending: num('pending'),
-		cancelled: typeof o.cancelled === 'boolean' ? o.cancelled : null,
-		errors: Array.isArray(o.errors)
-			? o.errors.filter((e): e is string => typeof e === 'string')
-			: []
-	};
-}
-
-/** Shows a count or a dash when the engine did not report it. */
-export function countOrDash(n: number | null): string {
-	return n === null ? '—' : formatInt(n);
 }

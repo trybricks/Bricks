@@ -15,9 +15,12 @@ import { Spinner } from '$lib/components/ui/spinner'
 import { Switch } from '$lib/components/ui/switch'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '$lib/components/ui/tooltip'
 import { localeTag, t, useLanguage } from '$lib/i18n/i18n'
+import type { CatalogModelView } from '$lib/ipc/bindings/CatalogModelView'
 import type { ModelView } from '$lib/ipc/bindings/ModelView'
 import { cn } from '$lib/utils'
 import { formatModalities, formatPrice, formatTokens } from './format'
+import ModalityBadges from './ModalityBadges'
+import ProviderLogo from './ProviderLogo'
 import { displayName, profileLabel } from './models'
 import { compactCount } from './usage'
 
@@ -29,6 +32,9 @@ export type ModelTest =
 
 export interface ModelRowProps {
   model: ModelView
+  catalogModel?: CatalogModelView | null
+  providerLogo?: string | null
+  providerName?: string | null
   test: ModelTest | null
   busy?: boolean
   onTest: () => void
@@ -39,6 +45,9 @@ export interface ModelRowProps {
 
 export function ModelRow({
   model,
+  catalogModel = null,
+  providerLogo = null,
+  providerName = null,
   test,
   busy = false,
   onTest,
@@ -52,11 +61,14 @@ export function ModelRow({
   const title = displayName(model.name, model.id)
   const context = model.max_input_tokens
   const [expanded, setExpanded] = useState(false)
+  const rowLogo = providerLogo ?? catalogModel?.lab_logo ?? null
+  const locale = localeTag()
 
   return (
     <Item size="sm" className={cn('flex-wrap', !model.enabled && 'opacity-60')}>
-      <ItemContent className="min-w-0">
+      <ItemContent className="min-w-0 gap-1">
         <ItemTitle className="w-full min-w-0">
+          {rowLogo && <ProviderLogo logo={rowLogo} className="size-4" />}
           <button
             type="button"
             className="min-w-0 truncate rounded-sm text-left font-mono focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
@@ -67,13 +79,20 @@ export function ModelRow({
           >
             {model.api_model}
           </button>
-          <Badge variant="outline" title={t('settings.contextTokens', { count: context })}>
-            {compactCount(context, localeTag())}
-          </Badge>
-          {model.input_modalities.includes('image') && (
-            <Badge variant="outline">{t('settings.vision')}</Badge>
-          )}
         </ItemTitle>
+        <div className="flex flex-wrap items-center gap-1.5 pl-6 text-xs text-muted-foreground">
+          <Badge
+            variant="outline"
+            className="shrink-0 whitespace-nowrap"
+            title={t('settings.contextTokens', { count: context })}
+          >
+            {compactCount(context, locale)}
+          </Badge>
+          <ModalityBadges
+            input={model.input_modalities}
+            output={model.output_modalities}
+          />
+        </div>
       </ItemContent>
 
       <ItemActions className="gap-1">
@@ -163,6 +182,25 @@ export function ModelRow({
             <dt className="text-muted-foreground">{t('settings.apiName')}</dt>
             <dd className="font-mono break-all text-foreground">{model.api_model}</dd>
 
+            {catalogModel?.lab && (
+              <>
+                <dt className="text-muted-foreground">{t('settings.creatorLab')}</dt>
+                <dd className="flex items-center gap-1.5 text-foreground">
+                  {catalogModel.lab_logo && (
+                    <ProviderLogo logo={catalogModel.lab_logo} className="size-3.5" />
+                  )}
+                  <span>{catalogModel.lab}</span>
+                </dd>
+              </>
+            )}
+
+            {providerName && (
+              <>
+                <dt className="text-muted-foreground">{t('settings.servingProvider')}</dt>
+                <dd className="text-foreground">{providerName}</dd>
+              </>
+            )}
+
             <dt className="text-muted-foreground">{t('settings.maximumInput')}</dt>
             <dd className="text-foreground tabular-nums">{formatTokens(model.max_input_tokens)}</dd>
 
@@ -180,7 +218,7 @@ export function ModelRow({
             </dd>
 
             <dt className="text-muted-foreground">{t('settings.costPerMtok')}</dt>
-            <dd className="text-foreground tabular-nums">
+            <dd className="flex flex-wrap items-center gap-2 text-foreground tabular-nums">
               {model.pricing
                 ? t('settings.inputOutputCache', {
                     input: formatPrice(model.pricing.input),
@@ -188,6 +226,13 @@ export function ModelRow({
                     cacheRead: formatPrice(model.pricing.cache_read),
                   })
                 : t('settings.notProvided')}
+              {catalogModel?.pricing?.cache_write && (
+                <span className="text-muted-foreground">
+                  {t('settings.cacheWritePrice', {
+                    price: formatPrice(catalogModel.pricing.cache_write),
+                  })}
+                </span>
+              )}
             </dd>
           </dl>
         </ItemFooter>

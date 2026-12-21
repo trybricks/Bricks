@@ -6,16 +6,11 @@ pub mod code_stats;
 pub use code_stats::RunCancel;
 pub mod doc_build;
 pub mod file_edit;
-pub mod file_history;
 pub mod file_lock;
 pub mod file_read;
-pub mod file_snapshot;
-pub mod file_watcher;
 pub mod file_write;
-pub mod git_utils;
 pub mod image_prep;
 pub mod jobs;
-pub mod lsp_tool;
 pub mod mcp_tool;
 pub mod permissions;
 pub mod powershell;
@@ -30,8 +25,6 @@ pub mod tool_primitives;
 pub mod tool_report;
 pub mod view_image;
 pub mod view_video;
-#[cfg(feature = "vms")]
-pub mod vm_tools;
 pub mod web_fetch;
 pub mod web_runtime;
 pub mod web_search;
@@ -450,8 +443,6 @@ mod cost_tests {
 
     fn priced(input: u64, cache_read: u64, usd: f64, partial: bool) -> Usage {
         Usage {
-            input_tokens: input,
-            cache_read_input_tokens: cache_read,
             cost_usd: Some(usd),
             cost_estimate: Some(CostEstimate {
                 amount_usd: usd,
@@ -459,7 +450,7 @@ mod cost_tests {
                 partial,
                 unpriced: vec![],
             }),
-            ..Default::default()
+            ..Usage::from_counts(input, 0, cache_read, 0, 0)
         }
     }
 
@@ -471,7 +462,7 @@ mod cost_tests {
         tracker.add(&priced(0, 1_000_000, 0.3, false));
         let cur = tracker.current();
         assert_eq!(cur.input_tokens, 1_000_000);
-        assert_eq!(cur.cache_read_input_tokens, 1_000_000);
+        assert_eq!(cur.cache_read_tokens(), 1_000_000);
         let est = cur.cost_estimate.expect("estimate carried");
         assert!((est.amount_usd - 3.3).abs() < 1e-9 && !est.partial);
     }

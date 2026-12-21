@@ -3,7 +3,7 @@
 // current step. Once the run has ended the bar says how long it worked (or how it
 // ended, when it did not succeed) and folds by itself: the answer follows it.
 // What asks the person something stays shown folded.
-import { memo, useEffect, useState } from 'react'
+import { memo, useEffect, useMemo, useState } from 'react'
 import { ChevronRightIcon } from 'lucide-react'
 import { t, useLanguage } from '$lib/i18n/i18n'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '$lib/components/ui/collapsible'
@@ -20,7 +20,9 @@ import type { RunOutcome } from '$lib/ipc/engine'
 import { OUTCOME_LABEL, formatElapsed } from '../format'
 import { currentStep, needsAttention } from '../runBlocks'
 import { THINKING_ICON } from './toolIcons'
+import ActivityGroup from './ActivityGroup'
 import AssistantMessage from './AssistantMessage'
+import { groupActivities } from './groupActivities'
 import TimelineEntry from './TimelineEntry'
 import WorkPlanPopover from './WorkPlanPopover'
 
@@ -30,6 +32,14 @@ export interface WorkBlockProps {
   items: TimelineItem[]
   answerReasoning?: AssistantItem | null
   showPlan?: boolean
+  /** True only for the latest segment when its run is actively working. */
+  active?: boolean
+  /** True when the run was segmented by mid-run steering messages. */
+  segmented?: boolean
+  /** Start timestamp (ms) of this segment; falls back to the run's `startedAt`. */
+  startedAt?: number | null
+  /** End timestamp (ms) of this segment; falls back to the run's `finishedAt`. */
+  finishedAt?: number | null
 }
 
 const TONE: Record<RunOutcome, string> = {
@@ -45,6 +55,10 @@ function WorkBlockComponent({
   items,
   answerReasoning = null,
   showPlan = false,
+  active,
+  segmented = false,
+  startedAt: segmentStartedAt = null,
+  finishedAt: segmentFinishedAt = null,
 }: WorkBlockProps) {
   useLanguage()
   const liveConversation =
@@ -59,10 +73,12 @@ function WorkBlockComponent({
     (c) => c.runs.get(runId)?.workedMs ?? null,
   )
   const subscribedPlan = useConversation(liveConversation, (c) => (showPlan ? (c.plan ?? null) : null))
+  const subscribedOwnAgentId = useConversation(liveConversation, (c) => c.ownAgentId ?? null)
 
-  const running = liveConversation
+  const runRunning = liveConversation
     ? (subscribedRunning ?? false)
     : conversation?.runningRunId === runId
+  const running = active === undefined ? runRunning : active
   const outcome: RunOutcome | null = liveConversation
     ? (subscribedOutcome ?? null)
     : (conversation?.runs?.get(runId)?.outcome ?? null)
@@ -71,11 +87,20 @@ function WorkBlockComponent({
       ? (subscribedPlan ?? null)
       : (conversation?.plan ?? null)
     : null
+  const effectiveOwnAgentId = liveConversation
+    ? (subscribedOwnAgentId ?? null)
+    : (conversation?.ownAgentId ?? null)
 
-  const startedAt = conversation?.runs?.get(runId)?.startedAt ?? null
-  const workedMs = liveConversation
+  const runStartedAt = conversation?.runs?.get(runId)?.startedAt ?? null
+  const startedAt = segmentStartedAt ?? runStartedAt
+  const runWorkedMs = liveConversation
     ? (subscribedWorked ?? null)
     : (conversation?.runs?.get(runId)?.workedMs ?? null)
+  const segmentWorkedMs =
+    segmentStartedAt !== null && segmentFinishedAt !== null && segmentFinishedAt >= segmentStartedAt
+      ? segmentFinishedAt - segmentStartedAt
+      : null
+  const workedMs = segmented ? segmentWorkedMs : runWorkedMs
 
   // The clock of the bar: ticks every second while the run works.
   const [now, setNow] = useState(() => Date.now())
@@ -89,6 +114,14 @@ function WorkBlockComponent({
   const hasSteps = items.length > 0 || answerReasoning !== null
   const step = running ? currentStep(items) : null
   const attention = items.filter(needsAttention)
+  const grouped = useMemo(
+    () =>
+      groupActivities(items, {
+        ownAgentId: effectiveOwnAgentId,
+        interrupted: outcome === 'cancelled',
+      }),
+    [items, effectiveOwnAgentId, outcome],
+  )
 
   // Shown while the run works, folded once it ends; the person's own toggle holds until then.
   const [override, setOverride] = useState<{ forRunning: boolean; open: boolean } | null>(null)
@@ -152,9 +185,13 @@ function WorkBlockComponent({
         ))}
 
       <CollapsibleContent className="flex flex-col gap-2">
-        {items.map((item) => (
-          <TimelineEntry key={item.id} item={item} conversation={conversation} />
-        ))}
+        {grouped.map((entry) =>
+          entry.kind === 'activity' ? (
+            <ActivityGroup key={entry.key} group={entry} conversation={conversation} />
+          ) : (
+            <TimelineEntry key={entry.key} item={entry.item} conversation={conversation} />
+          ),
+        )}
         {answerReasoning && (
           <AssistantMessage item={answerReasoning} conversation={conversation} part="reasoning" />
         )}
@@ -178,6 +215,10 @@ function areWorkBlockPropsEqual(prev: WorkBlockProps, next: WorkBlockProps): boo
     prev.runId === next.runId &&
     prev.answerReasoning === next.answerReasoning &&
     Boolean(prev.showPlan) === Boolean(next.showPlan) &&
+    prev.active === next.active &&
+    Boolean(prev.segmented) === Boolean(next.segmented) &&
+    prev.startedAt === next.startedAt &&
+    prev.finishedAt === next.finishedAt &&
     sameItems(prev.items, next.items)
   )
 }

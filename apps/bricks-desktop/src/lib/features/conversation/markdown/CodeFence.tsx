@@ -2,9 +2,17 @@
 // collapse toggle for long blocks, wrap, download and copy, and its numbered lines
 // highlighted by Shiki. While it streams, only new lines are tokenized.
 import { useState } from 'react'
-import { ChevronsDownUpIcon, ChevronsUpDownIcon, DownloadIcon, FileCodeIcon, WrapTextIcon } from 'lucide-react'
+import { ChevronsDownUpIcon, ChevronsUpDownIcon, DownloadIcon, FileCodeIcon, TerminalIcon, WrapTextIcon } from 'lucide-react'
 import { toast } from 'sonner'
-import { Button } from '$lib/components/ui/button'
+import {
+  Artifact,
+  ArtifactAction,
+  ArtifactActions,
+  ArtifactContent,
+  ArtifactHeader,
+  ArtifactMeta,
+  ArtifactTitle,
+} from '$lib/components/ui/artifact'
 import * as CodeBlock from '$lib/components/ui/code-block'
 import FileIcon from '$lib/features/file-icons/FileIcon'
 import { languageIconId } from '$lib/features/file-icons/resolve'
@@ -33,6 +41,9 @@ const EXTENSIONS: Record<string, string> = {
   typescript: 'ts', xml: 'xml', yaml: 'yml', yml: 'yml', zsh: 'sh',
 }
 
+/** Shell languages rendered with a monochrome Lucide terminal glyph instead of `fmt-console.svg`. */
+const SHELL_LANGUAGES = new Set(['bash', 'bat', 'cmd', 'console', 'fish', 'sh', 'shell', 'terminal', 'zsh'])
+
 /** The path a fence names (`ts src/a.ts`, or a path alone), or `null`. */
 function fencePath(info: string): string | null {
   const words = info.trim().split(/\s+/).filter(Boolean)
@@ -59,7 +70,10 @@ export function CodeFence({ source, lang, complete }: CodeFenceProps) {
     }
   }
 
-  const icon = hasIcon ? (
+  const isShell = path === null && SHELL_LANGUAGES.has(language)
+  const icon = isShell ? (
+    <TerminalIcon aria-hidden="true" />
+  ) : hasIcon ? (
     <FileIcon path={path} language={path ? null : language} />
   ) : (
     <FileCodeIcon aria-hidden="true" />
@@ -70,74 +84,68 @@ export function CodeFence({ source, lang, complete }: CodeFenceProps) {
     : t('navigation.showMore')
 
   return (
-    <CodeBlock.Root
-      size="sm"
-      className="my-3.5 bg-code-bg text-code-foreground"
+    <Artifact
+      variant="code"
+      className="my-3.5"
       aria-busy={!complete}
     >
-      <CodeBlock.Header>
-        <CodeBlock.Title className="flex items-center gap-1.5 font-mono font-normal text-muted-foreground *:[svg]:me-0">
+      <ArtifactHeader size="sm">
+        <div className="flex min-w-0 items-center gap-1.5 font-sans text-xs text-muted-foreground *:[img]:size-3.5 *:[svg]:size-3.5 *:[svg]:shrink-0">
           {icon}
-          <span className="truncate">{title}</span>
+          <ArtifactTitle className="font-sans text-xs font-normal leading-none text-muted-foreground">
+            {title}
+          </ArtifactTitle>
           {isLong && (
-            <span
-              data-slot="code-block-line-count"
-              className="shrink-0 font-sans text-xs text-muted-foreground/75 tabular-nums"
-            >
+            <ArtifactMeta data-slot="code-block-line-count" className="font-sans">
               {t('webPreview.lines', { count: lines.length })}
-            </span>
+            </ArtifactMeta>
           )}
-        </CodeBlock.Title>
-        <CodeBlock.Actions>
+        </div>
+        <ArtifactActions>
           {isLong && (
-            <Button
-              aria-label={toggleLabel}
+            <ArtifactAction
+              label={toggleLabel}
               title={toggleLabel}
               aria-expanded={expanded}
-              className="text-muted-foreground"
               onClick={() => setExpanded(!expanded)}
               size="icon-xs"
-              variant="ghost"
-            >
-              {expanded ? (
-                <ChevronsDownUpIcon aria-hidden="true" />
-              ) : (
-                <ChevronsUpDownIcon aria-hidden="true" />
-              )}
-            </Button>
+              icon={expanded ? ChevronsDownUpIcon : ChevronsUpDownIcon}
+            />
           )}
-          <Button
-            aria-label={t('conversation.wrapLines')}
+          <ArtifactAction
+            label={t('conversation.wrapLines')}
             title={t('conversation.wrapLines')}
             aria-pressed={wrap}
-            className="text-muted-foreground aria-pressed:text-foreground"
+            className="aria-pressed:text-foreground"
             onClick={() => setWrap(!wrap)}
             size="icon-xs"
-            variant="ghost"
-          >
-            <WrapTextIcon aria-hidden="true" />
-          </Button>
-          <Button
-            aria-label={t('conversation.downloadCode')}
+            icon={WrapTextIcon}
+          />
+          <ArtifactAction
+            label={t('conversation.downloadCode')}
             title={t('conversation.downloadCode')}
-            className="text-muted-foreground"
             onClick={() => void download()}
             disabled={!complete}
             size="icon-xs"
-            variant="ghost"
-          >
-            <DownloadIcon aria-hidden="true" />
-          </Button>
+            icon={DownloadIcon}
+          />
           <CodeBlock.CopyButton value={source} size="icon-xs" className="text-muted-foreground" />
-        </CodeBlock.Actions>
-      </CodeBlock.Header>
-      <CodeBlock.Content
-        lineNumbers
-        wrap={wrap}
-        lines={lines}
-        className={expanded ? undefined : 'max-h-[26rem]'}
-      />
-    </CodeBlock.Root>
+        </ArtifactActions>
+      </ArtifactHeader>
+      <ArtifactContent className="p-0">
+        <CodeBlock.Root
+          size="sm"
+          className="rounded-none border-0 bg-transparent text-code-foreground"
+        >
+          <CodeBlock.Content
+            lineNumbers
+            wrap={wrap}
+            lines={lines}
+            className={expanded ? undefined : 'max-h-[26rem]'}
+          />
+        </CodeBlock.Root>
+      </ArtifactContent>
+    </Artifact>
   )
 }
 

@@ -1,7 +1,9 @@
 //! Decision, hooks and execution of one call.
 
 use bricks_hooks::{Hook, HookAction, HookContext, HookEvent};
-use bricks_tools::permissions::{PermissionDecision, PermissionPolicy, PermissionRequest};
+#[cfg(test)]
+use bricks_tools::permissions::PermissionDecision;
+use bricks_tools::permissions::{PermissionPolicy, PermissionRequest};
 use bricks_tools::preview::{ApprovedState, ChangePreview, is_stale_approval};
 use bricks_tools::{ToolContext, ToolResult};
 use std::sync::Arc;
@@ -382,9 +384,10 @@ async fn decide(
             policy_revision: None,
         };
         let decision = site.permissions.check(&request).await;
+        let approval = super::tool_approval::classify_decision(&decision);
         let allowed = matches!(
-            decision,
-            PermissionDecision::Allow | PermissionDecision::AllowOnce
+            approval,
+            super::tool_approval::ToolApprovalDecision::Approved
         );
         match preview.as_ref().map(|p| p.check_current()) {
             Some(Err(changed)) if allowed => {
@@ -399,12 +402,18 @@ async fn decide(
                 preview = tool.preview(input, site.tool_ctx).await;
             }
             _ => {
-                return match decision {
-                    PermissionDecision::Deny(reason) => Decided::Denied(reason),
-                    PermissionDecision::Allow | PermissionDecision::AllowOnce => Decided::Run {
+                return match approval {
+                    super::tool_approval::ToolApprovalDecision::Denied { reason } => {
+                        Decided::Denied(reason)
+                    }
+                    super::tool_approval::ToolApprovalDecision::Approved
+                    | super::tool_approval::ToolApprovalDecision::NotApplicable => Decided::Run {
                         preview,
                         reapproved: stale_rounds > 0,
                     },
+                    super::tool_approval::ToolApprovalDecision::UserApproval => {
+                        Decided::Denied("tool call requires explicit per-call user approval".into())
+                    }
                 };
             }
         }

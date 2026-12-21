@@ -14,7 +14,7 @@ export interface WindowControlsProps {
   divider?: boolean
 }
 
-export function WindowControls({ divider = true }: WindowControlsProps = {}) {
+export function WindowControls({ divider = false }: WindowControlsProps = {}) {
   useLanguage()
   const [maximized, setMaximized] = useState(false)
 

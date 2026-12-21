@@ -251,7 +251,11 @@ async fn lent_mcp_instructions_are_injected_into_the_system_prompt() {
 
     a.run("first").await.unwrap();
     let reqs = script.requests();
-    let sys1 = reqs[0].1.system.as_deref().expect("system prompt on run 1");
+    let sys1 = reqs[0]
+        .1
+        .instructions
+        .as_deref()
+        .expect("system prompt on run 1");
     assert!(sys1.contains("<mcp_instructions>"), "{sys1}");
     let cu_pos = sys1
         .find("## computer-use\nUse run_steps for batches.")
@@ -266,6 +270,10 @@ async fn lent_mcp_instructions_are_injected_into_the_system_prompt() {
     lender.set_instructions(Vec::new());
     a.run("second").await.unwrap();
     let reqs = script.requests();
-    let sys2 = reqs[1].1.system.as_deref().expect("system prompt on run 2");
+    let sys2 = reqs[1]
+        .1
+        .instructions
+        .as_deref()
+        .expect("system prompt on run 2");
     assert!(!sys2.contains("<mcp_instructions>"), "{sys2}");
 }

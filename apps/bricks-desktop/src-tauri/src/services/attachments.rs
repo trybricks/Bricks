@@ -509,13 +509,6 @@ pub fn remove_copy(dir: &Path, attachment_id: &str) -> IpcResult<()> {
     Ok(())
 }
 
-/// Removes a draft and every copy it holds. Idempotent.
-pub fn discard_draft(drafts: &Path, draft_id: &str) -> IpcResult<()> {
-    check_id(draft_id, "brouillon")?;
-    let _guard = STORE.lock();
-    remove_draft_dir(drafts, draft_id)
-}
-
 fn remove_draft_dir(drafts: &Path, draft_id: &str) -> IpcResult<()> {
     match std::fs::remove_dir_all(drafts.join(draft_id)) {
         Ok(()) => Ok(()),
@@ -1368,9 +1361,6 @@ mod tests {
             draft_copies(&drafts, &a.draft_id),
             vec![format!("{}-b.txt", b.attachment.id)]
         );
-        discard_draft(&drafts, &a.draft_id).unwrap();
-        discard_draft(&drafts, &a.draft_id).unwrap();
-        assert!(!drafts.join(&a.draft_id).exists());
     }
 
     #[test]

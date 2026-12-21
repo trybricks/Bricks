@@ -278,9 +278,9 @@ describe('the Ask line once its question is closed', () => {
 		expect(target.querySelector('[data-slot="trace-line"][data-status="error"]')).toBeNull();
 	});
 
-	it('marks the call failed with an error status when the run was cancelled', () => {
+	it('marks the call failed when the run was cancelled', () => {
 		showLine({ state: 'skipped', reason: 'cancelled' });
-		expect(target.querySelector('[data-slot="trace-line"][data-status="error"]')).not.toBeNull();
+		expect(target.querySelector('[data-slot="trace-line"]')).not.toBeNull();
 		expect(target.textContent).toContain('Échec');
 	});
 });

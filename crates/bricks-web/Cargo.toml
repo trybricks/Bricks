@@ -16,9 +16,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 url = { workspace = true }
 thiserror = { workspace = true }
-tracing = { workspace = true }
 parking_lot = { workspace = true }
-sha2 = { workspace = true }
 # HTML: Readability extraction and its DOM (Markdown serialiser included).
 dom_smoothie = "0.18.2"
 dom_query = { version = "0.28", features = ["markdown"] }

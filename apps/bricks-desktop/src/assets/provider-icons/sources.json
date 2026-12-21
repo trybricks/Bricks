@@ -7,6 +7,118 @@
       "sourceUrl": "https://opencode.ai/brand",
       "sourceOwner": "OpenCode",
       "notes": "Official 300x300 square SVGs, unchanged (light square for light themes, dark square for dark themes)."
+    },
+    {
+      "brand": "OpenAI",
+      "file": "openai.svg",
+      "sourceUrl": "https://models.dev/logos/openai.svg",
+      "sourceOwner": "models.dev",
+      "notes": "Monochrome currentColor SVG rendered via CSS mask for Dark and Light themes."
+    },
+    {
+      "brand": "Anthropic",
+      "file": "anthropic.svg",
+      "sourceUrl": "https://models.dev/logos/anthropic.svg",
+      "sourceOwner": "models.dev",
+      "notes": "Monochrome currentColor SVG rendered via CSS mask for Dark and Light themes."
+    },
+    {
+      "brand": "DeepSeek",
+      "file": "deepseek.svg",
+      "sourceUrl": "https://models.dev/logos/deepseek.svg",
+      "sourceOwner": "models.dev",
+      "notes": "Monochrome currentColor SVG rendered via CSS mask for Dark and Light themes."
+    },
+    {
+      "brand": "Z.AI",
+      "file": "zai.svg",
+      "sourceUrl": "https://models.dev/logos/zai.svg",
+      "sourceOwner": "models.dev",
+      "notes": "Monochrome currentColor SVG rendered via CSS mask for Dark and Light themes."
+    },
+    {
+      "brand": "MiniMax",
+      "file": "minimax.svg",
+      "sourceUrl": "https://models.dev/logos/minimax.svg",
+      "sourceOwner": "models.dev",
+      "notes": "Monochrome currentColor SVG rendered via CSS mask for Dark and Light themes."
+    },
+    {
+      "brand": "Moonshot AI",
+      "file": "moonshotai.svg",
+      "sourceUrl": "https://models.dev/logos/moonshotai.svg",
+      "sourceOwner": "models.dev",
+      "notes": "Monochrome currentColor SVG rendered via CSS mask for Dark and Light themes."
+    },
+    {
+      "brand": "Alibaba",
+      "file": "alibaba.svg",
+      "sourceUrl": "https://models.dev/logos/alibaba.svg",
+      "sourceOwner": "models.dev",
+      "notes": "Monochrome currentColor SVG rendered via CSS mask for Dark and Light themes."
+    },
+    {
+      "brand": "Mistral",
+      "file": "mistral.svg",
+      "sourceUrl": "https://models.dev/logos/mistral.svg",
+      "sourceOwner": "models.dev",
+      "notes": "Monochrome currentColor SVG rendered via CSS mask for Dark and Light themes."
+    },
+    {
+      "brand": "OpenRouter",
+      "file": "openrouter.svg",
+      "sourceUrl": "https://models.dev/logos/openrouter.svg",
+      "sourceOwner": "models.dev",
+      "notes": "Monochrome currentColor SVG rendered via CSS mask for Dark and Light themes."
+    },
+    {
+      "brand": "Google",
+      "file": "google.svg",
+      "sourceUrl": "https://models.dev/logos/google.svg",
+      "sourceOwner": "models.dev",
+      "notes": "Monochrome currentColor SVG rendered via CSS mask for Dark and Light themes."
+    },
+    {
+      "brand": "Meta",
+      "file": "meta.svg",
+      "sourceUrl": "https://models.dev/logos/meta.svg",
+      "sourceOwner": "models.dev",
+      "notes": "Monochrome currentColor SVG rendered via CSS mask for Dark and Light themes."
+    },
+    {
+      "brand": "xAI",
+      "file": "xai.svg",
+      "sourceUrl": "https://models.dev/logos/xai.svg",
+      "sourceOwner": "models.dev",
+      "notes": "Monochrome currentColor SVG rendered via CSS mask for Dark and Light themes."
+    },
+    {
+      "brand": "Amazon",
+      "file": "amazon-bedrock.svg",
+      "sourceUrl": "https://models.dev/logos/amazon-bedrock.svg",
+      "sourceOwner": "models.dev",
+      "notes": "Monochrome currentColor SVG rendered via CSS mask for Dark and Light themes."
+    },
+    {
+      "brand": "NVIDIA",
+      "file": "nvidia.svg",
+      "sourceUrl": "https://models.dev/logos/nvidia.svg",
+      "sourceOwner": "models.dev",
+      "notes": "Monochrome currentColor SVG rendered via CSS mask for Dark and Light themes."
+    },
+    {
+      "brand": "Xiaomi",
+      "file": "xiaomi.svg",
+      "sourceUrl": "https://models.dev/logos/xiaomi.svg",
+      "sourceOwner": "models.dev",
+      "notes": "Monochrome currentColor SVG rendered via CSS mask for Dark and Light themes."
+    },
+    {
+      "brand": "StepFun",
+      "file": "stepfun.svg",
+      "sourceUrl": "https://models.dev/logos/stepfun.svg",
+      "sourceOwner": "models.dev",
+      "notes": "Monochrome currentColor SVG rendered via CSS mask for Dark and Light themes."
     }
   ]
 }

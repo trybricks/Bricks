@@ -8,7 +8,7 @@ use crate::engine::catalog::DesktopCatalog;
 use crate::services::join_error;
 use crate::services::provider_catalog;
 use crate::services::providers::{self, view};
-use crate::services::providers_json::Edit;
+use crate::services::providers_json::{CatalogModelEntry, Edit};
 use parking_lot::Mutex;
 use std::path::Path;
 use std::sync::Arc;
@@ -162,33 +162,92 @@ mod tests;
 
 /// The providers Bricks adds in one step.
 #[tauri::command]
+pub fn catalog_state(state: State<'_, AppState>) -> CatalogStateView {
+    state.catalog_store.state_view()
+}
+
+#[tauri::command]
+pub async fn catalog_refresh(state: State<'_, AppState>) -> IpcResult<CatalogStateView> {
+    state
+        .catalog_store
+        .refresh()
+        .await
+        .map_err(|e| crate::services::error(IpcErrorCode::Rejected, e))
+}
+
+#[tauri::command]
 pub fn provider_templates() -> Vec<ProviderTemplate> {
     provider_catalog::templates()
 }
 
-/// Adds the provider of template `template_id` with its current models (read
-/// from the model catalogue first) and the key, if one is given.
+/// Adds the provider of template `template_id` with its selected (or all
+/// curated) active models and the key, if one is given.
 #[tauri::command]
 pub async fn provider_create_from_template(
     state: State<'_, AppState>,
     template_id: String,
     api_key: Option<String>,
+    selected_model_ids: Option<Vec<String>>,
     revision: String,
 ) -> IpcResult<ProvidersFile> {
     let template = provider_catalog::template(&template_id)?;
-    let models = provider_catalog::models_for(&template).await?;
+    let models = state
+        .catalog_store
+        .models_for_template(&template, selected_model_ids.as_deref())
+        .await?;
+    let (auth, auth_header) = provider_catalog::template_auth(&template.id);
     let patch = ProviderPatch {
         name: Some(template.name.clone()),
         endpoint: Some(template.endpoint.clone()),
         protocol: Some(template.protocol.clone()),
-        auth: Some("bearer".to_string()),
-        auth_header: None,
+        auth: Some(auth.to_string()),
+        auth_header: auth_header.map(str::to_string),
         api_key: api_key.filter(|k| !k.trim().is_empty()),
     };
+    let entries = models
+        .into_iter()
+        .map(|m| CatalogModelEntry {
+            id: m.id,
+            patch: m.patch,
+            protocol: m.protocol,
+            endpoint: m.endpoint,
+        })
+        .collect();
     let edit = Edit::ProviderCreateWithModels {
         base_id: template.id,
         patch,
-        models: models.into_iter().map(|m| (m.id, m.patch)).collect(),
+        models: entries,
+    };
+    run_edit(&state, revision, edit).await
+}
+
+/// Appends selected curated models from `template_id` onto an existing
+/// provider, keeping already-declared models untouched.
+#[tauri::command]
+pub async fn provider_add_catalog_models(
+    state: State<'_, AppState>,
+    provider_id: String,
+    template_id: String,
+    selected_model_ids: Vec<String>,
+    revision: String,
+) -> IpcResult<ProvidersFile> {
+    let template = provider_catalog::template(&template_id)?;
+    let models = state
+        .catalog_store
+        .models_for_template(&template, Some(&selected_model_ids))
+        .await?;
+    let entries = models
+        .into_iter()
+        .map(|m| CatalogModelEntry {
+            id: m.id,
+            patch: m.patch,
+            protocol: m.protocol,
+            endpoint: m.endpoint,
+        })
+        .collect();
+    let edit = Edit::ProviderAddCatalogModels {
+        provider_id,
+        models: entries,
     };
     run_edit(&state, revision, edit).await
 }

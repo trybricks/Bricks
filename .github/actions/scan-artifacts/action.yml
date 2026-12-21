@@ -1,0 +1,55 @@
+name: Scan release artifacts with ClamAV
+description: Download a platform build artifact, verify pre-scan SHA-256 checksums, scan with ClamAV, and re-verify integrity.
+
+inputs:
+  platform:
+    description: "Platform identifier (e.g. macos-arm64 or windows-x64)."
+    required: true
+  calver:
+    description: "CalVer date key used for caching ClamAV definitions."
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@v4
+      with:
+        name: build-${{ inputs.platform }}
+        path: downloaded-builds
+
+    - name: Verify pre-scan SHA-256 integrity
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p dist
+        cd downloaded-builds
+        sha256sum -c "sha256sums-build-${{ inputs.platform }}.txt"
+        cp "sha256sums-build-${{ inputs.platform }}.txt" ../
+        find . -maxdepth 1 -type f ! -name 'sha256sums-build-*.txt' -exec mv {} ../dist/ \;
+
+    - name: Cache ClamAV virus definitions
+      uses: actions/cache@v4
+      with:
+        path: /var/lib/clamav
+        key: clamav-db-${{ runner.os }}-${{ inputs.calver }}
+        restore-keys: |
+          clamav-db-${{ runner.os }}-
+
+    - name: Install ClamAV and scan artifacts
+      shell: bash
+      run: |
+        set -euo pipefail
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends clamav
+        sudo systemctl stop clamav-freshclam || true
+        sudo mkdir -p /var/lib/clamav
+        sudo chown -R clamav:clamav /var/lib/clamav
+        sudo freshclam --log=/tmp/freshclam.log || echo "Warning: freshclam update failed; using cached/packaged database."
+        sudo chmod -R a+rX /var/lib/clamav
+        clamscan --database=/var/lib/clamav --recursive --infected --no-summary dist/
+
+    - name: Re-verify post-ClamAV SHA-256 integrity
+      shell: bash
+      run: |
+        set -euo pipefail
+        (cd dist && sha256sum -c "../sha256sums-build-${{ inputs.platform }}.txt")

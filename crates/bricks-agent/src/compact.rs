@@ -825,7 +825,8 @@ pub async fn compact_history_configured(
             "Transcript of the session so far:\n\n{transcript}\n\n{}",
             get_compact_prompt(plan.instructions.as_deref())
         ))],
-        system: Some(SUMMARY_SYSTEM_PROMPT.into()),
+        instructions: Some(SUMMARY_SYSTEM_PROMPT.into()),
+        allow_system_in_messages: true,
         tools: Vec::new(),
         max_tokens: plan.summary_max_tokens,
         temperature: None,
@@ -844,11 +845,11 @@ pub async fn compact_history_configured(
                 let mut rx = stream.into_receiver();
                 let mut acc = bricks_provider::StreamAccumulator::new();
                 let mut stream_error = None;
-                while let Some(event) = rx.recv().await {
-                    if let StreamEvent::Error { message, .. } = &event {
+                while let Some(part) = rx.recv().await {
+                    if let StreamPart::Error { message, .. } = &part {
                         stream_error = Some(message.clone());
                     }
-                    acc.process_event(event);
+                    acc.process_part(part);
                 }
                 match (stream_error, acc.into_response()) {
                     (Some(e), _) => Err(e),
@@ -1112,34 +1113,28 @@ mod tests {
             let stop = self.stop.clone();
             tokio::spawn(async move {
                 let _ = tx
-                    .send(StreamEvent::MessageStart {
+                    .send(StreamPart::StreamStart {
                         id: "m".into(),
                         model: "x".into(),
                         usage: None,
                     })
                     .await;
+                let _ = tx.send(StreamPart::TextStart { id: "t0".into() }).await;
                 let _ = tx
-                    .send(StreamEvent::ContentBlockStart {
-                        index: 0,
-                        block_type: "text".into(),
-                        id: None,
-                        name: None,
+                    .send(StreamPart::TextDelta {
+                        id: "t0".into(),
+                        delta: text,
                     })
                     .await;
-                let _ = tx.send(StreamEvent::TextDelta { index: 0, text }).await;
-                let _ = tx.send(StreamEvent::ContentBlockStop { index: 0 }).await;
-                let usage = Usage {
-                    input_tokens: 900,
-                    output_tokens: 120,
-                    ..Default::default()
-                };
+                let _ = tx.send(StreamPart::TextEnd { id: "t0".into() }).await;
+                let usage = Usage::from_counts(900, 120, 0, 0, 0);
                 let _ = tx
-                    .send(StreamEvent::MessageDelta {
+                    .send(StreamPart::StepFinish {
                         stop_reason: Some(stop),
                         usage: Some(usage),
                     })
                     .await;
-                let _ = tx.send(StreamEvent::MessageStop).await;
+                let _ = tx.send(StreamPart::Finish).await;
             });
             Ok(CompletionStream::new(rx))
         }

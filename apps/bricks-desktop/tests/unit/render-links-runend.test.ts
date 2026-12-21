@@ -5,7 +5,9 @@
 import { describe, expect, it } from 'vitest';
 import { renderHtml } from './react-test-utils';
 import UserMessage from '../../src/lib/features/conversation/timeline/UserMessage';
-import RunEndCard from '../../src/lib/features/conversation/timeline/RunEndCard';
+import RunEndCard, {
+	relativeFolderOf,
+} from '../../src/lib/features/conversation/timeline/RunEndCard';
 import { displayedUserText } from '../../src/lib/features/browser/command-message';
 import { Conversation, type RunEndItem, type UserItem } from '../../src/lib/state/conversation';
 import { EnvelopeFeed, MODEL, PROJECT_ID, T0, openedSession } from './fixtures';
@@ -203,30 +205,65 @@ describe('run-end card: a finished run shows its reason, its error and the files
 		}
 	});
 
-	it('lists the edited files, open by default, with their counts and folder, and no time, model or turn count', () => {
+	it('renders the changed-files summary collapsed by default with counts and a Review button, and no time, model or turn count', () => {
 		const { conv, item } = runOf({ outcome: 'succeeded', at: T0 + 762 }, [
 			{ path: 'src/calcul.ts', kind: 'modify', added: 120, removed: 24 },
 		]);
 		const text = visibleCard(conv, item);
 		expect(text).toContain('1 fichier modifié +120 −24');
-		expect(text).toContain('calcul.ts src/');
+		expect(text).toContain('Examiner');
 		expect(text).not.toMatch(/A travaillé|762ms|Terminé|Durée/);
 		expect(text).not.toContain(MODEL);
 		expect(text).not.toMatch(/\bturns?\b|\btours?\b/i);
-		expect(markup(conv, item)).toContain('aria-expanded="true"');
+		expect(markup(conv, item)).toContain('aria-expanded="false"');
 	});
 
-	it('gives each file a button to review its changes and one to show it in the Finder, and no undo', () => {
-		const { conv, item } = runOf({ outcome: 'succeeded', at: T0 + 762 }, [
-			{ path: 'src/calcul.ts', kind: 'modify', added: 120, removed: 24 },
-		]);
-		const html = markup(conv, item);
-		expect(html).toContain('aria-label="Voir les modifications de calcul.ts"');
-		expect(html).toContain('aria-label="Afficher calcul.ts dans le Finder"');
-		expect(html).not.toMatch(/Annuler|Undo|Rétablir/i);
+	it('relativeFolderOf strips the project path and shortens home paths instead of showing raw absolute paths', () => {
+		expect(
+			relativeFolderOf(
+				{
+					path: '/Users/dev/Bricks/apps/bricks-desktop/src/App.tsx',
+					absolute: '/Users/dev/Bricks/apps/bricks-desktop/src/App.tsx',
+				},
+				'/Users/dev/Bricks',
+			),
+		).toBe('apps/bricks-desktop/src');
+		expect(
+			relativeFolderOf(
+				{
+					path: '/Users/dev/Desktop/notes/todo.md',
+					absolute: '/Users/dev/Desktop/notes/todo.md',
+				},
+				'/Users/dev/Bricks',
+			),
+		).toBe('~/Desktop/notes');
+		expect(
+			relativeFolderOf(
+				{ path: 'src/calcul.ts', absolute: '/Users/dev/Bricks/src/calcul.ts' },
+				'/Users/dev/Bricks',
+			),
+		).toBe('src');
 	});
 
-	it('never shows a zero beside a real count, in the rows or in the total', () => {
+	it('excludes sub-agent edits from the main turn summary card', () => {
+		const conv = new Conversation(openedSession(), PROJECT_ID);
+		const feed = new EnvelopeFeed({ runId: 'run-sub' });
+		conv.apply(feed.next({ type: 'run_started', prompt: 'Go', attachments: [], model: MODEL }, { at: T0 }));
+		conv.apply(
+			feed.next({
+				type: 'edit_applied',
+				tool_call_id: 'tc-sub',
+				tool: 'Write',
+				files: [{ path: 'sub.ts', kind: 'create', added: 50, removed: 0, binary: false }],
+				agent_id: 'agent-1',
+			}),
+		);
+		conv.apply(feed.next({ type: 'run_finished', outcome: 'succeeded', text: 'OK', turns: 1 }, { at: T0 + 100 }));
+		const item = conv.items.find((i): i is RunEndItem => i.kind === 'run_end')!;
+		expect(visibleCard(conv, item)).toBe('');
+	});
+
+	it('never shows a zero beside a real count, in the total', () => {
 		const { conv, item } = runOf({ outcome: 'succeeded', at: T0 + 762 }, [
 			{ path: 'new.ts', kind: 'create', added: 12, removed: 0 },
 			{ path: 'old.ts', kind: 'delete', added: 0, removed: 3 },
@@ -243,7 +280,6 @@ describe('run-end card: a finished run shows its reason, its error and the files
 		]);
 		const text = visibleCard(conv, item);
 		expect(text).toContain('2 fichiers modifiés +2 −1');
-		expect(text).toContain('img.png binaire');
 	});
 
 	it('shows the resolved single-line error of a failed run', () => {

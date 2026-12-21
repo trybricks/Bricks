@@ -75,17 +75,17 @@ If a provider's `Retry-After` is longer than `[agent] retry_after_max_wait_ms` (
 * They are cancelled with the parent's run. In non-interactive controller runs, sub-agents still running after the answer are waited for, at most `[agents] background_drain_ms` (`600000` by default), then cancelled.
 * Each ends as `completed`, `incomplete`, `cancelled` or `failed`, with its partial answer.
 
-## The JSONL schema (version 9)
+## The JSONL schema (version 11)
 
 Every line is one envelope:
 
 ```json
-{"schema":9,"session_id":"20261006-141502-a1b2c3","run_id":"run_5f...","seq":7,"at":1791300902123,"type":"tool_started","tool_call_id":"call_1","name":"Read","input":{"file_path":"README.md"}}
+{"schema":11,"session_id":"20261006-141502-a1b2c3","run_id":"run_5f...","seq":7,"at":1791300902123,"type":"tool_started","tool_call_id":"call_1","name":"Read","input":{"file_path":"README.md"}}
 ```
 
 | field | |
 |---|---|
-| `schema` | `9`. It goes up on any change a consumer could notice (a removed or renamed field or event, or a changed meaning). New event types, new optional fields and new commands keep the version. Consumers ignore unknown types and fields. Version 9 replaced the `Agents` and `SendMessage` tools with `Agent` (with `missions`) and `Messagent` |
+| `schema` | `11`. It goes up on any change a consumer could notice (a removed or renamed field or event, or a changed meaning). New event types, new optional fields and new commands keep the version. Consumers ignore unknown types and fields. Version 11 makes `message_injected.id` mandatory and aligns `usage` events with the v7 `input_token_details` and `output_token_details` fields |
 | `session_id` | the session |
 | `run_id` | the run (absent for session-level events) |
 | `seq` | 1, 2, 3, ... with no gap |
@@ -112,7 +112,10 @@ Events (`type`):
 | `edit_applied` | `tool_call_id, tool, files[{path, kind, added, removed, binary?, absolute?, patch?, patch_truncated?}], agent_id?, changeset_id?` | a change was applied to the session's workspace: a successful `Write`, `Edit` or `ApplyPatch` of the session agent, or of a sub-agent working in that workspace (`agent_id`), or a ChangeSet applied (`changeset_id`); never for a denial, a refusal or a failure. Counts are those of the complete diff; one event per change |
 | `memory_recalled` | `items, tokens, omitted, budget` | what went into the system prompt |
 | `context` | `status{context_used{tokens, provenance, …}, context_window, input_limit, totals, …}` | `provenance`: `measured`, `counted`, `mixed`, `estimated` |
-| `usage` | `turn{…}, total{…}` | observed token usage; `cost_usd` absent = unknown, not zero; `billing` (optional) is what a gateway such as OpenCode charged, and then `cost_usd` is that amount |
+| `usage` | `turn{…}, total{…}` | observed token usage with v7 `input_token_details` (`no_cache_tokens`, `cache_read_tokens`, `cache_write_tokens`, `cache_write_by_variant`) and `output_token_details` (`text_tokens`, `reasoning_tokens`); `cost_usd` absent = unknown, not zero; `billing` (optional) is what a gateway such as OpenCode charged, and then `cost_usd` is that amount |
+| `message_queued` | `id, text` | a user steering message was accepted into the pending queue of the active run |
+| `message_dequeued` | `id` | a pending user steering message was removed before delivery |
+| `message_injected` | `id, text` | a user steering message was delivered into the conversation history at a turn boundary; `id` is mandatory in schema 11 |
 | `compaction` | `reason, outcome, compacted` | |
 | `model_changed` | `model, reasoning?, effective_reasoning?, applies` | `next_turn` during a run, `next_run` otherwise |
 | `reasoning_changed` | `model, requested?, previous?, previous_label?, effective?, effective_label?, applies` | answer to `set_reasoning`: the effective profile before and after (ids and configured labels); `requested` absent = the model's default |
@@ -149,15 +152,21 @@ Events (`type`):
 A short run:
 
 ```text
-{"schema":9,"session_id":"…","seq":1,"at":…,"type":"session_opened","working_dir":"/p","model":"demo/scripted","resumed":false,"message_count":0,"warnings":[]}
-{"schema":9,"session_id":"…","run_id":"run_…","seq":2,"at":…,"type":"run_started","prompt":"Find the README","attachments":[],"model":"demo/scripted"}
-{"schema":9,…,"seq":3,"type":"tool_started","tool_call_id":"call_0","name":"Read","input":{"file_path":"README.md"}}
-{"schema":9,…,"seq":4,"type":"tool_finished","tool_call_id":"call_0","name":"Read","is_error":false,"duration_ms":3,"output":"1\t# Bricks\n...","executed":true,"status":"success"}
-{"schema":9,…,"seq":9,"type":"text_delta","text":"I listed the Markdown files. …"}
-{"schema":9,…,"seq":14,"type":"run_finished","outcome":"succeeded","termination":{"kind":"completed"},"text":"…","turns":3}
+{"schema":11,"session_id":"…","seq":1,"at":…,"type":"session_opened","working_dir":"/p","model":"demo/scripted","resumed":false,"message_count":0,"warnings":[]}
+{"schema":11,"session_id":"…","run_id":"run_…","seq":2,"at":…,"type":"run_started","prompt":"Find the README","attachments":[],"model":"demo/scripted"}
+{"schema":11,…,"seq":3,"type":"tool_started","tool_call_id":"call_0","name":"Read","input":{"file_path":"README.md"}}
+{"schema":11,…,"seq":4,"type":"tool_finished","tool_call_id":"call_0","name":"Read","is_error":false,"duration_ms":3,"output":"1\t# Bricks\n...","executed":true,"status":"success"}
+{"schema":11,…,"seq":9,"type":"text_delta","text":"I listed the Markdown files. …"}
+{"schema":11,…,"seq":14,"type":"run_finished","outcome":"succeeded","termination":{"kind":"completed"},"text":"…","turns":3}
 ```
 
 No API key, authentication header or secret appears in any event.
+
+### Stream and message types
+
+Inside the engine, providers emit canonical `StreamPart` items (explicit per-part `id`s such as `StreamStart`, `TextStart`/`TextDelta`/`TextEnd`, `ReasoningStart`/`ReasoningDelta`/`ReasoningSignatureDelta`/`ReasoningEnd`, `ToolInputStart`/`ToolInputDelta`/`ToolInputEnd`, `ToolCall`, `ProtocolItem`, `StepFinish`, `Finish`, `Error`, and `Ping`). The runner translates them into `AgentEvent` values and controller envelopes above.
+
+For conversation history, Bricks distinguishes `ModelMessage` (alias for `Message`, sent to providers and allowed to contain in-place `Role::System` notes such as `<plan>`, `<memory_update>`, and `<background_job_update>` when `allow_system_in_messages` is `true`) from `UIMessage` (`id`, `role`, `metadata`, `parts: Vec<UIMessagePart>` with `Text`, `Reasoning`, `Tool`, `File`, and `Data`). `UIMessage::from_model_messages` derives display-facing messages from stored history while filtering out internal system notes and pairing tool results with their tool invocation parts.
 
 The state a frontend reads on demand (`Controller::snapshot`) has a `plan` field: the complete plan, with `revision` 0 before any update. It is the same state as the last `plan_updated`. A frontend treats a missing `plan` as no plan.
 

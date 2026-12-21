@@ -1,16 +1,16 @@
-// The `/` palette above the composer: an ARIA listbox. The keyboard stays in
-// the composer's editor (combobox pattern: aria-activedescendant), so this
-// component only renders the options and reports clicks and hovers.
-import { useEffect } from 'react'
-import { ScrollArea } from '$lib/components/ui/scroll-area'
+// The `/` palette above the composer: an ARIA listbox styled with React Bits MentionDeck.
+// The keyboard stays in the composer's editor (combobox pattern: aria-activedescendant),
+// so this component only renders the options and reports clicks and hovers.
+import { useEffect, type CSSProperties } from 'react'
+import { motion, useReducedMotion } from 'motion/react'
+import { CornerDownLeft, SparklesIcon } from 'lucide-react'
 import { Kbd } from '$lib/components/ui/kbd'
 import { skillSourceLabel } from '$lib/features/settings/skills'
 import { t, useLanguage } from '$lib/i18n/i18n'
-import { cn } from '$lib/utils'
-import { SparklesIcon } from 'lucide-react'
 import { commandIcon } from './command-visuals'
 import { commandDescription, type SlashRegistryState } from './slash-registry'
 import type { PaletteItem } from './palette'
+import '$lib/components/react-bits/MentionDeck.css'
 
 export interface QuickPaletteItem {
   kind: 'mcp' | 'model'
@@ -35,6 +35,19 @@ export interface CommandPaletteProps {
   labels?: QuickPaletteLabels
   onPick: (item: PaletteEntry) => void
   onHover: (index: number) => void
+}
+
+const BADGE_TINT: Record<PaletteEntry['kind'], string> = {
+  command: '#91bfff',
+  skill: '#bea4ff',
+  mcp: '#92e0c8',
+  model: '#f9ba8e',
+}
+
+function cleanDescription(text: string): string {
+  const withoutParens = text.replace(/\s*\([^)]*\)/g, '')
+  const firstSentence = withoutParens.split(/(?<=[.;])\s+/)[0] ?? withoutParens
+  return firstSentence.replace(/[.;]+$/, '').replace(/\s{2,}/g, ' ').trim()
 }
 
 function highlightMatch(text: string, match: RegExp | null, excerpt = false) {
@@ -63,6 +76,7 @@ export function CommandPalette({
   onHover,
 }: CommandPaletteProps) {
   useLanguage()
+  const reduce = useReducedMotion()
   const term = query.trim()
   const match = term ? new RegExp('(' + term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + ')', 'iu') : null
 
@@ -72,77 +86,117 @@ export function CommandPalette({
   }, [id, activeIndex, items])
 
   return (
-    <div className="absolute inset-x-0 bottom-full z-20 mb-2 overflow-hidden rounded-xl border border-border-strong/55 bg-popover p-1.5 text-popover-foreground shadow-float">
+    <motion.div
+      id={id}
+      role={items.length > 0 ? 'listbox' : undefined}
+      aria-label={items.length > 0 ? (labels?.label ?? t('commands.commands')) : undefined}
+      className="mention-deck__menu"
+      style={
+        {
+          bottom: 'calc(100% + 7px)',
+          transformOrigin: 'bottom',
+          '--md-bg': 'var(--popover)',
+          '--md-radius': '18px',
+          color: 'var(--popover-foreground)',
+          maxHeight: 'min(12.25rem, 34vh)',
+        } as CSSProperties
+      }
+      initial={reduce ? false : { opacity: 0, y: 6, scale: 0.98 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      exit={{ opacity: 0, y: 3, scale: 0.99 }}
+      transition={{ duration: reduce ? 0 : 0.16, ease: [0.22, 1, 0.36, 1] }}
+      onMouseDown={(e) => e.preventDefault()}
+    >
       {status === 'loading' && items.length === 0 ? (
-        <p role="status" className="px-2.5 py-1.5 text-sm text-muted-foreground">
+        <p role="status" className="mention-deck__empty">
           {labels?.loading ?? t('commands.loadingCommands')}
         </p>
       ) : status === 'error' && items.length === 0 ? (
-        <p role="alert" className="px-2.5 py-1.5 text-sm text-muted-foreground">
+        <p role="alert" className="mention-deck__empty text-destructive">
           {labels ? error : t('commands.commandsUnavailable', { error })}
         </p>
       ) : items.length === 0 ? (
-        <p role="status" className="px-2.5 py-1.5 text-sm text-muted-foreground">
+        <p role="status" className="mention-deck__empty">
           {labels?.empty ?? t('commands.noCommandMatches', { query })}
         </p>
       ) : (
-        <ScrollArea viewportClass="max-h-[min(12rem,40vh)]">
-          <div role="listbox" id={id} aria-label={labels?.label ?? t('commands.commands')}>
-            {items.map((item, i) => {
-              const isSkill = item.kind === 'skill'
-              const isCommand = item.kind === 'command'
-              const name = isSkill ? item.skill.name : isCommand ? item.cmd.name : item.name
-              const key = `${item.kind}:${isSkill || isCommand ? name : item.value}`
-              const description = isSkill ? item.skill.description : isCommand ? commandDescription(item.cmd) : item.detail
-              const source = isSkill && item.skill.source ? skillSourceLabel(item.skill.source) : null
-              const shortcut = isSkill || isCommand ? undefined : item.shortcut
-              const Icon = isSkill ? SparklesIcon : commandIcon(isCommand ? name : item.kind)
+        items.map((item, i) => {
+          const isSkill = item.kind === 'skill'
+          const isCommand = item.kind === 'command'
+          const name = isSkill ? item.skill.name : isCommand ? item.cmd.name : item.name
+          const key = `${item.kind}:${isSkill || isCommand ? name : item.value}`
+          const rawDescription = isSkill ? item.skill.description : isCommand ? commandDescription(item.cmd) : item.detail
+          const description = rawDescription ? cleanDescription(rawDescription) : ''
+          const source = isSkill && item.skill.source ? skillSourceLabel(item.skill.source) : null
+          const shortcut = isSkill || isCommand ? undefined : item.shortcut
+          const Icon = isSkill ? SparklesIcon : commandIcon(isCommand ? name : item.kind)
+          const active = i === activeIndex
 
-              return (
-                <div
-                  key={key}
-                  role="option"
-                  id={`${id}-opt-${i}`}
-                  aria-selected={i === activeIndex}
-                  aria-label={[name, description, source].filter(Boolean).join(', ')}
-                  aria-keyshortcuts={shortcut?.toString()}
-                  tabIndex={-1}
-                  className={cn(
-                    'flex min-h-7 cursor-pointer items-center gap-2 rounded-lg px-2 py-1 text-ui',
-                    i === activeIndex && 'bg-element-selected text-foreground',
-                  )}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onMouseEnter={() => onHover(i)}
-                  onClick={() => onPick(item)}
-                  onKeyDown={(e) => {
-                    // Options are not tab stops (the editor keeps the focus); Enter or Space still pick one.
-                    if (e.key !== 'Enter' && e.key !== ' ') return
-                    e.preventDefault()
-                    onPick(item)
-                  }}
-                >
-                  <Icon className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />
-                  <span className="max-w-[45%] shrink-0 truncate font-medium text-foreground" title={name}>
-                    {highlightMatch(name, match)}
+          return (
+            <div
+              key={key}
+              role="option"
+              id={`${id}-opt-${i}`}
+              aria-selected={active}
+              aria-label={[name, description, source].filter(Boolean).join(', ')}
+              aria-keyshortcuts={shortcut?.toString()}
+              tabIndex={-1}
+              className="mention-deck__option"
+              onPointerMove={(e) => {
+                if (e.pointerType === 'mouse') onHover(i)
+              }}
+              onClick={() => onPick(item)}
+              onKeyDown={(e) => {
+                // Options are not tab stops (the editor keeps the focus); Enter or Space still pick one.
+                if (e.key !== 'Enter' && e.key !== ' ') return
+                e.preventDefault()
+                onPick(item)
+              }}
+            >
+              {active && (
+                <motion.span
+                  aria-hidden="true"
+                  className="mention-deck__highlight"
+                  layoutId={reduce ? undefined : `${id}-selection`}
+                  transition={{ type: 'spring', stiffness: 630, damping: 43 }}
+                />
+              )}
+              <span
+                className="mention-deck__badge"
+                aria-hidden="true"
+                style={
+                  {
+                    width: 22,
+                    height: 22,
+                    borderRadius: 6,
+                    '--md-tint': BADGE_TINT[item.kind],
+                  } as CSSProperties
+                }
+              >
+                <Icon className="size-3.5" aria-hidden="true" />
+              </span>
+              <span className="flex min-w-0 flex-1 items-baseline gap-2">
+                <span className="max-w-[45%] shrink-0 truncate font-medium text-foreground" title={name}>
+                  {highlightMatch(name, match)}
+                </span>
+                {description && (
+                  <span className="min-w-0 flex-1 truncate text-xs font-normal opacity-60" title={description}>
+                    {highlightMatch(description, match, isSkill)}
                   </span>
-                  {description && (
-                    <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={description}>
-                      {highlightMatch(description, match, isSkill)}
-                    </span>
-                  )}
-                  {source && (
-                    <span className="ms-auto max-w-[25%] shrink-0 truncate text-xs text-muted-foreground" title={source}>
-                      {source}
-                    </span>
-                  )}
-                  {shortcut !== undefined && <Kbd className="ms-auto" aria-hidden="true">{shortcut}</Kbd>}
-                </div>
-              )
-            })}
-          </div>
-        </ScrollArea>
+                )}
+              </span>
+              {source && (
+                <span className="mention-deck__type max-w-[22%] truncate" title={source}>
+                  {source}
+                </span>
+              )}
+              {shortcut !== undefined && <Kbd className="shrink-0" aria-hidden="true">{shortcut}</Kbd>}
+              {active && <CornerDownLeft size={13} strokeWidth={1.8} className="shrink-0 opacity-65" aria-hidden="true" />}
+            </div>
+          )
+        })
       )}
-    </div>
+    </motion.div>
   )
 }
 

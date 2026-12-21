@@ -1,47 +1,41 @@
 import type { ReactNode } from 'react'
 import { t, useLanguage } from '$lib/i18n/i18n'
 import {
-  FileTextIcon,
+  ArrowDownCircleIcon,
+  ChevronLeftIcon,
+  ChevronRightIcon,
+  LoaderCircleIcon,
   MaximizeIcon,
   MinimizeIcon,
-  MoveLeftIcon,
-  MoveRightIcon,
-  PanelLeftCloseIcon,
-  PanelLeftOpenIcon,
   PanelRightCloseIcon,
   PanelRightOpenIcon,
+  RotateCcwIcon,
 } from 'lucide-react'
 import { Button } from '$lib/components/ui/button'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '$lib/components/ui/tooltip'
+import Omnibox from '$lib/features/omnibox/Omnibox'
+import PlusMenu from '$lib/features/context/PlusMenu'
+import { hasActionableUpdate, updateTooltipLabel } from '$lib/features/updates/updates'
+import { useApp } from '$lib/state/app'
+import { useConversation } from '$lib/state/conversation'
+import { router, useRouter } from '$lib/state/router'
+import { ui, useUi } from '$lib/state/ui'
 import PanelToggle from './PanelToggle'
+import WindowControls from './WindowControls'
 import { TOP_BAR } from './constants'
 import type { IconComponent } from './types'
 import { cn } from '$lib/utils'
 
 export interface TopBarProps {
-  /** Where you are: the conversation and its project, left-aligned after the navigation. Truncated when long. */
-  title?: ReactNode
-  /** After the history arrows: the search of conversations. */
-  search?: ReactNode
-  /** History of the conversations visited. The arrows show only when onBack is set. */
+  /** History navigation. Defaults to `router.back()` / `router.forward()` via `useRouter()`. */
   onBack?: () => void
   onForward?: () => void
   canGoBack?: boolean
   canGoForward?: boolean
   /** Right slot: extra actions, rendered before the right-side controls. */
   actions?: ReactNode
-  /** Overflow menu rendered at the left of the right-side control group (PlusMenu). */
+  /** Overflow menu rendered at the left of the right-side control group (defaults to `<PlusMenu />`). */
   trailing?: ReactNode
-  /** Global side-panel tab strip rendered in the top bar when the right pane is open. */
-  rightTabs?: ReactNode
-  /** Live inline pixel width of the right pane so `trailing` and `Context` align over the chat column. */
-  rightPaneWidth?: number
-  /** Visibility of the left panel. Its toggle sits at the top left, shown only when onToggleLeft is set. */
-  leftPressed?: boolean
-  onToggleLeft?: () => void
-  /** Visibility of the context / immediate info view. Shown only when onToggleContext is set. */
-  contextPressed?: boolean
-  onToggleContext?: () => void
   /** Expanded fullscreen state for the active side panel view. Shown only when onToggleSideExpand is set. */
   sideExpanded?: boolean
   onToggleSideExpand?: () => void
@@ -70,14 +64,15 @@ function HistoryArrow({
     <Tooltip>
       <TooltipTrigger asChild>
         <Button
+          type="button"
           variant="ghost"
           size="icon-sm"
-          className="text-muted-foreground"
+          className="rounded-full text-muted-foreground hover:text-foreground"
           aria-label={label}
           disabled={!enabled}
           onClick={onClick}
         >
-          <Icon aria-hidden="true" />
+          <Icon className="size-4" aria-hidden="true" />
         </Button>
       </TooltipTrigger>
       <TooltipContent side="bottom" sideOffset={6}>
@@ -88,20 +83,12 @@ function HistoryArrow({
 }
 
 export function TopBar({
-  title,
-  search,
   onBack,
   onForward,
-  canGoBack = false,
-  canGoForward = false,
+  canGoBack,
+  canGoForward,
   actions,
-  trailing,
-  rightTabs,
-  rightPaneWidth = 0,
-  leftPressed = false,
-  onToggleLeft,
-  contextPressed = false,
-  onToggleContext,
+  trailing = <PlusMenu />,
   sideExpanded = false,
   onToggleSideExpand,
   rightPressed = false,
@@ -111,141 +98,114 @@ export function TopBar({
   className,
 }: TopBarProps) {
   useLanguage()
+  const routerStore = useRouter()
+  const platform = useApp((s) => s.info?.platform)
+  const updateStatus = useApp((s) => s.updateStatus)
+  const current = useApp((s) => s.current)
+  const rightAttention = useUi((s) => s.rightAttention)
+  const agentId = useUi((s) => s.agentId)
+  const inAgentBranch = useConversation(current, (c) => (agentId ? c.agents.has(agentId) : false)) ?? false
+  const showUpdate = hasActionableUpdate(updateStatus)
+  const updateLabel = showUpdate ? updateTooltipLabel(updateStatus) : ''
+  const UpdateIcon =
+    updateStatus.phase === 'downloading'
+      ? LoaderCircleIcon
+      : updateStatus.phase === 'ready'
+        ? RotateCcwIcon
+        : ArrowDownCircleIcon
 
-  if (!sideExpanded) {
-    // Reserve space for Windows WindowControls outside the right-pane tab wrapper so
-    // narrow right panes never crush SidePanelTabBar, while wide panes stay inside 100vw.
-    const hasWindowControls = Boolean(windowControls)
-    const rightGroupWidth =
-      rightTabs && rightPaneWidth > 0
-        ? hasWindowControls
-          ? `min(${Math.max(180, rightPaneWidth - 104)}px, calc(100vw - 440px))`
-          : `min(${Math.max(180, rightPaneWidth)}px, calc(100vw - 380px))`
-        : undefined
-
-    return (
-      <header
-        data-tauri-drag-region
-        className={cn('flex shrink-0 items-center gap-2 overflow-hidden bg-sidebar pr-2 pl-3', className)}
-        style={{
-          height: `${TOP_BAR.height}px`,
-          paddingLeft: systemButtons ? `${TOP_BAR.macSystemButtons}px` : undefined,
-        }}
-      >
-        <div data-tauri-drag-region className="flex shrink-0 items-center gap-0.5">
-          {onToggleLeft && (
-            <PanelToggle
-              ariaLabel={t('layout.leftPanel')}
-              tooltipShow={t('layout.showTheLeftPanel')}
-              tooltipHide={t('layout.hideTheLeftPanel')}
-              pressed={leftPressed}
-              icon={leftPressed ? PanelLeftCloseIcon : PanelLeftOpenIcon}
-              onclick={onToggleLeft}
-            />
-          )}
-          {onBack && (
-            <TooltipProvider delayDuration={400}>
-              <HistoryArrow label={t('common.previous')} icon={MoveLeftIcon} enabled={canGoBack} onClick={onBack} />
-              <HistoryArrow label={t('common.next')} icon={MoveRightIcon} enabled={canGoForward} onClick={onForward} />
-              {search}
-            </TooltipProvider>
-          )}
-        </div>
-
-        <div data-tauri-drag-region className="ml-3 flex min-w-0 flex-1 items-center">
-          {title}
-        </div>
-
-        {/* Right controls: PlusMenu, Context toggle, global side-panel tabs, Maximize/Minimize, and side panel toggle. */}
-        <div data-tauri-drag-region role="group" aria-label={t('layout.view')} className="flex shrink-0 items-center gap-1">
-          {actions}
-          {trailing}
-          {onToggleContext && (
-            <PanelToggle
-              ariaLabel={contextPressed ? t('layout.hideContext') : t('layout.showContext')}
-              tooltipShow={t('layout.showContext')}
-              tooltipHide={t('layout.hideContext')}
-              pressed={contextPressed}
-              icon={FileTextIcon}
-              onclick={onToggleContext}
-            />
-          )}
-          <div
-            data-tauri-drag-region
-            className={cn(
-              'flex min-w-0 items-center gap-1',
-              rightTabs && rightPaneWidth > 0 && 'shrink justify-between pl-2',
-              rightTabs && rightPaneWidth === 0 && 'max-w-[min(45vw,calc(100vw-380px))] shrink pl-2',
-              !rightTabs && 'shrink-0',
-            )}
-            style={rightGroupWidth ? { width: rightGroupWidth } : undefined}
-          >
-            {rightTabs}
-            <div data-tauri-drag-region className="flex shrink-0 items-center gap-1">
-              {onToggleSideExpand && (
-                <PanelToggle
-                  ariaLabel={t('layout.expandSidePanel')}
-                  tooltipShow={t('layout.expandSidePanel')}
-                  tooltipHide={t('layout.restoreSidePanel')}
-                  pressed={false}
-                  icon={MaximizeIcon}
-                  onclick={onToggleSideExpand}
-                />
-              )}
-              {onToggleRight && (
-                <PanelToggle
-                  ariaLabel={rightPressed ? t('layout.hideSidePanel') : t('layout.showSidePanel')}
-                  tooltipShow={t('layout.showSidePanel')}
-                  tooltipHide={t('layout.hideSidePanel')}
-                  pressed={rightPressed}
-                  icon={rightPressed ? PanelRightCloseIcon : PanelRightOpenIcon}
-                  onclick={onToggleRight}
-                />
-              )}
-            </div>
-          </div>
-          {windowControls}
-        </div>
-      </header>
-    )
-  }
+  const resolvedCanGoBack = canGoBack ?? routerStore.canGoBack
+  const resolvedCanGoForward = canGoForward ?? routerStore.canGoForward
+  const handleBack = onBack ?? (() => void router.back())
+  const handleForward = onForward ?? (() => void router.forward())
+  const resolvedWindowControls =
+    windowControls ?? (platform === 'windows' ? <WindowControls divider={false} /> : undefined)
 
   return (
     <header
       data-tauri-drag-region
-      className={cn('flex shrink-0 items-center gap-2 overflow-hidden bg-sidebar pr-2 pl-3', className)}
+      className={cn(
+        'relative z-20 flex shrink-0 items-center gap-2 bg-transparent pr-2 pl-3',
+        className,
+      )}
       style={{
         height: `${TOP_BAR.height}px`,
         paddingLeft: systemButtons ? `${TOP_BAR.macSystemButtons}px` : undefined,
       }}
     >
       <div data-tauri-drag-region className="flex shrink-0 items-center gap-0.5">
-        {onToggleLeft && (
-          <PanelToggle
-            ariaLabel={t('layout.leftPanel')}
-            tooltipShow={t('layout.showTheLeftPanel')}
-            tooltipHide={t('layout.hideTheLeftPanel')}
-            pressed={leftPressed}
-            icon={leftPressed ? PanelLeftCloseIcon : PanelLeftOpenIcon}
-            onclick={onToggleLeft}
+        <TooltipProvider delayDuration={400}>
+          <HistoryArrow
+            label={t('common.previous')}
+            icon={ChevronLeftIcon}
+            enabled={resolvedCanGoBack}
+            onClick={handleBack}
           />
-        )}
+          <HistoryArrow
+            label={t('common.next')}
+            icon={ChevronRightIcon}
+            enabled={resolvedCanGoForward}
+            onClick={handleForward}
+          />
+        </TooltipProvider>
       </div>
 
-      <div data-tauri-drag-region className="flex min-w-0 flex-1 items-center justify-between gap-2">
-        {rightTabs}
-        <div data-tauri-drag-region role="group" aria-label={t('layout.view')} className="ml-auto flex shrink-0 items-center gap-1">
-          {onToggleSideExpand && (
-            <PanelToggle
-              ariaLabel={t('layout.restoreSidePanel')}
-              tooltipShow={t('layout.expandSidePanel')}
-              tooltipHide={t('layout.restoreSidePanel')}
-              pressed={true}
-              icon={MinimizeIcon}
-              onclick={onToggleSideExpand}
-            />
+      <div data-tauri-drag-region className="flex min-w-0 flex-1 items-center justify-center px-2">
+        <div className="flex w-full min-w-0 items-center justify-center gap-1.5">
+          {showUpdate && (
+            <TooltipProvider delayDuration={400}>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    className="shrink-0 rounded-full text-muted-foreground hover:text-foreground"
+                    aria-label={updateLabel}
+                    onClick={() => ui.setUpdateDialogOpen(true)}
+                  >
+                    <UpdateIcon
+                      className={cn('size-3.5', updateStatus.phase === 'downloading' && 'animate-spin')}
+                      aria-hidden="true"
+                    />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent side="bottom" sideOffset={6}>
+                  {updateLabel}
+                </TooltipContent>
+              </Tooltip>
+            </TooltipProvider>
           )}
-          {onToggleRight && (
+          <Omnibox
+            className={cn(
+              'w-full transition-[max-width] duration-200 ease-out',
+              inAgentBranch ? 'max-w-[min(720px,100%)]' : 'max-w-[460px]',
+            )}
+          />
+        </div>
+      </div>
+
+      {/* Right controls: PlusMenu, optional side controls, right sidebar toggle, and Windows window controls. */}
+      <div
+        data-tauri-drag-region
+        role="group"
+        aria-label={t('layout.view')}
+        className="flex shrink-0 items-center gap-1"
+      >
+        {actions}
+        {trailing}
+        {onToggleSideExpand && (
+          <PanelToggle
+            ariaLabel={sideExpanded ? t('layout.restoreSidePanel') : t('layout.expandSidePanel')}
+            tooltipShow={t('layout.expandSidePanel')}
+            tooltipHide={t('layout.restoreSidePanel')}
+            pressed={sideExpanded}
+            icon={sideExpanded ? MinimizeIcon : MaximizeIcon}
+            onclick={onToggleSideExpand}
+          />
+        )}
+        {onToggleRight && (
+          <div className="relative inline-flex shrink-0">
             <PanelToggle
               ariaLabel={rightPressed ? t('layout.hideSidePanel') : t('layout.showSidePanel')}
               tooltipShow={t('layout.showSidePanel')}
@@ -254,9 +214,16 @@ export function TopBar({
               icon={rightPressed ? PanelRightCloseIcon : PanelRightOpenIcon}
               onclick={onToggleRight}
             />
-          )}
-          {windowControls}
-        </div>
+            {rightAttention && !rightPressed && (
+              <span
+                role="status"
+                aria-label={t('sidePanel.attentionBadge')}
+                className="pointer-events-none absolute top-1 right-1 size-1.5 rounded-full bg-primary ring-2 ring-background"
+              />
+            )}
+          </div>
+        )}
+        {resolvedWindowControls}
       </div>
     </header>
   )

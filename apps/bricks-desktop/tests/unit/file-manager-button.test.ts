@@ -51,6 +51,7 @@ describe('AppShell right divider: hidden on Context view, shown on side_panel vi
 		expect(src('App.tsx')).toContain("rightDivider={rightView !== 'context'}");
 		const shell = src('lib/layout/AppShell.tsx');
 		expect(shell).toContain('rightDivider = true');
-		expect(shell).toContain('border-y border-border-subtle bg-background');
+		expect(shell).toContain("? 'w-px bg-border-subtle transition-colors hover:bg-border-strong'");
+		expect(shell).toContain(": 'w-px bg-transparent'");
 	});
 });

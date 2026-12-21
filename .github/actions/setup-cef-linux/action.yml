@@ -1,0 +1,74 @@
+name: Setup CEF on Linux
+description: Install Tauri/CEF dependencies, optionally free disk space, cache CEF, and install Rust toolchain or cargo-nextest.
+
+inputs:
+  mode:
+    description: "'build' installs dev deps, mold, frees disk space, and installs Rust; 'runtime' installs runtime libs only."
+    required: false
+    default: "build"
+  rust-cache-prefix:
+    description: "Optional Swatinem/rust-cache prefix-key (used only when mode is 'build' and non-empty)."
+    required: false
+    default: ""
+  install-nextest:
+    description: "Install cargo-nextest via taiki-e/install-action."
+    required: false
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    - name: Free disk space
+      if: inputs.mode == 'build'
+      shell: bash
+      run: |
+        sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+        df -h /
+
+    - name: Tauri build system dependencies & mold linker
+      if: inputs.mode == 'build'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          libgtk-3-dev libgtk-4-dev libayatana-appindicator3-dev \
+          librsvg2-dev libxdo-dev libssl-dev libdbus-1-dev pkg-config build-essential file mold
+
+    - name: Tauri runtime system libraries
+      if: inputs.mode == 'runtime'
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
+          libgtk-3-0t64 libgtk-4-1 libayatana-appindicator3-1 librsvg2-2 libxdo3
+
+    - name: Resolve CEF version
+      id: cef
+      shell: bash
+      run: |
+        set -euo pipefail
+        CEF_VER="$(awk '/^name = "cef"$/{f=1;next} f && /^version = /{gsub(/"/,"",$3); print $3; exit}' Cargo.lock)"
+        test -n "$CEF_VER"
+        echo "version=${CEF_VER}" >> "$GITHUB_OUTPUT"
+        echo "CEF_PATH=${HOME}/.cache/tauri-cef" >> "$GITHUB_ENV"
+
+    - name: Cache CEF distribution
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/tauri-cef
+        key: cef-linux-${{ steps.cef.outputs.version }}
+
+    - name: Rust toolchain (rust-toolchain.toml)
+      if: inputs.mode == 'build'
+      shell: bash
+      run: rustup toolchain install && rustc --version
+
+    - uses: Swatinem/rust-cache@v2
+      if: inputs.mode == 'build' && inputs.rust-cache-prefix != ''
+      with:
+        prefix-key: ${{ inputs.rust-cache-prefix }}
+
+    - uses: taiki-e/install-action@v2
+      if: inputs.install-nextest == 'true'
+      with:
+        tool: cargo-nextest

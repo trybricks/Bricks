@@ -124,8 +124,10 @@ export function ExtensionsSettings() {
       <McpServers />
 
       <SettingsGroup title={t('common.mcpServers')}>
-        <div className="flex items-center gap-3 p-3">
-          <MousePointerClickIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+        <div className="flex items-center gap-3 px-4 py-3">
+          <div className="flex size-8 shrink-0 items-center justify-center rounded-xl border border-border-subtle/70 bg-muted/40 text-muted-foreground">
+            <MousePointerClickIcon className="size-4" aria-hidden="true" />
+          </div>
           <div className="flex min-w-0 flex-1 flex-col gap-0.5">
             <div className="flex flex-wrap items-center gap-2">
               <span id="computer-use-label" className="text-ui font-medium text-foreground">
@@ -148,7 +150,7 @@ export function ExtensionsSettings() {
           />
         </div>
         {status?.driver && (
-          <div className="flex items-center justify-between gap-3 px-3 py-2 text-caption">
+          <div className="flex items-center justify-between gap-3 px-4 py-2.5 text-caption">
             <span className="shrink-0 whitespace-nowrap text-muted-foreground">
               Cua Driver{status.driver.version ? ` ${status.driver.version}` : ''}
             </span>
@@ -161,12 +163,12 @@ export function ExtensionsSettings() {
           </div>
         )}
         {status?.state === 'error' && status.error && (
-          <p role="alert" className="p-3 text-ui text-pretty text-destructive">
+          <p role="alert" className="px-4 py-3 text-ui text-pretty text-destructive">
             {status.error}
           </p>
         )}
         {loadError && (
-          <p role="alert" className="p-3 text-ui text-pretty text-destructive">
+          <p role="alert" className="px-4 py-3 text-ui text-pretty text-destructive">
             {loadError}
           </p>
         )}
@@ -198,7 +200,11 @@ export function ExtensionsSettings() {
           {PERMISSIONS.map((permission) => {
             const state = status[permission.key]
             return (
-              <div key={permission.id} className="flex items-center gap-3 p-3" data-testid={`permission-${permission.id}`}>
+              <div
+                key={permission.id}
+                className="flex items-center gap-3 px-4 py-3"
+                data-testid={`permission-${permission.id}`}
+              >
                 <span className="flex-1 text-ui text-foreground">{permission.label}</span>
                 <span
                   className={cn(
@@ -229,7 +235,10 @@ export function ExtensionsSettings() {
         </SettingsGroup>
       )}
       {actionError && (
-        <p role="alert" className="text-ui text-pretty text-destructive">
+        <p
+          role="alert"
+          className="rounded-2xl border border-destructive/30 bg-destructive/5 px-4 py-3 text-ui text-pretty text-destructive"
+        >
           {actionError}
         </p>
       )}

@@ -21,7 +21,7 @@ pub fn engine_config(
 ) -> EngineConfig {
     let mut cfg = EngineConfig::new(
         workspace,
-        Arc::clone(&registry) as Arc<dyn ModelCatalog>,
+        registry as Arc<dyn ModelCatalog>,
         BricksConfig::default(),
         crate::paths::sessions_dir(),
     );
@@ -34,6 +34,6 @@ pub fn engine_config(
     cfg.permissions = Some(bricks_agent::permission::PermissionStore::in_home(
         &crate::paths::bricks_home(),
     ));
-    cfg.project_loader = Some(Arc::new(Projects::new(registry, interactive)));
+    cfg.project_loader = Some(Arc::new(Projects::new(interactive)));
     cfg
 }

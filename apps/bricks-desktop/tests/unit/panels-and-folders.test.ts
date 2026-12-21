@@ -1,7 +1,6 @@
 // The side panels share the main area's background in both themes, the dark
-// theme sits on a neutral charcoal (ZCode neutral-900, not black), a folder
-// lists three conversations before « Afficher plus », and a folder without Git
-// says so without a final period.
+// theme sits on a neutral charcoal (ZCode neutral-900, not black), and a folder
+// without Git says so without a final period.
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import tokens from '../../src/lib/theme/tokens.json';
@@ -34,10 +33,6 @@ describe('theme: light and dark surface hierarchy', () => {
 });
 
 describe('folders and Git', () => {
-	it('lists three conversations per folder before « Afficher plus »', () => {
-		expect(source('lib/features/navigation/ProjectList.tsx')).toContain('const SHOWN_PER_PROJECT = 3');
-	});
-
 	it('says Git is not installed in the folder, without a final period', () => {
 		const env = source('lib/features/context/ProjectEnvironment.tsx');
 		expect(env).toContain(`{${call('Git n’est pas installé dans ce dossier')}}</span>`);

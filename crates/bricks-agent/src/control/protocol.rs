@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 
 /// Version of the event and command schema. Incremented on any change a
 /// consumer could notice; documented in `docs/cli.md`.
-pub const SCHEMA_VERSION: u32 = 10;
+pub const SCHEMA_VERSION: u32 = 11;
 
 /// Largest patch an edit event carries for one file. A longer one is cut and
 /// marked (`patch_truncated`).
@@ -380,8 +380,7 @@ pub enum Event {
     /// User steering message delivered into the conversation history at a turn
     /// boundary.
     MessageInjected {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        id: Option<String>,
+        id: String,
         text: String,
     },
     /// Something worth showing that is not an error (retries, configuration
@@ -987,7 +986,7 @@ mod tests {
 
     #[test]
     fn the_schema_is_up_to_date_and_the_new_fields_are_only_written_when_set() {
-        assert_eq!(SCHEMA_VERSION, 10);
+        assert_eq!(SCHEMA_VERSION, 11);
         let mut w = written(false);
         let v = serde_json::to_value(&w).unwrap();
         assert!(
@@ -1007,48 +1006,67 @@ mod tests {
     }
 
     #[test]
-    fn an_event_of_an_older_engine_reads_with_the_new_fields_absent() {
-        let old = serde_json::json!({
-            "schema": 5, "session_id": "s", "seq": 1, "at": 0,
-            "type": "edit_applied", "tool_call_id": "c", "tool": "Write",
-            "files": [{ "path": "a.txt", "kind": "modify", "added": 1, "removed": 0 }]
-        });
-        let env: Envelope = serde_json::from_value(old).unwrap();
-        let Event::EditApplied { files, .. } = env.event else {
-            panic!("an edit event");
+    fn v11_envelope_requires_message_injected_id_and_round_trips_usage_details() {
+        let injected = Envelope {
+            schema: SCHEMA_VERSION,
+            session_id: "s".into(),
+            run_id: Some("r".into()),
+            seq: 1,
+            at: 0,
+            event: Event::MessageInjected {
+                id: "msg_1".into(),
+                text: "steer".into(),
+            },
         };
-        assert_eq!(files[0].absolute, None);
-        assert_eq!(files[0].patch, None);
-        assert!(!files[0].patch_truncated && !files[0].binary);
+        let v = serde_json::to_value(&injected).unwrap();
+        assert_eq!(v["schema"], 11);
+        assert_eq!(v["type"], "message_injected");
+        assert_eq!(v["id"], "msg_1");
+        assert_eq!(v["text"], "steer");
+        let back: Envelope = serde_json::from_value(v).unwrap();
+        assert_eq!(back, injected);
 
-        let tool: Event = serde_json::from_value(serde_json::json!({
-            "type": "tool_finished", "tool_call_id": "c", "name": "Bash",
-            "is_error": false, "duration_ms": 3, "output": "ok"
-        }))
-        .unwrap();
-        assert!(matches!(
-            tool,
-            Event::ToolFinished {
-                executed: None,
-                status: None,
-                ..
-            }
-        ));
+        // In v11, message_injected.id is mandatory.
+        let missing_id = serde_json::json!({
+            "schema": 11, "session_id": "s", "seq": 2, "at": 0,
+            "type": "message_injected", "text": "steer"
+        });
+        assert!(serde_json::from_value::<Envelope>(missing_id).is_err());
 
-        let agent: Event = serde_json::from_value(serde_json::json!({
-            "type": "agent_tool_finished", "agent_id": "ag", "tool_call_id": "c",
-            "name": "Read", "is_error": false, "duration_ms": 1
-        }))
-        .unwrap();
-        assert!(matches!(
-            agent,
-            Event::AgentToolFinished {
-                executed: None,
-                output: None,
-                output_truncated: false,
-                ..
-            }
-        ));
+        let turn_usage = Usage {
+            input_tokens: 10,
+            output_tokens: 5,
+            input_token_details: bricks_types::InputTokenDetails {
+                no_cache_tokens: 10,
+                cache_read_tokens: 20,
+                cache_write_tokens: 4,
+                cache_write_by_variant: std::collections::BTreeMap::new(),
+            },
+            output_token_details: bricks_types::OutputTokenDetails {
+                text_tokens: 3,
+                reasoning_tokens: 2,
+            },
+            ..Usage::default()
+        };
+        let usage_env = Envelope {
+            schema: SCHEMA_VERSION,
+            session_id: "s".into(),
+            run_id: Some("r".into()),
+            seq: 3,
+            at: 0,
+            event: Event::Usage {
+                turn: Box::new(turn_usage.clone()),
+                total: Box::new(turn_usage),
+            },
+        };
+        let uv = serde_json::to_value(&usage_env).unwrap();
+        assert_eq!(uv["turn"]["input_token_details"]["no_cache_tokens"], 10);
+        assert_eq!(uv["turn"]["input_token_details"]["cache_read_tokens"], 20);
+        assert_eq!(uv["turn"]["input_token_details"]["cache_write_tokens"], 4);
+        assert_eq!(uv["turn"]["output_token_details"]["text_tokens"], 3);
+        assert_eq!(uv["turn"]["output_token_details"]["reasoning_tokens"], 2);
+        let usage_back: Envelope = serde_json::from_value(uv).unwrap();
+        assert_eq!(usage_back, usage_env);
     }
 
     #[test]

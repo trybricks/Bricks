@@ -114,7 +114,7 @@ export function MemorySettings() {
     <>
       <div className="flex flex-col gap-6">
         <SettingsGroup title={t('common.memory')}>
-          <label className="flex items-center justify-between gap-3 p-3 text-ui">
+          <label className="flex min-h-12 cursor-pointer items-center justify-between gap-3 px-4 py-3 text-ui font-medium text-foreground transition-colors hover:bg-element-hover/50">
             {t('common.memory')}
             <Switch
               checked={memoryEnabled}
@@ -123,20 +123,23 @@ export function MemorySettings() {
             />
           </label>
           {toggleError && (
-            <p role="alert" className="p-3 text-ui text-pretty text-destructive">
+            <p role="alert" className="px-4 py-3 text-ui text-pretty text-destructive">
               {t('settings.theSettingWasntSaved', { saveError: toggleError })}
             </p>
           )}
         </SettingsGroup>
 
         {loadError && (
-          <p role="alert" className="text-ui text-pretty text-destructive">
+          <p
+            role="alert"
+            className="rounded-2xl border border-destructive/30 bg-destructive/5 px-4 py-3 text-ui text-pretty text-destructive"
+          >
             {t('settings.couldNotRead', { loadError })}
           </p>
         )}
 
         <SettingsGroup title={t('settings.globalMemory')}>
-          <div className="flex flex-wrap items-center gap-2 p-3">
+          <div className="flex flex-wrap items-center gap-3 px-4 py-3">
             <span className="text-ui text-muted-foreground tabular-nums">
               {overview ? formatStats(overview.global) : '—'}
             </span>
@@ -147,7 +150,7 @@ export function MemorySettings() {
               <Button
                 variant="outline"
                 size="compact"
-                className="text-destructive"
+                className="text-destructive hover:bg-destructive/10 hover:text-destructive"
                 disabled={!overview || overview.global.lines === 0}
                 onClick={() => overview && askGlobal(overview.global)}
               >
@@ -158,10 +161,10 @@ export function MemorySettings() {
         </SettingsGroup>
 
         <SettingsGroup title={t('settings.memoryPerProject')}>
-          <div className="flex flex-wrap items-center gap-2 p-3">
+          <div className="flex flex-wrap items-center gap-3 px-4 py-3">
             {project ? (
               <>
-                <span className="text-ui font-medium">{project.name}</span>
+                <span className="text-ui font-medium text-foreground">{project.name}</span>
                 <span className="text-ui text-muted-foreground tabular-nums">
                   {overview?.project ? formatStats(overview.project) : '—'}
                 </span>
@@ -181,7 +184,7 @@ export function MemorySettings() {
               <Button
                 variant="outline"
                 size="compact"
-                className="text-destructive"
+                className="text-destructive hover:bg-destructive/10 hover:text-destructive"
                 disabled={!project || !overview?.project || overview.project.lines === 0}
                 onClick={() =>
                   project && overview?.project && askProject(overview.project, project.id, project.name)
@@ -196,14 +199,17 @@ export function MemorySettings() {
         {overview && overview.retired.length > 0 && (
           <SettingsGroup title={t('settings.memoriesOfRemovedProjects')}>
             {overview.retired.map((r) => (
-              <div key={r.project_id} className="flex items-center gap-2 p-3">
-                <span className="min-w-0 truncate text-ui" title={r.project_id}>
+              <div
+                key={r.project_id}
+                className="flex items-center gap-3 px-4 py-3 transition-colors hover:bg-element-hover/50"
+              >
+                <span className="min-w-0 truncate text-ui font-medium text-foreground" title={r.project_id}>
                   {r.name ?? `${t('settings.unnamedProject')} (${r.project_id})`}
                 </span>
                 <Button
                   variant="ghost"
                   size="compact"
-                  className="ml-auto text-destructive"
+                  className="ml-auto text-destructive hover:bg-destructive/10 hover:text-destructive"
                   onClick={() => askRetired(r.project_id, r.name)}
                 >
                   {t('common.delete')}

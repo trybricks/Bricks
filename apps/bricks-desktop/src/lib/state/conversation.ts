@@ -3,7 +3,7 @@
 // at other conversations so no event is lost. Owner: orchestrator.
 
 import { useRef, useSyncExternalStore } from 'react'
-import { t } from '$lib/i18n/i18n'
+import { numberFormat, t } from '$lib/i18n/i18n'
 import type { ComposerSegment } from '$lib/features/composer/inline-tokens'
 import type { HistoryMessage, OpenedSession, RunLabel, RunRecord, SessionItem } from '$lib/ipc/client'
 import { sessionAttachmentPaths, sessionCommand, sessionRunUserIndex } from '$lib/ipc/client'
@@ -553,6 +553,20 @@ export function isTeamDelivery(text: string): boolean {
   return /^\[Messagent m\d{4} from /.test(t) || /^\[sub_\d{4} · .+ ended: /.test(t) || t.startsWith('[Messagent] ')
 }
 
+/**
+ * A per-turn context note the engine appends onto a user message so the
+ * system prompt keeps its KV cache (crates/bricks-agent `runner.rs`,
+ * `instruction_files.rs`, `request_env.rs`). The person did not type it.
+ */
+function isEngineContextNote(text: string): boolean {
+  const t = text.trim()
+  return (
+    ((t.startsWith('<project_instructions>') || t.startsWith('<project_instructions ')) &&
+      t.endsWith('</project_instructions>')) ||
+    (t.startsWith('<git_status_delta>') && t.endsWith('</git_status_delta>'))
+  )
+}
+
 /** The cost of a stored run, from its record; `null` for a record written before usage was kept. */
 function usageOfRecord(usage: NonNullable<RunRecord['usage']> | null): RunUsageView | null {
   if (!usage) return null
@@ -608,6 +622,41 @@ function storedRun(record: RunRecord, prompt: string): RunInfo {
     workedMs: workedOf(record.started_at, finishedAt),
     usage: usageOfRecord(record.usage),
   }
+}
+
+const COMPACTED_RE =
+  /^compacted:\s*\d+\s*→\s*\d+\s*messages,\s*~?(\d+)\s*→\s*~?(\d+)\s*tokens$/i
+const INSUFFICIENT_GAIN_RE =
+  /^not applied:\s*the summary would only bring\s*~?(\d+)\s*to\s*~?(\d+)\s*tokens$/i
+const SKIPPED_RE = /^skipped:\s*(.+)$/i
+const FAILED_RE = /^failed:\s*(.+)$/i
+const CANCELLED_RE = /^cancelled\b/i
+
+/** Formats an engine compaction outcome into a concise localized timeline separator. */
+export function formatCompactionNotice(outcome: string, compacted: boolean): string {
+  const trimmed = outcome.trim()
+  const fmt = numberFormat()
+  const compactedMatch = COMPACTED_RE.exec(trimmed)
+  if (compactedMatch) {
+    return t('app.compactionDoneTokens', {
+      before: fmt.format(Number(compactedMatch[1])),
+      after: fmt.format(Number(compactedMatch[2])),
+    })
+  }
+  const gainMatch = INSUFFICIENT_GAIN_RE.exec(trimmed)
+  if (gainMatch) {
+    return t('app.compactionInsufficientGain', {
+      before: fmt.format(Number(gainMatch[1])),
+      after: fmt.format(Number(gainMatch[2])),
+    })
+  }
+  if (CANCELLED_RE.test(trimmed)) return t('app.compactionCancelled')
+  const skippedMatch = SKIPPED_RE.exec(trimmed)
+  if (skippedMatch) return t('app.compactionSkipped', { reason: skippedMatch[1].trim() })
+  const failedMatch = FAILED_RE.exec(trimmed)
+  if (failedMatch) return t('app.compactionFailed', { reason: failedMatch[1].trim() })
+  if (compacted) return t('app.compactionDone')
+  return t('app.compaction', { outcome: trimmed })
 }
 
 export class Conversation extends ObservableStore {
@@ -694,6 +743,16 @@ export class Conversation extends ObservableStore {
   private userIndexes = new Map<string, number>()
   /** The user item a `revise` sent from this view replaces, until its `history_revised`. */
   revisingItemId: string | null = null
+  /** A message rewound into the composer waiting to be resent as `revise`. */
+  pendingRevision: {
+    item: UserItem
+    userIndex: number
+    removedItems: TimelineItem[]
+    removedRuns: Array<[string, RunInfo]>
+    removedRecordedRuns: string[]
+    removedStoredRuns: RunRecord[]
+    removedUserIndexes: Array<[string, number]>
+  } | null = null
   /** Runs whose summary (files, commands, time) comes from their record: events never add to it. */
   private recordedRuns = new Set<string>()
   /** Operation keys already counted, per run (see `operationKey`). */
@@ -838,6 +897,81 @@ export class Conversation extends ObservableStore {
       this.recordedRuns.delete(runId)
     }
     this.storedRuns = this.storedRuns.filter((r) => !removed.has(r.run_id))
+  }
+
+  /**
+   * Removes `item` and everything after it from the visible timeline and places
+   * `rawText` back into the composer. Returns `false` (leaving timeline intact)
+   * if the engine cannot resolve `item`'s `user_index`.
+   */
+  async rewindToDraft(item: UserItem, rawText: string): Promise<boolean> {
+    let userIndex: number | null = null
+    try {
+      userIndex = await this.userIndexOf(item)
+    } catch {
+      return false
+    }
+    if (userIndex === null) return false
+
+    const at = this.items.findIndex((i) => i.id === item.id)
+    const removedItems = at >= 0 ? this.items.slice(at) : []
+    const removedRunIds = new Set(
+      removedItems.flatMap((i) => ('runId' in i && i.runId ? [i.runId] : [])),
+    )
+    const removedRuns: Array<[string, RunInfo]> = []
+    const removedRecordedRuns: string[] = []
+    for (const runId of removedRunIds) {
+      const info = this.runs.get(runId)
+      if (info) removedRuns.push([runId, info])
+      if (this.recordedRuns.has(runId)) removedRecordedRuns.push(runId)
+    }
+    const removedStoredRuns = this.storedRuns.filter((r) => removedRunIds.has(r.run_id))
+    const removedUserIndexes: Array<[string, number]> = []
+    for (const [itemId, index] of this.userIndexes) {
+      if (index >= userIndex) removedUserIndexes.push([itemId, index])
+    }
+
+    if (at >= 0) {
+      this.items = this.items.slice(0, at)
+      for (const runId of removedRunIds) {
+        this.runs.delete(runId)
+        this.recordedRuns.delete(runId)
+      }
+      this.storedRuns = this.storedRuns.filter((r) => !removedRunIds.has(r.run_id))
+    }
+    for (const [itemId] of removedUserIndexes) this.userIndexes.delete(itemId)
+
+    this.pendingRevision = {
+      item,
+      userIndex,
+      removedItems,
+      removedRuns,
+      removedRecordedRuns,
+      removedStoredRuns,
+      removedUserIndexes,
+    }
+    this.draft = {
+      text: rawText,
+      attachments: [],
+      skills: [],
+      browser: false,
+      segments: undefined,
+    }
+    this.emit()
+    return true
+  }
+
+  /** Restores timeline items saved by `rewindToDraft` if a `revise` is rejected. */
+  rollbackPendingRevision() {
+    const backup = this.pendingRevision
+    if (!backup) return
+    this.pendingRevision = null
+    this.items = [...this.items, ...backup.removedItems]
+    for (const [runId, info] of backup.removedRuns) this.runs.set(runId, info)
+    for (const runId of backup.removedRecordedRuns) this.recordedRuns.add(runId)
+    this.storedRuns = [...this.storedRuns, ...backup.removedStoredRuns]
+    for (const [itemId, idx] of backup.removedUserIndexes) this.userIndexes.set(itemId, idx)
+    this.emit()
   }
 
   /** Run of a timeline item. */
@@ -1049,7 +1183,13 @@ export class Conversation extends ObservableStore {
           case 'text':
             if (!block.text.trim()) break
             // Only user text: an assistant text is never hidden, whatever it contains.
-            if (msg.role === 'user' && (isEngineSkillActivation(block.text) || isTeamDelivery(block.text))) break
+            if (
+              msg.role === 'user' &&
+              (isEngineSkillActivation(block.text) ||
+                isTeamDelivery(block.text) ||
+                isEngineContextNote(block.text))
+            )
+              break
             if (msg.role === 'user') {
               const item: UserItem = { kind: 'user', id: localId('u'), text: block.text, attachments: [] }
               items.push(item)
@@ -1555,7 +1695,7 @@ export class Conversation extends ObservableStore {
         this.usageTotal = {
           input: env.total.input_tokens,
           output: env.total.output_tokens,
-          costUsd: env.total.cost_usd,
+          costUsd: env.total.cost_usd ?? undefined,
         }
         break
       case 'compaction':
@@ -1563,7 +1703,7 @@ export class Conversation extends ObservableStore {
         this.contextStale = env.compacted || this.contextStale
         this.notice(
           'info',
-          t('app.compaction', { reason: env.reason, outcome: env.outcome }),
+          formatCompactionNotice(env.outcome, env.compacted),
           runId,
           true,
         )
@@ -1606,18 +1746,8 @@ export class Conversation extends ObservableStore {
         this.queuedMessages = this.queuedMessages.filter((m) => m.id !== env.id)
         break
       case 'message_injected':
-        if (env.id) {
-          this.consumedQueueIds.add(env.id)
-          this.queuedMessages = this.queuedMessages.filter((m) => m.id !== env.id)
-        } else {
-          const idx = this.queuedMessages.findIndex((m) => m.text === env.text)
-          if (idx >= 0) {
-            this.queuedMessages = [
-              ...this.queuedMessages.slice(0, idx),
-              ...this.queuedMessages.slice(idx + 1),
-            ]
-          }
-        }
+        this.consumedQueueIds.add(env.id)
+        this.queuedMessages = this.queuedMessages.filter((m) => m.id !== env.id)
         this.closeAssistant()
         if (this.lastRejection?.command === 'inject') this.lastRejection = null
         this.items.push({
@@ -1895,7 +2025,7 @@ export class Conversation extends ObservableStore {
             usage: {
               input: env.total.input_tokens,
               output: env.total.output_tokens,
-              cacheRead: env.total.cache_read_input_tokens,
+              cacheRead: env.total.input_token_details.cache_read_tokens,
               costUsd: env.total.cost_usd ?? null,
               partial: env.total.cost_estimate?.partial ?? false,
               final: env.final_total,
@@ -2026,8 +2156,11 @@ export class Conversation extends ObservableStore {
         this.lastRejection = { command: env.command, reason: env.reason, at: env.at }
         // A refused submit starts no run: its label is not waiting for one.
         if (env.command === 'submit') this.pendingSubmitLabel = null
-        // A refused revision changed nothing: the message stays in the timeline.
-        if (env.command === 'revise') this.revisingItemId = null
+        // A refused revision changed nothing: restore the rewound message if needed.
+        if (env.command === 'revise') {
+          this.revisingItemId = null
+          this.rollbackPendingRevision()
+        }
         break
       default:
         break
@@ -2088,10 +2221,11 @@ export class Conversation extends ObservableStore {
     return this.run(runId)
   }
 
-  /** Counts each edit operation of an applied change once (`operationKey`). */
+  /** Counts each main-agent edit operation of an applied change once (`operationKey`).
+   * Sub-agent edits are excluded so isolated worktree changes do not pollute the turn card. */
   private recordEdit(env: Extract<Envelope, { type: 'edit_applied' }>, runId: string | undefined) {
-    const owner = env.agent_id ? this.agents.get(env.agent_id)?.spawn.root_run_id : undefined
-    const run = this.liveRun(owner ?? runId)
+    if (env.agent_id) return
+    const run = this.liveRun(runId)
     if (!run) return
     const counted = this.operationsOf(run.runId)
     const files = new Map(run.files)

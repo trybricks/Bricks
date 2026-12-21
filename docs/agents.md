@@ -175,3 +175,16 @@ If the queue is full or admission times out, the affected sub-agent fails (`Agen
 * `members`: list team members, their names and their worktrees.
 
 Messages are delivered between turns, after the tool calls of the turn in progress. A recipient holds at most 32 waiting messages; further sends are refused, never dropped. A message wakes a waiting `Managent wait` call, never interrupts an active command, and does not restart an ended sub-agent. Without an agent runtime in the session, nothing is sent or read.
+
+## Runner modules (`crates/bricks-agent/src/runner/`)
+
+The agent execution loop delegates four cross-cutting concerns to focused internal modules under `crates/bricks-agent/src/runner/`:
+
+* **`stop_when.rs`**: declarative `StopCondition` (`StepCount`, `NoProgress`, `MaxTokensContinuations`, `BenchmarkRetries`, `Cancelled`, `AnyOf`) evaluated against a `StopState` snapshot via `evaluate()` and `is_cancelled()`. Cancellation is tracked separately so cancelled runs return `Err(BricksError::Cancelled)` instead of fabricating a `Termination`. `ProgressTracker` tracks recent tool-round signatures (`PROGRESS_WINDOW = 4`), warning once at `NO_PROGRESS_WARN = 3` and stopping at `NO_PROGRESS_STOP = 5`; `MAX_TOKENS_RETRY_LIMIT = 3` bounds output-truncation continuations.
+* **`prepare_step.rs`**: per-turn preparation wrapper over `PreModelTurn` hooks (`run_prepare_step`, `PrepareStepInput`, `PrepareStepOutput`, `apply_extra_instructions`). Its lifetime contract splits fields cleanly:
+  * **One-shot** (`active_tools`, `tool_choice`, `extra_instructions`): apply strictly to the current model turn and are never persisted into the system prompt prefix or conversation history.
+  * **Persistent** (`injected_messages`): appended to conversation history before constructing the completion request so provider KV-cache prefixes remain intact.
+* **`context_handles.rs`**: typed run-scoped handle groups installed into `agent.extensions` at run start via `install_into_extensions`, keeping `ToolContext` lookup paths compatible for existing tools:
+  * `RuntimeContext`: `cancellation`, `job_owner`, `agent_identity`, `parent_model`, `live_children`, `long_term_memory`, `await_non_daemon_jobs`, and `root_run_hint`.
+  * `ToolsContext`: `read_file_state`, `video_support`, `native_web_search`, and `progress_sink`.
+* **`tool_approval.rs`**: declarative `ToolApprovalDecision` (`NotApplicable`, `Approved`, `Denied { reason }`, `UserApproval`) with `classify_verdict` and `classify_decision`, layered over `PermissionEngine`, `PolicyCell`, `SessionPolicy`, `ApprovalBroker`, and `BrokerApprover`. It does not replace those types, and approvals remain strictly per-call (`Decision::Allow` and `Decision::Deny`) with no session-wide allow grants.

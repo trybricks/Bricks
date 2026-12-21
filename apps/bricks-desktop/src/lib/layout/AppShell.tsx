@@ -7,7 +7,12 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import { useGroupRef, type GroupImperativeHandle, type Layout, type LayoutChangedMeta } from 'react-resizable-panels'
+import {
+  useGroupRef,
+  type GroupImperativeHandle,
+  type Layout,
+  type LayoutChangedMeta,
+} from 'react-resizable-panels'
 import { useUi } from '$lib/state/ui'
 import { t, useLanguage } from '$lib/i18n/i18n'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '$lib/components/ui/resizable'
@@ -20,44 +25,37 @@ import {
   WIDE_BREAKPOINT,
   layoutModeFor,
 } from './constants'
-import {
-  fitSidebars,
-  toPercent,
-  toPx,
-} from './geometry'
+import { fitSidebars, toPercent, toPx } from './geometry'
 import type { ShellControls, ShellLayout } from './types'
+import { cn } from '$lib/utils'
 
-/** Opening and closing a side panel: the duration of shadcn's sidebar (200 ms, linear). */
+/** Opening and closing the right side panel: 200 ms, linear. */
 const SIDE_ANIMATION_MS = 200
 
 export interface AppShellProps {
-  /** Left navigation column (inline at >= 1000px, Sheet below). */
-  left?: ReactNode
-  /** Conversation column. Always mounted, so its state survives panel toggles. */
+  /** Main viewport column. Always mounted, so its state survives right-panel toggles. */
   center: ReactNode
-  /** Right side panel column (inline at >= 1200px, Sheet below). */
+  /** Right side panel column (inline at >= 1200px, Sheet overlay below). */
   right?: ReactNode
   /** Top bar. Receives the toggle controls; defaults to a plain TopBar with those toggles. */
   topbar?: (controls: ShellControls) => ReactNode
-  /** User preferences. Automatic collapses never change these. */
-  leftOpen?: boolean
-  onLeftOpenChange?: (open: boolean) => void
+  /** User preference for right side panel visibility. Automatic collapses never change this. */
   rightOpen?: boolean
   onRightOpenChange?: (open: boolean) => void
   /** Controlled overlay Sheet visibility for the right panel in < 1200px modes. */
   rightOverlayOpen?: boolean
   onRightOverlayOpenChange?: (open: boolean) => void
-  /** When true, the right side panel expands to replace the central chat area completely. */
+  /** When true, the right side panel expands to replace the central area completely. */
   rightExpanded?: boolean
-  /** When false, hides the visible 1px divider between center and right panel (used for Context). */
+  /** When false, hides the visible 1px vertical divider between center and right panel. */
   rightDivider?: boolean
-  /** Preferred inline widths, in px. */
-  leftWidth?: number
-  onLeftWidthChange?: (width: number) => void
+  /** Preferred inline width of the right panel, in px. */
   rightWidth?: number
   onRightWidthChange?: (width: number) => void
   /** Maximum inline width of the right panel, in px (defaults to `LAYOUT_LIMITS.rightMax`). */
   rightMaxWidth?: number
+  /** Floats the top bar over `center` instead of reserving vertical flow space (used on Home with full-bleed Galaxy). */
+  overlayTopbar?: boolean
   /** Called after the user resizes or toggles a pane (debounced ~300 ms). Not called for automatic changes. */
   onLayoutChange?: (layout: ShellLayout) => void
 }
@@ -79,45 +77,29 @@ function applyLayout(group: GroupImperativeHandle | null, targets: Layout): void
 }
 
 export function AppShell({
-  left,
   center,
   right,
   topbar,
-  leftOpen: leftOpenProp,
-  onLeftOpenChange,
   rightOpen: rightOpenProp,
   onRightOpenChange,
   rightOverlayOpen: rightOverlayOpenProp,
   onRightOverlayOpenChange,
   rightExpanded = false,
   rightDivider = true,
-  leftWidth: leftWidthProp,
-  onLeftWidthChange,
   rightWidth: rightWidthProp,
   onRightWidthChange,
   rightMaxWidth = LAYOUT_LIMITS.rightMax,
+  overlayTopbar = false,
   onLayoutChange,
 }: AppShellProps) {
   useLanguage()
   const settingsOpen = useUi((s) => s.settingsOpen)
 
-  const [internalLeftOpen, setInternalLeftOpen] = useState(true)
-  const [internalRightOpen, setInternalRightOpen] = useState(true)
-  const [internalLeftWidth, setInternalLeftWidth] = useState<number>(LAYOUT_DEFAULTS.leftWidth)
+  const [internalRightOpen, setInternalRightOpen] = useState(false)
   const [internalRightWidth, setInternalRightWidth] = useState<number>(LAYOUT_DEFAULTS.rightWidth)
 
-  const leftOpen = leftOpenProp ?? internalLeftOpen
   const rightOpen = rightOpenProp ?? internalRightOpen
-  const leftWidth = leftWidthProp ?? internalLeftWidth
   const rightWidth = rightWidthProp ?? internalRightWidth
-
-  const setLeftOpen = useCallback(
-    (next: boolean) => {
-      if (leftOpenProp === undefined) setInternalLeftOpen(next)
-      onLeftOpenChange?.(next)
-    },
-    [leftOpenProp, onLeftOpenChange],
-  )
 
   const setRightOpen = useCallback(
     (next: boolean) => {
@@ -125,14 +107,6 @@ export function AppShell({
       onRightOpenChange?.(next)
     },
     [rightOpenProp, onRightOpenChange],
-  )
-
-  const setLeftWidth = useCallback(
-    (next: number) => {
-      if (leftWidthProp === undefined) setInternalLeftWidth(next)
-      onLeftWidthChange?.(next)
-    },
-    [leftWidthProp, onLeftWidthChange],
   )
 
   const setRightWidth = useCallback(
@@ -171,13 +145,10 @@ export function AppShell({
     return () => observer.disconnect()
   }, [])
 
-  // Breakpoints. Viewport width decides the layout mode; it never writes preferences.
+  // Breakpoint: inline at >= 1200px, temporary Sheet overlay below (unless expanded).
   const mode = layoutModeFor(viewportWidth)
-  const leftIsOverlay = mode === 'narrow'
   const rightIsOverlay = mode !== 'wide' && !rightExpanded
 
-  // Temporary Sheets opened by the user in overlay modes. Closed on every breakpoint change.
-  const [leftOverlay, setLeftOverlay] = useState(false)
   const [internalRightOverlay, setInternalRightOverlay] = useState(false)
   const rightOverlay = rightOverlayOpenProp ?? internalRightOverlay
   const rightOverlayRef = useRef(rightOverlay)
@@ -195,56 +166,49 @@ export function AppShell({
   }, [])
 
   useEffect(() => {
-    setLeftOverlay(false)
     setRightOverlay(false)
   }, [mode, setRightOverlay])
 
-  // The settings page covers the window: a Sheet left open would stay above it.
+  // Close temporary Sheet overlay when Settings opens so it never sits above Settings.
   useEffect(() => {
     if (settingsOpen) {
-      setLeftOverlay(false)
       setRightOverlay(false)
     }
   }, [settingsOpen, setRightOverlay])
 
   // Inline visibility: preference AND not forced into an overlay.
-  const leftInline = Boolean(left) && leftOpen && !leftIsOverlay
   const rightInline = Boolean(right) && rightOpen && !rightIsOverlay
-  const leftMounted = Boolean(left) && !leftIsOverlay
   const rightMounted = Boolean(right) && !rightIsOverlay
   const expandedRight = Boolean(right) && rightOpen && rightExpanded
 
-  /** True for one animation after a side opens or closes; dragging and window resizes stay immediate. */
+  /** True for one animation after the right panel opens or closes; dragging and window resizes stay immediate. */
   const [animating, setAnimating] = useState(false)
   const sidesSeenRef = useRef<string | null>(null)
   const animationTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
 
   useEffect(() => {
-    const sides = `${leftInline}:${rightInline}:${expandedRight}`
+    const sides = `${rightInline}:${expandedRight}`
     if (sidesSeenRef.current !== null && sidesSeenRef.current !== sides) {
       setAnimating(true)
       clearTimeout(animationTimerRef.current)
       animationTimerRef.current = setTimeout(() => setAnimating(false), SIDE_ANIMATION_MS + 60)
     }
     sidesSeenRef.current = sides
-  }, [leftInline, rightInline, expandedRight])
+  }, [rightInline, expandedRight])
 
   useEffect(() => () => clearTimeout(animationTimerRef.current), [])
 
   // Horizontal geometry (px -> percentage).
   const effectiveRightMax =
-    bodyWidth > 0
-      ? Math.max(rightMaxWidth, bodyWidth - LAYOUT_LIMITS.centerMin - (leftInline ? leftWidth : 0))
-      : rightMaxWidth
+    bodyWidth > 0 ? Math.max(rightMaxWidth, bodyWidth - LAYOUT_LIMITS.centerMin) : rightMaxWidth
   const sides = fitSidebars(
     bodyWidth,
-    leftInline ? leftWidth : null,
+    null,
     rightInline && !expandedRight ? rightWidth : null,
     effectiveRightMax,
   )
-  const leftPct = bodyWidth > 0 ? (sides.left === null ? 0 : toPercent(sides.left, bodyWidth)) : leftInline ? 18 : 0
   const rightPct = expandedRight
-    ? Math.max(0, 100 - leftPct)
+    ? 100
     : bodyWidth > 0
       ? sides.right === null
         ? 0
@@ -252,37 +216,34 @@ export function AppShell({
       : rightInline
         ? 45
         : 0
-  const centerPct = expandedRight ? 0 : Math.max(0, 100 - leftPct - rightPct)
+  const centerPct = expandedRight ? 0 : Math.max(0, 100 - rightPct)
   const sideMinPct = bodyWidth > 0 ? Math.min(100, toPercent(LAYOUT_LIMITS.sideMin, bodyWidth)) : 0
   const centerMinPct = expandedRight
     ? 0
     : bodyWidth > 0
       ? Math.min(100, toPercent(LAYOUT_LIMITS.centerMin, bodyWidth))
       : 0
-  const maxSidePx = (other: number | null, limit: number = LAYOUT_LIMITS.sideMax) =>
-    Math.min(limit, Math.max(LAYOUT_LIMITS.sideMin, bodyWidth - LAYOUT_LIMITS.centerMin - (other ?? 0)))
-  const leftMaxPct = bodyWidth > 0 ? Math.min(100, toPercent(maxSidePx(expandedRight ? 0 : sides.right), bodyWidth)) : 100
+  const maxRightPx = Math.min(
+    effectiveRightMax,
+    Math.max(LAYOUT_LIMITS.sideMin, bodyWidth - LAYOUT_LIMITS.centerMin),
+  )
   const rightMaxPct = expandedRight
     ? 100
     : bodyWidth > 0
-      ? Math.min(100, toPercent(maxSidePx(sides.left, effectiveRightMax), bodyWidth))
+      ? Math.min(100, toPercent(maxRightPx, bodyWidth))
       : 100
 
   useLayoutEffect(() => {
     if (bodyWidth <= 0) return
     const targets: Layout = {}
-    if (leftMounted) targets['bricks-left'] = leftInline ? leftPct : 0
     targets['bricks-center'] = expandedRight ? 0 : centerPct
     if (rightMounted) targets['bricks-right'] = rightInline ? rightPct : 0
     applyLayout(hGroupRef.current, targets)
   }, [
     bodyWidth,
-    leftMounted,
     rightMounted,
-    leftInline,
     rightInline,
     expandedRight,
-    leftPct,
     centerPct,
     rightPct,
     hGroupRef,
@@ -291,18 +252,14 @@ export function AppShell({
 
   // Latest layout state ref for debounced change emission.
   const latestLayoutRef = useRef<ShellLayout>({
-    leftOpen,
     rightOpen,
     terminalOpen: false,
-    leftWidth,
     rightWidth,
     terminalRatio: TERMINAL_RATIO.fallback,
   })
   latestLayoutRef.current = {
-    leftOpen,
     rightOpen,
     terminalOpen: false,
-    leftWidth,
     rightWidth,
     terminalRatio: TERMINAL_RATIO.fallback,
   }
@@ -349,14 +306,6 @@ export function AppShell({
     (layout: Layout, meta: LayoutChangedMeta) => {
       if (bodyWidth <= 0 || !meta.isUserInteraction || expandedRight) return
       const next: Partial<ShellLayout> = {}
-      if (leftMounted && leftInline) {
-        const size = layout['bricks-left'] ?? 0
-        if (size > 0) {
-          const px = toPx(size, bodyWidth)
-          setLeftWidth(px)
-          next.leftWidth = px
-        }
-      }
       if (rightMounted && rightInline) {
         const size = layout['bricks-right'] ?? 0
         if (size > 0) {
@@ -367,28 +316,8 @@ export function AppShell({
       }
       scheduleEmit(next)
     },
-    [
-      bodyWidth,
-      leftMounted,
-      leftInline,
-      rightMounted,
-      rightInline,
-      expandedRight,
-      setLeftWidth,
-      setRightWidth,
-      scheduleEmit,
-    ],
+    [bodyWidth, rightMounted, rightInline, expandedRight, setRightWidth, scheduleEmit],
   )
-
-  const toggleLeft = useCallback(() => {
-    if (leftIsOverlay) {
-      setLeftOverlay((v) => !v)
-    } else {
-      const next = !leftOpen
-      setLeftOpen(next)
-      scheduleEmit({ leftOpen: next })
-    }
-  }, [leftIsOverlay, leftOpen, setLeftOpen, scheduleEmit])
 
   const toggleRight = useCallback(() => {
     if (rightIsOverlay) {
@@ -400,46 +329,28 @@ export function AppShell({
     }
   }, [rightIsOverlay, rightOpen, setRightOpen, setRightOverlay, scheduleEmit])
 
-  const rightPaneWidth = expandedRight
-    ? Math.max(0, bodyWidth - (sides.left ?? 0))
-    : rightInline
-      ? (sides.right ?? rightWidth)
-      : 0
-
   const controls: ShellControls = useMemo(
     () => ({
-      leftPressed: leftIsOverlay ? leftOverlay : leftOpen,
       rightPressed: rightIsOverlay ? rightOverlay : rightOpen,
-      rightPaneWidth: rightPaneWidth > 0 ? Math.round(rightPaneWidth) : 0,
-      onToggleLeft: left ? toggleLeft : undefined,
       onToggleRight: right ? toggleRight : undefined,
     }),
-    [
-      leftIsOverlay,
-      leftOverlay,
-      leftOpen,
-      rightIsOverlay,
-      rightOverlay,
-      rightOpen,
-      rightPaneWidth,
-      left,
-      right,
-      toggleLeft,
-      toggleRight,
-    ],
+    [rightIsOverlay, rightOverlay, rightOpen, right, toggleRight],
   )
 
   return (
     <>
-      <div className="flex h-dvh min-h-0 w-full flex-col overflow-clip bg-sidebar text-foreground">
+      <div className="relative flex h-screen min-h-0 w-full flex-col overflow-hidden bg-background text-foreground">
         <h1 className="sr-only">Bricks</h1>
-        {topbar ? topbar(controls) : <TopBar {...controls} />}
-
-        {/* The frame (top bar and left panel) shares one colour; the conversation and the right panel
-            sit on one rounded surface inset in it, separated by a crisp 1px dark hairline. */}
         <div
-          className={`min-h-0 flex-1 pr-2 pb-2 transition-[padding] duration-200 ease-linear ${!(leftInline && left) ? 'pl-2' : ''}`}
+          className={cn(
+            'z-20 shrink-0',
+            overlayTopbar ? 'pointer-events-none absolute inset-x-0 top-0 [&>*]:pointer-events-auto' : 'relative',
+          )}
         >
+          {topbar ? topbar(controls) : <TopBar {...controls} />}
+        </div>
+
+        <div className="min-h-0 flex-1">
           <div ref={bodyRef} className="h-full w-full">
             <ResizablePanelGroup
               orientation="horizontal"
@@ -448,34 +359,6 @@ export function AppShell({
               className="flex h-full w-full"
               data-animating={animating ? '' : undefined}
             >
-              {leftMounted && left && (
-                <>
-                  <ResizablePanel
-                    id="bricks-left"
-                    defaultSize={`${leftInline ? leftPct : 0}%`}
-                    minSize={leftInline ? `${sideMinPct}%` : '0%'}
-                    maxSize={`${leftMaxPct}%`}
-                    collapsible={animating || !leftInline}
-                    collapsedSize="0%"
-                  >
-                    <div
-                      className="flex h-full min-h-0 min-w-0 flex-col overflow-clip bg-sidebar text-sidebar-foreground"
-                      inert={!leftInline}
-                      style={{ minWidth: leftInline ? undefined : `${sides.left ?? leftWidth}px` }}
-                    >
-                      {left}
-                    </div>
-                  </ResizablePanel>
-                  {leftInline && !expandedRight && (
-                    <ResizableHandle
-                      className="bg-transparent"
-                      aria-label={t('layout.resizeTheLeftPanel')}
-                      onPointerDown={onHandlePointerDown}
-                    />
-                  )}
-                </>
-              )}
-
               <ResizablePanel
                 id="bricks-center"
                 defaultSize={`${centerPct}%`}
@@ -485,15 +368,15 @@ export function AppShell({
               >
                 <div
                   inert={expandedRight}
-                  className={`flex h-full min-w-0 flex-col overflow-clip border-y border-l border-border-subtle bg-background ${
-                    expandedRight
-                      ? 'hidden'
-                      : rightInline && right
-                        ? 'rounded-l-xl'
-                        : 'rounded-xl border-r'
-                  }`}
+                  className={cn(
+                    'flex h-full min-w-0 flex-col overflow-clip',
+                    expandedRight && 'hidden',
+                  )}
                 >
-                  <main aria-label={t('common.conversation')} className="flex h-full min-h-0 min-w-0 flex-col overflow-clip bg-background">
+                  <main
+                    aria-label={t('common.conversation')}
+                    className="flex h-full min-h-0 min-w-0 flex-col overflow-clip"
+                  >
                     {center}
                   </main>
                 </div>
@@ -505,8 +388,8 @@ export function AppShell({
                     <ResizableHandle
                       className={
                         rightDivider
-                          ? 'w-px border-y border-border-subtle bg-black/25 hover:bg-black/50 dark:bg-black/90 dark:hover:bg-white/30'
-                          : 'border-y border-border-subtle bg-background'
+                          ? 'w-px bg-border-subtle transition-colors hover:bg-border-strong'
+                          : 'w-px bg-transparent'
                       }
                       aria-label={t('layout.resizeTheRightPanel')}
                       onPointerDown={onHandlePointerDown}
@@ -525,9 +408,7 @@ export function AppShell({
                       <aside
                         aria-label={t('common.context')}
                         inert={!rightInline}
-                        className={`flex h-full min-h-0 w-full min-w-0 shrink-0 flex-col overflow-clip border-y border-r border-border-subtle bg-background text-foreground ${
-                          expandedRight ? 'rounded-xl border-l' : 'rounded-r-xl'
-                        }`}
+                        className="flex h-full min-h-0 w-full min-w-0 shrink-0 flex-col overflow-clip bg-background text-foreground"
                         style={{ minWidth: rightInline ? undefined : `${sides.right ?? rightWidth}px` }}
                       >
                         {right}
@@ -540,15 +421,6 @@ export function AppShell({
           </div>
         </div>
       </div>
-
-      {left && leftIsOverlay && (
-        <Sheet open={leftOverlay} onOpenChange={setLeftOverlay}>
-          <SheetContent side="left" showCloseButton={false} className="gap-0 p-0" style={{ width: 'min(20rem, 88vw)' }}>
-            <SheetTitle className="sr-only">{t('layout.leftPanel')}</SheetTitle>
-            <div className="flex h-full min-h-0 flex-col overflow-clip">{left}</div>
-          </SheetContent>
-        </Sheet>
-      )}
 
       {right && rightIsOverlay && (
         <Sheet open={rightOverlay} onOpenChange={setRightOverlay}>

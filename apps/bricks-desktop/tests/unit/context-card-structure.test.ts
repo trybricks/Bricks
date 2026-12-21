@@ -3,6 +3,7 @@
 // reads the same figures as the card. Same approach as removed-texts.test.ts.
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+import { fr } from '../../src/lib/i18n/messages/fr';
 import { bound, call, tkey } from './french-keys';
 
 const src = (path: string) => readFileSync(new URL(`../../src/${path}`, import.meta.url), 'utf8');
@@ -14,21 +15,22 @@ describe('context card: compact, one share, one meter, no session block', () => 
 	const card = src(CARD);
 
 	it('keeps the title and reads the share from contextGauge and the figures from formatShort', () => {
-		expect(card).toContain(`<SectionCard ${bound('title', 'Contexte')}>`);
+		expect(fr['common.context']).toBe('Contexte');
+		expect(card).toContain(`<SectionCard title={t('common.context')}>`);
 		expect(card).toContain('const status = useConversation(conversation, (c) => c.context) ?? null');
 		expect(card).toContain('const stale = useConversation(conversation, (c) => c.contextStale) ?? false');
 		expect(card).toContain('const gauge = contextGauge(status, stale)');
-		expect(card).toContain('`${Math.round(gauge.percent)} %`');
+		expect(card).toContain('Math.round(gauge.percent)');
 		expect(card).toContain('formatShort(gauge.used)');
 		expect(card).toContain('formatShort(gauge.total)');
 		expect(card).not.toContain('formatCompact');
 	});
 
-	it('shows one meter bar with its role and its value, and an unknown share as a dash', () => {
-		expect(card).toContain('role="meter"');
-		expect(card).toContain(bound('aria-label', 'Contexte utilisé'));
-		expect(card).toContain("gauge.percent === null ? '—' : `${Math.round(gauge.percent)} %`");
-		expect(card).toContain("t('common.unknownValue')");
+	it('renders the SloshGauge meter and hides its value when unknown', () => {
+		expect(card).toContain('<SloshGauge');
+		expect(card).toContain("ariaLabel={t('context.contextUsed')}");
+		expect(card).toContain('showValue={gauge.percent !== null}');
+		expect(card).toContain('unit="%"');
 	});
 
 	it('has no approximation sign', () => {

@@ -16,6 +16,7 @@ import {
 import { Switch } from '$lib/components/ui/switch'
 import { useApp } from '$lib/state/app'
 import { useConversation } from '$lib/state/conversation'
+import { useRouter } from '$lib/state/router'
 import { ui } from '$lib/state/ui'
 import { cn } from '$lib/utils'
 import { commandIcon } from '$lib/features/commands/command-visuals'
@@ -24,10 +25,11 @@ import { ADK_ACCESS_GROUPS } from './adkAccess'
 export function PlusMenu() {
   useLanguage()
   const current = useApp((s) => s.current)
+  const route = useRouter((s) => s.route)
   const keepAwake = useConversation(current, (c) => c.keepAwake) ?? false
 
   // The menu opens inspectors that read the shown conversation: none without one.
-  const enabled = current !== null
+  const enabled = current !== null && route === 'session'
 
   function setKeepAwake(on: boolean) {
     current?.setKeepAwake(on)
@@ -36,7 +38,10 @@ export function PlusMenu() {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger
-        className={cn(buttonVariants({ variant: 'ghost', size: 'icon-sm' }), 'text-muted-foreground')}
+        className={cn(
+          buttonVariants({ variant: 'ghost', size: 'icon-sm' }),
+          'rounded-full text-muted-foreground hover:text-foreground',
+        )}
         disabled={!enabled}
         aria-label={t('context.more')}
         title={t('context.more')}

@@ -5,7 +5,7 @@
 use super::controller::{ModelCatalog, ModelChoice, ProfileChoice};
 use async_trait::async_trait;
 use bricks_provider::{CompletionRequest, CompletionStream, ModelInfo, ModelLimits, Provider};
-use bricks_types::{BricksError, Result, StopReason, StreamEvent, Usage};
+use bricks_types::{BricksError, Result, StopReason, StreamPart, Usage};
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
@@ -161,7 +161,7 @@ impl Provider for ScriptedProvider {
         let (tx, rx) = mpsc::channel(64);
         tokio::spawn(async move {
             let _ = tx
-                .send(StreamEvent::MessageStart {
+                .send(StreamPart::StreamStart {
                     id: "m".into(),
                     model: "scripted".into(),
                     usage: None,
@@ -174,78 +174,74 @@ impl Provider for ScriptedProvider {
             }
             let mut index = 0;
             if let Some(t) = reply.thinking {
+                let id = format!("r{index}");
                 let _ = tx
-                    .send(StreamEvent::ContentBlockStart {
-                        index,
-                        block_type: "thinking".into(),
-                        id: None,
-                        name: None,
+                    .send(StreamPart::ReasoningStart {
+                        id: id.clone(),
+                        redacted_data: None,
                     })
                     .await;
                 let _ = tx
-                    .send(StreamEvent::ThinkingDelta { index, thinking: t })
+                    .send(StreamPart::ReasoningDelta {
+                        id: id.clone(),
+                        delta: t,
+                    })
                     .await;
-                let _ = tx.send(StreamEvent::ContentBlockStop { index }).await;
+                let _ = tx.send(StreamPart::ReasoningEnd { id }).await;
                 index += 1;
             }
             if !reply.text.is_empty() {
-                let _ = tx
-                    .send(StreamEvent::ContentBlockStart {
-                        index,
-                        block_type: "text".into(),
-                        id: None,
-                        name: None,
-                    })
-                    .await;
+                let id = format!("t{index}");
+                let _ = tx.send(StreamPart::TextStart { id: id.clone() }).await;
                 for chunk in reply.text {
                     if !reply.delay.is_zero() {
                         tokio::time::sleep(reply.delay).await;
                     }
                     if tx
-                        .send(StreamEvent::TextDelta { index, text: chunk })
+                        .send(StreamPart::TextDelta {
+                            id: id.clone(),
+                            delta: chunk,
+                        })
                         .await
                         .is_err()
                     {
                         return;
                     }
                 }
-                let _ = tx.send(StreamEvent::ContentBlockStop { index }).await;
-                index += 1;
+                let _ = tx.send(StreamPart::TextEnd { id }).await;
             }
             let has_tools = !reply.tools.is_empty();
             for (id, name, input) in reply.tools {
                 let _ = tx
-                    .send(StreamEvent::ContentBlockStart {
-                        index,
-                        block_type: "tool_use".into(),
-                        id: Some(id),
-                        name: Some(name),
+                    .send(StreamPart::ToolInputStart {
+                        id: id.clone(),
+                        tool_name: name,
+                        server_tool: false,
                     })
                     .await;
                 let _ = tx
-                    .send(StreamEvent::InputJsonDelta {
-                        index,
-                        partial_json: input.to_string(),
+                    .send(StreamPart::ToolInputDelta {
+                        id: id.clone(),
+                        delta: input.to_string(),
                     })
                     .await;
-                let _ = tx.send(StreamEvent::ContentBlockStop { index }).await;
-                index += 1;
+                let _ = tx.send(StreamPart::ToolInputEnd { id }).await;
             }
             let _ = tx
-                .send(StreamEvent::MessageDelta {
+                .send(StreamPart::StepFinish {
                     stop_reason: Some(if has_tools {
                         StopReason::ToolUse
                     } else {
                         StopReason::EndTurn
                     }),
-                    usage: Some(reply.usage.unwrap_or(Usage {
-                        input_tokens: 100,
-                        output_tokens: 10,
-                        ..Default::default()
-                    })),
+                    usage: Some(
+                        reply
+                            .usage
+                            .unwrap_or_else(|| Usage::from_counts(100, 10, 0, 0, 0)),
+                    ),
                 })
                 .await;
-            let _ = tx.send(StreamEvent::MessageStop).await;
+            let _ = tx.send(StreamPart::Finish).await;
         });
         Ok(CompletionStream::new(rx))
     }

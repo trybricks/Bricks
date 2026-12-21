@@ -16,6 +16,7 @@ import type { SessionPolicy } from '$lib/ipc/engine'
 import { app, useApp } from '$lib/state/app'
 import AskTimerSettings from './AskTimerSettings'
 import DiagramSettings from './DiagramSettings'
+import SettingsGroup from './SettingsGroup'
 
 const COMPRESSION_LEVELS: readonly CompressionLevel[] = ['off', 'minimal', 'aggressive']
 
@@ -100,71 +101,78 @@ export function GeneralSettings() {
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex items-center justify-between gap-3">
-        <span id={languageLabelId} className="text-ui font-semibold text-foreground">
-          {t('settings.language')}
-        </span>
-        <Select value={language} onValueChange={chooseLanguage}>
-          <SelectTrigger aria-labelledby={languageLabelId} className="w-44">
-            {LANGUAGES.find((l) => l.value === language)?.label}
-          </SelectTrigger>
-          <SelectContent>
-            {LANGUAGES.map(({ value, label }) => (
-              <SelectItem key={value} value={value}>
-                {label}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </div>
-
-      <section aria-labelledby="default-permissions" className="flex flex-col gap-3">
-        <h3 id="default-permissions" className="text-ui font-semibold text-foreground">
-          {t('settings.permissionsForNewConversations')}
-        </h3>
-        {policy && <PolicyEditor policy={policy} disabled={saving} onchange={(next) => void save(next)} />}
-        {loadError && (
-          <p role="alert" className="text-ui text-pretty text-destructive">
-            {t('settings.couldNotRead', { loadError })}
-          </p>
-        )}
-        {saveError && (
-          <p role="alert" className="text-ui text-pretty text-destructive">
-            {t('settings.theSettingWasntSaved', { saveError })}
-          </p>
-        )}
-      </section>
-
-      <div className="flex items-start justify-between gap-4">
-        <div className="flex flex-col gap-1">
-          <span id={compressionLabelId} className="text-ui font-semibold text-foreground">
-            {t('settings.compressionLevel')}
+      <SettingsGroup title={t('settings.general')}>
+        <div className="flex items-center justify-between gap-4 px-4 py-3">
+          <span id={languageLabelId} className="text-ui font-medium text-foreground">
+            {t('settings.language')}
           </span>
-          <p className="text-xs text-muted-foreground">{t('settings.compressionLevelHint')}</p>
+          <Select value={language} onValueChange={chooseLanguage}>
+            <SelectTrigger aria-labelledby={languageLabelId} className="w-44 shrink-0 rounded-xl">
+              {LANGUAGES.find((l) => l.value === language)?.label}
+            </SelectTrigger>
+            <SelectContent>
+              {LANGUAGES.map(({ value, label }) => (
+                <SelectItem key={value} value={value}>
+                  {label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </div>
-        <Select value={compressionLevel} onValueChange={chooseCompression}>
-          <SelectTrigger aria-labelledby={compressionLabelId} className="w-48 shrink-0">
-            {compressionOptions.find((opt) => opt.value === compressionLevel)?.label}
-          </SelectTrigger>
-          <SelectContent className="max-w-80">
-            {compressionOptions.map((opt) => (
-              <SelectItem key={opt.value} value={opt.value} textValue={opt.label}>
-                <span className="flex flex-col items-start gap-0.5">
-                  <span className="font-medium">{opt.label}</span>
-                  <span className="text-xs whitespace-normal text-muted-foreground">
-                    {opt.description}
-                  </span>
-                </span>
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </div>
 
-      <label className="flex items-center justify-between gap-3 text-ui font-semibold text-foreground">
-        {t('common.keepTheComputerAwake')}
-        <Switch checked={keepAwake} onCheckedChange={(on) => app.setPrefs({ keep_awake: on })} />
-      </label>
+        <div className="flex items-start justify-between gap-4 px-4 py-3">
+          <div className="flex flex-col gap-0.5">
+            <span id={compressionLabelId} className="text-ui font-medium text-foreground">
+              {t('settings.compressionLevel')}
+            </span>
+            <p className="text-xs text-muted-foreground">{t('settings.compressionLevelHint')}</p>
+          </div>
+          <Select value={compressionLevel} onValueChange={chooseCompression}>
+            <SelectTrigger aria-labelledby={compressionLabelId} className="w-48 shrink-0 rounded-xl">
+              {compressionOptions.find((opt) => opt.value === compressionLevel)?.label}
+            </SelectTrigger>
+            <SelectContent className="max-w-80">
+              {compressionOptions.map((opt) => (
+                <SelectItem key={opt.value} value={opt.value} textValue={opt.label}>
+                  <span className="flex flex-col items-start gap-0.5">
+                    <span className="font-medium">{opt.label}</span>
+                    <span className="text-xs whitespace-normal text-muted-foreground">
+                      {opt.description}
+                    </span>
+                  </span>
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+
+        <label className="flex cursor-pointer items-center justify-between gap-4 px-4 py-3 text-ui font-medium text-foreground transition-colors hover:bg-element-hover/40">
+          {t('common.keepTheComputerAwake')}
+          <Switch checked={keepAwake} onCheckedChange={(on) => app.setPrefs({ keep_awake: on })} />
+        </label>
+      </SettingsGroup>
+
+      <SettingsGroup title={t('settings.permissionsForNewConversations')}>
+        <div className="flex flex-col gap-3 px-4 py-3.5">
+          {policy && <PolicyEditor policy={policy} disabled={saving} onchange={(next) => void save(next)} />}
+          {loadError && (
+            <p
+              role="alert"
+              className="rounded-xl border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-ui text-pretty text-destructive"
+            >
+              {t('settings.couldNotRead', { loadError })}
+            </p>
+          )}
+          {saveError && (
+            <p
+              role="alert"
+              className="rounded-xl border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-ui text-pretty text-destructive"
+            >
+              {t('settings.theSettingWasntSaved', { saveError })}
+            </p>
+          )}
+        </div>
+      </SettingsGroup>
 
       <DiagramSettings />
       <AskTimerSettings />

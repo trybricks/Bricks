@@ -1,6 +1,9 @@
 # Events & Streaming
 
-Three mechanisms observe agent activity, from simple to sophisticated: a callback, a broadcast channel and an event stream. Reporters are a structured consumer built on the same events. The variants of `AgentEvent` are listed at the end of this page.
+Bricks separates two streaming layers:
+
+1. **Provider layer (`StreamPart`):** Providers (optionally wrapped with `LanguageModelMiddleware` via `WrappedProvider<P>`) emit canonical `bricks_types::StreamPart` items with explicit per-part `id`s (`StreamStart`, `TextStart`/`TextDelta`/`TextEnd`, `ReasoningStart`/`ReasoningDelta`/`ReasoningSignatureDelta`/`ReasoningEnd`, `ToolInputStart`/`ToolInputDelta`/`ToolInputEnd`, `ToolCall`, `ProtocolItem`, `StepFinish`, `Finish`, `Error`, and `Ping`). `StreamAccumulator` collects them into responses while the runner forwards live deltas upward.
+2. **Agent and control layer (`AgentEvent` / protocol v11):** The agent exposes `AgentEvent` through a callback, a broadcast channel, or an `AgentStream`, and `bricks_agent::control` encodes session envelopes at `SCHEMA_VERSION = 11` (making `message_injected.id` mandatory and carrying v7 `Usage` with `input_token_details` and `output_token_details`). Reporters are structured consumers built on `AgentEvent`. The variants of `AgentEvent` are listed at the end of this page.
 
 ## 1. Callback (simple)
 
@@ -115,7 +118,7 @@ impl AgentStream {
 
 With `InteractivePolicy::via_stream()`, each tool call emits `PermissionRequired` and waits for `respond_permission(request.id, decision)`. Request ids are unique, including renewed approvals after a preview changes; unknown or already answered ids are ignored. An allow authorizes this call only; to change what later calls may do, change the session's [permission policy](08-permissions.md). Without `run_stream`, this policy denies calls.
 
-`inject_message()` queues nonblank user messages, in order, for the next model request. They enter both histories after pending tool results at a turn boundary without interrupting an active assistant stream, emitting `AgentEvent::MessageInjected`. A message queued during the final answer causes another model turn. Messages submitted after completion are ignored. In `bricks_agent::control`, `Command::Inject` emits `Event::MessageQueued` (`message_queued`), `Command::Dequeue` removes a pending entry and emits `Event::MessageDequeued` (`message_dequeued`), and delivery emits `Event::MessageInjected` (`message_injected`), backing the Desktop `QueuedMessages` panel above the composer. Cancellation stops permission waits as well as running work; queued input is retained in the histories even if the run is interrupted. Dropping an active stream cancels its run.
+`inject_message()` queues nonblank user messages, in order, for the next model request. They enter both histories after pending tool results at a turn boundary without interrupting an active assistant stream, emitting `AgentEvent::MessageInjected`. A message queued during the final answer causes another model turn. Messages submitted after completion are ignored. In `bricks_agent::control` (schema v11), `Command::Inject` emits `Event::MessageQueued` (`message_queued`), `Command::Dequeue` removes a pending entry and emits `Event::MessageDequeued` (`message_dequeued`), and delivery emits `Event::MessageInjected` (`message_injected`, with mandatory `id` and `text`), backing the Desktop `QueuedMessages` panel above the composer. Cancellation stops permission waits as well as running work; queued input is retained in the histories even if the run is interrupted. Dropping an active stream cancels its run.
 
 The stream receives every event. `event_filter` does not apply to it (see below).
 

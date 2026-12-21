@@ -55,13 +55,28 @@ The measurement is dropped (and the context re-estimated) when the history is
 rewritten, compaction, removal of old tool results, session restore, when the
 instructions or tool definitions change, and when the model changes.
 
+### Usage v7 fields and `final_step`
+
+`Usage` (`bricks_types::Usage`) carries structured AI SDK 7-aligned breakdowns alongside top-level `input_tokens` (uncached) and `output_tokens` (including reasoning):
+
+* `input_token_details: InputTokenDetails`: `no_cache_tokens`, `cache_read_tokens`, `cache_write_tokens`, and `cache_write_by_variant` (per-TTL map such as `5m` and `1h`).
+* `output_token_details: OutputTokenDetails`: `text_tokens` and `reasoning_tokens` (a subset of `output_tokens`, never added to it).
+* Helper accessors: `no_cache_tokens()`, `cache_read_tokens()`, `cache_write_tokens()`, `text_tokens()`, and `reasoning_tokens()`.
+
+Two total helpers keep cache accounting explicit:
+
+* `Usage::billable_non_cache_tokens()` returns `input_tokens + output_tokens` (non-cache prompt plus output).
+* `Usage::total_with_cache_tokens()` returns `input_tokens + cache_read_tokens + cache_write_tokens + output_tokens` (full prompt including cache reads and writes, plus output). This matches `SessionTotals::total_tokens()`.
+
+`AgentOutput` also includes `final_step: StepResult`, capturing the last model step executed during the run (`usage: Usage`, `stop_reason: Option<StopReason>`, and `provider_metadata: serde_json::Value`).
+
 ### Session totals
 
 `SessionTotals` keeps `input_tokens` (uncached), `cache_read_tokens`,
 `cache_write_tokens`, `output_tokens`, `reasoning_tokens` (included in output),
 `requests`, `requests_without_usage` (not counted, reported apart) and
 `compaction_requests`. `total_tokens() = input + cache_read + cache_write +
-output`.
+output` (matching `Usage::total_with_cache_tokens()`).
 
 ## 2. Budget
 
@@ -187,7 +202,7 @@ eviction:
   is pruned before paying to rewrite it.
 * **Protected content:** keeps the `microcompact_keep_recent_groups` (default
   `5`) most recent assistant tool-call groups intact, ignores small results
-  (`<= 500` chars), preserves `LoadTools` and active skill activations, and
+  (`<= 500` chars), preserves active skill activations, and
   protects error results (`is_error`) unless an emergency pass under extreme
   pressure (`context_used > compact_threshold * input_limit`) requires freeing
   more space.

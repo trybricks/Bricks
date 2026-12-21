@@ -171,22 +171,29 @@ describe('Composer `+` menu, `/` palette + skills, and bold skills indicator', (
 		document.body.innerHTML = '';
 	});
 
-	it('updates AttachMenu, SkillPicker, and MentionPalette styling and removes Skills from AttachMenu', () => {
+	it('updates AttachMenu, SkillPicker, and MentionPalette styling with browser, @mention, skills, and /commands triggers', () => {
 		const attachSrc = readSrc('lib/features/composer/AttachMenu.tsx');
-		expect(attachSrc).toContain('min-w-52 rounded-xl p-1.5 shadow-float');
+		expect(attachSrc).toContain('min-w-44 rounded-xl p-1 shadow-float');
 		expect(attachSrc).toContain('sideOffset={8}');
-		expect(attachSrc).toContain('h-9 gap-2.5 rounded-lg px-2.5 text-ui');
-		expect(attachSrc).toContain('DropdownMenuSeparator');
+		expect(attachSrc).toContain('h-7 gap-2 rounded-md px-2 text-xs');
+		expect(attachSrc).not.toContain('DropdownMenuSeparator');
+		expect(attachSrc).not.toMatch(/text-(sky|amber|emerald|violet)-500/);
 		expect(attachSrc).toContain('GlobeIcon');
+		expect(attachSrc).toContain('AtSignIcon');
+		expect(attachSrc).toContain('SparklesIcon');
+		expect(attachSrc).toContain('SlashIcon');
 		expect(attachSrc).toContain('onBrowser');
-		expect(attachSrc).not.toContain('onSkills');
-		expect(attachSrc).not.toContain("t('composer.skills')");
+		expect(attachSrc).toContain('onInsertToken');
+		expect(attachSrc).toContain('onOpenSkills');
+		expect(attachSrc).toContain("t('composer.mentionFile')");
+		expect(attachSrc).toContain("t('composer.useSkill')");
+		expect(attachSrc).toContain("t('composer.runCommand')");
 
 		const skillPickerSrc = readSrc('lib/features/composer/SkillPicker.tsx');
 		expect(skillPickerSrc).toContain('rounded-xl border bg-popover');
 
 		const mentionPaletteSrc = readSrc('lib/features/composer/MentionPalette.tsx');
-		expect(mentionPaletteSrc).toContain('rounded-xl border bg-popover');
+		expect(mentionPaletteSrc).toContain('mention-deck__menu');
 		expect(mentionPaletteSrc).not.toContain('font-mono');
 	});
 
@@ -214,21 +221,19 @@ describe('Composer `+` menu, `/` palette + skills, and bold skills indicator', (
 		});
 
 		const wrapper = container.firstElementChild as HTMLElement;
-		expect(wrapper.className).toContain('rounded-xl');
-		expect(wrapper.className).toContain('p-1.5');
-		expect(wrapper.className).toContain('shadow-float');
+		expect(wrapper.className).toContain('mention-deck__menu');
 
 		const options = container.querySelectorAll('[role="option"]');
 		expect(options).toHaveLength(3);
-		expect(options[0].classList.contains('min-h-7')).toBe(true);
+		expect(options[0].classList.contains('mention-deck__option')).toBe(true);
 		expect(options[0].textContent).toContain('browser');
 		expect(options[0].textContent).toContain('Invoke the browser agent for web tasks');
 		expect(options[0].textContent).not.toContain('[task]');
 		expect(options[1].textContent).not.toContain('[provider/model');
 		expect(options[1].textContent).not.toContain('alias:');
 		expect(container.querySelector('.font-mono')).toBeNull();
-		expect(options[0].querySelector('svg')?.getAttribute('class')).toContain('text-foreground');
-		expect(options[2].querySelector('svg')?.getAttribute('class')).toContain('text-foreground');
+		expect(options[0].querySelector('.mention-deck__badge svg')).not.toBeNull();
+		expect(options[2].querySelector('.mention-deck__badge svg')).not.toBeNull();
 		expect(Array.from(options[2].querySelectorAll('mark'), (part) => part.textContent)).toEqual(['pdf', 'PDF']);
 		expect(options[2].textContent).toContain('…');
 		expect(options[2].textContent).toContain(t('settings.personal'));
@@ -257,6 +262,9 @@ describe('Composer `+` menu, `/` palette + skills, and bold skills indicator', (
 			t('composer.files'),
 			t('composer.folder'),
 			t('common.browser'),
+			t('composer.mentionFile'),
+			t('composer.useSkill'),
+			t('composer.runCommand'),
 		]);
 
 		const browserItem = menuItems.find((el) => el.textContent?.trim() === t('common.browser')) as HTMLElement | undefined;
@@ -296,13 +304,14 @@ describe('Composer `+` menu, `/` palette + skills, and bold skills indicator', (
 		// Typing `/` opens the palette and requests conversation skills.
 		await act(async () => {
 			setEditorText(editor, '/');
-			await new Promise((r) => setTimeout(r, 10));
 		});
 
-		expect(ipc.invoke).toHaveBeenCalledWith('session_command', {
-			sessionId: conv.sessionId,
-			command: { type: 'list_skills', query: '' },
-			display: null,
+		await vi.waitFor(() => {
+			expect(ipc.invoke).toHaveBeenCalledWith('session_command', {
+				sessionId: conv.sessionId,
+				command: { type: 'list_skills', query: '' },
+				display: null,
+			});
 		});
 
 		flushReact(() => {

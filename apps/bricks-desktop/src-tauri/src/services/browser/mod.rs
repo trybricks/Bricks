@@ -1,8 +1,7 @@
-//! Embedded Chromium browser service built on CTauri multi-webview (`Window::add_child`)
-//! and native CEF Chrome DevTools Protocol (`WebviewCefExt`).
+//! Embedded Chromium browser service built on CTauri multi-webview (`Window::add_child`),
+//! CTauri's scoped loopback `cdp-automation` relay, and `vercel-labs/agent-browser` v0.45.1.
 
-pub mod cdp;
-pub mod snapshot;
+pub mod agent_browser;
 pub mod tools;
 
 use crate::contract::{
@@ -11,19 +10,22 @@ use crate::contract::{
 };
 use crate::engine::hub::Hub;
 use crate::services::{error, invalid, not_found};
-use cdp::{CdpLifecycleEvent, TabCdpClient};
+use agent_browser::AgentBrowserRunner;
+use base64::Engine as _;
 use parking_lot::Mutex;
-use snapshot::RefTarget;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 use tauri::opener::OpenerExt;
 use tauri::webview::{NewWindowResponse, PageLoadEvent, PermissionKind, PermissionResponse};
 use tauri::{LogicalPosition, LogicalSize, Manager, Rect, Url, WebviewUrl};
+use tauri_runtime_cef::cdp_automation::{
+    CdpAutomationConfig, CdpAutomationHandle, CdpPolicy, CdpPolicyDecision, CdpTargetHooks,
+    start_cdp_automation,
+};
 use tauri_runtime_cef::{ChromeCommandGroup, WebviewBuilderCefExt};
-use tokio::sync::Notify;
 
 /// Default homepage loaded when opening the embedded browser or a new blank tab.
 pub const DEFAULT_BROWSER_URL: &str = "https://www.google.com";
@@ -257,8 +259,6 @@ fn unique_download_path(dir: &std::path::Path, filename: &str, active_paths: &[S
 struct BrowserTab {
     info: BrowserTabInfo,
     webview: tauri::Webview,
-    cdp: Arc<TabCdpClient>,
-    refs: HashMap<String, RefTarget>,
 }
 
 struct BrowserInner {
@@ -268,7 +268,6 @@ struct BrowserInner {
     visible: bool,
     agent_paused: bool,
     panel_requested: bool,
-    handoff_reason: Option<String>,
     next_tab_seq: u64,
     downloads: Vec<BrowserDownload>,
     next_download_seq: u64,
@@ -284,7 +283,6 @@ impl BrowserInner {
             visible: false,
             agent_paused: false,
             panel_requested: false,
-            handoff_reason: None,
             next_tab_seq: 1,
             downloads: Vec::new(),
             next_download_seq: 1,
@@ -300,7 +298,6 @@ impl BrowserInner {
             visible: self.visible,
             agent_paused: self.agent_paused,
             panel_requested: self.panel_requested,
-            handoff_reason: self.handoff_reason.clone(),
             downloads: self.downloads.clone(),
             state_seq: self.state_seq,
         }
@@ -313,7 +310,6 @@ impl BrowserInner {
             visible: self.visible,
             agent_paused: self.agent_paused,
             panel_requested: self.panel_requested,
-            handoff_reason: self.handoff_reason.clone(),
             downloads: self.downloads.clone(),
             state_seq: self.state_seq,
         }
@@ -342,8 +338,53 @@ impl BrowserInner {
 pub(crate) struct AgentTabHandle {
     pub id: String,
     pub url: String,
-    pub title: String,
-    pub cdp: Arc<TabCdpClient>,
+}
+
+/// Host authorization policy plugged into CTauri's `cdp-automation` relay.
+struct BricksCdpPolicy {
+    browser: Weak<BrowserService>,
+}
+
+impl CdpPolicy for BricksCdpPolicy {
+    fn authorize_command(
+        &self,
+        target_id: Option<&str>,
+        method: &str,
+        params: &serde_json::Value,
+    ) -> CdpPolicyDecision {
+        match method {
+            "Security.setIgnoreCertificateErrors" => CdpPolicyDecision::Deny(
+                "Security.setIgnoreCertificateErrors is blocked by Bricks policy".into(),
+            ),
+            "Browser.grantPermissions" => CdpPolicyDecision::Deny(
+                "Browser.grantPermissions is blocked by Bricks policy".into(),
+            ),
+            "Browser.setDownloadBehavior" => CdpPolicyDecision::Deny(
+                "Browser.setDownloadBehavior is disabled; downloads are handled natively by Bricks"
+                    .into(),
+            ),
+            "Page.navigate" | "Target.createTarget" => {
+                let raw_url = params
+                    .get("url")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("about:blank");
+                if let Err(reason) = validate_browser_url(raw_url) {
+                    return CdpPolicyDecision::Deny(reason);
+                }
+                if method == "Page.navigate"
+                    && let Some(tid) = target_id
+                    && let Some(svc) = self.browser.upgrade()
+                    && let Some(initial_url) =
+                        svc.inner.lock().find_tab(tid).map(|t| t.info.url.clone())
+                    && let Err(reason) = check_redirect_ssrf(&initial_url, raw_url)
+                {
+                    return CdpPolicyDecision::Deny(reason);
+                }
+                CdpPolicyDecision::Allow
+            }
+            _ => CdpPolicyDecision::Allow,
+        }
+    }
 }
 
 /// Manages embedded Chromium child webviews attached to the main Bricks window.
@@ -354,8 +395,9 @@ pub struct BrowserService {
     keep_history: AtomicBool,
     download_location: Mutex<String>,
     inner: Mutex<BrowserInner>,
-    handoff_notify: Arc<Notify>,
     approved_origins: Mutex<HashSet<String>>,
+    cdp_server: OnceLock<Arc<CdpAutomationHandle<tauri::DynRuntime>>>,
+    agent_runner: OnceLock<AgentBrowserRunner>,
 }
 
 impl BrowserService {
@@ -367,13 +409,83 @@ impl BrowserService {
             keep_history: AtomicBool::new(true),
             download_location: Mutex::new(String::new()),
             inner: Mutex::new(BrowserInner::new()),
-            handoff_notify: Arc::new(Notify::new()),
             approved_origins: Mutex::new(HashSet::new()),
+            cdp_server: OnceLock::new(),
+            agent_runner: OnceLock::new(),
         })
     }
 
     pub fn attach_app(&self, app: tauri::AppHandle) {
         let _ = self.app.set(app);
+    }
+
+    /// Lazily starts CTauri's loopback `cdp-automation` relay (`RemoteDebugging::Disabled`).
+    fn ensure_cdp_server(
+        self: &Arc<Self>,
+    ) -> Result<Arc<CdpAutomationHandle<tauri::DynRuntime>>, String> {
+        if let Some(handle) = self.cdp_server.get() {
+            return Ok(Arc::clone(handle));
+        }
+        let token = format!(
+            "{}{}",
+            uuid::Uuid::new_v4().simple(),
+            uuid::Uuid::new_v4().simple()
+        );
+        let policy = Arc::new(BricksCdpPolicy {
+            browser: Arc::downgrade(self),
+        });
+        let config = CdpAutomationConfig::new(token)
+            .port(0)
+            .allow_in_release(true)
+            .policy(policy);
+
+        let weak_create = Arc::downgrade(self);
+        let weak_close = Arc::downgrade(self);
+        let weak_activate = Arc::downgrade(self);
+        let hooks = CdpTargetHooks {
+            create_target: Some(Arc::new(move |url: &str| {
+                let svc = weak_create
+                    .upgrade()
+                    .ok_or_else(|| "browser service dropped".to_string())?;
+                validate_browser_url(url)?;
+                let (tab_id, webview) = svc
+                    .create_tab_returning_webview(Some(url.to_string()))
+                    .map_err(|e| e.message)?;
+                Ok((tab_id, webview))
+            })),
+            close_target: Some(Arc::new(move |target_id: &str| {
+                let svc = weak_close
+                    .upgrade()
+                    .ok_or_else(|| "browser service dropped".to_string())?;
+                svc.close_tab(target_id).map(|_| ()).map_err(|e| e.message)
+            })),
+            activate_target: Some(Arc::new(move |target_id: &str| {
+                let svc = weak_activate
+                    .upgrade()
+                    .ok_or_else(|| "browser service dropped".to_string())?;
+                svc.activate_tab(target_id)
+                    .map(|_| ())
+                    .map_err(|e| e.message)
+            })),
+            ..Default::default()
+        };
+
+        let started = Arc::new(start_cdp_automation(config, hooks).map_err(|e| e.to_string())?);
+        let _ = self.cdp_server.set(Arc::clone(&started));
+        Ok(self.cdp_server.get().cloned().unwrap_or(started))
+    }
+
+    /// Lazily returns the `agent-browser` CLI runner attached to CTauri's CDP relay.
+    pub(crate) fn agent_runner(self: &Arc<Self>) -> Result<AgentBrowserRunner, String> {
+        if let Some(runner) = self.agent_runner.get() {
+            return Ok(runner.clone());
+        }
+        let cdp = self.ensure_cdp_server()?;
+        let session = format!("bricks-{}", std::process::id());
+        let runner =
+            AgentBrowserRunner::new(cdp.addr().port(), cdp.auth_token().to_string(), session)?;
+        let _ = self.agent_runner.set(runner.clone());
+        Ok(self.agent_runner.get().cloned().unwrap_or(runner))
     }
 
     /// Synchronizes browser settings from persisted desktop preferences.
@@ -422,6 +534,22 @@ impl BrowserService {
     /// Creates a new embedded browser tab, attaches CDP, activates it, and
     /// publishes the updated [`BrowserState`].
     pub fn create_tab(self: &Arc<Self>, url: Option<String>) -> IpcResult<BrowserState> {
+        self.create_tab_inner(url, true).map(|(_, _, state)| state)
+    }
+
+    fn create_tab_returning_webview(
+        self: &Arc<Self>,
+        url: Option<String>,
+    ) -> IpcResult<(String, tauri::Webview)> {
+        self.create_tab_inner(url, false)
+            .map(|(tab_id, webview, _)| (tab_id, webview))
+    }
+
+    fn create_tab_inner(
+        self: &Arc<Self>,
+        url: Option<String>,
+        register_in_cdp: bool,
+    ) -> IpcResult<(String, tauri::Webview, BrowserState)> {
         let requested = url
             .as_deref()
             .map(str::trim)
@@ -506,18 +634,6 @@ impl BrowserService {
             )
         })?;
 
-        let weak_cdp = Arc::downgrade(self);
-        let tab_id_cdp = tab_id.clone();
-        let cdp = TabCdpClient::attach(
-            webview.clone(),
-            Some(Arc::new(move |ev| {
-                if let Some(svc) = weak_cdp.upgrade() {
-                    svc.on_cdp_event(&tab_id_cdp, ev);
-                }
-            })),
-        )
-        .map_err(|e| error(IpcErrorCode::Internal, e))?;
-
         let initial_url = parsed_url.to_string();
         let initial_title = if initial_url == "about:blank" {
             "New Tab".to_string()
@@ -527,6 +643,15 @@ impl BrowserService {
                 .unwrap_or(initial_url.as_str())
                 .to_string()
         };
+
+        if register_in_cdp && let Ok(cdp) = self.ensure_cdp_server() {
+            let _ = cdp.register_target(
+                tab_id.clone(),
+                webview.clone(),
+                initial_title.clone(),
+                initial_url.clone(),
+            );
+        }
 
         let (prev_active_wv, state) = {
             let mut inner = self.inner.lock();
@@ -547,10 +672,8 @@ impl BrowserService {
                     controlled_by_agent: None,
                 },
                 webview: webview.clone(),
-                cdp,
-                refs: HashMap::new(),
             });
-            inner.active_tab_id = Some(tab_id);
+            inner.active_tab_id = Some(tab_id.clone());
             (prev, inner.snapshot())
         };
 
@@ -565,7 +688,7 @@ impl BrowserService {
         }
 
         self.publish_state(state.clone());
-        Ok(state)
+        Ok((tab_id, webview, state))
     }
 
     pub fn close_tab(&self, tab_id: &str) -> IpcResult<BrowserState> {
@@ -594,6 +717,9 @@ impl BrowserService {
             )
         };
 
+        if let Some(cdp) = self.cdp_server.get() {
+            cdp.unregister_target(tab_id);
+        }
         let _ = closed_wv.hide();
         let _ = closed_wv.close();
 
@@ -671,19 +797,28 @@ impl BrowserService {
             };
             target_id.and_then(|id| {
                 let tab = inner.find_tab_mut(&id)?;
-                tab.info.url = parsed.to_string();
+                let next_url = parsed.to_string();
+                let url_changed = tab.info.url != next_url;
+                let mut cleared_title = None;
+                tab.info.url = next_url.clone();
                 tab.info.loading = true;
-                tab.refs.clear();
-                tab.cdp.bump_generation();
+                if url_changed {
+                    tab.info.title.clear();
+                    cleared_title = Some(String::new());
+                }
                 let wv = tab.webview.clone();
                 let state = inner.snapshot();
-                Some((wv, state))
+                Some((id, wv, state, next_url, cleared_title))
             })
         };
 
-        let Some((webview, state)) = existing else {
+        let Some((id, webview, state, next_url, cleared_title)) = existing else {
             return self.create_tab(Some(parsed.to_string()));
         };
+
+        if let Some(cdp) = self.cdp_server.get() {
+            cdp.update_target_meta(&id, cleared_title, Some(next_url));
+        }
 
         webview.navigate(parsed).map_err(|e| {
             error(
@@ -757,35 +892,36 @@ impl BrowserService {
             })
     }
 
-    pub async fn capture_screenshot(&self, tab_id: Option<&str>) -> IpcResult<String> {
-        let cdp = {
+    pub async fn capture_screenshot(self: &Arc<Self>, tab_id: Option<&str>) -> IpcResult<String> {
+        {
             let inner = self.inner.lock();
             let resolved = inner
                 .resolve_target_id(tab_id)
                 .ok_or_else(|| not_found("no active browser tab"))?;
-            inner
-                .find_tab(&resolved)
-                .ok_or_else(|| not_found(format!("browser tab '{resolved}' not found")))?
-                .cdp
-                .clone()
-        };
-        let res = cdp
-            .call(
-                "Page.captureScreenshot",
-                serde_json::json!({ "format": "png" }),
-                std::time::Duration::from_secs(15),
+            if inner.find_tab(&resolved).is_none() {
+                return Err(not_found(format!("browser tab '{resolved}' not found")));
+            }
+        }
+        let runner = self
+            .agent_runner()
+            .map_err(|e| error(IpcErrorCode::Internal, e))?;
+        let path = std::env::temp_dir().join(format!("bricks-shot-{}.png", uuid::Uuid::new_v4()));
+        runner
+            .run(
+                &["screenshot", &path.to_string_lossy()],
+                Some(Duration::from_secs(15)),
             )
             .await
             .map_err(|e| error(IpcErrorCode::Internal, e))?;
-        res.get("data")
-            .and_then(serde_json::Value::as_str)
-            .map(String::from)
-            .ok_or_else(|| {
-                error(
-                    IpcErrorCode::Internal,
-                    "Page.captureScreenshot returned no image data",
-                )
-            })
+        let bytes = tokio::fs::read(&path).await;
+        let _ = tokio::fs::remove_file(&path).await;
+        let bytes = bytes.map_err(|e| {
+            error(
+                IpcErrorCode::Internal,
+                format!("failed to read screenshot: {e}"),
+            )
+        })?;
+        Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
     }
 
     pub fn clear_downloads(&self) -> BrowserState {
@@ -986,7 +1122,6 @@ impl BrowserService {
         let state = {
             let mut inner = self.inner.lock();
             inner.agent_paused = true;
-            inner.handoff_reason = None;
             inner.snapshot()
         };
         self.publish_state(state.clone());
@@ -997,65 +1132,10 @@ impl BrowserService {
         let state = {
             let mut inner = self.inner.lock();
             inner.agent_paused = false;
-            inner.handoff_reason = None;
-            inner.snapshot()
-        };
-        self.publish_state(state.clone());
-        self.handoff_notify.notify_waiters();
-        state
-    }
-
-    /// Pauses agent automation and requests user intervention in the browser panel.
-    pub fn request_handoff(&self, reason: impl Into<String>) -> BrowserState {
-        let trimmed = reason.into().trim().to_string();
-        let clean_reason = if trimmed.is_empty() {
-            "User action required in browser".to_string()
-        } else {
-            trimmed
-        };
-        let state = {
-            let mut inner = self.inner.lock();
-            inner.agent_paused = true;
-            inner.handoff_reason = Some(clean_reason);
-            inner.panel_requested = true;
             inner.snapshot()
         };
         self.publish_state(state.clone());
         state
-    }
-
-    /// Waits until `agent_paused` becomes false (via [`resume_agent`]) or `timeout` elapses.
-    pub async fn wait_for_handoff_resume(&self, timeout: Duration) -> Result<BrowserState, String> {
-        let deadline = tokio::time::Instant::now() + timeout;
-        loop {
-            let notified = self.handoff_notify.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            {
-                let inner = self.inner.lock();
-                if !inner.agent_paused {
-                    return Ok(inner.current_snapshot());
-                }
-            }
-            let now = tokio::time::Instant::now();
-            if now >= deadline {
-                return Err(format!(
-                    "Timed out after {}s waiting for user to resume browser automation.",
-                    timeout.as_secs()
-                ));
-            }
-            let remaining = deadline.saturating_duration_since(now);
-            if tokio::time::timeout(remaining, notified).await.is_err() {
-                let inner = self.inner.lock();
-                if !inner.agent_paused {
-                    return Ok(inner.current_snapshot());
-                }
-                return Err(format!(
-                    "Timed out after {}s waiting for user to resume browser automation.",
-                    timeout.as_secs()
-                ));
-            }
-        }
     }
 
     /// Returns whether `origin` has already been approved by the user for external navigation.
@@ -1071,104 +1151,28 @@ impl BrowserService {
         }
     }
 
-    /// Queries the CSS layout viewport `(width, height)` for `tab_id` via CDP
-    /// `Page.getLayoutMetrics`, falling back to `(1280.0, 800.0)` on error.
-    pub async fn viewport_dimensions(&self, tab_id: &str) -> Result<(f64, f64), String> {
-        let cdp = {
-            let inner = self.inner.lock();
-            inner
-                .find_tab(tab_id)
-                .ok_or_else(|| format!("Browser tab '{tab_id}' was not found."))?
-                .cdp
-                .clone()
-        };
-        let Ok(metrics) = cdp
-            .call(
-                "Page.getLayoutMetrics",
-                serde_json::json!({}),
-                Duration::from_secs(3),
-            )
-            .await
-        else {
-            return Ok((1280.0, 800.0));
-        };
-        if let Some(dims) = parse_viewport_dimensions(&metrics) {
-            return Ok(dims);
-        }
-        Ok((1280.0, 800.0))
-    }
-
-    /// Briefly waits after a browser action (capped at 1500ms), returning early
-    /// once page loading finishes and URL/title/DOM generation stabilize.
-    pub async fn settle_after_action(&self, tab_id: &str, max_wait: Duration) {
-        let effective_max = max_wait.min(Duration::from_millis(1500));
-        if effective_max.is_zero() {
-            return;
-        }
-
-        let start = tokio::time::Instant::now();
-        let deadline = start + effective_max;
-
-        let initial_step = effective_max.min(Duration::from_millis(80));
-        tokio::time::sleep(initial_step).await;
-
-        let mut last_obs: Option<(String, String, u64)> = None;
-        let mut stable_ticks: u8 = 0;
-
-        loop {
-            let snapshot = {
-                let inner = self.inner.lock();
-                inner.find_tab(tab_id).map(|t| {
-                    (
-                        t.info.loading,
-                        t.info.url.clone(),
-                        t.info.title.clone(),
-                        t.cdp.generation(),
-                    )
-                })
-            };
-            let Some((loading, url, title, generation)) = snapshot else {
-                return;
-            };
-
-            let obs = (url, title, generation);
-            if !loading {
-                if last_obs.as_ref() == Some(&obs) {
-                    stable_ticks += 1;
-                    if stable_ticks >= 1 {
-                        return;
-                    }
-                } else {
-                    stable_ticks = 0;
-                    last_obs = Some(obs);
-                }
-            } else {
-                stable_ticks = 0;
-                last_obs = Some(obs);
-            }
-
-            let now = tokio::time::Instant::now();
-            if now >= deadline {
-                return;
-            }
-            let sleep_for = deadline
-                .saturating_duration_since(now)
-                .min(Duration::from_millis(60));
-            tokio::time::sleep(sleep_for).await;
-        }
-    }
-
-    /// Closes every embedded `browser-*` child webview cleanly (called on app exit).
+    /// Closes every embedded `browser-*` child webview and shuts down the CDP relay cleanly.
     pub fn close_all(&self) {
-        let webviews: Vec<tauri::Webview> = {
+        if let Some(runner) = self.agent_runner.get() {
+            runner.close_sync();
+        }
+        let (tab_ids, webviews): (Vec<String>, Vec<tauri::Webview>) = {
             let mut inner = self.inner.lock();
             inner.active_tab_id = None;
             inner.visible = false;
             inner.agent_paused = false;
-            inner.handoff_reason = None;
-            inner.tabs.drain(..).map(|t| t.webview).collect()
+            let drained = std::mem::take(&mut inner.tabs);
+            (
+                drained.iter().map(|t| t.info.id.clone()).collect(),
+                drained.into_iter().map(|t| t.webview).collect(),
+            )
         };
-        self.handoff_notify.notify_waiters();
+        if let Some(cdp) = self.cdp_server.get() {
+            for tid in &tab_ids {
+                cdp.unregister_target(tid);
+            }
+            cdp.shutdown();
+        }
         for wv in webviews {
             let _ = wv.hide();
             let _ = wv.close();
@@ -1195,9 +1199,12 @@ impl BrowserService {
             if tab.info.title == title {
                 return;
             }
-            tab.info.title = title;
+            tab.info.title = title.clone();
             inner.snapshot()
         };
+        if let Some(cdp) = self.cdp_server.get() {
+            cdp.update_target_meta(tab_id, Some(title), None);
+        }
         self.publish_state(state);
     }
 
@@ -1208,21 +1215,28 @@ impl BrowserService {
         url: String,
         loading: bool,
     ) {
-        let state = {
+        let url_update = (!url.is_empty()).then(|| url.clone());
+        let (title_update, state) = {
             let mut inner = self.inner.lock();
             let Some(tab) = inner.find_tab_mut(tab_id) else {
                 return;
             };
             tab.info.loading = loading;
+            let mut title_update = None;
             if !url.is_empty() {
+                if loading && tab.info.url != url {
+                    tab.info.title.clear();
+                    title_update = Some(String::new());
+                }
                 tab.info.url = url;
             }
-            if loading {
-                tab.refs.clear();
-                tab.cdp.bump_generation();
-            }
-            inner.snapshot()
+            (title_update, inner.snapshot())
         };
+        if let Some(cdp) = self.cdp_server.get()
+            && (url_update.is_some() || title_update.is_some())
+        {
+            cdp.update_target_meta(tab_id, title_update, url_update);
+        }
         self.publish_state(state);
 
         // Refresh history flags off the CEF UI thread so `can_go_back`/`can_go_forward`
@@ -1254,48 +1268,6 @@ impl BrowserService {
         self.publish_state(state);
     }
 
-    fn on_cdp_event(self: &Arc<Self>, tab_id: &str, event: CdpLifecycleEvent) {
-        let (webview_opt, state_opt) = {
-            let mut inner = self.inner.lock();
-            let Some(tab) = inner.find_tab_mut(tab_id) else {
-                return;
-            };
-            let mut changed = false;
-            match event {
-                CdpLifecycleEvent::Navigated { url } => {
-                    tab.refs.clear();
-                    if tab.info.url != url {
-                        tab.info.url = url;
-                        changed = true;
-                    }
-                }
-                CdpLifecycleEvent::LoadFinished => {
-                    if tab.info.loading {
-                        tab.info.loading = false;
-                        changed = true;
-                    }
-                }
-            }
-            let wv = tab.webview.clone();
-            let st = changed.then(|| inner.snapshot());
-            (Some(wv), st)
-        };
-        if let Some(state) = state_opt {
-            self.publish_state(state);
-        }
-        if let Some(webview) = webview_opt {
-            let svc = Arc::downgrade(self);
-            let id = tab_id.to_string();
-            tauri::async_runtime::spawn_blocking(move || {
-                let back = webview.can_go_back().unwrap_or(false);
-                let forward = webview.can_go_forward().unwrap_or(false);
-                if let Some(svc) = svc.upgrade() {
-                    svc.update_history_flags(&id, back, forward);
-                }
-            });
-        }
-    }
-
     /// Marks the browser panel as requested and the target tab as controlled by
     /// `session_id`. Rejects immediately if the user paused agent automation.
     pub(crate) fn begin_agent_action(
@@ -1319,7 +1291,8 @@ impl BrowserService {
             tab_id.is_none() && inner.tabs.is_empty() && create_if_empty
         };
         if need_create {
-            self.create_tab(None).map_err(|e| e.message)?;
+            self.create_tab(Some("about:blank".to_string()))
+                .map_err(|e| e.message)?;
         }
 
         let (handle, state) = {
@@ -1347,8 +1320,6 @@ impl BrowserService {
             let handle = AgentTabHandle {
                 id: tab.info.id.clone(),
                 url: tab.info.url.clone(),
-                title: tab.info.title.clone(),
-                cdp: Arc::clone(&tab.cdp),
             };
             (handle, inner.snapshot())
         };
@@ -1367,93 +1338,63 @@ impl BrowserService {
         Ok(())
     }
 
-    pub(crate) fn mark_agent_tab_controlled(&self, tab_id: &str, session_id: &str) {
-        let state = {
-            let mut inner = self.inner.lock();
-            inner.panel_requested = true;
-            if let Some(tab) = inner.find_tab_mut(tab_id) {
-                tab.info.controlled_by_agent = Some(session_id.to_string());
-            }
-            inner.snapshot()
-        };
-        self.publish_state(state);
-    }
-
-    pub(crate) fn mark_agent_panel_requested(&self, session_id: &str) {
-        let state = {
-            let mut inner = self.inner.lock();
-            inner.panel_requested = true;
-            if let Some(active_id) = inner.active_tab_id.clone()
-                && let Some(tab) = inner.find_tab_mut(&active_id)
-            {
-                tab.info.controlled_by_agent = Some(session_id.to_string());
-            }
-            inner.snapshot()
-        };
-        self.publish_state(state);
-    }
-
-    pub(crate) fn store_tab_refs(&self, tab_id: &str, refs: HashMap<String, RefTarget>) {
-        let mut inner = self.inner.lock();
-        if let Some(tab) = inner.find_tab_mut(tab_id) {
-            tab.refs = refs;
+    /// Updates cached URL and/or title for `tab_id` from a verified post-action
+    /// CDP query so `host_facts`, `<untrusted_page_content origin="...">`, and
+    /// `agent-browser tab list` never lag behind.
+    pub(crate) fn sync_tab_meta(&self, tab_id: &str, url: Option<&str>, title: Option<&str>) {
+        let clean_url = url.map(str::trim).filter(|s| !s.is_empty());
+        let clean_title = title.map(str::trim).filter(|s| !s.is_empty());
+        if clean_url.is_none() && clean_title.is_none() {
+            return;
         }
+        let (url_changed, title_changed, state) = {
+            let mut inner = self.inner.lock();
+            let Some(tab) = inner.find_tab_mut(tab_id) else {
+                return;
+            };
+            let mut url_changed = false;
+            let mut title_changed = false;
+            if let Some(u) = clean_url
+                && tab.info.url != u
+            {
+                tab.info.url = u.to_string();
+                url_changed = true;
+            }
+            if let Some(t) = clean_title
+                && tab.info.title != t
+            {
+                tab.info.title = t.to_string();
+                title_changed = true;
+            }
+            if !url_changed && !title_changed {
+                return;
+            }
+            (url_changed, title_changed, inner.snapshot())
+        };
+        if let Some(cdp) = self.cdp_server.get() {
+            cdp.update_target_meta(
+                tab_id,
+                title_changed.then(|| clean_title.unwrap().to_string()),
+                url_changed.then(|| clean_url.unwrap().to_string()),
+            );
+        }
+        self.publish_state(state);
     }
 
-    pub(crate) fn lookup_tab_ref(&self, tab_id: &str, ref_id: &str) -> Result<RefTarget, String> {
-        let normalized = snapshot::normalize_ref_key(ref_id);
-        let inner = self.inner.lock();
-        let tab = inner
-            .find_tab(tab_id)
-            .ok_or_else(|| format!("Browser tab '{tab_id}' was not found."))?;
-        tab.refs
-            .get(&normalized)
-            .or_else(|| tab.refs.get(ref_id.trim()))
-            .cloned()
-            .ok_or_else(|| {
-                format!(
-                    "Unknown element ref '{ref_id}' in tab '{tab_id}'. Call Browser(action=\"snapshot\") first to obtain valid refs."
-                )
-            })
-    }
-
-    pub(crate) fn is_tab_loading(&self, tab_id: &str) -> bool {
-        self.inner
-            .lock()
-            .find_tab(tab_id)
-            .is_some_and(|t| t.info.loading)
+    pub(crate) fn sync_tab_url(&self, tab_id: &str, url: &str) {
+        self.sync_tab_meta(tab_id, Some(url), None);
     }
 }
 
 impl Drop for BrowserService {
     fn drop(&mut self) {
-        self.handoff_notify.notify_waiters();
-    }
-}
-
-fn parse_viewport_dimensions(metrics: &serde_json::Value) -> Option<(f64, f64)> {
-    for key in ["cssLayoutViewport", "layoutViewport"] {
-        let Some(vp) = metrics.get(key) else {
-            continue;
-        };
-        let w = vp
-            .get("clientWidth")
-            .or_else(|| vp.get("width"))
-            .and_then(serde_json::Value::as_f64);
-        let h = vp
-            .get("clientHeight")
-            .or_else(|| vp.get("height"))
-            .and_then(serde_json::Value::as_f64);
-        if let (Some(w), Some(h)) = (w, h)
-            && w.is_finite()
-            && h.is_finite()
-            && w > 0.0
-            && h > 0.0
-        {
-            return Some((w, h));
+        if let Some(runner) = self.agent_runner.get() {
+            runner.close_sync();
+        }
+        if let Some(cdp) = self.cdp_server.get() {
+            cdp.shutdown();
         }
     }
-    None
 }
 
 #[cfg(test)]
@@ -1637,52 +1578,53 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn handoff_pause_resume_and_wait_notify_work() {
+    async fn pause_resume_and_policy_block_forbidden_commands() {
         let dir = tempfile::tempdir().unwrap();
         let hub = Arc::new(Hub::new(Arc::new(
             crate::services::changes::ChangeJournal::at(dir.path().join("changes")),
         )));
         let svc = BrowserService::new(hub, dir.path().join("profile"));
 
-        // Immediate return when not paused.
-        let ready = svc
-            .wait_for_handoff_resume(Duration::from_millis(50))
-            .await
-            .unwrap();
-        assert!(!ready.agent_paused);
-        assert_eq!(ready.handoff_reason, None);
-
-        // Request handoff sets paused, reason, and panel_requested.
-        let paused = svc.request_handoff("Complete 2FA challenge");
+        let paused = svc.pause_agent();
         assert!(paused.agent_paused);
-        assert!(paused.panel_requested);
-        assert_eq!(
-            paused.handoff_reason.as_deref(),
-            Some("Complete 2FA challenge")
-        );
+        let resumed = svc.resume_agent();
+        assert!(!resumed.agent_paused);
 
-        // Waiting while paused times out if not resumed.
-        let err = svc
-            .wait_for_handoff_resume(Duration::from_millis(40))
-            .await
-            .unwrap_err();
-        assert!(err.contains("Timed out"));
-
-        // Resuming from another task wakes wait_for_handoff_resume immediately.
-        let svc_resume = Arc::clone(&svc);
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(25)).await;
-            let resumed = svc_resume.resume_agent();
-            assert!(!resumed.agent_paused);
-            assert_eq!(resumed.handoff_reason, None);
-        });
-
-        let resumed_state = svc
-            .wait_for_handoff_resume(Duration::from_secs(2))
-            .await
-            .unwrap();
-        assert!(!resumed_state.agent_paused);
-        assert_eq!(resumed_state.handoff_reason, None);
+        let policy = BricksCdpPolicy {
+            browser: Arc::downgrade(&svc),
+        };
+        assert!(matches!(
+            policy.authorize_command(
+                None,
+                "Security.setIgnoreCertificateErrors",
+                &serde_json::json!({ "ignore": true })
+            ),
+            CdpPolicyDecision::Deny(_)
+        ));
+        assert!(matches!(
+            policy.authorize_command(None, "Browser.grantPermissions", &serde_json::json!({})),
+            CdpPolicyDecision::Deny(_)
+        ));
+        assert!(matches!(
+            policy.authorize_command(None, "Browser.setDownloadBehavior", &serde_json::json!({})),
+            CdpPolicyDecision::Deny(_)
+        ));
+        assert!(matches!(
+            policy.authorize_command(
+                None,
+                "Page.navigate",
+                &serde_json::json!({ "url": "file:///etc/passwd" })
+            ),
+            CdpPolicyDecision::Deny(_)
+        ));
+        assert!(matches!(
+            policy.authorize_command(
+                None,
+                "Page.navigate",
+                &serde_json::json!({ "url": "https://example.com" })
+            ),
+            CdpPolicyDecision::Allow
+        ));
 
         // Origin approval tracking.
         assert!(!svc.is_origin_approved("https://example.com"));

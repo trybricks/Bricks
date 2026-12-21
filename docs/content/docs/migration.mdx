@@ -599,7 +599,7 @@ What changes with it:
 
 ## 24. Robust streaming and live sub-agent deltas
 
-* **Streaming errors and retries:** `StreamEvent::Error` now carries `kind: StreamErrorKind` (`Network`, `IdleTimeout`, `Server`, `RateLimited`, `Overloaded`, `Protocol`, `ContextOverflow`, `Other`), and interrupted streams return `BricksError::StreamInterrupted { kind, message }`. Retryable failures before any tool runs retry automatically up to 5 times (`AgentEvent::StreamRetry`, `Event::StreamRetry`); if recovery fails, partial output is persisted with `MessageMetadata::interrupted = true`.
+* **Streaming errors and retries:** `StreamPart::Error` now carries `kind: StreamErrorKind` (`Network`, `IdleTimeout`, `Server`, `RateLimited`, `Overloaded`, `Protocol`, `ContextOverflow`, `Other`), and interrupted streams return `BricksError::StreamInterrupted { kind, message }`. Retryable failures before any tool runs retry automatically up to 5 times (`AgentEvent::StreamRetry`, `Event::StreamRetry`); if recovery fails, partial output is persisted with `MessageMetadata::interrupted = true`.
 * **Timeouts in `[agent]` config:** `stream_idle_timeout_ms` defaults to `240000` ms and `response_timeout_ms` defaults to `90000` ms (valid bounds `1000..=1800000` ms).
 * **Live sub-agent streaming:** `Event::AgentText` is replaced by `Event::AgentTextDelta { agent_id, text }`, `Event::AgentThinkingDelta { agent_id, text }`, and `Event::AgentStreamRetry { agent_id, attempt, max, reason, delay_ms }` (backed by `SubAgentEvent::{TextDelta, ThinkingDelta, StreamRetry}`).
 
