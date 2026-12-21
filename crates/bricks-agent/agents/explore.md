@@ -8,7 +8,7 @@ tools:
   deny:
     - Write
     - Edit
-    - ApplyPatch
+    - apply_patch
     - DocBuild
     - Agent
     - Managent

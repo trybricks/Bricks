@@ -75,7 +75,7 @@ It runs natively on CTauri v3 and CEF, without Electron, so it opens in a blink 
 
   | Area | Tools |
   |---|---|
-  | Files and documents | `Read` (text, native documents with `pages`/`sheet`/`range`/`slides` slicing, images, and videos), `Write`, `Edit`, `ApplyPatch`, `DocBuild` (pure-Rust `XLSX`, `DOCX`, `PPTX`, `PDF` creation and editing) |
+  | Files and documents | `Read` (text, native documents with `pages`/`sheet`/`range`/`slides` slicing, images, and videos), `Write`, `Edit`, `apply_patch`, `DocBuild` (pure-Rust `XLSX`, `DOCX`, `PPTX`, `PDF` creation and editing) |
   | Shell and code | `Bash` (foreground and background jobs; bundles `ripgrep 16.0.0` `rg`), `PowerShell` (bundles `rg`), `CodeStats` (`kodestats 0.3.1`) |
   | Web and browser | `WebSearch` (native + configured fallback), `WebFetch`, `browser_*` (13 Chromium browser automation tools when active) |
   | Planning, history, and skills | `TodoWrite`, `ReadSessionHistory`, `Skill`, `Ask` (interactive sessions) |

@@ -39,7 +39,7 @@ const EDIT_TOOLS = new Set([
   'Write',
   'Edit',
   'MultiEdit',
-  'ApplyPatch',
+  'apply_patch',
   'NotebookEdit',
   'DocBuild',
 ])

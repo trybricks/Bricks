@@ -117,7 +117,7 @@ async fn every_native_edit_tool_reports_its_complete_diff_once() {
                 ]}),
             ),
             Reply::tool("r1", "Read", json!({"file_path": "p.txt"})),
-            Reply::tool("p1", "ApplyPatch", json!({"patch": patch})),
+            Reply::tool("p1", "apply_patch", json!({"patch": patch})),
             // No final newline: one line all the same.
             Reply::tool("w2", "Write", json!({"file_path": "last.txt", "content": "sans fin"})),
             Reply::text("fini"),

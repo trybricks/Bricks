@@ -37,7 +37,7 @@ Bricks never picks a model for you. Without a configured model, a session cannot
 
 A session of Bricks Desktop or `Controller` has these tools:
 
-* **Always**: `Read` (it also shows images), `Write`, `Edit`, `ApplyPatch`, `DocBuild`, `CodeStats`, `Bash` (with bundled `ripgrep 16.0.0` `rg` in desktop releases), `PowerShell`, `WebFetch`, `WebSearch` and `TodoWrite` (the plan).
+* **Always**: `Read` (it also shows images), `Write`, `Edit`, `apply_patch`, `DocBuild`, `CodeStats`, `Bash` (with bundled `ripgrep 16.0.0` `rg` in desktop releases), `PowerShell`, `WebFetch`, `WebSearch` and `TodoWrite` (the plan).
 * **`CodeSearch`**: added when semantic search is set up (see `docs/semantic.md`).
 * **With skills** (both frontends): `Skill`.
 * **`Ask`**: lets the model ask you a question.
@@ -109,7 +109,7 @@ Events (`type`):
 | `question_asked` | `question{question_id, tool_call_id, question, options[], recommended?, timeout_seconds?, deadline_at?}` | the model used `Ask` and waits for an answer |
 | `question_resolved` | `question_id, tool_call_id, outcome` | answered, or skipped (`user`, `timeout`, `cancelled`, `non_interactive`) |
 | `permission_policy_changed` | `policy{profile, custom, chosen}, revision` | the session's policy was changed by a person; calls decided from now on follow `revision`. See [Permissions](#permissions) |
-| `edit_applied` | `tool_call_id, tool, files[{path, kind, added, removed, binary?, absolute?, patch?, patch_truncated?}], agent_id?, changeset_id?` | a change was applied to the session's workspace: a successful `Write`, `Edit` or `ApplyPatch` of the session agent, or of a sub-agent working in that workspace (`agent_id`), or a ChangeSet applied (`changeset_id`); never for a denial, a refusal or a failure. Counts are those of the complete diff; one event per change |
+| `edit_applied` | `tool_call_id, tool, files[{path, kind, added, removed, binary?, absolute?, patch?, patch_truncated?}], agent_id?, changeset_id?` | a change was applied to the session's workspace: a successful `Write`, `Edit` or `apply_patch` of the session agent, or of a sub-agent working in that workspace (`agent_id`), or a ChangeSet applied (`changeset_id`); never for a denial, a refusal or a failure. Counts are those of the complete diff; one event per change |
 | `memory_recalled` | `items, tokens, omitted, budget` | what went into the system prompt |
 | `context` | `status{context_used{tokens, provenance, …}, context_window, input_limit, totals, …}` | `provenance`: `measured`, `counted`, `mixed`, `estimated` |
 | `usage` | `turn{…}, total{…}` | observed token usage with v7 `input_token_details` (`no_cache_tokens`, `cache_read_tokens`, `cache_write_tokens`, `cache_write_by_variant`) and `output_token_details` (`text_tokens`, `reasoning_tokens`); `cost_usd` absent = unknown, not zero; `billing` (optional) is what a gateway such as OpenCode charged, and then `cost_usd` is that amount |
@@ -332,7 +332,7 @@ in Settings.
 
 When a call the policy says to ask about is waiting:
 
-* **File changes** (`Write`, `Edit`, `ApplyPatch`). The tool
+* **File changes** (`Write`, `Edit`, `apply_patch`). The tool
   computes the change without writing: files, kind, diff, and the SHA-256
   of each file at that time. Nothing is written before the decision.
 * **A file changed meanwhile.** If a file changed while the decision was
@@ -387,7 +387,7 @@ Short aliases: `/m` (model), `/s` (search), `/ctx` (context), `/usage` (cost), `
 * **`/effort`.** The reasoning profiles of the current model, as `providers.toml` declares them. `/effort` lists them and `/effort <id>` selects one. `/effort default` goes back to the model's declared default. It is not "reasoning off". The change applies to the next request and is stored with the session. An unknown id is refused and nothing changes. A model without profiles says `No reasoning profiles configured for this model.`
 * **`/cost`.** The session's usage: requests, input, cache read, cache write, output and reasoning (a part of output, never added to it), and the price state: an estimate, `$0.00` for a known zero, `Not priced`, or `Not priced (partial)`. `/cost details` lists each response received since the session was opened or resumed.
 * **`/context`.** The active context: window, prompt budget, current usage, and what is safely left. `/context details` splits the measured and estimated parts and shows the output reserve, the margin and the session totals.
-* **Edit counts.** The lines added and removed by the changes applied to the session's workspace. It is a sum of operations, not a `git diff`. It counts successful `Write`, `Edit` and `ApplyPatch` calls, a sub-agent's edits in the same workspace, and an applied ChangeSet. It does not count refused or failed calls, files changed by `Bash`, MCP tools or by hand, or binary files.
+* **Edit counts.** The lines added and removed by the changes applied to the session's workspace. It is a sum of operations, not a `git diff`. It counts successful `Write`, `Edit` and `apply_patch` calls, a sub-agent's edits in the same workspace, and an applied ChangeSet. It does not count refused or failed calls, files changed by `Bash`, MCP tools or by hand, or binary files.
 
 ### Attachments
 

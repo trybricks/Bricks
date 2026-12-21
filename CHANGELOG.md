@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Commit 286 (2026/12/22)
+
+- Breaking: rename the `ApplyPatch` tool to `apply_patch`, with no alias, in the engine, the desktop UI, the `explore` profile, tests, and docs. Permission rules, agent profiles, and hooks that name `ApplyPatch` must be updated.
+- Add two rules to `AGENTS.md`: Claude asks before each commit whether to add a `Co-Authored-By` line, and Rust engine changes come with a documentation update, by default through a dedicated subagent.
+
 ### Commit 285 (2026/12/21)
 
 - Fix CI clippy and Windows dead-code warnings.

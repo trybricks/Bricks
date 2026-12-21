@@ -456,7 +456,7 @@ async fn subagent_memory_access_controls_write_edit_and_apply_patch_to_memory_di
         ),
         Reply::tool(
             "p_proj",
-            "ApplyPatch",
+            "apply_patch",
             json!({
                 "patch": "--- a/.bricks/memory/MEMORY.md\n+++ b/.bricks/memory/MEMORY.md\n@@ -1 +1 @@\n-- Project note\n+- Patched\n"
             }),

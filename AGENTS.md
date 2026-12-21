@@ -11,6 +11,7 @@
 - There is no `bricks-cli` binary in the workspace (`apps/bricks-desktop` is the desktop application).
 - For substantial code or workflow changes, run a verification pass with a subagent before concluding.
 - Never run `git commit` or `git push` without explicit user approval.
+- When a change touches the Rust engine, especially a breaking one, update the documentation in the same piece of work. Delegate this to a dedicated subagent by default, to save the orchestrator's context.
 
 ## Frontend UI (`apps/bricks-desktop`)
 
@@ -56,6 +57,7 @@
   - `Build`: build tooling or dependencies (example: `[Build : deps] upgrade tauri to 2.x`)
   - `Perf`: improve performance (example: `[Perf : cache] reduce lookup latency`)
 - Write the commit body as short, direct, effective paragraphs rather than bloated lists.
+- When the agent is Claude, always ask the user before each commit whether they want a `Co-Authored-By` line. Never add one without a yes for that commit.
 
 ## Changelog (`CHANGELOG.md`)
 

@@ -902,7 +902,7 @@ mod tests {
         let patch = decide_and_run(
             &site,
             &bricks_tools::apply_patch::ApplyPatchTool,
-            "ApplyPatch",
+            "apply_patch",
             serde_json::json!({ "patch": "this is not a patch" }),
         )
         .await;

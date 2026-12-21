@@ -580,7 +580,7 @@ mod tests {
         for denied in [
             "Write",
             "Edit",
-            "ApplyPatch",
+            "apply_patch",
             "DocBuild",
             "Agent",
             "Managent",
@@ -611,7 +611,7 @@ mod tests {
             "PowerShell",
             "Write",
             "Edit",
-            "ApplyPatch",
+            "apply_patch",
             "DocBuild",
             "Agent",
             "Managent",

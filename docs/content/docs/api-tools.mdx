@@ -112,7 +112,7 @@ Convenience functions that return pre-configured tool collections:
 |----------|-------|----------------|
 | `bricks::tools::all()` | 10 | `coding()` plus `TodoWrite` |
 | `bricks::tools::coding()` | 9 | `filesystem()` + `shell_with_jobs` (on a fresh registry) + `web()` |
-| `bricks::tools::filesystem()` | 6 | `Read` (text, documents, images, videos), `Write`, `Edit`, `ApplyPatch`, `DocBuild`, `CodeStats` |
+| `bricks::tools::filesystem()` | 6 | `Read` (text, documents, images, videos), `Write`, `Edit`, `apply_patch`, `DocBuild`, `CodeStats` |
 | `bricks::tools::shell()` | 1 | `Bash` on Unix (no job registry: `background: true` and job actions are refused), `PowerShell` on Windows |
 | `bricks::tools::shell_with_jobs(registry)` | 1 | `Bash` on `registry` on Unix, `PowerShell` on Windows |
 | `bricks::tools::web()` | 2 | WebFetch, WebSearch |
@@ -130,7 +130,7 @@ The permission level is the one each tool declares in code (`permission_level()`
 | `FileReadTool` (`Read`) | ReadOnly | Read text files (with line `offset`/`limit`), native documents (`PDF`, `DOCX`, `ODT`, `XLSX`, `XLS`, `XLSB`, `ODS`, `PPTX` via `bricks-docs` with `pages`, `sheet`, `range`, `slides` slicing), images (PNG, JPEG, GIF, WebP with adaptive `image_prep` compression), and videos (MP4, MOV, WebM, AVI). |
 | `FileWriteTool` (`Write`) | Write | Create or overwrite files. Creates parent directories automatically. |
 | `FileEditTool` (`Edit`) | Write | String replacement: one replacement, or several (`edits`) applied in order and written all or nothing. Tolerates indentation drift; refuses ambiguous matches. |
-| `ApplyPatchTool` (`ApplyPatch`) | Write | Apply a unified diff patch with strict context validation and rollback on failure. |
+| `ApplyPatchTool` (`apply_patch`) | Write | Apply a unified diff patch with strict context validation and rollback on failure. |
 | `DocBuildTool` (`DocBuild`) | Write | Pure-Rust creation and in-place editing of office and PDF documents via `bricks-docs` with zero external runtimes (`xlsx`, `docx`, `pptx` with OOXML `notesMaster` speaker notes, and `pdf` creation). Denied in read-only `explore` sub-agents. |
 | `CodeStatsTool` (`CodeStats`) | ReadOnly | Count the code, comment and blank lines of a file or a tree, in total, per language, per directory (`detail: "dirs"` with `dir_depth`) or per file (`kodestats 0.3.1`, in process). Supports `code_only`, `no_tests`, `tracked_only`, `changed`, `git_ref`, `max_file_size`, `timeout_secs`, and `.kodestatsignore`. Totals cover the whole analysis; check `partial` before presenting them as complete. |
 

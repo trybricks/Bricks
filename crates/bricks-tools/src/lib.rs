@@ -567,7 +567,7 @@ pub fn coding() -> Vec<Box<dyn Tool>> {
 }
 
 /// File system tools: Read (text, documents, images, and videos), Write, Edit,
-/// ApplyPatch, DocBuild, CodeStats.
+/// apply_patch, DocBuild, CodeStats.
 pub fn filesystem() -> Vec<Box<dyn Tool>> {
     vec![
         Box::new(file_read::FileReadTool),

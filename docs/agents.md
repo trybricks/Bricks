@@ -18,7 +18,7 @@ Bricks ships two built-in profiles in `crates/bricks-agent/agents/`:
 | Profile | Purpose | Tools & isolation |
 |---|---|---|
 | `general` | Default general-purpose sub-agent for coding, debugging, research, and multi-step execution. | `tools: inherit`, `permissions: inherit`, `isolation: shared`. |
-| `explore` | Read-only exploration and planning sub-agent for inspecting codebases, running read-only commands, and mapping changes. | `Bash` and read/search tools allowed; `Write`, `Edit`, `ApplyPatch`, `DocBuild`, `Agent`, `Managent`, and `Messagent` denied. `isolation: shared`, `memory: read_only`. |
+| `explore` | Read-only exploration and planning sub-agent for inspecting codebases, running read-only commands, and mapping changes. | `Bash` and read/search tools allowed; `Write`, `Edit`, `apply_patch`, `DocBuild`, `Agent`, `Managent`, and `Messagent` denied. `isolation: shared`, `memory: read_only`. |
 
 Earlier profiles (`backend_coder`, `frontend_coder`, `inspecteur`, `orchestrateur`, `redactor`, `testeur`, `web_searcher`) no longer exist. An unknown profile name is refused. See the migration notes in `docs/content/docs/migration.mdx`.
 
@@ -134,7 +134,7 @@ Example custom profiles live in [`docs/agents/examples/`](agents/examples/).
 
 ## Isolation and permissions
 
-* `shared`: runs in the parent's working directory. Writing tool calls (`Edit`, `Write`, `ApplyPatch`, `DocBuild`) coordinate with a file/writer lease so parallel writers do not corrupt files.
+* `shared`: runs in the parent's working directory. Writing tool calls (`Edit`, `Write`, `apply_patch`, `DocBuild`) coordinate with a file/writer lease so parallel writers do not corrupt files.
 * `worktree`: runs in a dedicated git worktree created from the parent's current tracked and untracked state. Changes return as a **ChangeSet** managed via `Managent`. Worktree sub-agents need a git repository; outside one, the call is refused before anything starts.
 * `Agent` never prompts. Under `EXECUTE` it runs. Under `CUSTOM` it runs only when the `Agent` tool is set to allow. Under `ASK` it is refused.
 * A launched sub-agent does not ask for each of its own calls: its launch was the approval. Its profile's `permissions` sets how far it goes:

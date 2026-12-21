@@ -916,7 +916,7 @@ mod tests {
             "Glob",
             "Grep",
             "Edit",
-            "ApplyPatch",
+            "apply_patch",
             "Write",
             "DocBuild",
             "Bash",

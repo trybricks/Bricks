@@ -610,3 +610,7 @@ What changes with it:
 * **Tool sets:** `bricks::tools::filesystem()` now contains 6 tools (`Read`, `Write`, `Edit`, `ApplyPatch`, `DocBuild`, `CodeStats`), `coding()` contains 9 tools, and `all()` contains 10 tools.
 * **Shell replacement:** Bricks Desktop bundles `ripgrep 16.0.0` (`BurntSushi/ripgrep 16.0.0`) on macOS ARM64 and Windows x64. Run `rg --files -g '<pattern>'` in `Bash` instead of `Glob`, and `rg -n -- '<pattern>' <dir>` in `Bash` instead of `Grep`.
 * **Search primitive:** `tool_primitives::search::grep_search` stays in place for UI `/search` in `bricks-agent` (`controller.rs`).
+
+## 26. Changed: `ApplyPatch` is now `apply_patch`
+
+The patch tool is announced as `apply_patch`. There is no alias: a call to `ApplyPatch` is an unknown tool. Update permission rules, agent profiles and hooks that name it. The other tool names do not change.

@@ -1,4 +1,4 @@
-//! ApplyPatch tool: apply unified diffs (`diff -u`, `git diff`).
+//! apply_patch tool: apply unified diffs (`diff -u`, `git diff`).
 //!
 //! Supported: several files and several hunks per file, file creation and
 //! deletion through `/dev/null`, `a/`/`b/` prefixes, timestamps after a tab,
@@ -33,7 +33,7 @@ struct Input {
 #[async_trait]
 impl Tool for ApplyPatchTool {
     fn name(&self) -> &str {
-        "ApplyPatch"
+        "apply_patch"
     }
 
     fn description(&self) -> &str {
@@ -297,7 +297,7 @@ fn parse_patch(patch: &str) -> std::result::Result<Vec<FilePatch>, String> {
                 let dest = clean_codex_path(move_rest)?;
                 if dest != path {
                     return Err(format!(
-                        "`{path}` → `{dest}`: renames are not supported by ApplyPatch; use Bash (`git mv`) for that part"
+                        "`{path}` → `{dest}`: renames are not supported by apply_patch; use Bash (`git mv`) for that part"
                     ));
                 }
                 i += 1;
@@ -414,7 +414,7 @@ fn parse_patch(patch: &str) -> std::result::Result<Vec<FilePatch>, String> {
         ] {
             if line.starts_with(prefix) {
                 return Err(format!(
-                    "{what} are not supported by ApplyPatch; use Bash (`git mv`, `chmod`) for that part"
+                    "{what} are not supported by apply_patch; use Bash (`git mv`, `chmod`) for that part"
                 ));
             }
         }

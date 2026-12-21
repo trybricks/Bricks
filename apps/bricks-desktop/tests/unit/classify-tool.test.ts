@@ -27,7 +27,7 @@ describe('classifyTool', () => {
       ['Write', { file_path: 'src/new.ts' }, 'new.ts'],
       ['Edit', { file_path: 'src/a.ts' }, 'a.ts'],
       ['MultiEdit', { file_path: 'src/b.ts' }, 'b.ts'],
-      ['ApplyPatch', { path: 'src/c.ts' }, 'c.ts'],
+      ['apply_patch', { path: 'src/c.ts' }, 'c.ts'],
       ['NotebookEdit', { notebook_path: 'nb/demo.ipynb' }, 'demo.ipynb'],
       ['DocBuild', { file_path: 'docs/report.pdf' }, 'report.pdf'],
     ])('classifies %s as edit', (name, input, target) => {
