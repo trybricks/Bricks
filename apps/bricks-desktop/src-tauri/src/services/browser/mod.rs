@@ -1161,7 +1161,7 @@ impl BrowserService {
             inner.active_tab_id = None;
             inner.visible = false;
             inner.agent_paused = false;
-            let drained: Vec<BrowserTab> = inner.tabs.drain(..).collect();
+            let drained = std::mem::take(&mut inner.tabs);
             (
                 drained.iter().map(|t| t.info.id.clone()).collect(),
                 drained.into_iter().map(|t| t.webview).collect(),

@@ -429,15 +429,15 @@ impl CatalogStore {
             write_cache_atomic(&self.cache_path, &next_snapshot)?;
 
             let mut live_sets = HashMap::new();
-            if let Some(url) = zen_models_url {
-                if let Some(ids) = fetch_live_model_ids(url).await {
-                    live_sets.insert("opencode".to_string(), ids);
-                }
+            if let Some(url) = zen_models_url
+                && let Some(ids) = fetch_live_model_ids(url).await
+            {
+                live_sets.insert("opencode".to_string(), ids);
             }
-            if let Some(url) = go_models_url {
-                if let Some(ids) = fetch_live_model_ids(url).await {
-                    live_sets.insert("opencode-go".to_string(), ids);
-                }
+            if let Some(url) = go_models_url
+                && let Some(ids) = fetch_live_model_ids(url).await
+            {
+                live_sets.insert("opencode-go".to_string(), ids);
             }
             Ok::<(CatalogSnapshot, HashMap<String, HashSet<String>>), String>((
                 next_snapshot,
@@ -483,22 +483,21 @@ impl CatalogStore {
                 .unwrap_or_default()
         };
 
-        if let Some(spec) = NATIVE_TEMPLATES.iter().find(|s| s.id == t.id) {
-            if let Some(live_url) = spec.live_models_url {
-                if let Some(live_ids) = fetch_live_model_ids(live_url).await {
-                    {
-                        let mut guard = self.runtime.write();
-                        guard.live_sets.insert(t.id.clone(), live_ids.clone());
-                    }
-                    let intersected: Vec<_> = records
-                        .iter()
-                        .filter(|r| live_ids.contains(&r.id))
-                        .cloned()
-                        .collect();
-                    if !intersected.is_empty() {
-                        records = intersected;
-                    }
-                }
+        if let Some(spec) = NATIVE_TEMPLATES.iter().find(|s| s.id == t.id)
+            && let Some(live_url) = spec.live_models_url
+            && let Some(live_ids) = fetch_live_model_ids(live_url).await
+        {
+            {
+                let mut guard = self.runtime.write();
+                guard.live_sets.insert(t.id.clone(), live_ids.clone());
+            }
+            let intersected: Vec<_> = records
+                .iter()
+                .filter(|r| live_ids.contains(&r.id))
+                .cloned()
+                .collect();
+            if !intersected.is_empty() {
+                records = intersected;
             }
         }
 
@@ -1207,10 +1206,10 @@ async fn fetch_json_bounded(
     if !response.status().is_success() {
         return Err(format!("fetch {url}: HTTP {}", response.status().as_u16()));
     }
-    if let Some(len) = response.content_length() {
-        if len as usize > max_bytes {
-            return Err(format!("fetch {url}: response too large ({len} bytes)"));
-        }
+    if let Some(len) = response.content_length()
+        && len as usize > max_bytes
+    {
+        return Err(format!("fetch {url}: response too large ({len} bytes)"));
     }
     let bytes = response
         .bytes()

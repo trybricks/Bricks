@@ -22,8 +22,7 @@
 use super::*;
 use crate::shell::{self, ShellConfig};
 #[cfg(unix)]
-use crate::tool_report::suggest;
-use crate::tool_report::{ToolBody, ToolReport, ToolStatus};
+use crate::tool_report::{ToolBody, ToolReport, ToolStatus, suggest};
 use serde::Deserialize;
 use std::time::Duration;
 
@@ -70,6 +69,7 @@ const NO_REGISTRY: &str = "this Bash has no job registry, so `background: true` 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RunInput {
+    #[cfg_attr(not(unix), allow(dead_code))]
     command: String,
     /// Seconds (foreground deadline or readiness wait; max 600).
     timeout_secs: Option<f64>,
@@ -84,6 +84,7 @@ struct RunInput {
     input: Option<String>,
     /// Background only: a regex on the task's output lines that means
     /// "ready" (e.g. a server's "listening on").
+    #[cfg_attr(not(unix), allow(dead_code))]
     ready_pattern: Option<String>,
 }
 
@@ -637,6 +638,7 @@ async fn run_foreground(
     finished_result(&input.command, timeout, outcome)
 }
 
+#[cfg(unix)]
 fn cancelled_result(duration: Duration) -> ToolResult {
     let mut report = ToolReport::new(
         ToolStatus::Cancelled,
@@ -651,8 +653,10 @@ fn cancelled_result(duration: Duration) -> ToolResult {
 }
 
 /// Note added when ripgrep exits with code 1 (no matches found).
+#[cfg(unix)]
 const RG_NO_MATCH_NOTE: &str = "ripgrep found no matches (exit code 1)";
 
+#[cfg(unix)]
 fn is_rg_no_match(command: &str, exit_code: i32, stderr: &str) -> bool {
     exit_code == 1
         && stderr.trim().is_empty()

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Commit 285 (2026/12/21)
+
+- Fix CI clippy and Windows dead-code warnings.
+
 ### Commit 284 (2026/12/21)
 
 - Drop the local CTauri path patch from `Cargo.toml`, relock CTauri crates to `origin/ctauri` (`37cf2d56`), and bump workspace/desktop versions from `2026.12.14` to `2026.12.21`.

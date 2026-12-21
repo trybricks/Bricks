@@ -253,7 +253,7 @@ pub fn apply(text: &str, edit: &Edit, origin: &str) -> IpcResult<String> {
             set_str(&mut table, "id", &id);
             apply_provider_patch(&mut table, &patch)?;
             let list = models_array_mut(&mut table)?;
-            insert_catalog_models(list, &models)?;
+            insert_catalog_models(list, models)?;
             providers.push(Value::Object(table));
         }
         Edit::ProviderAddCatalogModels {
@@ -261,12 +261,12 @@ pub fn apply(text: &str, edit: &Edit, origin: &str) -> IpcResult<String> {
             models,
         } => {
             let providers = providers_array_mut(root)?;
-            let index = provider_index(providers, &provider_id)?;
+            let index = provider_index(providers, provider_id)?;
             let table = providers[index]
                 .as_object_mut()
                 .ok_or_else(|| not_found(tr!(msg::UNKNOWN_PROVIDER)))?;
             let list = models_array_mut(table)?;
-            insert_catalog_models(list, &models)?;
+            insert_catalog_models(list, models)?;
         }
         Edit::FillMissingPrices => {
             if let Some(providers) = root.get_mut("providers").and_then(Value::as_array_mut) {
