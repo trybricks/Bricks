@@ -116,6 +116,38 @@ fn anthropic_complete_sse(text: &str, input_tokens: u64, output_tokens: u64) -> 
     ])
 }
 
+// Tests that go through a real socket keep the real clock and move it by hand.
+// Under `start_paused`, Tokio jumps to the next timer as soon as its tasks are
+// idle, even when a request or a reply is already waiting in the socket: a
+// timeout can then fire before the bytes it was waiting for are read.
+
+/// Fail instead of waiting for minutes when what is expected never comes.
+async fn soon<T>(what: impl std::future::Future<Output = T>) -> T {
+    tokio::time::timeout(Duration::from_secs(20), what)
+        .await
+        .expect("expected within 20s of real time")
+}
+
+/// Wait, in real time, until `server` has received `n` requests.
+async fn received(server: &TestServer, n: usize) {
+    soon(async {
+        while server.total_requests() < n {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+}
+
+/// Let both ends of the sockets read what was sent, then move the clock.
+async fn jump(by: Duration) {
+    for _ in 0..20 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    tokio::time::pause();
+    tokio::time::advance(by).await;
+    tokio::time::resume();
+}
+
 #[tokio::test(start_paused = true)]
 async fn test_1_stalled_stream_after_three_deltas_hits_idle_timeout_at_240s_and_closes_provider() {
     struct StallProvider {
@@ -206,8 +238,10 @@ async fn test_1_stalled_stream_after_three_deltas_hits_idle_timeout_at_240s_and_
         Duration::from_secs(240),
         "first attempt closed right at 240s idle timeout"
     );
+}
 
-    // Also verify Ping resets the 240s idle timer over real HTTP SSE via TestServer.
+#[tokio::test]
+async fn test_1b_ping_resets_the_240s_idle_timer_over_http() {
     let ping_chunks = vec![
         (Duration::ZERO, anthropic_delta_chunks(&["one"])[0].clone()),
         (
@@ -232,32 +266,29 @@ async fn test_1_stalled_stream_after_three_deltas_hits_idle_timeout_at_240s_and_
         }
     })
     .await;
-    let ping_agent = Agent::builder()
+    let agent = Agent::builder()
         .provider_boxed(anthropic_provider(&server.url("/v1/messages"), true))
         .model("mock/m")
         .build()
         .unwrap();
-    let out = ping_agent
-        .run("hi")
+    let run = tokio::spawn(async move { agent.run("hi").await });
+    received(&server, 1).await;
+    jump(Duration::from_secs(200)).await;
+    jump(Duration::from_secs(200)).await;
+    let out = soon(run)
         .await
+        .unwrap()
         .expect("Ping must reset 240s idle timer");
     assert!(out.text().contains("two"), "{:?}", out.text());
+    assert_eq!(server.total_requests(), 1, "the stream was never retried");
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn test_2_headers_never_received_times_out_at_90s_and_retries_max_retries() {
-    let call_times = Arc::new(parking_lot::Mutex::new(Vec::new()));
-    let started = Instant::now();
-    let times_clone = Arc::clone(&call_times);
-    let server = TestServer::start(move |_| {
-        let times = Arc::clone(&times_clone);
-        async move {
-            times.lock().push(started.elapsed());
-            // Delay headers beyond the 90s response_timeout.
-            Reply::json(200, "{}").delay(Duration::from_secs(120))
-        }
-    })
-    .await;
+    // Delay headers beyond the 90s response_timeout.
+    let server =
+        TestServer::start(|_| async { Reply::json(200, "{}").delay(Duration::from_secs(120)) })
+            .await;
 
     let agent = Arc::new(
         Agent::builder()
@@ -267,22 +298,38 @@ async fn test_2_headers_never_received_times_out_at_90s_and_retries_max_retries(
             .unwrap(),
     );
 
-    let mut stream = agent.run_stream("hi");
-    let mut status_notices = Vec::new();
-    let mut stream_retries = 0usize;
-    let mut error = None;
-    while let Some(ev) = stream.next().await {
-        match ev {
-            AgentEvent::Status(s) if s.contains("Retrying") => status_notices.push(s),
-            AgentEvent::StreamRetry { .. } => stream_retries += 1,
-            AgentEvent::Error(e) => {
-                error = Some(e);
-                break;
+    let run = tokio::spawn(async move {
+        let mut stream = agent.run_stream("hi");
+        let mut status_notices = Vec::new();
+        let mut stream_retries = 0usize;
+        let mut error = None;
+        while let Some(ev) = stream.next().await {
+            match ev {
+                AgentEvent::Status(s) if s.contains("Retrying") => status_notices.push(s),
+                AgentEvent::StreamRetry { .. } => stream_retries += 1,
+                AgentEvent::Error(e) => {
+                    error = Some(e);
+                    break;
+                }
+                _ => {}
             }
-            _ => {}
         }
+        (status_notices, stream_retries, error)
+    });
+
+    // Nothing happens before 90s: an earlier timeout would have retried after
+    // its ~250ms backoff.
+    received(&server, 1).await;
+    jump(Duration::from_secs(80)).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(server.total_requests(), 1, "no timeout before 90s");
+    jump(Duration::from_secs(10)).await;
+    for call in 2..=4 {
+        received(&server, call).await;
+        jump(Duration::from_secs(90)).await;
     }
 
+    let (status_notices, stream_retries, error) = soon(run).await.unwrap();
     let err = error.expect("must fail after MAX_RETRIES");
     assert!(err.contains("90 secs"), "{err}");
     assert_eq!(
@@ -290,16 +337,10 @@ async fn test_2_headers_never_received_times_out_at_90s_and_retries_max_retries(
         "response timeout uses MAX_RETRIES, not StreamRetry"
     );
     assert_eq!(status_notices.len(), 3, "{status_notices:?}");
-    let times = call_times.lock().clone();
-    assert_eq!(times.len(), 4, "1 initial call + 3 MAX_RETRIES");
-    assert!(
-        times[1] >= Duration::from_secs(90) && times[1] < Duration::from_secs(91),
-        "first retry right after 90s response timeout + ~250ms backoff: {:?}",
-        times
-    );
+    assert_eq!(server.total_requests(), 4, "1 initial call + 3 MAX_RETRIES");
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn test_3_non_streaming_response_over_90s_does_not_timeout() {
     let body = json!({
         "id": "msg_1",
@@ -329,15 +370,18 @@ async fn test_3_non_streaming_response_over_90s_does_not_timeout() {
         .build()
         .unwrap();
 
-    let out = agent
-        .run("hi")
+    let run = tokio::spawn(async move { agent.run("hi").await });
+    received(&server, 1).await;
+    jump(Duration::from_secs(300)).await;
+    let out = soon(run)
         .await
+        .unwrap()
         .expect("non-streaming response over 90s/240s must succeed");
     assert_eq!(out.text(), "slow non-stream ok");
     assert_eq!(server.total_requests(), 1);
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn test_4_mid_stream_cut_without_tool_retries_and_avoids_double_counting_usage() {
     let attempt = Arc::new(AtomicUsize::new(0));
     let attempt_clone = Arc::clone(&attempt);
@@ -798,7 +842,7 @@ async fn test_7_cancellation_during_text_persists_partial_across_reload_and_next
     assert_eq!(reqs[1][2].get_all_text(), "continue");
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn test_8_protocol_error_is_never_retried() {
     let server = TestServer::start(move |_| async move {
         // An SSE line exceeding the 16 MiB SSE decoder limit triggers StreamErrorKind::Protocol.

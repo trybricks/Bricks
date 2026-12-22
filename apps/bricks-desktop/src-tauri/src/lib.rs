@@ -37,6 +37,8 @@ pub fn run() {
         // using `StateFlags::DEFAULT` (omitting `VISIBLE` so `visible: false` at boot is preserved).
         .plugin(external_links::init())
         .setup(|app| {
+            #[cfg(target_os = "macos")]
+            services::app_nap::disable();
             bricks_tools::shell::init_snapshot::warm_login_shell_env();
             services::notifications::init(app.handle().clone());
             services::shutdown_guard::init(app.handle().clone());

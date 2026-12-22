@@ -101,7 +101,7 @@ fn prepended_path_env(
     });
     let (key, current) = found.unwrap_or_else(|| (OsString::from("PATH"), OsString::new()));
     let current_opt = (!current.is_empty()).then_some(current.as_os_str());
-    let merged = crate::shell::state::compose_path(current_opt, prepend_path, &[])?;
+    let merged = crate::shell::env::compose_path(current_opt, prepend_path, &[])?;
     Some((key, merged))
 }
 
@@ -152,12 +152,13 @@ impl PwshSession {
         .stderr(std::process::Stdio::null());
         apply_prepend_path(&mut cmd, &config.prepend_path);
         #[cfg(unix)]
-        // SAFETY: setsid is async-signal-safe.
+        // SAFETY: setsid and mark_extra_fds_cloexec are async-signal-safe.
         unsafe {
             cmd.pre_exec(|| {
                 if libc::setsid() == -1 {
                     return Err(std::io::Error::last_os_error());
                 }
+                procs::mark_extra_fds_cloexec();
                 Ok(())
             });
         }
@@ -470,12 +471,13 @@ pub async fn run_stateless_readonly(
     .stderr(std::process::Stdio::piped());
     apply_prepend_path(&mut cmd, &config.prepend_path);
     #[cfg(unix)]
-    // SAFETY: setsid is async-signal-safe.
+    // SAFETY: setsid and mark_extra_fds_cloexec are async-signal-safe.
     unsafe {
         cmd.pre_exec(|| {
             if libc::setsid() == -1 {
                 return Err(std::io::Error::last_os_error());
             }
+            procs::mark_extra_fds_cloexec();
             Ok(())
         });
     }

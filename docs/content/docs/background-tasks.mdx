@@ -8,85 +8,97 @@ import { TypeTable } from 'fumadocs-ui/components/type-table';
 
 # Background Tasks
 
-Bricks keeps long work running without holding the conversation. A shell command can be started in the background with `Bash` (`background: true`), and the model follows it through `Bash` job actions (`list`, `status`, `output`, `wait`, `stop`). Delegated work runs in parallel sub-agents, and each one can work in its own git worktree.
+Bricks keeps long work running without holding the conversation. Every `Bash` call runs in a fresh, isolated `bash --noprofile --norc` process and returns within `wait_ms` (at most 10 seconds). Long-running commands auto-background as `persistent: false` jobs, while servers and daemons start explicitly with `background: true` (`persistent: true`). The agent follows jobs through the non-blocking `Job` tool (`list`, `status`, `output`, `send_input`, `stop`). Delegated work runs in parallel sub-agents, and each one can work in its own git worktree.
 
 ---
 
 ## Background Commands
 
-### Starting a Command
+### Two Kinds of Jobs
 
-With `background: true`, `Bash` starts the command in the background and returns its `job_id` (`job_` and 12 hexadecimal characters), its pid, its state, its readiness and its working directory.
+Every job gets a `job_id` (`job_` and 12 hexadecimal characters), its pid, its state, its readiness, its working directory, and its optional `description`. `JobEvent` and metadata use `persistent` instead of `is_daemon`.
+
+* **Auto-backgrounded (`persistent: false`).** Any `Bash` call without `background: true` (or with `background: false`) that is still running after `wait_ms` moves to the background automatically. The run waits for it, never kills it on a timeout, and cancels it if the run is cancelled. Every `check_in_secs` (default 600 s in `[background]`), the agent receives a check-in with elapsed time, idle time, and tail lines. When it ends, the agent receives the full result (status, exit code, duration, stdout, stderr, notes, reduced with `max_output_chars` = 40000 and full log path when cut), so it does not need to call `Job`. The duration is the time the command ran, not the time until its result was delivered.
+* **Persistent (`persistent: true`).** Started with `background: true` only for servers or long-lived processes that must stay up. It starts immediately and returns its `job_id`, pid, state, readiness, and directory. The run does not wait for it, run cancellation does not stop it, and the agent is only notified if it crashes (with a short tail).
+
+Job notices use `description` if provided and show the log folder once instead of repeating two full paths.
 
 <TypeTable
   type={{
+    description: {
+      type: 'string',
+      description: 'Optional short label shown in job lists and notices instead of repeating the command.',
+    },
+    wait_ms: {
+      type: 'integer',
+      description: 'Milliseconds to wait before returning (1 to 10000). Still-running commands auto-background as persistent: false.',
+      default: '10000',
+    },
     background: {
       type: 'boolean',
-      description: 'Start a background job at once and return its job_id.',
+      description: 'True only for long-lived servers or daemons (starts immediately as persistent: true). False behaves like omitted background.',
       default: 'false',
     },
     ready_pattern: {
       type: 'string',
-      description: 'Background only. A regex on output lines: the task is ready when a line matches.',
-    },
-    timeout: {
-      type: 'integer',
-      description: 'With `background: true` and `ready_pattern`, milliseconds to wait for readiness (capped at 600000).',
-      default: '10000',
+      description: 'With background: true only. A regex on output lines checked during a fixed 10 second readiness wait.',
     },
   }}
 />
 
+`timeout_secs` and `is_daemon` are removed from `Bash` and refused as unknown fields.
+
 ### States and Readiness
 
 * **States**: `running`, `completed` (exit 0), `failed` (a non-zero exit, or a signal Bricks did not send) and `stopped`. The exit code exists only after a normal exit.
-* **Running is not ready.** With `ready_pattern`, readiness is reported when a line matches. Without it, the result says readiness was not checked.
+* **Running is not ready.** With `ready_pattern` (and `background: true`), readiness is reported when a line matches within the fixed 10 second wait. Without it, the result says readiness was not checked.
 * **Ready is not proof.** Readiness does not show that a service works. Check it with a request of its own.
 
-### Job Actions on `Bash`
+### Managing Jobs with `Job`
 
-The calling agent's jobs are managed on `Bash` with `action`. Every action except `list` and `run` needs the `job_id` that `Bash` returned.
+The calling agent's jobs are managed with the non-blocking `Job` tool. Every action except `list` needs the `job_id` that `Bash` returned. There is no blocking `wait` action.
 
 | action | effect |
 |---|---|
-| `list` | your jobs: state, exit code or signal, pid, duration, readiness, lines and bytes per stream, working directory, command |
+| `list` | your jobs: state, exit code or signal, pid, duration, readiness, lines and bytes per stream, working directory, label or command |
 | `status` | the same line, then the raw log paths: live while the job runs, durable copies once kept |
-| `output` | `stdout` or `stderr`, from line `offset` (0-based) for `limit` lines (200 by default, 2000 at most), or the last `limit` lines with `tail`. A header gives the range, the totals, what is no longer in memory and the next offset. Output is bounded in bytes: a line longer than the page is cut and marked |
-| `wait` | until the job ends or `timeout` (60000 ms by default, 600000 at most). A timeout stops nothing |
-| `stop` | TERM to the process group and its tree, a grace period (2 s), then KILL. Idempotent: a job that already ended is a success |
+| `output` | `stdout` or `stderr` (default `stdout`, with `stderr` preview when non-empty), from line `offset` (0-based, incompatible with `tail: true`) for `limit` lines (200 by default, 2000 at most), or the last `limit` lines with `tail` (default `true` unless `offset` is set). Output is bounded in bytes: a line longer than the page is cut and marked |
+| `send_input` | write `input` text to a running job's stdin. Approval displays the job's command next to the input text, and the accident guard checks `input` when the command runs a shell (caveat: input split across calls is not caught) |
+| `stop` | TERM to the process group and its tree, a grace period (`stop_grace_ms`, 2 s), then KILL. Idempotent: a job that already ended is a success |
 
-Unknown fields, fields outside their allowed action, calls with neither `action` nor `command`, and out-of-range values are refused, not corrected. A job that is not yours, or an unknown id, gets `No accessible job with this id`: the same answer in both cases.
+Unknown fields, fields outside their allowed action, and out-of-range values are refused, not corrected. A job that is not yours, or an unknown id, gets `No accessible job with this id`: the same answer in both cases.
 
-**Permission:** `list`, `status` and `output` only read, so the Ask mode runs them. `stop` is an action, so it asks.
+**Permission:** `list`, `status` and `output` only read, so the Ask mode runs them. `send_input` and `stop` are actions (`Execute`), so Ask asks first.
 
 The full input and output of each action are in `docs/shell.md` in the repository, section 3.
 
 ### Example
 
 ```
-Bash { command: "npm run dev", background: true, ready_pattern: "ready in \\d+", timeout: 30000 }
-   → Started job job_… (pid …); state running; readiness is reported when a line matches
+Bash { command: "npm run dev", description: "Vite dev server", background: true, ready_pattern: "ready in \\d+" }
+   -> Started job job_... (pid ...); state running; readiness checked for 10s
 
-Bash { action: "output", job_id: "job_…", stream: "stdout", offset: 0, limit: 50 }
-   → the first lines of output, and the next offset to read on from
+Job { action: "output", job_id: "job_...", stream: "stdout", offset: 0, limit: 50 }
+   -> the first lines of output, and the next offset to read on from
 
 Bash { command: "curl -fsS http://localhost:3000/health" }
-   → checks the service itself: readiness alone is not proof
+   -> checks the service itself: readiness alone is not proof
 
-Bash { action: "stop", job_id: "job_…" }
+Job { action: "stop", job_id: "job_..." }
 ```
 
 ### Limits and Lifetime
 
 * **Quota.** `[background] max_jobs` (default 16) counts the running jobs of the session and the places being started. A place is reserved before anything starts. Beyond the limit, the start is refused with nothing launched: there is no queue.
+* **Check-ins.** `[background] check_in_secs` (default 600) sets how often a running `persistent: false` job sends a check-in with elapsed time, idle time, and tail lines.
 * **Ownership.** A job is visible and stoppable only to the agent that started it. A frontend sees every job of its session.
-* **Lifetime.** A background job survives the turn that started it and ends with the session. A sub-agent's jobs stop when it ends, and no job outlives Bricks.
+* **Lifetime.** `persistent: false` jobs end with their run (or on run cancellation). `persistent: true` jobs survive the turn that started them and end with the session. A sub-agent's jobs stop when it ends, and no job outlives Bricks.
 * **Bounded capture.** Per stream, 5 000 lines and 1 MiB (`[background] output_buffer_bytes`) are kept in memory; a line longer than 64 KiB is cut and marked. Raw logs are kept up to 50 MiB per stream in the session's directory, and copied there when the job ends.
-* **Events.** `job_started`, `job_output` (throttled counts, never the text) and `job_finished`.
-* **Without a job registry.** `bricks_tools::shell()` has no registry: `background: true` and job actions are refused before anything starts, while foreground commands still run. See [Built-in Tools](/docs/built-in-tools) for the sets.
+* **Events.** `job_started`, `job_output` (throttled counts, never the text) and `job_finished`, carrying `persistent` instead of `is_daemon`.
+* **Without a job registry.** `bricks_tools::shell()` has no registry: `background: true` is refused before anything starts, while ordinary commands run synchronously with `[bash] default_timeout_secs` / `max_timeout_secs`. See [Built-in Tools](/docs/built-in-tools) for the sets.
 
 <Callout>
-Prefer `background: true` to `cmd &` inside a foreground command, and use `Bash` `wait` instead of `sleep` polling. The leftovers of `cmd &` are stopped when that command ends.
+Prefer `background: true` to `cmd &` for long-lived servers. For normal commands, let `Bash` auto-background after `wait_ms` and keep working or end the turn: the result arrives on its own, without `sleep` or `Job` polling.
 </Callout>
 
 ---

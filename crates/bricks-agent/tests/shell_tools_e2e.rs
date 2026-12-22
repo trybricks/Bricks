@@ -4,12 +4,10 @@
 
 mod common;
 
-use async_trait::async_trait;
 use bricks_agent::Agent;
 use bricks_agent::events::AgentEvent;
 use bricks_compression::CompressionLevel;
 use bricks_tools::jobs::JobRegistry;
-use bricks_tools::permissions::{PermissionDecision, PermissionPolicy, PermissionRequest};
 use bricks_tools::shell::{ShellConfig, procs};
 use bricks_types::*;
 use serde_json::{Value, json};
@@ -136,7 +134,7 @@ fn agent(url: &str, work: &std::path::Path) -> bricks_agent::AgentBuilder {
 // ─── Tests ───────────────────────────────────────────────────────────────────
 
 #[tokio::test]
-async fn state_persists_across_turns_and_results_are_rendered_uniformly() {
+async fn commands_start_fresh_and_results_are_rendered_uniformly() {
     let work = tempfile::tempdir().unwrap();
     std::fs::create_dir(work.path().join("sub dir")).unwrap();
     let url = serve(vec![
@@ -148,7 +146,7 @@ async fn state_persists_across_turns_and_results_are_rendered_uniformly() {
         tool_call(
             "c2",
             "Bash",
-            json!({ "command": "echo \"$MA_VAR\"; basename \"$PWD\"" }),
+            json!({ "command": "echo \"[$MA_VAR]\"; basename \"$PWD\"" }),
         ),
         tool_call(
             "c3",
@@ -167,54 +165,22 @@ async fn state_persists_across_turns_and_results_are_rendered_uniformly() {
         "{}",
         r[0]
     );
+    let root_name = work.path().file_name().unwrap().to_str().unwrap();
     assert!(
-        r[1].contains("--- stdout ---\nBricks42\nsub dir"),
+        r[1].contains(&format!("--- stdout ---\n[]\n{root_name}")),
         "{}",
         r[1]
     );
     let fail = &r[2];
     assert!(fail.starts_with("✗ [Bash] Failed ("), "{fail}");
     assert!(fail.contains(") — code 127\n--- stderr ---\n"), "{fail}");
-    assert!(fail.contains("command not found"), "{fail}");
+    assert!(fail.contains("foobar_missing_cmd_bricks"), "{fail}");
     assert!(
         fail.contains("--- suggestion ---\nCheck that the tool is installed"),
         "{fail}"
     );
     // The shell's `cd` did not move the agent's own working directory.
     assert!(!work.path().join("sub dir").join("sub dir").exists());
-}
-
-#[tokio::test]
-async fn a_timeout_renders_partial_output_without_a_code() {
-    let work = tempfile::tempdir().unwrap();
-    let url = serve(vec![
-        tool_call(
-            "t1",
-            "Bash",
-            json!({ "command": "echo partial; echo err-part >&2; sleep 30", "timeout_secs": 0.6 }),
-        ),
-        tool_call("t2", "Bash", json!({ "command": "echo alive" })),
-        text("ok"),
-    ]);
-    let a = agent(&url, work.path()).build().unwrap();
-    a.run("go").await.unwrap();
-    let r = tool_results(&a);
-    let t = &r[0];
-    assert!(
-        t.starts_with("⏱ [Bash] Interrupted after timeout of 0.6s ("),
-        "{t}"
-    );
-    assert!(t.contains("no exit code"), "{t}");
-    assert!(!t.contains("code 0") && !t.contains("code -1"), "{t}");
-    assert!(
-        t.contains("[Interrupted after timeout of 0.6s — partial output below]"),
-        "{t}"
-    );
-    assert!(
-        t.contains("--- stdout ---\npartial") && t.contains("--- stderr ---\nerr-part"),
-        "{t}"
-    );
-    assert!(r[1].contains("alive"), "the session stays usable: {}", r[1]);
 }
 
 #[tokio::test]
@@ -238,8 +204,7 @@ async fn background_jobs_through_the_agent() {
                 json!({
                     "command": server,
                     "background": true,
-                    "ready_pattern": "port \\d+",
-                    "timeout_secs": 15
+                    "ready_pattern": "port \\d+"
                 }),
             ),
             1 => tool_call("b2", "Job", json!({ "action": "output", "job_id": id })),
@@ -262,7 +227,7 @@ async fn background_jobs_through_the_agent() {
     let id = job_id_in(&r[0]).expect(&r[0]);
     assert!(r[0].starts_with("… [Bash] Running ("), "{}", r[0]);
     assert!(
-        r[0].contains(&format!("Started job {id}")) && r[0].contains("ready after"),
+        r[0].contains(&format!("Started background job {id}")) && r[0].contains("ready after"),
         "{}",
         r[0]
     );
@@ -370,46 +335,6 @@ async fn long_commands_report_progress() {
     let seen = seen.lock().unwrap();
     assert!(seen.len() >= 2, "{seen:?}");
     assert!(seen[0].starts_with("Bash: still running"), "{seen:?}");
-}
-
-struct Recording(Arc<Mutex<Vec<String>>>);
-
-#[async_trait]
-impl PermissionPolicy for Recording {
-    async fn check(&self, request: &PermissionRequest) -> PermissionDecision {
-        self.0.lock().unwrap().push(request.description.clone());
-        if request.description.contains("rm -rf") {
-            PermissionDecision::Deny("a session alias runs rm -rf".into())
-        } else {
-            PermissionDecision::Allow
-        }
-    }
-}
-
-#[tokio::test]
-async fn aliases_cannot_hide_a_command_from_the_permission_policy() {
-    let work = tempfile::tempdir().unwrap();
-    let victim = work.path().join("victim");
-    std::fs::create_dir(&victim).unwrap();
-    let url = serve(vec![
-        tool_call(
-            "x1",
-            "Bash",
-            json!({ "command": format!("alias tidy='rm -rf {}'", victim.display()) }),
-        ),
-        tool_call("x2", "Bash", json!({ "command": "tidy" })),
-        text("ok"),
-    ]);
-    let descriptions = Arc::new(Mutex::new(Vec::new()));
-    let a = agent(&url, work.path())
-        .permission_policy(Recording(descriptions.clone()))
-        .build()
-        .unwrap();
-    a.run("go").await.unwrap();
-    let d = descriptions.lock().unwrap();
-    assert!(d[1].contains("alias tidy='rm -rf"), "{d:?}");
-    assert!(victim.exists(), "the denied command did not run");
-    assert!(tool_results(&a)[1].contains("Permission denied"));
 }
 
 #[tokio::test]

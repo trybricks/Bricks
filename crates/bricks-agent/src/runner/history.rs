@@ -40,7 +40,7 @@ pub(super) async fn inject_pending_controls(
     }
 }
 
-/// Preserve injected input and finished background job notices before a model turn.
+/// Preserve injected input, finished background job updates, and due check-ins before a model turn.
 pub(super) async fn inject_pending(
     agent: &Agent,
     controls: Option<&crate::events::StreamControls>,
@@ -50,10 +50,20 @@ pub(super) async fn inject_pending(
     if let (Some(jobs), Some(identity)) = (
         agent.extensions.get::<bricks_tools::jobs::JobsHandle>(),
         agent.extensions.get::<crate::agents::AgentIdentity>(),
-    ) && let Some(text) = drain_and_format_finished_jobs(&jobs.0, &identity.agent_id)
-    {
-        push_message(agent, Message::system(text));
-        agent.context.lock().invalidate("background job finished");
+    ) {
+        let compression_level = *agent.compression_level.lock();
+        if let Some(text) = drain_and_format_job_updates(
+            &jobs.0,
+            &identity.agent_id,
+            std::sync::Arc::clone(&agent.compressor),
+            compression_level,
+            Some(&agent.raw_refs),
+        )
+        .await
+        {
+            push_message(agent, Message::system(text));
+            agent.context.lock().invalidate("background job update");
+        }
     }
 }
 
@@ -97,8 +107,7 @@ fn task_tail_snippet(task: &bricks_tools::shell::background::Task) -> Option<Str
 }
 
 /// Mark finished jobs that should not trigger push notifications (`stopped` or
-/// clean-exit daemons) as already notified, then atomically drain and format any
-/// remaining finished notifications owned by `agent_id`.
+/// clean-exit persistent jobs) as already notified.
 pub(crate) fn mark_ineligible_finished_jobs(
     registry: &bricks_tools::jobs::JobRegistry,
     agent_id: &str,
@@ -108,45 +117,153 @@ pub(crate) fn mark_ineligible_finished_jobs(
         let st = v.task.state();
         if st.is_finished() {
             let is_stopped = matches!(st, TaskState::Stopped);
-            let is_clean_daemon = v.is_daemon && !matches!(st, TaskState::Failed { .. });
-            if is_stopped || is_clean_daemon {
+            let is_clean_persistent = v.persistent && !matches!(st, TaskState::Failed { .. });
+            if is_stopped || is_clean_persistent {
                 registry.mark_notified(&v.id, Some(agent_id));
             }
         }
     }
 }
 
-/// Atomically drain finished wake-eligible job notifications for `agent_id` and
-/// format them inside `<background_job_update>` for internal system injection.
-pub(crate) fn drain_and_format_finished_jobs(
+fn format_check_in(ci: &bricks_tools::jobs::JobCheckIn) -> String {
+    let elapsed = bricks_types::duration::display_ms(ci.elapsed);
+    let idle = bricks_types::duration::display_ms(ci.idle_for);
+    let mut entry = format!(
+        "- {} still running ({}): elapsed {elapsed}, idle {idle} (logs: {})",
+        ci.job_id, ci.label, ci.log_dir
+    );
+    if let Some(tail) = &ci.tail
+        && !tail.trim().is_empty()
+    {
+        for tline in tail.lines() {
+            entry.push_str("\n  ");
+            entry.push_str(tline);
+        }
+    }
+    entry
+        .push_str("\n  Check with Job if needed, or stop it if stuck; otherwise it keeps running.");
+    entry
+}
+
+/// Format a finished ephemeral (promoted) job using the same `ToolReport` and
+/// output compression pipeline as a direct `Bash` tool result.
+async fn format_promoted_finished_job(
+    line: String,
+    view: &bricks_tools::jobs::JobView,
+    compressor: std::sync::Arc<bricks_compression::Compressor>,
+    level: bricks_compression::CompressionLevel,
+    raw_refs: Option<
+        &std::sync::Arc<
+            parking_lot::Mutex<std::collections::HashMap<String, bricks_compression::RawRef>>,
+        >,
+    >,
+) -> String {
+    let log_paths = view.effective_log_paths();
+    let logs_note = bricks_tools::jobs::format_log_summary(&log_paths);
+    let status = view.task.status();
+    let mut report = bricks_tools::bash::task_result_report(&view.task);
+    let duration = report.duration.unwrap_or(status.elapsed);
+    let output = report.render_output();
+    let call_input = serde_json::json!({ "command": status.command });
+    let call_id = view.id.clone();
+    let (is_error, exit_code) = (report.status.is_error(), report.exit_code);
+    let processed = tokio::task::spawn_blocking(move || {
+        compressor.process(
+            &bricks_compression::ToolOutput {
+                tool: "Bash",
+                input: &call_input,
+                content: &output,
+                is_error,
+                call_id: &call_id,
+                exit_code,
+            },
+            level,
+        )
+    })
+    .await
+    .expect("output reduction does not panic");
+    if let (Some(refs), Some(r)) = (raw_refs, &processed.raw) {
+        refs.lock().insert(view.id.clone(), r.clone());
+    }
+    if processed.transformed
+        && let Some(ln) = &logs_note
+        && !log_paths
+            .iter()
+            .all(|lp| processed.text.contains(lp) || report.notes.iter().any(|n| n.contains(lp)))
+    {
+        report.notes.push(format!("Full logs: {ln}"));
+    }
+    let rendered = report.render("Bash", duration, Some(&processed.text));
+    let header_line = line
+        .strip_suffix(": use `Job` `output` if needed")
+        .unwrap_or(&line);
+    let mut entry = format!("- {header_line}");
+    if !processed.transformed
+        && let Some(ln) = &logs_note
+    {
+        entry.push_str(&format!(" (logs: {ln})"));
+    }
+    entry.push('\n');
+    entry.push_str(&rendered);
+    entry
+}
+
+/// Atomically drain finished wake-eligible job notifications and due check-ins
+/// for `agent_id` and format them inside `<background_job_update>` for internal
+/// system injection.
+pub(crate) async fn drain_and_format_job_updates(
     registry: &bricks_tools::jobs::JobRegistry,
     agent_id: &str,
+    compressor: std::sync::Arc<bricks_compression::Compressor>,
+    level: bricks_compression::CompressionLevel,
+    raw_refs: Option<
+        &std::sync::Arc<
+            parking_lot::Mutex<std::collections::HashMap<String, bricks_compression::RawRef>>,
+        >,
+    >,
 ) -> Option<String> {
     mark_ineligible_finished_jobs(registry, agent_id);
     let finished = registry.drain_finished_notifications(agent_id);
-    if finished.is_empty() {
+    let check_ins = registry.take_due_check_ins(agent_id);
+    if finished.is_empty() && check_ins.is_empty() {
         return None;
     }
-    let entries: Vec<String> = finished
-        .into_iter()
-        .map(|line| {
-            let job_id = line.split_whitespace().next();
-            let view = job_id.and_then(|id| registry.view(id, Some(agent_id)));
-            let log_path = view.as_ref().and_then(|v| v.primary_log_path());
-            let tail = view.as_ref().and_then(|v| task_tail_snippet(&v.task));
-            let mut entry = format!("- {line}");
-            if let Some(lp) = log_path {
-                entry.push_str(&format!(" (log: {lp})"));
+    let mut entries: Vec<String> = Vec::with_capacity(finished.len() + check_ins.len());
+    for line in finished {
+        let job_id = line.split_whitespace().next();
+        let view = job_id.and_then(|id| registry.view(id, Some(agent_id)));
+        if let Some(v) = &view
+            && !v.persistent
+        {
+            entries.push(
+                format_promoted_finished_job(
+                    line,
+                    v,
+                    std::sync::Arc::clone(&compressor),
+                    level,
+                    raw_refs,
+                )
+                .await,
+            );
+            continue;
+        }
+        let log_path = view.as_ref().and_then(|v| v.primary_log_path());
+        let tail = view.as_ref().and_then(|v| task_tail_snippet(&v.task));
+        let mut entry = format!("- {line}");
+        if let Some(lp) = log_path {
+            entry.push_str(&format!(" (log: {lp})"));
+        }
+        if let Some(tail) = tail {
+            for tline in tail.lines() {
+                entry.push_str("\n  ");
+                entry.push_str(tline);
             }
-            if let Some(tail) = tail {
-                for tline in tail.lines() {
-                    entry.push_str("\n  ");
-                    entry.push_str(tline);
-                }
-            }
-            entry
-        })
-        .collect();
+        }
+        entries.push(entry);
+    }
+    for ci in &check_ins {
+        entries.push(format_check_in(ci));
+    }
     Some(format!(
         "<background_job_update>\n{}\n</background_job_update>",
         entries.join("\n")

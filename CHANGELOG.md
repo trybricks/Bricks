@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+### Commit 289 (2026/12/22)
+
+- Breaking: isolate every `Bash` call in a fresh `bash --noprofile --norc` process starting from the agent's working directory and Bricks' starting environment (nothing persists across calls: `cd`, `export`, functions, aliases, options). Remove `ShellState`, `session_cwd`, `session_has_override`, `Bash::permission_details`, and pre-run alias/function fingerprint checks. `PowerShell` keeps its persistent session and `timeout_secs`.
+- Breaking: update `Bash` parameters to `command`, optional `description`, `input`, `wait_ms` (1 to 10000, default 10000), `background` (`true` for long-lived processes only), and `ready_pattern` (fixed 10 s wait with `background: true`). Refuse `timeout_secs` and `is_daemon` as unknown fields.
+- Breaking: replace `is_daemon` and `await_in_run` with `persistent` on `JobEvent`, `JobView`, `Entry`, and job metadata (`persistent: false` for auto-backgrounded jobs, `persistent: true` for `background: true`), unify `JobRegistry::register`, remove `AwaitNonDaemonJobs`, and rename `stop_non_daemon_owned_by` to `stop_ephemeral_owned_by`.
+- Add `[background] check_in_secs` (default 600 s) for periodic check-ins on running auto-backgrounded jobs, stop killing promoted jobs by timeout, cancel them with the run, and deliver their full result on completion (reduced via `max_output_chars` = 40000 with log paths when cut). Use `description` in job notices and print the log folder once via `format_log_summary`.
+- Keep `[bash] default_timeout_secs` and `max_timeout_secs` for `PowerShell` and standalone SDK `Bash` without a job registry.
+- Record per-stage exit codes for trailing pipelines (skipping code 141 and exit 1 from `grep`/`rg`) while keeping the shell's own exit code, so `set -o pipefail` works as usual, replace temporary script paths in `Bash` stderr with `bash`, set `PYTHONUNBUFFERED=1` by default when unset, scope `timeout_secs` suggestions in `tool_report.rs` to `PowerShell`, and start the "do not resend" advice on the second consecutive failure.
+- Show the "tool is installed" suggestion for any exit code 127, whatever the language of the shell's messages (`suggest` and `suggest_for_tool` no longer take stderr), and make the shell tests independent of the system language.
+- Check `input` on `Bash` and `send_input` on `Job` with the accident guard when the command runs a shell, show the job command in `Job` `send_input` approvals, and mark fds above 2 as `FD_CLOEXEC` via async-signal-safe `mark_extra_fds_cloexec` for `Bash`, `PowerShell`, `init_snapshot`, and MCP stdio servers.
+- Fix the duration of finished background jobs: it stops when the shell exits instead of growing until the result is delivered (`Task::elapsed`, job lists, reports and `job_finished`).
+- Tell the agent how to wait for a job (result delivered automatically, keep working or end the turn, no `sleep` or `Job` polling) in the promotion message, the `Bash` and `Job` descriptions, and the system prompt. The start message of a `background: true` job no longer promises a notice when it finishes, only when it crashes.
+- Desktop: opt out of macOS App Nap at startup (`services/app_nap.rs`), so Bricks no longer slows down when its window is hidden. System sleep is unchanged.
+- Fix the unstable `stream_hardening` tests: those that go through a real socket keep the real clock and move it by hand, because Tokio's paused clock could fire a timeout before the received bytes were read.
+- Update `docs/shell.md`, `docs/content/docs/api-tools.mdx`, `docs/content/docs/built-in-tools.mdx`, `docs/content/docs/background-tasks.mdx`, `wiki/03-tools.md`, `wiki/08-permissions.md`, and `wiki/09-architecture.md`.
+
 ### Commit 288 (2026/12/22)
 
 - Breaking: replace the ASK, EXECUTE and CUSTOM permission profiles with three modes: Ask (reads run, the rest is asked), Run (everything runs) and Choose (Can, Cannot or Request per group and per tool). Nothing is converted: the default must be chosen again, older conversations reopen with no mode chosen (as Ask), and sub-agent profiles use `permissions: run` instead of `execute`.

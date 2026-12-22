@@ -22,11 +22,6 @@ mod stop_when;
 mod stream;
 mod tools;
 
-/// Marker extension telling `runner` that non-daemon background jobs owned
-/// by this agent should also complete inside the same single run before exiting.
-#[derive(Clone, Copy, Debug)]
-pub struct AwaitNonDaemonJobs;
-
 /// Maximum number of concurrent-safe tool calls run in flight together.
 pub(super) const MAX_CONCURRENT_TOOL_CALLS: usize = 8;
 
@@ -824,7 +819,7 @@ async fn run_loop(
 
     // Build typed runtime & tool-scoped handles and install them into
     // `agent.extensions` for compatibility with all existing tools/callers.
-    let (runtime_ctx, tools_ctx) = {
+    let (_runtime_ctx, tools_ctx) = {
         let current = agent.extensions.get::<crate::agents::AgentIdentity>();
         let root_run_hint = agent.extensions.get::<RootRunHint>().map(|h| h.0.clone());
         // The run's id as its starter knows it (the controller's run id), so
@@ -862,7 +857,6 @@ async fn run_loop(
             parent_model: Some(parent_model),
             live_children: Some(crate::agents::spawn::LiveChildren::default()),
             long_term_memory: Some(crate::memory_files::RunLongTermMemory(long_term.clone())),
-            await_non_daemon_jobs: agent.extensions.get::<AwaitNonDaemonJobs>().is_some(),
             root_run_hint,
         };
         // Progress of long tool calls (shell commands) reaches the event stream.
@@ -1412,14 +1406,12 @@ async fn run_loop(
                 agent.extensions.get::<bricks_tools::jobs::JobsHandle>(),
                 agent.extensions.get::<crate::agents::AgentIdentity>(),
             ) {
-                let include_explicit = runtime_ctx.await_non_daemon_jobs;
-                if jobs.0.has_unnotified_finished(&identity.agent_id) {
+                if jobs.0.has_unnotified_finished(&identity.agent_id)
+                    || jobs.0.has_due_check_in(&identity.agent_id)
+                {
                     continue;
                 }
-                if jobs
-                    .0
-                    .has_pending_run_jobs(&identity.agent_id, include_explicit)
-                {
+                if jobs.0.has_pending_run_jobs(&identity.agent_id) {
                     send(
                         agent,
                         Some(&event_tx),
@@ -1445,7 +1437,7 @@ async fn run_loop(
                         _ = control_fut => {
                             continue;
                         }
-                        _ = jobs.0.wait_any_run_job_finished(&identity.agent_id, include_explicit) => {
+                        _ = jobs.0.wait_any_run_job_finished(&identity.agent_id) => {
                             continue;
                         }
                     }
@@ -1744,7 +1736,9 @@ async fn run_loop(
                 if p.result.is_error {
                     let count = tool_error_counts.entry(p.name.clone()).or_insert(0);
                     *count += 1;
-                    p.report.notes.push(error_budget_note(&p.name, *count));
+                    if let Some(note) = error_budget_note(&p.name, *count) {
+                        p.report.notes.push(note);
+                    }
                 } else {
                     tool_error_counts.remove(&p.name);
                 }
@@ -2280,8 +2274,10 @@ mod dispatch_tests {
     /// it will.
     #[test]
     fn repeated_failure_advice_never_claims_a_limit_it_cannot_enforce() {
-        for count in 1..=(MAX_TOOL_ERRORS_PER_TOOL + 4) {
-            let note = error_budget_note("Bash", count);
+        assert!(error_budget_note("Bash", 0).is_none());
+        assert!(error_budget_note("Bash", 1).is_none());
+        for count in 2..=(MAX_TOOL_ERRORS_PER_TOOL + 4) {
+            let note = error_budget_note("Bash", count).expect("advice from second failure");
             assert!(note.contains(&count.to_string()), "{note}");
             assert!(
                 !note.contains("remaining") && !note.contains("left"),
@@ -2293,7 +2289,11 @@ mod dispatch_tests {
             );
         }
         // It does get blunter once the streak is long.
-        assert!(error_budget_note("Bash", MAX_TOOL_ERRORS_PER_TOOL).contains("different tool"));
+        assert!(
+            error_budget_note("Bash", MAX_TOOL_ERRORS_PER_TOOL)
+                .unwrap()
+                .contains("different tool")
+        );
     }
 
     /// Old tool results removed for space name where their full text is.

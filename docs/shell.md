@@ -4,78 +4,80 @@ How `Bash` and `PowerShell` work, how `Read`, `Edit` and `apply_patch` behave, a
 
 ## 1. Bash
 
-**Every `Bash` call is its own `bash` process.** Commands of one agent run side by side. A long command does not hold back a short one. All the tools of one agent share one shell state and one set of background jobs. Another agent, a sub-agent included, has its own.
+**Every `Bash` call runs in a fresh, isolated `bash` process.** Commands of one agent run side by side without holding each other back, and they share no shell state. All the tools of one agent share one set of background jobs. Another agent, a sub-agent included, has its own.
 
-**What a command starts from.** It gets a copy of the session state: the current directory, exported variables, functions and aliases. Bricks' own environment is never changed.
+**What a command starts from.** Every call starts in a fresh `bash --noprofile --norc` process from:
 
-**What a command passes on.** When a command ends normally, only the changes it made are saved for the next commands:
+* the agent's working directory;
+* Bricks' starting environment (the login shell environment, configured `PATH`, and `PYTHONUNBUFFERED=1` if it is not already set).
 
-* the working directory;
-* exported variables added, changed or removed;
-* functions and aliases added, changed or removed.
+Bricks' own environment is never changed.
 
-Rules:
+**Nothing persists between `Bash` calls.** Any change a command makes to its shell (`cd`, `export`, shell variables, functions, aliases, or options such as `set` and `shopt`) ends when that process exits. To run in a subdirectory or use a virtual environment, chain it in the same call: `cd sub && pytest` or `.venv/bin/python script.py`.
 
-* If several commands change the same thing, the one that was **started last** wins, whatever the order they end in.
-* A non-zero exit code does not drop the changes. A command that failed after a `cd` still keeps the `cd`.
-* `exit` saves the changes. `exec` does not.
-* A command that was interrupted, timed out, was killed, or replaced the EXIT trap saves nothing. The result says `environment changes not available`.
-* `background: true` jobs start from a copy and never save changes (see section 3).
-
-**What does not carry over:** shell variables that are not exported, shell options (`set`, `shopt`, so `set -e` is not kept), and anything done after an interruption. A `source .venv/bin/activate` works because it exports variables. nvm and conda work when they export what they need.
+`PowerShell` is different: it keeps a persistent interpreter session and `timeout_secs` (see section 4).
 
 ### How a command is run (Unix)
 
-* One `bash --noprofile --norc` per call. `BASH_ENV`, `ENV` and `PROMPT_COMMAND` are removed.
-* Each command has its own session and process group and no terminal. A program that asks for input on the terminal (sudo, ssh) fails instead of hanging.
+* One fresh `bash --noprofile --norc` process per call. `BASH_ENV`, `ENV` and `PROMPT_COMMAND` are removed.
+* Before exec, `mark_extra_fds_cloexec` marks every file descriptor above 2 as close-on-exec (allocation-free and async-signal-safe). This helper is used by `Bash`, `PowerShell`, and MCP stdio servers.
+* Each command has its own session and process group and no controlling terminal. A program that asks for input on the terminal (`sudo`, `ssh`) fails instead of hanging.
 * Stdout and stderr are read separately. Stdin is empty unless you give `input`.
-* The command text is passed as a file, so quotes, newlines, here-documents and Unicode stay exact.
-* Status and final state come from the process, never from its output.
-* Names that start with `__bricks_` are reserved.
+* The command text is passed as a file, so quotes, newlines, here-documents and Unicode stay exact. Temporary script paths in stderr are replaced with `bash`.
+* Status comes from the process, never from its output.
+* **Pipeline exit codes.** When a command's last statement is a pipeline, Bricks records each stage's exit code to a file in the job folder and adds a note (for example `pipeline exit codes: npx 1, tail 0`) without changing the command status: the exit code stays the one bash gives, so `set -o pipefail` works as usual. Code 141 (`SIGPIPE`) and exit code 1 from `grep` or `rg` produce no note. Limitation: a pipeline followed by another command (for example `tests | tail; echo done`) is not covered.
 
 ### Working directories
 
 | Tool | Relative paths start from |
 |---|---|
-| `Bash` | The command's own current directory. It starts from the session's directory and is shown in each result as `cwd`. |
+| `Bash` | The agent's working directory on every call. A `cd` only lasts for that call. |
 | `PowerShell` | The PowerShell session's location (`Set-Location`). |
 | `Read`, `Edit`, `Write`, `apply_patch`, `DocBuild`, `CodeStats` | The agent's working directory. A `cd` in a shell never moves it. |
 
 ### Permissions
 
-The session's permission policy decides before the command runs, from the command text. If the command uses an alias or function defined in the session, its definition is added to the approval request. So an alias such as `tidy='rm -rf ...'` cannot hide what will run.
+The session's permission policy decides before the command runs, from the command text. Because every `Bash` call is isolated, there is no pre-run alias or function fingerprint check and no `permission_details` hook on `Bash`.
 
 `Bash` and `PowerShell` commands are analyzed first, and the analysis gives two answers:
 
-* **Read-only.** Every program of the command is known to only read, as in `git status` or `rg -n TODO src | head`. The Ask mode runs these without asking. A background command, a program Bricks does not know, a substitution, a variable assignment or a name redefined in the session is never read-only. Neither is a program outside the system folders, such as `./cat`, or a reader given an option that writes a file or runs a program, such as `sort -o`, `find -delete` or `sed -i`.
+* **Read-only.** Every program of the command is known to only read, as in `git status` or `rg -n TODO src | head`. The Ask mode runs these without asking. A background command, a program Bricks does not know, a substitution, or a variable assignment is never read-only. Neither is a program outside the system folders, such as `./cat`, or a reader given an option that writes a file or runs a program, such as `sort -o`, `find -delete` or `sed -i`.
 * **Obvious accident.** The command would delete the root or home folder recursively, run a raw disk operation (`dd` and `mkfs` whatever their target, `diskutil` erase commands, PowerShell disk cmdlets) or start a fork bomb. It is refused in every mode, Run included. Only you can run it, in your own terminal.
+
+The accident guard also checks `input` on `Bash` and `send_input` on `Job` when the command runs a shell (`sh`, `bash`, `zsh`, and similar). Non-shell commands (for example `cat`) are not blocked. Caveat: this is a heuristic on single calls, so dangerous input split across multiple calls is not caught.
 
 `sudo` is not blocked, but it is never read-only, and the command it runs is checked too, like the ones given to `su -c`, `bash -c`, `eval`, `trap` or `pwsh -Command`. This reads the text of the command. It is not a sandbox.
 
-## 2. Running, timeouts and cleanup
+## 2. Running, waiting and cleanup
 
 | `Bash` input | Default | Meaning |
 |---|---|---|
-| `action` | `run` | `run`, `list`, `status`, `output`, `wait` or `stop`. |
-| `command` | required for `run` | The command (`run` only). |
-| `timeout` | `120000` (`run`) / `60000` (`wait`) | 1 to 600000 ms. Foreground deadline from the start, ready wait with `background: true` and `ready_pattern` (default 10000 ms), or max wait for `wait`. |
-| `input` | none | Text for stdin (`run` only). Prompts are never answered for you. |
-| `background` | `false` | Start a job at once (`run` only, section 3). |
-| `ready_pattern` | none | Background `run` only. A regex on output lines that means "ready". |
+| `command` | required | The bash command to execute. |
+| `description` | none | Short label shown in job lists and notices instead of repeating the command. |
+| `input` | none | Text for stdin. Prompts are never answered for you. |
+| `wait_ms` | `10000` | 1 to 10000 ms. Returns sooner if the command finishes; never blocks past 10 seconds. Commands still running after `wait_ms` move to the background automatically (`persistent: false`). |
+| `background` | `false` | `true` starts a long-lived server or daemon process immediately (`persistent: true`) that is never awaited by the run. `false` behaves like omitting `background` (auto-backgrounds after `wait_ms`). |
+| `ready_pattern` | none | With `background: true` only. A regex on output lines that means "ready", checked with a fixed 10 second readiness wait. |
 
-A background command (`background: true`) needs the session's job registry. Without one (for example `bricks_tools::shell()` alone), `background: true` is refused before it starts, while foreground commands still run.
+`timeout_secs` and `is_daemon` are removed from `Bash` and refused as unknown fields.
 
-Other defaults are in `ShellConfig` (`default_timeout`, `max_timeout`, `term_grace` 2 s, `drain` 500 ms, `progress_every` 10 s, capture and log limits, `base_dir`, `bash_path`, `pwsh_path`, `extra_path`). The `[bash]` section of `bricks.toml` configures `extra_path` (see `docs/bricks.example.toml`).
+A background command (`background: true`) and auto-backgrounding after `wait_ms` need the session's job registry. Without one (for example standalone SDK `bricks_tools::shell()`), `background: true` is refused before it starts, while ordinary commands run synchronously with the configured timeout.
 
-**Progress.** While a foreground command runs, a progress message is sent every `progress_every`: elapsed time, bytes so far, and a hint when nothing was printed for a while.
+Configuration settings:
 
-**Timeout.** The command's whole process tree gets `SIGTERM`, then `SIGKILL` after `term_grace`. Bricks checks that the processes are gone. The command saves no state. The result has status `timed_out`, no exit code, the partial output and the number of processes stopped. Background jobs are not touched.
+* `[bash]` in `bricks.toml` keeps `extra_path`, `default_timeout_secs`, and `max_timeout_secs`. `default_timeout_secs` and `max_timeout_secs` are used by `PowerShell` and by standalone SDK `Bash` without a job registry.
+* `[background]` in `bricks.toml` adds `check_in_secs` (default 600 s) next to `max_jobs`, `output_buffer_bytes`, `max_line_bytes`, `raw_log_bytes`, `stop_grace_ms`, and `max_page_bytes`.
+* Other defaults live in `ShellConfig` (`default_timeout`, `max_timeout`, `term_grace` 2 s, `drain` 500 ms, `progress_every` 10 s, capture and log limits, `base_dir`, `bash_path`, `pwsh_path`, `extra_path`).
 
-**Leftovers.** When a foreground command ends, any process it left behind (`cmd &`, a daemon) is stopped and listed in the result. A process that leaves its group on purpose (`setsid`, a double-forked daemon) is not found and survives. To keep something running, use `background: true`.
+**Auto-backgrounding (no timeouts on `Bash` jobs).** When run with a job registry, a `Bash` command that has not finished within `wait_ms` becomes a `persistent: false` job. It is never killed by a timeout. The run waits for it, sends periodic check-ins every `check_in_secs`, and receives its full result when it ends.
 
-**Cancel.** Cancelling the agent's turn interrupts every ordinary command at once. Background jobs survive the turn, but not the session.
+**Timeout (PowerShell and standalone SDK `Bash` only).** Where a timeout applies, the command's whole process tree gets `SIGTERM`, then `SIGKILL` after `term_grace`. Bricks checks that the processes are gone. The result has status `timed_out`, no exit code, the partial output and the number of processes stopped. Background jobs are not touched. Tool reports mention `timeout_secs` only for `PowerShell`.
 
-**Output.** Bricks removes ANSI escape sequences, carriage-return progress and control characters. It keeps up to 4 MiB of raw output per stream in memory. Beyond that, the full raw stream goes to a file and its path is in the result. The cleaned view keeps the first 1 MiB and the last 1 MiB and says what was skipped. Output compression (`docs/compression.md`) runs after, on the cleaned text only.
+**Leftovers.** When a foreground command finishes within `wait_ms`, any process it left behind (`cmd &`, a daemon) is stopped and listed in the result. A process that leaves its group on purpose (`setsid`, a double-forked daemon) is not found and survives. To keep a server or long-lived process running, use `background: true`.
+
+**Cancel.** Cancelling the agent's turn stops running foreground commands and cancels auto-backgrounded (`persistent: false`) jobs. `persistent: true` jobs started with `background: true` survive the turn, but not the session.
+
+**Output.** Bricks removes ANSI escape sequences, carriage-return progress and control characters. It keeps up to 4 MiB of raw output per stream in memory. Beyond that, the full raw stream goes to a file and its path is in the result. The cleaned view keeps the first 1 MiB and the last 1 MiB and says what was skipped. When an auto-backgrounded job finishes, its result is reduced with `max_output_chars` (40000) and includes the full log path if cut. Output compression (`docs/compression.md`) runs after, on the cleaned text only.
 
 **Closing.** `Agent::close().await` stops the session's jobs and commands. Dropping the `Agent` does the same with forced signals.
 
@@ -84,49 +86,56 @@ Other defaults are in `ShellConfig` (`default_timeout`, `max_timeout`, `term_gra
 | Situation | Unix (macOS, Linux) | Windows |
 |---|---|---|
 | Close or drop | All trees are ended. | `taskkill /T /F` on each tree. |
-| Timeout or stop of a foreground command | Descendants are found by parent links, TERM then KILL, and checked. | The PowerShell session is destroyed with its tree. |
+| Timeout or stop (foreground, `PowerShell`, or SDK `Bash` without a registry) | Descendants are found by parent links, TERM then KILL, and checked. | The PowerShell session is destroyed with its tree. |
 | A daemon that detached itself | Not found. | Not found. |
 | Bricks killed with SIGKILL or a crash | Nothing cleans up. Commands and jobs survive. | Same. |
 
-## 3. Background jobs
+## 3. Background jobs and the `Job` tool
 
-With `background: true`, a `Bash` call starts a job at once and returns the `job_id` (`job_` and 12 hex characters), pid, state, readiness and directory. If the job already ended, or `ready_pattern` was not seen within `timeout` (default 10 s), the last 50 lines of output follow.
+Every supervised job gets a `job_id` (`job_` and 12 hex characters), a pid, a state, readiness, a directory, and an optional `description`. Each job runs in a fresh, isolated `bash` process with its own pipes, so its output never mixes with other commands.
 
-Each job is a separate `bash` that starts from a snapshot of the session state. A job never changes the session state. It has its own pipes, so its output never mixes with other commands.
+Jobs come in two kinds, identified by the `persistent` field in `JobEvent` and job metadata (replacing `is_daemon`):
+
+* **Auto-backgrounded (`persistent: false`).** A `Bash` call without `background: true` that is still running after `wait_ms` moves into the background automatically. The run waits for it and cancels it if the run is cancelled. It is never killed by a timeout. Every `check_in_secs` (default 600 s in `[background]`), the agent receives a check-in with elapsed time, idle time, and tail lines. When it ends, the agent receives the full result (status, exit code, duration, stdout, stderr, notes, reduced with `max_output_chars` = 40000 and full log path when cut), so it does not need to call `Job`. The duration is the time the command ran, not the time until its result was delivered. The message sent when a command moves to the background tells the agent to keep working or end its turn, and not to wait with `sleep`.
+* **Persistent (`persistent: true`).** Started with `background: true` for servers and long-lived processes that must stay up. It starts immediately and returns its `job_id`, pid, state, readiness, and directory. With `ready_pattern`, Bricks waits a fixed 10 seconds for a matching output line. The run does not wait for it, run cancellation does not stop it, and the agent is only notified if it crashes (with a short tail).
+
+Job notices use `description` if provided and show the log folder once instead of repeating two full paths.
 
 * **States:** `running`, `completed` (exit 0), `failed` (non-zero exit, or a signal Bricks did not send), `stopped`.
 * **Ready is not working.** With `ready_pattern`, readiness is reported when a line matches (for example `port \d+`). Without it, the result says readiness was not checked.
 * **Limit:** `[background] max_jobs` (default 16) running jobs per session. Beyond it, the start is refused. There is no queue.
 * **Owner:** a job is visible and stoppable only by the agent that started it. A frontend sees every job of its session.
-* **Lifetime:** a background job survives its turn and ends with the session. A sub-agent's jobs stop when it ends.
+* **Lifetime:** `persistent: false` jobs end with their run (or when cancelled). `persistent: true` jobs survive their turn and end with the session. A sub-agent's jobs stop when it ends.
 * **Kept output:** per stream, 1 MiB in memory (`output_buffer_bytes`) and at most 5000 lines. A line over 64 KiB (`max_line_bytes`) is cut and marked. Raw logs are capped at 50 MiB per stream (`raw_log_bytes`) and copied to the session's files when the job ends.
 
-### Managing jobs with `Bash`
+### Managing jobs with `Job`
+
+`Job` is a separate non-blocking tool for inspecting running jobs, answering interactive stdin, stopping jobs, or reading logs that were cut. There is no blocking `wait` action.
 
 | Input | Default | Rule |
 |---|---|---|
-| `action` | `run` | `list`, `status`, `output`, `wait` or `stop` (default `run` when `command` is given). |
-| `job_id` | none | Required and non-empty for `status`, `output`, `wait` and `stop`. |
-| `stream` | `stdout` | `stdout` or `stderr`, for `output`. |
-| `offset` | `0` | First line to read (from 0), for `output`. |
+| `action` | `output` (with `job_id`) / `list` | `list`, `status`, `output`, `send_input` or `stop`. |
+| `job_id` | none | Required and non-empty for `status`, `output`, `send_input` and `stop`. |
+| `stream` | `stdout` | `stdout` or `stderr`, for `output`. Default `stdout` also previews `stderr` when non-empty. |
+| `offset` | none | First line to read (from 0), for `output`. Not with `tail: true`. |
 | `limit` | `200` | 1 to 2000 lines, for `output`. |
-| `tail` | `false` | Read the last `limit` lines, for `output`. Not with `offset`. |
-| `timeout` | `60000` | 1 to 600000 ms, for `wait`. |
+| `tail` | `true` (unless `offset` is set) | Read the last `limit` lines, for `output`. Not with `offset`. |
+| `input` | none | Text to write to the running job's stdin, for `send_input`. |
 
-Unknown fields, fields outside their allowed action, calls with neither `action` nor `command`, and out-of-range values are refused, never adjusted. For permissions, `list`, `status` and `output` only read, and `stop` is an action.
+Unknown fields, fields outside their allowed action, and out-of-range values are refused, never adjusted. For permissions, `list`, `status` and `output` only read; `send_input` and `stop` are actions (`Execute`). `Job` `send_input` approvals show the job's command next to the input text, and the accident guard checks `input` when the job's command runs a shell.
 
-* `list`: one line per job (id, state, pid, duration, readiness, output sizes, directory, command).
+* `list`: one line per job (id, label or command, state, pid, duration, readiness, output sizes, directory).
 * `status`: the same line, then the raw log paths.
 * `output`: a header (stream, range, totals, next offset), then the lines. Pages are at most `max_page_bytes` (64 KiB).
-* `wait`: returns when the job ends or after `timeout`. A timeout stops nothing. When the job has ended, the last 100 lines of each stream follow.
+* `send_input`: writes text to a running job's stdin.
 * `stop`: TERM to the group and its tree, a grace period (`stop_grace_ms`, 2 s), then KILL. Stopping an ended job is a success.
 * An unknown id, or another agent's, gets: `No accessible job with this id.`
 
-Prefer `background: true` to `cmd &` in a foreground command, and use `Bash` `wait` instead of `sleep` polling.
+Prefer `background: true` to `cmd &` for long-lived servers, and rely on automatic completion delivery instead of `sleep` polling or repeated `Job` status checks.
 
 ## 4. PowerShell
 
-One `pwsh` (or `powershell` on Windows) per session, started with `-NoProfile -NonInteractive` and empty stdin. Variables, functions, aliases, `$env:` and `Set-Location` persist. Requests run one after another (unlike `Bash`). Control and output travel on an authenticated local TCP connection.
+One `pwsh` (or `powershell` on Windows) per session, started with `-NoProfile -NonInteractive` and empty stdin. Variables, functions, aliases, `$env:` and `Set-Location` persist. Requests run one after another (unlike `Bash`). Control and output travel on an authenticated local TCP connection. It takes `command` and `timeout_secs` (default 120, max 600).
 
 The result separates PowerShell's success (`$?`), the number of cmdlet errors, and the exit code of a native program (only when one ran in that request). A timeout, `exit`, a crash or a lost connection ends the session. The next command starts a new one and says so.
 
@@ -195,13 +204,13 @@ Check that the tool is installed and available on PATH.
 ```
 
 ```text
-⏱ [Bash] Interrupted after timeout of 120s (121.40s)
+⏱ [PowerShell] Interrupted after timeout of 120s (121.40s)
 [Interrupted after timeout of 120s - partial output below]
 --- stdout ---
 ...
 ```
 
-A successful command with no output reads `(Command ran successfully with no output)`. A yielded or background command reads `... [Bash] Running`, with its `job_id`, pid and positions. The header describes the call. It is not output, and compression never sees it. Notes (`--- notes ---`) and the suggestion come after the output.
+A successful command with no output reads `(Command ran successfully with no output)`. A yielded or background command reads `... [Bash] Running`, with its `job_id`, pid and positions. The header describes the call. It is not output, and compression never sees it. Notes (`--- notes ---`) and the suggestion come after the output. Timeout suggestions mentioning `timeout_secs` appear only for `PowerShell`, and the "do not resend" hint starts on the second consecutive failure.
 
 ## 9. Platforms tested
 

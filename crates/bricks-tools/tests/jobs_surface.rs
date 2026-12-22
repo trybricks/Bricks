@@ -113,7 +113,7 @@ fn names(tools: &[Box<dyn Tool>]) -> Vec<String> {
 #[tokio::test]
 async fn job_arguments_out_of_range_or_unknown_are_refused_with_a_reason() {
     assert_eq!(MAX_JOB_WAIT_SECS, 600);
-    assert_eq!(MAX_WAIT_MS, 600_000);
+    assert_eq!(MAX_WAIT_MS, 10_000);
 
     let dir = tempfile::tempdir().unwrap();
     let reg = JobRegistry::new(settings(), None);
@@ -264,39 +264,24 @@ async fn job_arguments_out_of_range_or_unknown_are_refused_with_a_reason() {
         (json!({ "background": true }), "command"),
         (json!({ "bogus": 1 }), "bogus"),
         (json!({ "command": "true", "timeout": 10 }), "timeout"),
+        (
+            json!({ "command": "true", "timeout_secs": 10 }),
+            "timeout_secs",
+        ),
+        (json!({ "command": "true", "is_daemon": true }), "is_daemon"),
         (json!({ "command": "true", "action": "list" }), "action"),
         (json!({ "command": "true", "job_id": "job_x" }), "job_id"),
         (
-            json!({ "command": "true", "timeout_secs": 0 }),
-            "must be greater than 0 and at most 600 (got 0)",
-        ),
-        (
-            json!({ "command": "true", "timeout_secs": -0.5 }),
-            "must be greater than 0 and at most 600 (got -0.5)",
-        ),
-        (
-            json!({ "command": "true", "timeout_secs": 600.1 }),
-            "must be greater than 0 and at most 600 (got 600.1)",
-        ),
-        (
             json!({ "command": "true", "wait_ms": 0 }),
-            "must be between 1 and 600000 (got 0)",
+            "must be between 1 and 10000 (got 0)",
         ),
         (
-            json!({ "command": "true", "wait_ms": 600_001 }),
-            "must be between 1 and 600000 (got 600001)",
-        ),
-        (
-            json!({ "command": "true", "background": false, "is_daemon": true }),
-            "cannot be used with `background: false`",
-        ),
-        (
-            json!({ "command": "true", "background": false, "wait_ms": 100 }),
-            "cannot be used with `background: false`",
+            json!({ "command": "true", "wait_ms": 10_001 }),
+            "must be between 1 and 10000 (got 10001)",
         ),
         (
             json!({ "command": "true", "background": true, "wait_ms": 100 }),
-            "only applies when `background` is omitted",
+            "cannot be used with `background: true`",
         ),
     ];
     for (input, needle) in bash_cases {
@@ -316,7 +301,7 @@ async fn job_arguments_out_of_range_or_unknown_are_refused_with_a_reason() {
     let edge_ok = bash(
         &reg,
         &c,
-        json!({ "command": "true", "timeout_secs": MAX_JOB_WAIT_SECS }),
+        json!({ "command": "true", "wait_ms": MAX_WAIT_MS }),
     )
     .await;
     assert!(!edge_ok.is_error, "{}", edge_ok.content);
@@ -402,8 +387,15 @@ async fn status_shows_live_raw_logs_then_durable_copies_never_before_they_exist(
     let logs = status_now.lines().nth(1).unwrap();
     assert!(logs.starts_with("raw logs: "), "{logs}");
     assert!(!logs.contains("kept"), "{logs}");
-    for path in logs.trim_start_matches("raw logs: ").split(", ") {
-        assert!(Path::new(path).exists(), "live log {path} missing");
+    assert!(logs.contains("(stdout.log, stderr.log)"), "{logs}");
+    let log_dir = logs
+        .trim_start_matches("raw logs: ")
+        .trim_end_matches(" (stdout.log, stderr.log)");
+    for name in ["stdout.log", "stderr.log"] {
+        assert!(
+            Path::new(log_dir).join(name).exists(),
+            "live log {log_dir}/{name} missing"
+        );
     }
     assert!(
         !durable.join(&id).exists(),
@@ -420,17 +412,21 @@ async fn status_shows_live_raw_logs_then_durable_copies_never_before_they_exist(
     let ended = poll(&reg, &a, status_input, |t| t.contains("raw logs (kept): ")).await;
     let kept = ended.lines().nth(1).unwrap();
     assert!(kept.starts_with("raw logs (kept): "), "{ended}");
-    let copies: Vec<&str> = kept
+    assert!(kept.contains("(stdout.log, stderr.log)"), "{kept}");
+    let kept_dir = kept
         .trim_start_matches("raw logs (kept): ")
-        .split(", ")
-        .collect();
-    assert_eq!(copies.len(), 2, "{kept}");
-    for path in &copies {
-        assert!(Path::new(path).starts_with(durable.join(&id)), "{path}");
-        assert!(Path::new(path).exists(), "{path}");
-    }
-    assert!(std::fs::read_to_string(copies[0]).unwrap().contains("one"));
-    assert!(std::fs::read_to_string(copies[1]).unwrap().contains("oops"));
+        .trim_end_matches(" (stdout.log, stderr.log)");
+    assert_eq!(Path::new(kept_dir), durable.join(&id));
+    assert!(
+        std::fs::read_to_string(Path::new(kept_dir).join("stdout.log"))
+            .unwrap()
+            .contains("one")
+    );
+    assert!(
+        std::fs::read_to_string(Path::new(kept_dir).join("stderr.log"))
+            .unwrap()
+            .contains("oops")
+    );
     let list = job(&reg, &a, json!({ "action": "list" })).await.content;
     assert!(list.contains(&format!("{id} [stopped]")), "{list}");
 }
@@ -836,15 +832,15 @@ async fn bash_from_shell_runs_foreground_and_refuses_background_before_anything_
         );
     }
 
-    // Foreground commands run without a registry, and their timeout ends them.
-    let quick = bash
-        .execute(json!({ "command": "echo quick", "timeout_secs": 5 }), &c)
-        .await;
+    // Foreground commands run without a registry, using config.default_timeout.
+    c.extensions.insert(bricks_tools::shell::ShellConfig {
+        default_timeout: Duration::from_millis(300),
+        ..Default::default()
+    });
+    let quick = bash.execute(json!({ "command": "echo quick" }), &c).await;
     assert!(!quick.is_error, "{}", quick.content);
     assert!(quick.content.contains("quick"), "{}", quick.content);
-    let slow = bash
-        .execute(json!({ "command": "sleep 30", "timeout_secs": 0.3 }), &c)
-        .await;
+    let slow = bash.execute(json!({ "command": "sleep 30" }), &c).await;
     assert_eq!(
         slow.report.as_ref().unwrap().status,
         ToolStatus::TimedOut,
@@ -936,7 +932,7 @@ async fn a_started_job_that_ended_or_is_not_ready_shows_its_last_lines() {
     let waiting = BashTool::with_jobs(Arc::clone(&reg))
         .execute(
             json!({ "command": "echo booting; sleep 30", "background": true,
-                    "ready_pattern": "listening", "timeout_secs": 0.3 }),
+                    "ready_pattern": "listening" }),
             &c,
         )
         .await;

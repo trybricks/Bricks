@@ -1,22 +1,16 @@
-//! Shell execution of a session: ordinary commands, background tasks and
+//! Shell execution of a session: isolated bash commands, background tasks and
 //! PowerShell.
 //!
-//! One [`ShellSessions`] per tool-context session id (an agent session; a
-//! sub-agent gets its own id and therefore its own state). It owns:
+//! One [`ShellSessions`] per tool-context session id. It owns:
 //!
-//! * the session's state ([`state::ShellState`]): working directory, exported
-//!   variables, functions and aliases, shared by the session's commands;
-//! * the ordinary commands ([`bash::Command`]): each one a separate `bash`
-//!   process started from a copy of that state, running side by side (no
-//!   command waits for another), with a deadline;
-//! * the background tasks ([`background::Task`]): started from a copy of the
-//!   state, never publishing into it;
+//! * the ordinary bash commands ([`bash::Command`]): each one a fresh,
+//!   isolated `bash --noprofile --norc` process started from the caller's
+//!   directory and [`env::build_env`], running side by side;
+//! * the background tasks ([`background::Task`]): started the same way;
 //! * the persistent PowerShell ([`powershell::PwshSession`]), unchanged.
 //!
-//! State persists while the session lives; non-exported variables do not
-//! (see [`state`]). [`close_session`] stops everything, awaitably and within
-//! bounds; dropping the registry entry kills what is left (synchronous last
-//! resort).
+//! [`close_session`] stops everything, awaitably and within bounds; dropping
+//! the registry entry kills what is left (synchronous last resort).
 //!
 //! See `docs/shell.md` for the contracts and the per-OS guarantees.
 
@@ -25,10 +19,10 @@ pub mod background;
 pub mod bash;
 pub mod capture;
 pub mod clean;
+pub mod env;
 pub mod init_snapshot;
 pub mod powershell;
 pub mod procs;
-pub mod state;
 
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
@@ -179,7 +173,6 @@ impl Default for ShellConfig {
 pub struct ShellSessions {
     pub id: String,
     dir: PathBuf,
-    state: Arc<state::ShellState>,
     pwsh: tokio::sync::Mutex<Option<Arc<powershell::PwshSession>>>,
     pwsh_cwd: parking_lot::Mutex<Option<PathBuf>>,
     /// Set when the PowerShell of this session ended; reported once by the
@@ -190,9 +183,6 @@ pub struct ShellSessions {
     /// Ordinary commands in flight.
     #[cfg(unix)]
     commands: parking_lot::Mutex<Vec<Arc<bash::Run>>>,
-    /// Commands described for an approval: `(command, fingerprint)`.
-    #[cfg(unix)]
-    described: parking_lot::Mutex<Vec<(String, String)>>,
     #[cfg(unix)]
     next_task: AtomicU64,
     generation: AtomicU64,
@@ -226,18 +216,12 @@ pub fn session(id: &str, config: &ShellConfig) -> Arc<ShellSessions> {
                 dir: config
                     .base_dir
                     .join(format!("{}-{}-{n}", sanitize(id), std::process::id())),
-                state: Arc::new(state::ShellState::with_paths(
-                    &config.prepend_path,
-                    &config.extra_path,
-                )),
                 pwsh: tokio::sync::Mutex::new(None),
                 pwsh_cwd: parking_lot::Mutex::new(None),
                 reset_notice: parking_lot::Mutex::new(None),
                 tasks: parking_lot::Mutex::new(Vec::new()),
                 #[cfg(unix)]
                 commands: parking_lot::Mutex::new(Vec::new()),
-                #[cfg(unix)]
-                described: parking_lot::Mutex::new(Vec::new()),
                 #[cfg(unix)]
                 next_task: AtomicU64::new(1),
                 generation: AtomicU64::new(0),
@@ -260,41 +244,20 @@ pub fn close_session_now(id: &str) {
     }
 }
 
-/// The working directory of session `id`'s shell, once a command set one
-/// (`None`: no shell yet, or it starts in the tools' directory).
-pub fn session_cwd(id: &str) -> Option<PathBuf> {
-    REGISTRY.get(id).and_then(|s| s.state.cwd())
-}
-
 /// The working directory of session `id`'s PowerShell, once a command set one.
 pub fn session_pwsh_cwd(id: &str) -> Option<PathBuf> {
     REGISTRY.get(id).and_then(|s| s.pwsh_cwd())
 }
 
-/// True if session `id` already has a shell state defining an alias or
-/// function for any name in `names`. Never creates a session as a side effect.
-pub fn session_has_override(id: &str, names: &[String]) -> bool {
-    REGISTRY
-        .get(id)
-        .is_some_and(|s| s.state.has_override(names))
-}
-
-/// The `PATH` the next Bash command of session `id` starts with: the session's
-/// once it exists, else the one it will be created with.
-pub fn session_path(id: &str, config: &ShellConfig) -> Option<OsString> {
-    match REGISTRY.get(id) {
-        Some(s) => s.state.path(),
-        None => state::compose_path(
-            std::env::var_os("PATH").as_deref(),
-            &config.prepend_path,
-            &config.extra_path,
-        ),
-    }
+/// The starting `PATH` a Bash command runs with under `config` (including
+/// cached login-shell `PATH`, `prepend_path`, and `extra_path`).
+pub fn session_path(_id: &str, config: &ShellConfig) -> Option<OsString> {
+    env::base_path(&config.prepend_path, &config.extra_path)
 }
 
 /// The shell the Bash tool runs with `config` (`None` inside: none found), and
-/// whether its state carries over between calls (`false`: each command runs
-/// on its own, as in a sandbox). `None`: Bash cannot run here at all.
+/// whether its state carries over between calls (`false`: every Bash call runs
+/// in a fresh process). `None`: Bash cannot run here at all.
 pub fn tool_shell(
     config: &ShellConfig,
     ext: &crate::Extensions,
@@ -312,7 +275,7 @@ pub fn tool_shell(
         Some(p) => Some(p.clone()),
         None => FOUND.get_or_init(|| which::which("bash").ok()).clone(),
     };
-    Some((path, true))
+    Some((path, false))
 }
 
 /// The `bash` to run: configured, or the first on `PATH`.
@@ -330,11 +293,6 @@ pub(crate) fn bash_path(config: &ShellConfig) -> std::io::Result<PathBuf> {
 impl ShellSessions {
     pub fn dir(&self) -> &Path {
         &self.dir
-    }
-
-    /// The session's shell state (directory, exports, functions, aliases).
-    pub fn state(&self) -> &state::ShellState {
-        &self.state
     }
 
     /// Take the pending reset notice, if a PowerShell ended since the last call.
@@ -386,12 +344,12 @@ impl ShellSessions {
         Ok(p)
     }
 
-    /// Start a background task from a copy of the session state. It never
-    /// publishes into the state.
+    /// Start an isolated background task in `cwd`.
     #[cfg(unix)]
     pub async fn start_task(
         &self,
         command: &str,
+        description: Option<&str>,
         stdin: Option<&str>,
         ready_pattern: Option<regex::Regex>,
         cwd: &Path,
@@ -399,20 +357,21 @@ impl ShellSessions {
     ) -> std::io::Result<Arc<background::Task>> {
         let n = self.next_task.fetch_add(1, Ordering::SeqCst);
         let dir = self.dir.join(format!("task-{n}"));
-        let launch = self.state.launch(cwd);
+        let launch_env = env::build_env(&config.prepend_path, &config.extra_path);
         let bash = bash_path(config)?;
         match background::Task::start(background::TaskSpec {
             id: format!("bg-{n}"),
             command,
-            prelude: &launch.prelude,
-            cwd: &launch.base.cwd.pwd,
-            notes: &launch.notes,
-            env: &launch.env,
+            description,
+            cwd,
+            notes: &[],
+            env: &launch_env,
             stdin,
             ready_pattern,
             dir: dir.clone(),
             bash: &bash,
             limits: config.tasks.clone(),
+            pipeline_capture: true,
             ordinary: None,
         })
         .await
@@ -438,20 +397,21 @@ impl ShellSessions {
         tasks.push(task);
     }
 
-    /// Start an ordinary command that can either settle synchronously if it
-    /// finishes within the wait window or be promoted to a background job
+    /// Start an isolated ordinary command that can either settle synchronously
+    /// if it finishes within the wait window or be promoted to a background job
     /// without killing it.
     #[cfg(unix)]
     pub async fn spawn_promotable(
         &self,
         command: &str,
+        description: Option<&str>,
         stdin: Option<&str>,
-        default_cwd: &Path,
+        cwd: &Path,
         config: &ShellConfig,
     ) -> std::io::Result<PromotableCommand> {
         let n = self.next_task.fetch_add(1, Ordering::SeqCst);
         let dir = self.dir.join(format!("task-{n}"));
-        let launch = self.state.launch(default_cwd);
+        let launch_env = env::build_env(&config.prepend_path, &config.extra_path);
         let bash = bash_path(config)?;
         let ordinary = background::Ordinary {
             capture: config.capture.clone(),
@@ -464,15 +424,16 @@ impl ShellSessions {
         let task = match background::Task::start(background::TaskSpec {
             id: format!("bg-{n}"),
             command,
-            prelude: &launch.prelude,
-            cwd: &launch.base.cwd.pwd,
-            notes: &launch.notes,
-            env: &launch.env,
+            description,
+            cwd,
+            notes: &[],
+            env: &launch_env,
             stdin,
             ready_pattern: None,
             dir: dir.clone(),
             bash: &bash,
             limits: config.tasks.clone(),
+            pipeline_capture: true,
             ordinary: Some(ordinary),
         })
         .await
@@ -484,14 +445,7 @@ impl ShellSessions {
             }
         };
         self.keep_task(Arc::clone(&task));
-        Ok(PromotableCommand {
-            task,
-            seq: launch.seq,
-            base: launch.base,
-            state: Arc::clone(&self.state),
-            launch_notes: launch.notes,
-            armed: true,
-        })
+        Ok(PromotableCommand { task, armed: true })
     }
 
     /// A task of this session (and only of this session).
@@ -554,10 +508,6 @@ impl Drop for ShellSessions {
 #[cfg(unix)]
 pub struct PromotableCommand {
     task: Arc<background::Task>,
-    seq: u64,
-    base: state::Snapshot,
-    state: Arc<state::ShellState>,
-    launch_notes: Vec<String>,
     armed: bool,
 }
 
@@ -567,29 +517,10 @@ impl PromotableCommand {
         &self.task
     }
 
-    /// Settle a finished promotable command synchronously, publishing its
-    /// shell state changes and returning its [`bash::RunOutcome`].
+    /// Settle a finished promotable command synchronously, returning its
+    /// [`bash::RunOutcome`].
     pub fn finish_sync(mut self) -> bash::RunOutcome {
         self.armed = false;
-        let normal = matches!(
-            self.task.state(),
-            background::TaskState::Completed { .. }
-                | background::TaskState::Failed {
-                    code: Some(_),
-                    signal: None
-                }
-        );
-        let mut published_cwd = None;
-        if normal
-            && let Some(end) = self
-                .task
-                .state_file()
-                .and_then(|p| std::fs::read(p).ok())
-                .and_then(|bytes| state::parse_dump(&bytes))
-        {
-            self.state.publish(self.seq, &self.base, &end);
-            published_cwd = Some(end.cwd.pwd);
-        }
         let status = match self.task.state() {
             background::TaskState::Completed { code } => bash::RunStatus::Exited { code },
             background::TaskState::Failed {
@@ -601,18 +532,14 @@ impl PromotableCommand {
             | background::TaskState::Starting
             | background::TaskState::Running => bash::RunStatus::Cancelled,
         };
-        let [stdout, stderr] = self
+        let [stdout, mut stderr] = self
             .task
             .output()
             .unwrap_or_else(|| [capture::Captured::default(), capture::Captured::default()]);
-        let mut notes = self.launch_notes.clone();
-        if published_cwd.is_none() {
-            notes.push(
-                "environment changes not available: the command did not end normally \
-                 (interrupted, timed out, or it replaced its shell with exec), so its \
-                 directory and variables are not kept"
-                    .into(),
-            );
+        stderr.text = self.task.mask_script_path(&stderr.text);
+        let mut notes = self.task.launch_notes.clone();
+        if let Some(note) = self.task.pipeline_note() {
+            notes.push(note);
         }
         if let Some(t) = self.task.leftovers()
             && !t.targeted.is_empty()
@@ -633,14 +560,13 @@ impl PromotableCommand {
             stdout,
             stderr,
             duration: self.task.elapsed(),
-            cwd: published_cwd,
             notes,
             terminated: procs::Termination::default(),
         }
     }
 
     /// Promote the still-running command into a background task so it outlives
-    /// this tool call without publishing into the session state.
+    /// this tool call (retaining its output captures for the final result).
     pub fn promote_to_background(mut self, sessions: &ShellSessions) -> Arc<background::Task> {
         self.armed = false;
         self.task.promote_to_background();

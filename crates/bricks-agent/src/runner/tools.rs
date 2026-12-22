@@ -20,7 +20,8 @@ pub(super) const TOOL_CHOICE_NONE_REFUSAL: &str =
 /// Consecutive failures of one tool after which the advice stops being gentle.
 pub(super) const MAX_TOOL_ERRORS_PER_TOOL: u32 = 3;
 
-/// Advice appended to a failing tool result, escalating with the streak.
+/// Advice appended to a failing tool result starting at the second
+/// consecutive failure, escalating with the streak.
 ///
 /// This is steering, not a budget. The old text counted down "N attempts
 /// remaining" while nothing anywhere compared against a limit, so the countdown
@@ -31,18 +32,20 @@ pub(super) const MAX_TOOL_ERRORS_PER_TOOL: u32 = 3;
 /// same call keeps failing, so try a different one.
 ///
 /// [`MAX_TOOL_ERRORS_PER_TOOL`] is the point at which the advice turns blunt.
-pub(super) fn error_budget_note(tool_name: &str, count: u32) -> String {
-    if count >= MAX_TOOL_ERRORS_PER_TOOL {
-        format!(
+pub(super) fn error_budget_note(tool_name: &str, count: u32) -> Option<String> {
+    if count <= 1 {
+        None
+    } else if count >= MAX_TOOL_ERRORS_PER_TOOL {
+        Some(format!(
             "[Tool '{tool_name}' has now failed {count} times in a row. Do not call it again \
              with a variation of this input — that has not worked {count} times. Use a \
              different tool, or tell the user what is blocking you and ask how to proceed.]"
-        )
+        ))
     } else {
-        format!(
-            "[Tool '{tool_name}' has failed {count} time(s) in a row. Read the error above and \
+        Some(format!(
+            "[Tool '{tool_name}' has failed {count} times in a row. Read the error above and \
              change your approach — do not resend the same call.]"
-        )
+        ))
     }
 }
 

@@ -1567,7 +1567,7 @@ async fn background_jobs_are_owned_scoped_and_stopped_as_a_tree() {
             Reply::tool(
                 "b1",
                 "Bash",
-                json!({ "command": "sleep 300 & sleep 300 & echo started; wait", "background": true, "is_daemon": true }),
+                json!({ "command": "sleep 300 & sleep 300 & echo started; wait", "background": true }),
             ),
             Reply::text("started"),
         ],

@@ -207,9 +207,15 @@ fn fmt_secs(d: Duration) -> String {
 }
 
 /// A suggestion for a well-identified process failure, or none.
-pub fn suggest(status: ToolStatus, exit_code: Option<i32>, stderr: &str) -> Option<String> {
+pub fn suggest(status: ToolStatus, exit_code: Option<i32>) -> Option<String> {
+    suggest_for_tool("", status, exit_code)
+}
+
+/// A suggestion for a well-identified process failure of `tool`, or none.
+/// Based on the exit code only: a shell's messages follow the user's language.
+pub fn suggest_for_tool(tool: &str, status: ToolStatus, exit_code: Option<i32>) -> Option<String> {
     match (status, exit_code) {
-        (ToolStatus::Failure, Some(127)) if stderr.contains("not found") => {
+        (ToolStatus::Failure, Some(127)) => {
             Some("Check that the tool is installed and available on PATH.".into())
         }
         (ToolStatus::Failure, Some(126)) => Some(
@@ -217,11 +223,9 @@ pub fn suggest(status: ToolStatus, exit_code: Option<i32>, stderr: &str) -> Opti
              or run it with its interpreter."
                 .into(),
         ),
-        (ToolStatus::TimedOut, _) => Some(
-            "Raise `timeout` if the command just needs more time, or run it with \
-             `background: true`."
-                .into(),
-        ),
+        (ToolStatus::TimedOut, _) if tool == "PowerShell" => {
+            Some("Raise `timeout_secs` if the command just needs more time.".into())
+        }
         _ => None,
     }
 }
@@ -253,7 +257,7 @@ mod tests {
         );
         ko.exit_code = Some(127);
         ko.duration = Some(Duration::from_millis(1150));
-        ko.suggestion = suggest(ko.status, ko.exit_code, "command not found: foobar");
+        ko.suggestion = suggest(ko.status, ko.exit_code);
         assert_eq!(
             ko.render("Bash", Duration::ZERO, None),
             "✗ [Bash] Failed (1150 ms) — code 127\n--- stderr ---\ncommand not found: foobar\n\
@@ -289,7 +293,13 @@ mod tests {
             f.render("Read", Duration::from_millis(3), None),
             "✓ [Read] Success (3 ms)\n  1 | x"
         );
-        assert!(suggest(ToolStatus::Failure, Some(1), "x").is_none());
+        assert!(suggest(ToolStatus::Failure, Some(1)).is_none());
+        assert!(suggest(ToolStatus::TimedOut, None).is_none());
+        assert!(suggest_for_tool("Bash", ToolStatus::TimedOut, None).is_none());
+        assert_eq!(
+            suggest_for_tool("PowerShell", ToolStatus::TimedOut, None).as_deref(),
+            Some("Raise `timeout_secs` if the command just needs more time.")
+        );
     }
 
     #[test]

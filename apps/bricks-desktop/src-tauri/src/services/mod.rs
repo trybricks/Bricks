@@ -2,6 +2,8 @@
 //! journal, attachments (owner: Haiku 1). Each service owns one file kind
 //! under `<bricks_home>/desktop/` and writes it atomically.
 
+#[cfg(target_os = "macos")]
+pub mod app_nap;
 pub mod attachment_runs;
 pub mod attachments;
 pub mod browser;

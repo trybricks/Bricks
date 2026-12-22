@@ -1,9 +1,9 @@
-//! The session's commands and state, proven with real processes (Unix).
+//! Isolated bash execution, proven with real processes (Unix).
 //!
-//! Each command is its own process; what it changes in the session (working
-//! directory, exported variables, functions, aliases) is published when it
-//! ends normally. Synchronisation is on observable states (files, PIDs,
-//! replies), never on long fixed sleeps; timeouts under test are short.
+//! Each command runs in its own fresh `bash --noprofile --norc` process: no
+//! shell state (`cd`, exports, aliases, functions) carries over between calls.
+//! Synchronisation is on observable states (files, PIDs, replies), never on
+//! long fixed sleeps; timeouts under test are short.
 
 #![cfg(unix)]
 
@@ -76,72 +76,24 @@ fn code(o: &RunOutcome) -> i32 {
 }
 
 #[tokio::test]
-async fn exported_variables_and_cwd_persist_between_calls() {
+async fn cwd_exports_aliases_and_functions_do_not_persist_between_calls() {
     let f = Fixture::new();
     std::fs::create_dir(f.cwd().join("sous dossier é")).unwrap();
     assert_eq!(code(&f.run("export MA_VAR=\"Bricks42\"").await), 0);
-    let o = f.run("echo \"$MA_VAR\"").await;
-    assert_eq!(o.stdout.text, "Bricks42\n");
-    assert_eq!(code(&f.run("unset MA_VAR").await), 0);
     assert_eq!(f.run("echo \"[$MA_VAR]\"").await.stdout.text, "[]\n");
 
-    let o = f.run("cd 'sous dossier é'").await;
-    let canon = std::fs::canonicalize(f.cwd().join("sous dossier é")).unwrap();
-    assert_eq!(
-        std::fs::canonicalize(o.cwd.as_ref().unwrap()).unwrap(),
-        canon
-    );
-    let o = f.run("pwd -P").await;
-    assert_eq!(o.stdout.text.trim_end(), canon.to_str().unwrap());
-    // `cd -` goes back: OLDPWD is part of the directory state.
-    f.run("cd -").await;
+    assert_eq!(code(&f.run("cd 'sous dossier é'").await), 0);
     let o = f.run("pwd -P").await;
     assert_eq!(
         std::fs::canonicalize(o.stdout.text.trim_end()).unwrap(),
         std::fs::canonicalize(f.cwd()).unwrap()
     );
-}
 
-#[tokio::test]
-async fn functions_and_aliases_persist_plain_variables_do_not() {
-    let f = Fixture::new();
-    f.run("greet() { echo \"hello $1\"; }").await;
-    assert_eq!(f.run("greet Bricks").await.stdout.text, "hello Bricks\n");
-    f.run("alias ll='echo listed'").await;
-    assert_eq!(f.run("ll").await.stdout.text, "listed\n");
-    // Limit: a plain (non-exported) variable is not part of the session state.
-    f.run("plain=yes").await;
-    assert_eq!(f.run("echo \"[$plain]\"").await.stdout.text, "[]\n");
-}
-
-#[tokio::test]
-async fn an_activated_environment_persists_its_path_and_variables() {
-    let f = Fixture::new();
-    // A virtualenv-like activation script, without needing python.
-    let bin = f.cwd().join(".venv/bin");
-    std::fs::create_dir_all(&bin).unwrap();
-    std::fs::write(bin.join("fake-tool"), "#!/bin/sh\necho from-venv\n").unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(
-        bin.join("fake-tool"),
-        std::fs::Permissions::from_mode(0o755),
-    )
-    .unwrap();
-    std::fs::write(
-        f.cwd().join(".venv/bin/activate"),
-        "export VIRTUAL_ENV=\"$PWD/.venv\"\nPATH=\"$VIRTUAL_ENV/bin:$PATH\"\nexport PATH\ndeactivate() { unset VIRTUAL_ENV; }\n",
-    )
-    .unwrap();
-    let act = f.run("source .venv/bin/activate && echo ok").await;
-    assert_eq!(code(&act), 0, "{}", act.stderr.text);
-    // The next command runs with the venv's PATH and VIRTUAL_ENV.
-    let o = f.run("echo \"$VIRTUAL_ENV\"; fake-tool").await;
-    assert!(o.stdout.text.contains(".venv"), "{}", o.stdout.text);
-    assert!(o.stdout.text.ends_with("from-venv\n"), "{}", o.stdout.text);
-    assert_eq!(
-        code(&f.run("deactivate && test -z \"$VIRTUAL_ENV\"").await),
-        0
-    );
+    assert_eq!(code(&f.run("greet() { echo \"hello $1\"; }").await), 0);
+    assert_eq!(code(&f.run("alias ll='echo listed'").await), 0);
+    // Unknown to the shell: told by the code, as its message is localized.
+    assert_eq!(code(&f.run("greet Bricks").await), 127);
+    assert_eq!(code(&f.run("ll").await), 127);
 }
 
 #[tokio::test]
@@ -190,59 +142,214 @@ async fn output_that_imitates_markers_or_the_protocol_is_ordinary_output() {
 }
 
 #[tokio::test]
-async fn exit_codes_and_syntax_errors() {
+async fn exit_codes_syntax_errors_and_masked_script_path() {
     let f = Fixture::new();
     assert_eq!(code(&f.run("true").await), 0);
     assert_eq!(code(&f.run("false").await), 1);
     let o = f.run("definitely_not_a_command_bricks").await;
     assert_eq!(code(&o), 127);
     assert!(
-        o.stderr.text.contains("command not found"),
+        o.stderr.text.contains("definitely_not_a_command_bricks"),
         "{}",
         o.stderr.text
     );
+    assert!(
+        !o.stderr.text.contains("/command:"),
+        "temp script path should be masked to bash: {}",
+        o.stderr.text
+    );
+    assert!(
+        o.stderr.text.contains("bash:"),
+        "masked stderr should name bash: {}",
+        o.stderr.text
+    );
     let o = f.run("if then fi (").await;
-    assert_ne!(code(&o), 0);
-    assert!(o.stderr.text.contains("syntax error"), "{}", o.stderr.text);
+    assert_eq!(code(&o), 2, "syntax error: {}", o.stderr.text);
+    assert!(!o.stderr.text.is_empty());
     assert_eq!(f.run("echo alive").await.stdout.text, "alive\n");
-    // `return` ends the command with its status.
-    assert_eq!(code(&f.run("return 3; echo never").await), 3);
 }
 
-/// An exit that ends normally still publishes; an interrupted command (a
-/// signal) publishes nothing: its changes are lost, and the result says so.
 #[tokio::test]
-async fn exit_publishes_and_a_killed_command_publishes_nothing() {
-    let f = Fixture::new();
-    let o = f.run("export KEEP=1; echo bye; exit 7").await;
-    assert_eq!(o.status, RunStatus::Exited { code: 7 });
-    assert_eq!(o.stdout.text, "bye\n");
-    assert_eq!(f.run("echo \"[$KEEP]\"").await.stdout.text, "[1]\n");
+async fn pipeline_exit_codes_report_masked_failures_and_ignore_benign_ones() {
+    use bricks_tools::bash::{BashTool, task_result_report};
+    use bricks_tools::jobs::{JobOwner, JobRegistry, JobsHandle};
+    use bricks_tools::{CostTracker, Extensions, Tool, ToolContext};
+    use serde_json::json;
 
-    let o = f.run("export LOST=1; kill -9 $$").await;
-    assert_eq!(o.status, RunStatus::Killed { signal: Some(9) });
-    assert!(o.cwd.is_none());
+    let f = Fixture::new();
+
+    // Failing command piped to tail -> note with both exit codes (direct run).
+    let o = f.run("sh -c 'echo line; exit 7' | tail -n 1").await;
+    assert_eq!(code(&o), 0);
+    assert_eq!(o.stdout.text, "line\n");
     assert!(
         o.notes
+            .iter()
+            .any(|n| n.contains("pipeline exit codes:") && n.contains("7") && n.contains("0")),
+        "expected pipeline note, got {:?}",
+        o.notes
+    );
+
+    // With `pipefail`, the shell's own exit code is kept, and the note stays.
+    let o = f
+        .run("set -o pipefail; sh -c 'echo line; exit 7' | tail -n 1")
+        .await;
+    assert_eq!(code(&o), 7);
+    assert_eq!(o.stdout.text, "line\n");
+    assert!(
+        o.notes
+            .iter()
+            .any(|n| n == "pipeline exit codes: sh 7, tail 0"),
+        "{:?}",
+        o.notes
+    );
+    // A failing last stage, and a pipeline skipped by `&&`, keep theirs too.
+    assert_eq!(code(&f.run("true | sh -c 'exit 3'").await), 3);
+    assert_eq!(code(&f.run("false && true | true").await), 1);
+
+    // Same on a promoted background job via task_result_report.
+    let reg = JobRegistry::new(Default::default(), None);
+    let ext = Extensions::default();
+    ext.insert(JobsHandle(Arc::clone(&reg)));
+    ext.insert(JobOwner {
+        agent_id: "pipe-agent".into(),
+        root_run_id: "pipe-run".into(),
+        workspace: f.cwd().to_path_buf(),
+    });
+    let ctx = ToolContext {
+        working_dir: f.cwd().to_path_buf(),
+        session_id: f.id.clone(),
+        permissions: Arc::new(bricks_tools::permissions::AllowAll),
+        cost_tracker: Arc::new(CostTracker::new()),
+        mcp_manager: None,
+        extensions: ext,
+    };
+    let r = BashTool::with_jobs(Arc::clone(&reg))
+        .execute(
+            json!({
+                "command": "sh -c 'sleep 0.35; echo slow; exit 5' | tail -n 1",
+                "wait_ms": 100
+            }),
+            &ctx,
+        )
+        .await;
+    assert!(!r.is_error, "{}", r.content);
+    let job_id = r.metadata.as_ref().unwrap()["job_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let task = reg.view(&job_id, Some("pipe-agent")).unwrap().task;
+    assert!(task.wait_finished(Duration::from_secs(5)).await);
+    let report = task_result_report(&task);
+    assert!(
+        report
+            .notes
+            .iter()
+            .any(|n| n.contains("pipeline exit codes:") && n.contains("5") && n.contains("0")),
+        "promoted job should include pipeline note: {:?}",
+        report.notes
+    );
+
+    // `yes | head -1` -> SIGPIPE 141 ignored -> no note.
+    let yes = f.run("yes | head -n 1").await;
+    assert_eq!(code(&yes), 0);
+    assert!(
+        !yes.notes.iter().any(|n| n.contains("pipeline exit codes:")),
+        "unexpected note for yes | head: {:?}",
+        yes.notes
+    );
+
+    // `rg nothing | head` -> exit 1 ignored -> no note (use fake rg so host install doesn't matter).
+    let bin = tempfile::tempdir().unwrap();
+    let rg_path = bin.path().join("rg");
+    std::fs::write(&rg_path, "#!/bin/sh\nexit 1\n").unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&rg_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut cfg = config();
+    cfg.prepend_path = vec![bin.path().to_path_buf()];
+    let mut rg_cmd = f
+        .sessions
+        .spawn_command(
+            "rg nothing | head -n 1",
+            None,
+            f.cwd(),
+            &cfg,
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap();
+    let rg_out = rg_cmd.finish().await;
+    assert_eq!(code(&rg_out), 0);
+    assert!(
+        !rg_out
+            .notes
+            .iter()
+            .any(|n| n.contains("pipeline exit codes:")),
+        "unexpected note for rg | head: {:?}",
+        rg_out.notes
+    );
+
+    // Unterminated heredoc -> handled cleanly (syntax/EOF error, no appended line corruption).
+    let hd = f.run("cat <<EOF | tail -n 1\nhello").await;
+    assert_eq!(code(&hd), 0);
+    assert_eq!(hd.stdout.text, "hello\n");
+    assert!(
+        !hd.notes.iter().any(|n| n.contains("pipeline exit codes:")),
+        "unexpected note for unterminated heredoc: {:?}",
+        hd.notes
+    );
+}
+
+#[tokio::test]
+async fn inheritable_parent_fds_are_not_visible_in_child_bash() {
+    use std::os::fd::AsRawFd;
+
+    let f = Fixture::new();
+    let secret = f.cwd().join("secret-fd-file");
+    std::fs::write(&secret, "top-secret").unwrap();
+    let file = std::fs::File::open(&secret).unwrap();
+    let raw_fd = file.as_raw_fd();
+    // Explicitly clear FD_CLOEXEC so the fd WOULD be inherited without our pre_exec guard.
+    unsafe {
+        let flags = libc::fcntl(raw_fd, libc::F_GETFD);
+        assert!(flags >= 0);
+        assert_eq!(
+            libc::fcntl(raw_fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC),
+            0
+        );
+    }
+
+    let o = f
+        .run(&format!(
+            "if [ -e /dev/fd/{raw_fd} ]; then echo LEAKED; else echo CLOSED; fi"
+        ))
+        .await;
+    assert_eq!(code(&o), 0, "{}", o.stderr.text);
+    assert_eq!(
+        o.stdout.text.trim(),
+        "CLOSED",
+        "fd {raw_fd} leaked into bash child"
+    );
+    drop(file);
+}
+
+/// A killed command returns its signal cleanly without bogus state notes.
+#[tokio::test]
+async fn killed_command_reports_signal_without_state_notes() {
+    let f = Fixture::new();
+    let o = f.run("echo bye; exit 7").await;
+    assert_eq!(o.status, RunStatus::Exited { code: 7 });
+    assert_eq!(o.stdout.text, "bye\n");
+
+    let o = f.run("kill -9 $$").await;
+    assert_eq!(o.status, RunStatus::Killed { signal: Some(9) });
+    assert!(
+        !o.notes
             .iter()
             .any(|n| n.contains("environment changes not available")),
         "{:?}",
         o.notes
     );
-    assert_eq!(
-        f.run("echo \"[$LOST][$KEEP]\"").await.stdout.text,
-        "[1]\n".replace("[1]", "[][1]")
-    );
-}
-
-/// `exec` replaces the shell: nothing is recorded, nothing is published.
-#[tokio::test]
-async fn exec_publishes_nothing() {
-    let f = Fixture::new();
-    let o = f.run("export EXECVAR=1; exec true").await;
-    assert_eq!(code(&o), 0);
-    assert!(o.notes.iter().any(|n| n.contains("exec")), "{:?}", o.notes);
-    assert_eq!(f.run("echo \"[$EXECVAR]\"").await.stdout.text, "[]\n");
 }
 
 #[tokio::test]
@@ -278,7 +385,6 @@ async fn no_output_utf8_and_fragmented_escapes() {
 #[tokio::test]
 async fn a_timeout_returns_partial_output_and_stops_the_tree() {
     let f = Fixture::new();
-    f.run("export SURVIVES=yes").await;
     let o = f
         .run_with(
             "echo before-out; echo before-err >&2; sleep 300 & echo \"bg=$!\"; sh -c 'echo \"child=$$\"; exec sleep 300'",
@@ -301,19 +407,17 @@ async fn a_timeout_returns_partial_output_and_stops_the_tree() {
         "{pids:?} still running"
     );
     assert!(!o.terminated.targeted.is_empty());
-    // The session kept its state; the timed-out command published nothing.
-    assert_eq!(f.run("echo $SURVIVES").await.stdout.text, "yes\n");
+    assert_eq!(f.run("echo ok").await.stdout.text, "ok\n");
 }
 
 #[tokio::test]
-async fn a_timed_out_loop_is_killed_and_the_session_keeps_its_state() {
+async fn a_timed_out_loop_is_killed() {
     let f = Fixture::new();
-    f.run("export GONE=1").await;
     let o = f
         .run_with("while :; do :; done", None, Duration::from_millis(300))
         .await;
     assert_eq!(o.status, RunStatus::TimedOut);
-    assert_eq!(f.run("echo \"[$GONE]\"").await.stdout.text, "[1]\n");
+    assert_eq!(f.run("echo alive").await.stdout.text, "alive\n");
 }
 
 #[tokio::test]
@@ -347,7 +451,6 @@ async fn stdin_is_empty_unless_given_and_there_is_no_tty() {
 #[tokio::test]
 async fn a_cancelled_command_is_interrupted_and_the_session_stays_usable() {
     let f = Fixture::new();
-    f.run("export STAY=1").await;
     let pidfile = f.cwd().join("pid");
     let cmd = format!(
         "sh -c 'echo $$ > \"{}\"; exec sleep 300'",
@@ -367,7 +470,7 @@ async fn a_cancelled_command_is_interrupted_and_the_session_stays_usable() {
         .parse()
         .unwrap();
     assert!(procs::wait_gone(&[pid], Duration::from_secs(5)).await);
-    assert_eq!(f.run("echo $STAY").await.stdout.text, "1\n");
+    assert_eq!(f.run("echo ok").await.stdout.text, "ok\n");
 }
 
 #[tokio::test]
@@ -446,67 +549,49 @@ async fn a_long_command_does_not_hold_back_a_quick_one() {
     assert_eq!(o.status, RunStatus::Cancelled);
 }
 
-/// Two commands changing the directory: the one launched last wins, whatever
-/// the order of their ends.
+/// Two concurrent commands changing the directory neither affect each other nor
+/// subsequent calls.
 #[tokio::test]
-async fn conflicting_directory_changes_follow_the_launch_order() {
-    // `true`: the first launched ends last; `false`: the first launched ends first.
-    for first_ends_last in [true, false] {
-        let f = Fixture::new();
-        std::fs::create_dir(f.cwd().join("a")).unwrap();
-        std::fs::create_dir(f.cwd().join("b")).unwrap();
-        let gate = f.cwd().join("gate");
-        let d = f.cwd().display().to_string();
-        let older_cmd = format!(
-            "cd '{d}/a'; n=0; while [ ! -e '{}' ] && [ $n -lt 200 ]; do sleep 0.05; n=$((n+1)); done",
-            gate.display()
-        );
-        let newer_cmd = format!("cd '{d}/b'");
-        if first_ends_last {
-            let mut older = f
-                .sessions
-                .spawn_command(
-                    &older_cmd,
-                    None,
-                    f.cwd(),
-                    &config(),
-                    Duration::from_secs(20),
-                )
-                .await
-                .unwrap();
-            let newer = f.run(&newer_cmd).await;
-            assert_eq!(code(&newer), 0);
-            std::fs::write(&gate, "").unwrap();
-            assert_eq!(code(&older.finish().await), 0);
-        } else {
-            let mut newer = f
-                .sessions
-                .spawn_command(&format!("cd '{d}/b'; n=0; while [ ! -e '{}' ] && [ $n -lt 200 ]; do sleep 0.05; n=$((n+1)); done", gate.display()), None, f.cwd(), &config(), Duration::from_secs(20))
-                .await
-                .unwrap();
-            let older = f.run(&format!("cd '{d}/a'")).await;
-            assert_eq!(code(&older), 0);
-            std::fs::write(&gate, "").unwrap();
-            assert_eq!(code(&newer.finish().await), 0);
-        }
-        // Launched last: `cd b` when the first launched ends last, `cd a` otherwise.
-        let expected = if first_ends_last { "/b" } else { "/a" };
-        let pwd = f.run("pwd -P").await.stdout.text;
-        assert!(
-            pwd.trim_end().ends_with(expected),
-            "first_ends_last={first_ends_last}: {pwd}"
-        );
-    }
+async fn concurrent_directory_changes_are_isolated() {
+    let f = Fixture::new();
+    std::fs::create_dir(f.cwd().join("a")).unwrap();
+    std::fs::create_dir(f.cwd().join("b")).unwrap();
+    let d = f.cwd().display().to_string();
+    let cmd_a = format!("cd '{d}/a'; sleep 0.2; pwd -P");
+    let cmd_b = format!("cd '{d}/b'; pwd -P");
+    let (a, b) = tokio::join!(f.run(&cmd_a), f.run(&cmd_b));
+    assert!(
+        a.stdout.text.trim_end().ends_with("/a"),
+        "{}",
+        a.stdout.text
+    );
+    assert!(
+        b.stdout.text.trim_end().ends_with("/b"),
+        "{}",
+        b.stdout.text
+    );
+    let pwd = f.run("pwd -P").await.stdout.text;
+    assert_eq!(
+        std::fs::canonicalize(pwd.trim_end()).unwrap(),
+        std::fs::canonicalize(f.cwd()).unwrap()
+    );
 }
 
-/// A background task starts from the state and never publishes into it.
+/// A background task is isolated from subsequent commands.
 #[tokio::test]
-async fn background_tasks_never_publish_into_the_session() {
+async fn background_tasks_never_affect_other_commands() {
     let f = Fixture::new();
     std::fs::create_dir(f.cwd().join("sub")).unwrap();
     let t = f
         .sessions
-        .start_task("cd sub; export BGVAR=1", None, None, f.cwd(), &config())
+        .start_task(
+            "cd sub; export BGVAR=1",
+            None,
+            None,
+            None,
+            f.cwd(),
+            &config(),
+        )
         .await
         .unwrap();
     assert!(t.wait_finished(Duration::from_secs(5)).await);
@@ -531,15 +616,12 @@ fn http_server(args: &[&str]) -> String {
 #[tokio::test]
 async fn a_background_server_is_supervised_and_independent() {
     let f = Fixture::new();
-    f.run("export FROM_SHELL=inherited; served() { echo function-inherited; }")
-        .await;
+    let started = std::time::Instant::now();
     let task = f
         .sessions
         .start_task(
-            &format!(
-                "served; echo \"$FROM_SHELL\" >&2; exec {}",
-                http_server(&[])
-            ),
+            &format!("echo starting; echo errline >&2; exec {}", http_server(&[])),
+            None,
             None,
             Some(regex::Regex::new(r"port (\d+)").unwrap()),
             f.cwd(),
@@ -548,6 +630,11 @@ async fn a_background_server_is_supervised_and_independent() {
         .await
         .unwrap();
     task.wait_ready(Duration::from_secs(15)).await;
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "python server should be ready in under 2s (took {:?})",
+        started.elapsed()
+    );
     let st = task.status();
     let port: u16 = match &st.readiness {
         bricks_tools::shell::background::Readiness::Ready { line, .. } => {
@@ -576,13 +663,13 @@ async fn a_background_server_is_supervised_and_independent() {
         bricks_tools::shell::background::OutputPosition::Offset(0),
         10,
     );
-    assert_eq!(page.lines[0].1, "function-inherited");
+    assert_eq!(page.lines[0].1, "starting");
     let err = task.read(
         bricks_tools::shell::background::Stream::Stderr,
         bricks_tools::shell::background::OutputPosition::Offset(0),
         1,
     );
-    assert_eq!(err.lines[0].1, "inherited");
+    assert_eq!(err.lines[0].1, "errline");
     assert_eq!(err.next_offset, 1);
 
     // Stop: idempotent, the port is released, the process is gone.
@@ -609,6 +696,7 @@ async fn the_test_server_starts_answers_and_stops_without_reverse_dns() {
         .sessions
         .start_task(
             &http_server(&["--forbid-getfqdn"]),
+            None,
             None,
             Some(regex::Regex::new(r"port (\d+)").unwrap()),
             f.cwd(),
@@ -657,12 +745,12 @@ async fn task_states_and_exit_codes() {
     let f = Fixture::new();
     let ok = f
         .sessions
-        .start_task("echo done", None, None, f.cwd(), &config())
+        .start_task("echo done", None, None, None, f.cwd(), &config())
         .await
         .unwrap();
     let bad = f
         .sessions
-        .start_task("exit 4", None, None, f.cwd(), &config())
+        .start_task("exit 4", None, None, None, f.cwd(), &config())
         .await
         .unwrap();
     assert!(ok.wait_finished(Duration::from_secs(5)).await);
@@ -700,7 +788,7 @@ async fn closing_a_session_stops_tasks_and_commands_without_leftovers() {
     let cmd_pid = c.task().pid;
     let t = f
         .sessions
-        .start_task("sleep 300", None, None, f.cwd(), &config())
+        .start_task("sleep 300", None, None, None, f.cwd(), &config())
         .await
         .unwrap();
     let task_pid = t.pid;
@@ -722,7 +810,6 @@ async fn closing_a_session_stops_tasks_and_commands_without_leftovers() {
     // A new session with the same id starts clean.
     let fresh = shell::session(&f.id, &config());
     assert!(fresh.tasks().is_empty());
-    assert_eq!(fresh.state().generation(), 0);
 }
 
 /// Four 2-second commands of one session take about 2 seconds together
@@ -755,6 +842,7 @@ async fn a_readiness_wait_returns_when_the_line_comes() {
         .start_task(
             "sleep 0.2; echo 'port 4321'; exec sleep 30",
             None,
+            None,
             Some(regex::Regex::new(r"port (\d+)").unwrap()),
             f.cwd(),
             &config(),
@@ -784,6 +872,7 @@ async fn a_readiness_wait_ends_with_the_task_when_the_line_never_comes() {
         .start_task(
             "echo nothing",
             None,
+            None,
             Some(regex::Regex::new("never-matches-xyz").unwrap()),
             f.cwd(),
             &config(),
@@ -801,7 +890,7 @@ async fn a_readiness_wait_ends_with_the_task_when_the_line_never_comes() {
 }
 
 #[tokio::test]
-async fn jobs_report_the_directory_they_started_in() {
+async fn jobs_report_the_working_directory_and_ignore_prior_cd() {
     use bricks_tools::bash::BashTool;
     use bricks_tools::jobs::{JobOwner, JobRegistry, JobSettings, JobTool, JobsHandle};
     use bricks_tools::{CostTracker, Extensions, Tool, ToolContext};
@@ -832,17 +921,20 @@ async fn jobs_report_the_directory_they_started_in() {
     assert!(!cd.is_error, "{}", cd.content);
 
     let background = bash
-        .execute(json!({ "command": "sleep 30", "background": true }), &ctx)
+        .execute(
+            json!({ "command": "sleep 30", "background": true, "description": "bg sleeper" }),
+            &ctx,
+        )
         .await;
     let data = background
         .metadata
         .as_ref()
         .unwrap_or_else(|| panic!("{}", background.content));
     let cwd = data["cwd"].as_str().unwrap();
-    assert!(cwd.ends_with("/subdir"), "{cwd}: {}", background.content);
-    assert!(
-        background.content.contains("/subdir"),
-        "{}",
+    assert_eq!(
+        std::fs::canonicalize(cwd).unwrap(),
+        std::fs::canonicalize(dir.path()).unwrap(),
+        "{cwd}: {}",
         background.content
     );
     let id = data["job_id"].as_str().unwrap().to_string();
@@ -852,7 +944,7 @@ async fn jobs_report_the_directory_they_started_in() {
         .lines()
         .find(|l| l.contains(id.as_str()))
         .unwrap_or_else(|| panic!("{id} not listed: {}", list.content));
-    assert!(line.contains("/subdir"), "{line}");
+    assert!(line.contains("bg sleeper"), "{line}");
     job.execute(json!({ "action": "stop", "job_id": id }), &ctx)
         .await;
     shell::close_session_now(&session_id);

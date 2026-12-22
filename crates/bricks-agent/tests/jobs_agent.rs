@@ -371,7 +371,7 @@ async fn finished_background_job_delivers_push_notification_between_turns() {
             0 => tool_call(
                 "p1",
                 "Bash",
-                json!({ "command": "sleep 0.25 && echo bg-done", "background": true }),
+                json!({ "command": "sleep 0.25 && echo bg-done", "wait_ms": 20 }),
             ),
             1 => tool_call("p2", "Bash", json!({ "command": "sleep 0.4" })),
             _ => text("observed"),
@@ -406,6 +406,7 @@ async fn finished_background_job_delivers_push_notification_between_turns() {
         );
         assert!(reqs[2].contains(&bg_id), "{}", reqs[2]);
         assert!(reqs[2].contains("completed (exit 0)"), "{}", reqs[2]);
+        assert!(reqs[2].contains("bg-done"), "{}", reqs[2]);
     }
 
     // Exactly one push-notification message was injected as system role, and a follow-up reply does not duplicate it.

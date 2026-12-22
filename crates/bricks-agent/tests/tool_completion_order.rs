@@ -440,11 +440,11 @@ async fn ends_in_reverse_order_keep_a_deterministic_history() {
     let results = round_results(&msgs);
     let ids: Vec<&str> = results.iter().map(|r| r.0.as_str()).collect();
     assert_eq!(ids, ["a", "b", "c"]);
-    // The failure carries the engine's failure-streak note, in its result.
+    // A first failure carries no failure-streak note (starts on the second).
     let (_, text, is_error) = &results[2];
     assert!(*is_error);
     assert!(text.contains("fast failed"), "{text}");
-    assert!(text.contains("--- notes ---"), "{text}");
+    assert!(!text.contains("--- notes ---"), "{text}");
 }
 
 #[tokio::test]
