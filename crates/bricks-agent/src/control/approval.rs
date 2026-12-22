@@ -1,7 +1,7 @@
 //! Approvals: how a person is asked, shared by every frontend.
 //!
 //! The session's permission engine (`crate::permission`) decides each call.
-//! A call it says to ask goes through [`BrokerApprover`]: it becomes an
+//! A call it says to request goes through [`BrokerApprover`]: it becomes an
 //! [`ApprovalRequest`] (with the change preview when the tool can compute
 //! one) and waits for a decision sent back through
 //! [`ApprovalBroker::respond`]. Nothing is written before the decision, and
@@ -27,8 +27,8 @@ pub struct ApprovalRequest {
     pub approval_id: String,
     pub tool_call_id: String,
     pub tool: String,
-    /// Permission level of the tool (`write`, `execute`, ...).
-    pub level: String,
+    /// Whether the call has no side effect (a rule can request those too).
+    pub is_read_only: bool,
     /// What the call does, as the tool describes it (for a shell: the
     /// command, its directory, the session definitions it uses).
     pub description: String,
@@ -191,7 +191,7 @@ impl ApprovalBroker {
 }
 
 /// The approver of a session: asks a person through the broker. It is only
-/// consulted for the calls the session's policy says to ask.
+/// consulted for the calls the session's policy says to request.
 pub struct BrokerApprover {
     broker: Arc<ApprovalBroker>,
 }
@@ -202,18 +202,6 @@ impl BrokerApprover {
     }
 }
 
-fn level_name(level: bricks_tools::PermissionLevel) -> &'static str {
-    use bricks_tools::PermissionLevel as L;
-    match level {
-        L::None => "none",
-        L::ReadOnly => "read_only",
-        L::Write => "write",
-        L::Execute => "execute",
-        L::Dangerous => "dangerous",
-        L::Forbidden => "forbidden",
-    }
-}
-
 #[async_trait]
 impl PermissionPolicy for BrokerApprover {
     async fn check(&self, request: &PermissionRequest) -> PermissionDecision {
@@ -221,7 +209,7 @@ impl PermissionPolicy for BrokerApprover {
             approval_id: format!("ap_{}", uuid::Uuid::new_v4().simple()),
             tool_call_id: request.id.clone(),
             tool: request.tool_name.clone(),
-            level: level_name(request.permission_level).to_string(),
+            is_read_only: request.is_read_only,
             description: request.description.clone(),
             input: request.tool_input.clone(),
             preview: request.preview.clone(),
@@ -250,15 +238,16 @@ impl PermissionPolicy for BrokerApprover {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::permission::{PermissionEngine, PermissionProfile, PolicyCell, SessionPolicy};
-    use bricks_tools::{PermissionLevel, ToolCategory};
+    use crate::permission::{PermissionEngine, PermissionMode, PolicyCell, SessionPolicy};
+    use bricks_tools::ToolCategory;
     use std::time::Duration;
 
-    fn request(tool: &str, level: PermissionLevel, id: &str) -> PermissionRequest {
+    fn request(tool: &str, is_read_only: bool, id: &str) -> PermissionRequest {
         PermissionRequest {
             tool_name: tool.into(),
             tool_input: serde_json::json!({}),
-            permission_level: level,
+            is_read_only,
+            catastrophe: None,
             category: ToolCategory::FileSystem,
             description: format!("run {tool}"),
             id: id.into(),
@@ -307,9 +296,9 @@ mod tests {
 
     #[tokio::test]
     async fn an_answer_covers_one_call_only() {
-        let cell = PolicyCell::new(SessionPolicy::chosen(PermissionProfile::Ask), 3);
+        let cell = PolicyCell::new(SessionPolicy::chosen(PermissionMode::Ask), 3);
         let (broker, engine, _rx) = setup(cell);
-        let first = spawn_check(&engine, request("Write", PermissionLevel::Write, "c1"));
+        let first = spawn_check(&engine, request("Write", false, "c1"));
         let pending = wait_pending(&broker).await;
         assert_eq!(
             pending.policy_revision,
@@ -324,7 +313,7 @@ mod tests {
             PermissionDecision::AllowOnce
         ));
         // The same tool again: asked again.
-        let second = spawn_check(&engine, request("Write", PermissionLevel::Write, "c2"));
+        let second = spawn_check(&engine, request("Write", false, "c2"));
         let pending = wait_pending(&broker).await;
         broker
             .respond(&pending.approval_id, Decision::Deny, Some("no".into()))
@@ -334,11 +323,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_pending_request_is_not_resolved_by_a_change_of_policy() {
-        let cell = PolicyCell::new(SessionPolicy::chosen(PermissionProfile::Ask), 0);
+        let cell = PolicyCell::new(SessionPolicy::chosen(PermissionMode::Ask), 0);
         let (broker, engine, _rx) = setup(cell.clone());
-        let mut check = spawn_check(&engine, request("Write", PermissionLevel::Write, "p"));
+        let mut check = spawn_check(&engine, request("Write", false, "p"));
         let pending = wait_pending(&broker).await;
-        cell.set(SessionPolicy::chosen(PermissionProfile::Execute));
+        cell.set(SessionPolicy::chosen(PermissionMode::Run));
         let still = tokio::time::timeout(Duration::from_millis(100), &mut check).await;
         assert!(still.is_err(), "the change must not answer the request");
         broker
@@ -346,9 +335,7 @@ mod tests {
             .unwrap();
         assert!(matches!(check.await.unwrap(), PermissionDecision::Deny(_)));
         // The next call follows the new policy.
-        let next = engine
-            .check(&request("Write", PermissionLevel::Write, "q"))
-            .await;
+        let next = engine.check(&request("Write", false, "q")).await;
         assert!(matches!(next, PermissionDecision::Allow));
     }
 
@@ -362,16 +349,12 @@ mod tests {
             PolicyCell::new(SessionPolicy::unchosen(), 0),
             Arc::new(BrokerApprover::new(broker.clone())),
         );
-        let d = engine
-            .check(&request("Edit", PermissionLevel::Write, "e"))
-            .await;
+        let d = engine.check(&request("Edit", false, "e")).await;
         assert!(matches!(d, PermissionDecision::Deny(r) if r.contains("non-interactive")));
         assert_eq!(broker.unsatisfied().len(), 1);
         assert!(run.is_cancelled(), "the run stops with approval required");
         // Reads still run without asking.
-        let r = engine
-            .check(&request("Read", PermissionLevel::ReadOnly, "r"))
-            .await;
+        let r = engine.check(&request("Read", true, "r")).await;
         assert!(matches!(r, PermissionDecision::Allow));
     }
 }

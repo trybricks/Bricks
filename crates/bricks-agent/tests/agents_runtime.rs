@@ -1487,13 +1487,15 @@ async fn nested_delegation_resolves_skills_the_same_way_and_the_parent_keeps_its
 }
 
 #[tokio::test]
-async fn headless_delegation_is_refused_and_a_sub_agent_runs_its_own_commands() {
-    // Default rules, nobody to ask: delegation is refused at once, never asked.
+async fn headless_delegation_needs_an_approval_and_a_sub_agent_runs_its_own_commands() {
+    // Default rules, nobody to ask: delegation is asked like any other action,
+    // so nothing is launched and the run stops.
     let mut env = open(
-        vec![
-            Reply::tool("c1", "Agent", json!({ "missions": [{ "task": "x" }] })),
-            Reply::text("ok"),
-        ],
+        vec![Reply::tool(
+            "c1",
+            "Agent",
+            json!({ "missions": [{ "task": "x" }] }),
+        )],
         None,
         false,
         |_| {},
@@ -1502,10 +1504,13 @@ async fn headless_delegation_is_refused_and_a_sub_agent_runs_its_own_commands() 
     let evs = submit(&mut env, "go").await;
     assert!(spawned(&evs).is_empty());
     let (refused, out) = tool_out(&evs, "c1");
-    assert!(refused && out.contains("Access denied"), "{out}");
+    assert!(refused && out.contains("approval required"), "{out}");
     assert!(matches!(
         &evs.last().unwrap().event,
-        Event::RunFinished { failure: None, .. }
+        Event::RunFinished {
+            failure: Some(FailureKind::ApprovalRequired),
+            ..
+        }
     ));
     // The session's own mutative command is asked; nobody can answer, so the run fails.
     let mut env = open(

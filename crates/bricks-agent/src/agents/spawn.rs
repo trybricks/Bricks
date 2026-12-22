@@ -16,7 +16,9 @@ use crate::control::{ModelCatalog, ModelChoice};
 use crate::events::AgentEvent;
 use crate::subagent;
 use crate::{Agent, AgentOutput, BricksConfig, Termination};
-use bricks_tools::permissions::{PermissionDecision, PermissionPolicy, PermissionRequest};
+use bricks_tools::permissions::{
+    CallFacts, PermissionDecision, PermissionPolicy, PermissionRequest,
+};
 use bricks_tools::{Tool, ToolContext};
 use bricks_types::Usage;
 use serde::{Deserialize, Serialize};
@@ -819,7 +821,7 @@ pub fn resolve(
 // ─── The child's policy ──────────────────────────────────────────────────────
 
 /// The parent's policy, scoped to the child's identity and enforced under
-/// the profile's `permissions` mode (`inherit`, `read_only`, `ask`, `execute`).
+/// the profile's `permissions` mode (`inherit`, `read_only`, `ask`, `run`).
 /// A child never gains permissions its parent policy denies.
 struct ChildPolicy {
     inner: Arc<dyn PermissionPolicy>,
@@ -828,42 +830,41 @@ struct ChildPolicy {
     permissions: ProfilePermissions,
 }
 
+impl ChildPolicy {
+    /// The identity a call is decided under, or the profile's refusal.
+    fn identity(&self, call: &CallFacts<'_>) -> Result<Option<&str>, PermissionDecision> {
+        match self.permissions {
+            ProfilePermissions::ReadOnly if !call.is_read_only => {
+                Err(PermissionDecision::Deny(format!(
+                    "profile `{}` has `read_only` permissions: `{}` is not allowed",
+                    self.profile_name, call.tool_name
+                )))
+            }
+            // Without the child's identity, what the policy requests is asked
+            // to the session's approver instead of let through.
+            ProfilePermissions::Ask => Ok(None),
+            _ => Ok(Some(&self.agent_id)),
+        }
+    }
+}
+
 #[async_trait::async_trait]
 impl PermissionPolicy for ChildPolicy {
     async fn check(&self, request: &PermissionRequest) -> PermissionDecision {
-        let mut r = request.clone();
-        match self.permissions {
-            ProfilePermissions::Inherit | ProfilePermissions::Execute => {
-                r.agent_id = Some(self.agent_id.clone());
-            }
-            ProfilePermissions::ReadOnly => {
-                let allowed_level = matches!(
-                    request.permission_level,
-                    bricks_tools::PermissionLevel::None | bricks_tools::PermissionLevel::ReadOnly
-                );
-                if !allowed_level {
-                    return PermissionDecision::Deny(format!(
-                        "profile `{}` has `read_only` permissions: `{}` is not allowed",
-                        self.profile_name, request.tool_name
-                    ));
-                }
-                r.agent_id = Some(self.agent_id.clone());
-            }
-            ProfilePermissions::Ask => {
-                let local_read = matches!(
-                    crate::permission::ActionClass::of(request.permission_level, request.category,),
-                    Some(crate::permission::ActionClass::Read)
-                );
-                if local_read {
-                    r.agent_id = Some(self.agent_id.clone());
-                } else {
-                    // Leave agent_id unset so PermissionEngine asks the session approver
-                    // instead of auto-allowing a sub-agent Ask.
-                    r.agent_id = None;
-                }
-            }
+        let agent_id = match self.identity(&request.facts()) {
+            Ok(id) => id.map(String::from),
+            Err(refused) => return refused,
+        };
+        let mut request = request.clone();
+        request.agent_id = agent_id;
+        self.inner.check(&request).await
+    }
+
+    fn settle(&self, call: &CallFacts<'_>) -> Option<PermissionDecision> {
+        match self.identity(call) {
+            Ok(agent_id) => self.inner.settle(&CallFacts { agent_id, ..*call }),
+            Err(refused) => Some(refused),
         }
-        self.inner.check(&r).await
     }
 }
 
@@ -2795,16 +2796,17 @@ mod tests {
 
     /// A sub-agent's calls go through its parent's engine, read at each
     /// decision: a change of the session's policy reaches a running child.
-    /// Its Ask runs without asking anyone, interactive or not, and a Deny holds.
+    /// What it would request runs without asking anyone, interactive or not, and
+    /// a refusal holds.
     #[tokio::test]
     async fn a_sub_agent_follows_the_policy_of_its_session() {
         use crate::control::{ApprovalBroker, BrokerApprover};
-        use crate::permission::{PermissionEngine, PermissionProfile, PolicyCell, SessionPolicy};
+        use crate::permission::{PermissionEngine, PermissionMode, PolicyCell, SessionPolicy};
+        use bricks_tools::ToolCategory;
         use bricks_tools::permissions::{PermissionDecision, PermissionPolicy, PermissionRequest};
-        use bricks_tools::{PermissionLevel, ToolCategory};
 
         for interactive in [true, false] {
-            let cell = PolicyCell::new(SessionPolicy::chosen(PermissionProfile::Ask), 0);
+            let cell = PolicyCell::new(SessionPolicy::chosen(PermissionMode::Ask), 0);
             let broker = ApprovalBroker::new(interactive);
             let (tx, _rx) = tokio::sync::mpsc::channel(64);
             broker.begin_run(tx, tokio_util::sync::CancellationToken::new());
@@ -2821,7 +2823,8 @@ mod tests {
             let request = || PermissionRequest {
                 tool_name: "Write".into(),
                 tool_input: serde_json::json!({}),
-                permission_level: PermissionLevel::Write,
+                is_read_only: false,
+                catastrophe: None,
                 category: ToolCategory::FileSystem,
                 description: "write".into(),
                 id: "call".into(),
@@ -2830,7 +2833,7 @@ mod tests {
                 policy_revision: None,
             };
 
-            // ASK: the child's Write runs; nobody is asked.
+            // Ask: the child's Write runs; nobody is asked.
             let d = child.check(&request()).await;
             assert!(
                 matches!(d, PermissionDecision::Allow),
@@ -2838,18 +2841,18 @@ mod tests {
             );
             assert!(broker.pending().is_empty(), "{interactive}");
 
-            // EXECUTE, reached by the running child at its next decision.
-            cell.set(SessionPolicy::chosen(PermissionProfile::Execute));
+            // Run, reached by the running child at its next decision.
+            cell.set(SessionPolicy::chosen(PermissionMode::Run));
             let d = child.check(&request()).await;
             assert!(matches!(d, PermissionDecision::Allow));
             assert!(broker.pending().is_empty());
 
-            // CUSTOM with a denial: refused, nobody asked.
-            let mut custom = SessionPolicy::chosen(PermissionProfile::Custom);
+            // Choose with a refusal: refused, nobody asked.
+            let mut custom = SessionPolicy::chosen(PermissionMode::Choose);
             custom
-                .custom
+                .rules
                 .tools
-                .insert("Write".into(), crate::permission::PermissionEffect::Deny);
+                .insert("write".into(), crate::permission::RuleEffect::Cannot);
             cell.set(custom);
             let d = child.check(&request()).await;
             assert!(matches!(d, PermissionDecision::Deny(r) if r.contains("own rule")));
@@ -2859,17 +2862,18 @@ mod tests {
 
     #[tokio::test]
     async fn profile_permissions_read_only_and_ask_are_enforced_in_child_policy() {
-        use crate::permission::{PermissionEngine, PermissionProfile, PolicyCell, SessionPolicy};
+        use crate::permission::{PermissionEngine, PermissionMode, PolicyCell, SessionPolicy};
+        use bricks_tools::ToolCategory;
         use bricks_tools::permissions::{
             InteractivePolicy, PermissionDecision, PermissionPolicy, PermissionRequest,
         };
-        use bricks_tools::{PermissionLevel, ToolCategory};
         use std::sync::atomic::{AtomicUsize, Ordering};
 
-        let make_req = |tool: &str, level: PermissionLevel, cat: ToolCategory| PermissionRequest {
+        let make_req = |tool: &str, is_read_only: bool, cat: ToolCategory| PermissionRequest {
             tool_name: tool.into(),
             tool_input: serde_json::json!({}),
-            permission_level: level,
+            is_read_only,
+            catastrophe: None,
             category: cat,
             description: tool.into(),
             id: "call".into(),
@@ -2884,8 +2888,9 @@ mod tests {
             asks_c.fetch_add(1, Ordering::SeqCst);
             PermissionDecision::AllowOnce
         }));
-        let cell = PolicyCell::new(SessionPolicy::chosen(PermissionProfile::Ask), 1);
-        let engine: Arc<dyn PermissionPolicy> = Arc::new(PermissionEngine::new(cell, approver));
+        let cell = PolicyCell::new(SessionPolicy::chosen(PermissionMode::Ask), 1);
+        let engine: Arc<dyn PermissionPolicy> =
+            Arc::new(PermissionEngine::new(cell.clone(), approver));
 
         // ReadOnly: allows Read, denies Write and Bash without asking.
         let ro = ChildPolicy {
@@ -2895,20 +2900,16 @@ mod tests {
             permissions: ProfilePermissions::ReadOnly,
         };
         assert!(matches!(
-            ro.check(&make_req(
-                "Read",
-                PermissionLevel::ReadOnly,
-                ToolCategory::FileSystem
-            ))
-            .await,
+            ro.check(&make_req("Read", true, ToolCategory::FileSystem))
+                .await,
             PermissionDecision::Allow
         ));
         assert!(matches!(
-            ro.check(&make_req("Write", PermissionLevel::Write, ToolCategory::FileSystem)).await,
+            ro.check(&make_req("Write", false, ToolCategory::FileSystem)).await,
             PermissionDecision::Deny(r) if r.contains("read_only")
         ));
         assert!(matches!(
-            ro.check(&make_req("Bash", PermissionLevel::Execute, ToolCategory::Shell)).await,
+            ro.check(&make_req("Bash", false, ToolCategory::Shell)).await,
             PermissionDecision::Deny(r) if r.contains("read_only")
         ));
         assert_eq!(asks.load(Ordering::SeqCst), 0);
@@ -2921,25 +2922,29 @@ mod tests {
             permissions: ProfilePermissions::Ask,
         };
         assert!(matches!(
-            ask.check(&make_req(
-                "Read",
-                PermissionLevel::ReadOnly,
-                ToolCategory::FileSystem
-            ))
-            .await,
+            ask.check(&make_req("Read", true, ToolCategory::FileSystem))
+                .await,
             PermissionDecision::Allow
         ));
         assert_eq!(asks.load(Ordering::SeqCst), 0);
         assert!(matches!(
-            ask.check(&make_req(
-                "Write",
-                PermissionLevel::Write,
-                ToolCategory::FileSystem
-            ))
-            .await,
+            ask.check(&make_req("Write", false, ToolCategory::FileSystem))
+                .await,
             PermissionDecision::AllowOnce
         ));
         assert_eq!(asks.load(Ordering::SeqCst), 1);
+
+        // A read its session's rules request is asked too, by both paths.
+        let mut choose = SessionPolicy::chosen(PermissionMode::Choose);
+        choose.rules.web = crate::permission::RuleEffect::Request;
+        cell.set(choose);
+        let fetch = make_req("WebFetch", true, ToolCategory::Web);
+        assert!(ask.settle(&fetch.facts()).is_none());
+        assert!(matches!(
+            ask.check(&fetch).await,
+            PermissionDecision::AllowOnce
+        ));
+        assert_eq!(asks.load(Ordering::SeqCst), 2);
     }
 
     #[test]
@@ -3142,8 +3147,8 @@ mod tests {
         fn input_schema(&self) -> serde_json::Value {
             serde_json::json!({"type": "object"})
         }
-        fn permission_level(&self) -> bricks_tools::PermissionLevel {
-            bricks_tools::PermissionLevel::ReadOnly
+        fn is_read_only(&self, _: &serde_json::Value, _: &ToolContext) -> bool {
+            true
         }
         async fn execute(&self, _: serde_json::Value, _: &ToolContext) -> bricks_tools::ToolResult {
             bricks_tools::ToolResult::success("ok")

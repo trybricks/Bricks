@@ -256,7 +256,7 @@ export function timelineBlocks(
 
 /** Items that ask the person something: shown even when the steps are folded. */
 export function needsAttention(item: TimelineItem): boolean {
-  return (item.kind === 'approval' && !item.resolved) || (item.kind === 'question' && !item.outcome)
+  return (item.kind === 'approval' && !item.refusedBy) || (item.kind === 'question' && !item.outcome)
 }
 
 export interface CurrentStep {

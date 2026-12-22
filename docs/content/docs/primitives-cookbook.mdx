@@ -21,7 +21,7 @@ use bricks_tools::tool_primitives::{fs, diff};
 use std::path::Path;
 
 #[derive(Tool)]
-#[tool(name = "diff_preview", description = "Show a diff before editing a file", permission = "read_only")]
+#[tool(name = "diff_preview", description = "Show a diff before editing a file", read_only = true)]
 struct DiffPreviewTool;
 
 #[async_trait]
@@ -253,7 +253,7 @@ Wrap any primitive-based function as a model-facing tool:
 
 ```rust
 #[derive(Tool)]
-#[tool(name = "code_review", description = "Review uncommitted changes", permission = "read_only")]
+#[tool(name = "code_review", description = "Review uncommitted changes", read_only = true)]
 struct CodeReviewTool;
 
 #[async_trait]

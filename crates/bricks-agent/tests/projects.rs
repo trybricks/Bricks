@@ -5,7 +5,7 @@
 use bricks_agent::BricksConfig;
 use bricks_agent::control::scripted::{Reply, Script, ScriptedCatalog};
 use bricks_agent::control::*;
-use bricks_agent::permission::{PermissionProfile, SessionPolicy};
+use bricks_agent::permission::{PermissionMode, SessionPolicy};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -131,7 +131,7 @@ async fn resuming_another_projects_session_loads_that_project() {
         // In A: a write, asked and allowed once.
         Reply::tool("w0", "Write", json!({"file_path": "a.txt", "content": "a"})),
         Reply::text("A wrote"),
-        // After the resume, in B (EXECUTE).
+        // After the resume, in B (Run).
         Reply::tool(
             "w1",
             "Write",
@@ -140,14 +140,14 @@ async fn resuming_another_projects_session_loads_that_project() {
         Reply::text("B wrote"),
     ]);
     let id_b = session_of(&w, "B").await;
-    // B's own policy: EXECUTE, chosen in B (A's stays unchosen).
+    // B's own policy: Run, chosen in B (A's stays unchosen).
     let (ctl_b, mut ev_b) = w
         .open("B", SessionChoice::Resume(id_b.clone()))
         .await
         .unwrap();
     next(&mut ev_b).await;
     ctl_b
-        .set_permission_policy(SessionPolicy::chosen(PermissionProfile::Execute))
+        .set_permission_policy(SessionPolicy::chosen(PermissionMode::Run))
         .unwrap();
     ctl_b.close().await;
 
@@ -197,7 +197,7 @@ async fn resuming_another_projects_session_loads_that_project() {
     assert_eq!(snap.working_dir, b);
     assert_eq!(
         snap.permission_policy,
-        SessionPolicy::chosen(PermissionProfile::Execute),
+        SessionPolicy::chosen(PermissionMode::Run),
         "B's policy"
     );
     assert_eq!(ctl.project().system_prompt.as_deref(), Some("PROJECT-B"));
@@ -318,7 +318,7 @@ async fn the_previous_sessions_jobs_end_with_the_resume() {
     let id_b = session_of(&w, "B").await;
     let (ctl, mut ev) = w.open("A", SessionChoice::New).await.unwrap();
     next(&mut ev).await;
-    ctl.set_permission_policy(SessionPolicy::chosen(PermissionProfile::Execute))
+    ctl.set_permission_policy(SessionPolicy::chosen(PermissionMode::Run))
         .unwrap();
     let evs = submit(&ctl, &mut ev, "start a job").await;
     let pid = evs
@@ -363,8 +363,8 @@ async fn messagent_is_announced_and_managent_no_longer_sends() {
     ]);
     let (ctl, mut ev) = w.open("A", SessionChoice::New).await.unwrap();
     next(&mut ev).await;
-    // A's session runs what it is asked to (EXECUTE), chosen for this session.
-    ctl.set_permission_policy(SessionPolicy::chosen(PermissionProfile::Execute))
+    // A's session runs what it is asked to (Run), chosen for this session.
+    ctl.set_permission_policy(SessionPolicy::chosen(PermissionMode::Run))
         .unwrap();
     assert_eq!(
         ctl.tools().iter().filter(|t| t.name == "Messagent").count(),

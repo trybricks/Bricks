@@ -188,8 +188,8 @@ Profil de raisonnement : high
 #### Git Status Snapshot
 
 **Included when:** `git_status` is provided (the working directory is a git repo). The
-state is read at the start of each user request, and again after an executed tool whose
-level is write, execute or dangerous. At most 20 status lines and 5 commits are kept, and
+state is read at the start of each user request, and again after a tool call that
+did more than read. At most 20 status lines and 5 commits are kept, and
 the `taken_at` attribute says when it was read.
 
 ```xml

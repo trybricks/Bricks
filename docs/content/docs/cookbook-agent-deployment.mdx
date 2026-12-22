@@ -5,7 +5,7 @@ description: Deploy Bricks ADK agents as a command-line tool, an HTTP API, a bac
 
 # Cookbook: Agent Deployment
 
-Each recipe builds an agent with the `bricks` facade. The provider comes from a `provider_id/model_id` selection in `~/.bricks/providers.toml`, so the same code works with any provider you have configured. Recipes that run without a person present use `AllowAll`, which approves every tool call. Use it only where that is what you want: a sandbox, a copy of a repository, or a task you have reviewed.
+Each recipe builds an agent with the `bricks` facade. The provider comes from a `provider_id/model_id` selection in `~/.bricks/providers.toml`, so the same code works with any provider you have configured. Recipes that run without a person present use `AllowAll`, which approves every call it is asked about. Use it only where that is what you want: a sandbox, a copy of a repository, or a task you have reviewed.
 
 ## As a command-line tool
 
@@ -52,7 +52,7 @@ async fn main() -> anyhow::Result<()> {
 }
 ```
 
-`tools::all()` includes shell and file tools, so `AllowAll` lets the agent run commands in the current directory. For a read-only assistant use `tools::coding()` with the approver `DenyAll`: reads run, and writes, commands and web calls are refused.
+`tools::all()` includes shell and file tools, so `AllowAll` lets the agent run commands in the current directory. For a read-only assistant use `tools::coding()` with the approver `DenyAll`: reads run, web pages and searches included, and writes and commands that act are refused.
 
 ## As an HTTP API
 

@@ -60,8 +60,8 @@ export function PendingApprovals({ approvals, sessionId }: PendingApprovalsProps
               style={{ width: '100%' }}
               className="w-full"
               labels={{
-                allow: t('common.allow'),
-                deny: t('common.refuse'),
+                allow: t('permissions.yes'),
+                deny: t('permissions.no'),
                 once: t('agentGate.once'),
                 session: t('common.session'),
               }}

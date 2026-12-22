@@ -395,7 +395,9 @@ pub struct BrowserService {
     keep_history: AtomicBool,
     download_location: Mutex<String>,
     inner: Mutex<BrowserInner>,
-    approved_origins: Mutex<HashSet<String>>,
+    /// The external origins opened, per tool session: what one conversation or
+    /// sub-agent opened says nothing for another.
+    approved_origins: Mutex<HashSet<(String, String)>>,
     cdp_server: OnceLock<Arc<CdpAutomationHandle<tauri::DynRuntime>>>,
     agent_runner: OnceLock<AgentBrowserRunner>,
 }
@@ -1139,15 +1141,20 @@ impl BrowserService {
     }
 
     /// Returns whether `origin` has already been approved by the user for external navigation.
-    pub fn is_origin_approved(&self, origin: &str) -> bool {
-        self.approved_origins.lock().contains(origin.trim())
+    /// Whether `session_id` already opened the external `origin`.
+    pub fn is_origin_approved(&self, session_id: &str, origin: &str) -> bool {
+        self.approved_origins
+            .lock()
+            .contains(&(session_id.to_string(), origin.trim().to_string()))
     }
 
-    /// Records user approval for navigating/interacting with an external `origin`.
-    pub fn approve_origin(&self, origin: impl Into<String>) {
-        let clean = origin.into().trim().to_string();
-        if !clean.is_empty() {
-            self.approved_origins.lock().insert(clean);
+    /// Records that `session_id` was let open the external `origin`.
+    pub fn approve_origin(&self, session_id: &str, origin: &str) {
+        let origin = origin.trim();
+        if !origin.is_empty() {
+            self.approved_origins
+                .lock()
+                .insert((session_id.to_string(), origin.to_string()));
         }
     }
 
@@ -1627,8 +1634,10 @@ mod tests {
         ));
 
         // Origin approval tracking.
-        assert!(!svc.is_origin_approved("https://example.com"));
-        svc.approve_origin("https://example.com");
-        assert!(svc.is_origin_approved("https://example.com"));
+        assert!(!svc.is_origin_approved("s1", "https://example.com"));
+        svc.approve_origin("s1", "https://example.com");
+        assert!(svc.is_origin_approved("s1", "https://example.com"));
+        // Another conversation, or a sub-agent, starts from nothing.
+        assert!(!svc.is_origin_approved("s2", "https://example.com"));
     }
 }

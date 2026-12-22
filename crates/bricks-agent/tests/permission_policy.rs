@@ -1,5 +1,5 @@
-//! Permissions, end to end: the session's policy decides every call (ASK,
-//! EXECUTE or CUSTOM; forbidden tools always refused), an answer covers one
+//! Permissions, end to end: the session's policy decides every call (Ask,
+//! Run or Choose; an obvious accident always refused), an answer covers one
 //! call, a change of policy is the next decision (never an answer to a
 //! waiting question), a hook's changed input is decided again, the policy is
 //! stored with its session, and the obsolete `[permissions]` section of
@@ -16,7 +16,7 @@ use bricks_agent::agents::ProfileSources;
 use bricks_agent::control::scripted::{Reply, Script, ScriptedCatalog, ScriptedProvider};
 use bricks_agent::control::*;
 use bricks_agent::permission::{
-    CustomRules, PermissionEffect, PermissionEngine, PermissionProfile, PolicyCell, SessionPolicy,
+    ChooseRules, PermissionEngine, PermissionMode, PolicyCell, RuleEffect, SessionPolicy,
     load_session_policy,
 };
 use bricks_agent::{Agent, BricksConfig};
@@ -25,7 +25,7 @@ use bricks_provider::Provider;
 use bricks_tools::permissions::{
     InteractivePolicy, PermissionDecision, PermissionPolicy, PermissionRequest,
 };
-use bricks_tools::{PermissionLevel, Tool, ToolCategory, ToolContext, ToolResult};
+use bricks_tools::{Tool, ToolCategory, ToolContext, ToolResult};
 use common::follow::{FollowHandles, Waited};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -48,11 +48,12 @@ impl PermissionPolicy for Asked {
     }
 }
 
-fn request(tool: &str, level: PermissionLevel, category: ToolCategory) -> PermissionRequest {
+fn request(tool: &str, category: ToolCategory, is_read_only: bool) -> PermissionRequest {
     PermissionRequest {
         tool_name: tool.into(),
         tool_input: json!({}),
-        permission_level: level,
+        is_read_only,
+        catastrophe: None,
         category,
         description: format!("run {tool}"),
         id: format!("id-{tool}"),
@@ -64,16 +65,10 @@ fn request(tool: &str, level: PermissionLevel, category: ToolCategory) -> Permis
 
 /// The verdict label of a call under `policy` at `revision`, and whether a
 /// person was asked.
-async fn decide(
-    policy: SessionPolicy,
-    revision: u64,
-    tool: &str,
-    level: PermissionLevel,
-    category: ToolCategory,
-) -> (String, bool) {
+async fn decide(policy: SessionPolicy, revision: u64, call: PermissionRequest) -> (String, bool) {
     let asked = Arc::new(Asked::default());
     let engine = PermissionEngine::new(PolicyCell::new(policy, revision), asked.clone());
-    let label = match engine.check(&request(tool, level, category)).await {
+    let label = match engine.check(&call).await {
         PermissionDecision::Allow => "allow".to_string(),
         PermissionDecision::AllowOnce => "allow once".to_string(),
         PermissionDecision::Deny(reason) => format!("deny: {reason}"),
@@ -88,182 +83,104 @@ fn session_files(dir: &Path, id: &str) -> std::path::PathBuf {
 }
 
 fn ask() -> SessionPolicy {
-    SessionPolicy::chosen(PermissionProfile::Ask)
+    SessionPolicy::chosen(PermissionMode::Ask)
 }
 
-fn execute() -> SessionPolicy {
-    SessionPolicy::chosen(PermissionProfile::Execute)
+fn run() -> SessionPolicy {
+    SessionPolicy::chosen(PermissionMode::Run)
 }
 
-fn custom(edit: impl FnOnce(&mut CustomRules)) -> SessionPolicy {
-    common::custom(edit)
-}
-
-#[tokio::test]
-async fn ask_lets_reads_run_asks_writes_commands_and_network_and_refuses_delegation() {
-    let (label, asked) = decide(
-        ask(),
-        0,
-        "Read",
-        PermissionLevel::ReadOnly,
-        ToolCategory::FileSystem,
-    )
-    .await;
-    assert_eq!((label.as_str(), asked), ("allow", false));
-    for (tool, level, category) in [
-        ("Write", PermissionLevel::Write, ToolCategory::FileSystem),
-        ("Bash", PermissionLevel::Execute, ToolCategory::Shell),
-        ("WebFetch", PermissionLevel::ReadOnly, ToolCategory::Web),
-    ] {
-        let (label, asked) = decide(ask(), 0, tool, level, category).await;
-        assert_eq!((label.as_str(), asked), ("allow once", true), "{tool}");
-    }
-    // Delegation is never asked: under ASK it is refused, nobody is asked.
-    let (label, asked) = decide(
-        ask(),
-        0,
-        "Agent",
-        PermissionLevel::Execute,
-        ToolCategory::Orchestration,
-    )
-    .await;
-    assert!(
-        label.starts_with("deny: Access denied: insufficient permissions."),
-        "{label}"
-    );
-    assert!(!asked);
+fn choose(edit: impl FnOnce(&mut ChooseRules)) -> SessionPolicy {
+    common::choose(edit)
 }
 
 #[tokio::test]
-async fn execute_runs_everything_but_the_forbidden() {
-    for (tool, level, category) in [
-        ("Write", PermissionLevel::Write, ToolCategory::FileSystem),
-        ("Bash", PermissionLevel::Dangerous, ToolCategory::Shell),
-        ("WebFetch", PermissionLevel::ReadOnly, ToolCategory::Web),
-        (
-            "Agent",
-            PermissionLevel::Execute,
-            ToolCategory::Orchestration,
-        ),
-    ] {
-        let (label, asked) = decide(execute(), 0, tool, level, category).await;
+async fn ask_runs_what_only_reads_and_asks_the_rest_sub_agents_included() {
+    use ToolCategory::*;
+    for (tool, category) in [("Read", FileSystem), ("WebFetch", Web), ("Bash", Shell)] {
+        let (label, asked) = decide(ask(), 0, request(tool, category, true)).await;
         assert_eq!((label.as_str(), asked), ("allow", false), "{tool}");
     }
-    let (label, asked) = decide(
-        execute(),
-        0,
-        "Locked",
-        PermissionLevel::Forbidden,
-        ToolCategory::Shell,
-    )
-    .await;
-    assert!(label.starts_with("deny") && !asked, "{label}");
+    for (tool, category) in [
+        ("Write", FileSystem),
+        ("Bash", Shell),
+        ("Browser", Web),
+        ("Agent", Orchestration),
+    ] {
+        let (label, asked) = decide(ask(), 0, request(tool, category, false)).await;
+        assert_eq!((label.as_str(), asked), ("allow once", true), "{tool}");
+    }
 }
 
 #[tokio::test]
-async fn custom_class_effects_and_a_tool_rule_that_wins_over_its_class() {
-    let policy = custom(|c| {
-        c.write = PermissionEffect::Deny;
-        c.tools.insert("Write".into(), PermissionEffect::Allow);
+async fn run_asks_nothing() {
+    use ToolCategory::*;
+    for (tool, category) in [
+        ("Write", FileSystem),
+        ("Bash", Shell),
+        ("Browser", Web),
+        ("Agent", Orchestration),
+    ] {
+        let (label, asked) = decide(run(), 0, request(tool, category, false)).await;
+        assert_eq!((label.as_str(), asked), ("allow", false), "{tool}");
+    }
+}
+
+#[tokio::test]
+async fn a_group_effect_and_a_tool_rule_that_wins_over_it() {
+    use ToolCategory::*;
+    let policy = choose(|c| {
+        c.write = RuleEffect::Cannot;
+        c.tools.insert("write".into(), RuleEffect::Can);
     });
-    let (label, asked) = decide(
-        policy.clone(),
-        0,
-        "Edit",
-        PermissionLevel::Write,
-        ToolCategory::FileSystem,
-    )
-    .await;
+    let (label, asked) = decide(policy.clone(), 0, request("Edit", FileSystem, false)).await;
     assert!(label.starts_with("deny") && !asked, "{label}");
-    let (label, asked) = decide(
-        policy.clone(),
-        0,
-        "Write",
-        PermissionLevel::Write,
-        ToolCategory::FileSystem,
-    )
-    .await;
-    assert_eq!(
-        (label.as_str(), asked),
-        ("allow", false),
-        "the tool rule wins"
-    );
-    // The other classes keep their ASK effects.
-    let (label, asked) = decide(
-        policy.clone(),
-        0,
-        "Read",
-        PermissionLevel::ReadOnly,
-        ToolCategory::FileSystem,
-    )
-    .await;
+    let (label, asked) = decide(policy.clone(), 0, request("Write", FileSystem, false)).await;
+    assert_eq!((label.as_str(), asked), ("allow", false), "its own rule");
+    // The other groups keep their defaults.
+    let (label, asked) = decide(policy.clone(), 0, request("Read", FileSystem, true)).await;
     assert_eq!((label.as_str(), asked), ("allow", false));
-    let (_, asked) = decide(
-        policy.clone(),
-        0,
-        "Bash",
-        PermissionLevel::Execute,
-        ToolCategory::Shell,
-    )
-    .await;
+    let (_, asked) = decide(policy.clone(), 0, request("Bash", Shell, false)).await;
     assert!(asked, "commands are asked");
-    let (_, asked) = decide(
-        policy,
-        0,
-        "WebFetch",
-        PermissionLevel::ReadOnly,
-        ToolCategory::Web,
-    )
-    .await;
-    assert!(asked, "network is asked");
+    let (_, asked) = decide(policy, 0, request("WebFetch", Web, true)).await;
+    assert!(asked, "the web is asked");
 }
 
 #[tokio::test]
-async fn a_custom_denial_is_refused_with_its_reason_and_the_revision() {
-    let policy = custom(|c| {
-        c.tools.insert("Bash".into(), PermissionEffect::Deny);
+async fn a_refusal_gives_its_reason_and_the_revision() {
+    let policy = choose(|c| {
+        c.tools.insert("bash".into(), RuleEffect::Cannot);
     });
-    let (label, asked) = decide(
-        policy,
-        4,
-        "Bash",
-        PermissionLevel::Execute,
-        ToolCategory::Shell,
-    )
-    .await;
-    assert!(!asked, "a denial is never put to a person");
+    let (label, asked) = decide(policy, 4, request("Bash", ToolCategory::Shell, false)).await;
+    assert!(!asked, "a refusal is never put to a person");
     assert!(label.contains("own rule"), "{label}");
     assert!(label.contains("policy revision 4"), "{label}");
 }
 
 #[tokio::test]
-async fn forbidden_stays_denied_under_custom_even_with_an_allow_rule() {
-    let policy = custom(|c| {
-        c.tools.insert("Locked".into(), PermissionEffect::Allow);
-    });
-    let (label, asked) = decide(
-        policy,
-        0,
-        "Locked",
-        PermissionLevel::Forbidden,
-        ToolCategory::Shell,
-    )
-    .await;
-    assert!(label.starts_with("deny") && !asked, "{label}");
+async fn an_accident_is_refused_in_every_mode_and_asked_to_nobody() {
+    let accident = || PermissionRequest {
+        catastrophe: Some("raw disk operation (dd)".into()),
+        ..request("Bash", ToolCategory::Shell, false)
+    };
+    for policy in [
+        ask(),
+        run(),
+        choose(|c| {
+            c.tools.insert("bash".into(), RuleEffect::Can);
+        }),
+    ] {
+        let (label, asked) = decide(policy, 0, accident()).await;
+        assert!(label.starts_with("deny") && !asked, "{label}");
+        assert!(label.contains("raw disk operation (dd)"), "{label}");
+    }
 }
 
 #[tokio::test]
-async fn an_unchosen_policy_asks_even_if_its_profile_says_execute() {
+async fn an_unchosen_policy_asks_even_if_its_mode_says_run() {
     let mut policy = SessionPolicy::unchosen();
-    policy.profile = PermissionProfile::Execute;
-    let (_, asked) = decide(
-        policy,
-        0,
-        "Bash",
-        PermissionLevel::Execute,
-        ToolCategory::Shell,
-    )
-    .await;
+    policy.mode = PermissionMode::Run;
+    let (_, asked) = decide(policy, 0, request("Bash", ToolCategory::Shell, false)).await;
     assert!(asked, "nothing was chosen: the command is asked");
 }
 
@@ -529,7 +446,7 @@ async fn a_pending_request_is_not_answered_by_a_policy_change_and_later_calls_fo
             prompt: Prompt::text("écris"),
         })
         .unwrap();
-    // The first write is asked under the unchosen (ASK) policy, revision 0.
+    // The first write is asked under the unchosen (Ask) policy, revision 0.
     let before = until(&mut env.events, |e| {
         matches!(e, Event::ApprovalRequested { .. })
     })
@@ -541,7 +458,7 @@ async fn a_pending_request_is_not_answered_by_a_policy_change_and_later_calls_fo
     assert_eq!(first.policy_revision, Some(0));
 
     env.ctl
-        .send(Command::SetPermissionPolicy { policy: execute() })
+        .send(Command::SetPermissionPolicy { policy: run() })
         .unwrap();
     let changed = until(&mut env.events, |e| {
         matches!(e, Event::PermissionPolicyChanged { .. })
@@ -577,7 +494,7 @@ async fn a_pending_request_is_not_answered_by_a_policy_change_and_later_calls_fo
         }
     }
     assert!(!f1.exists(), "the refused write wrote nothing");
-    assert!(f2.exists(), "the write decided under EXECUTE ran");
+    assert!(f2.exists(), "the write decided under Run ran");
     assert!(
         results(&rest, "Write")[0].0,
         "the first write is an error result"
@@ -594,7 +511,7 @@ async fn set_permission_policy_emits_increasing_revisions_and_the_snapshot_follo
     assert!(!env.ctl.snapshot().permission_policy.chosen);
 
     env.ctl
-        .send(Command::SetPermissionPolicy { policy: execute() })
+        .send(Command::SetPermissionPolicy { policy: run() })
         .unwrap();
     let evs = until(&mut env.events, |e| {
         matches!(e, Event::PermissionPolicyChanged { .. })
@@ -603,10 +520,10 @@ async fn set_permission_policy_emits_increasing_revisions_and_the_snapshot_follo
     let Event::PermissionPolicyChanged { policy, revision } = &evs.last().unwrap().event else {
         unreachable!()
     };
-    assert_eq!((policy.clone(), *revision), (execute(), 1));
+    assert_eq!((policy.clone(), *revision), (run(), 1));
 
-    let custom_policy = custom(|c| {
-        c.tools.insert("Bash".into(), PermissionEffect::Deny);
+    let custom_policy = choose(|c| {
+        c.tools.insert("bash".into(), RuleEffect::Cannot);
     });
     env.ctl
         .send(Command::SetPermissionPolicy {
@@ -644,8 +561,8 @@ async fn a_denial_says_which_revision_refused_the_call() {
     let mut env = start(dir, catalog, bricks(), None).await;
     env.ctl
         .send(Command::SetPermissionPolicy {
-            policy: custom(|c| {
-                c.tools.insert("Write".into(), PermissionEffect::Deny);
+            policy: choose(|c| {
+                c.tools.insert("write".into(), RuleEffect::Cannot);
             }),
         })
         .unwrap();
@@ -681,9 +598,9 @@ async fn a_custom_tool_rule_wins_over_its_class_in_a_run() {
         Reply::text("refusé"),
     ]);
     let catalog = ScriptedCatalog::new(&["a"], script.clone());
-    let default = custom(|c| {
-        c.write = PermissionEffect::Deny;
-        c.tools.insert("Write".into(), PermissionEffect::Allow);
+    let default = choose(|c| {
+        c.write = RuleEffect::Cannot;
+        c.tools.insert("write".into(), RuleEffect::Can);
     });
     let mut env = start(dir, catalog, bricks(), Some(default)).await;
     let (asked, evs) = run_answering(&mut env, "écris", Decision::Deny).await;
@@ -701,9 +618,9 @@ async fn a_session_stores_its_policy_and_resumes_with_it_not_with_the_default() 
     // A session is stored once it has an exchange.
     run_answering(&mut env, "salut", Decision::Deny).await;
     let id = env.ctl.session_id();
-    let policy = custom(|c| {
-        c.execute = PermissionEffect::Allow;
-        c.tools.insert("Bash".into(), PermissionEffect::Deny);
+    let policy = choose(|c| {
+        c.execute = RuleEffect::Can;
+        c.tools.insert("bash".into(), RuleEffect::Cannot);
     });
     env.ctl
         .send(Command::SetPermissionPolicy {
@@ -717,8 +634,8 @@ async fn a_session_stores_its_policy_and_resumes_with_it_not_with_the_default() 
     let dir = env.dir.path().to_path_buf();
     env.ctl.close().await;
 
-    // Resumed with another default (EXECUTE): the session keeps its own.
-    let (ctl, mut events) = resume(&dir, &id, Some(execute())).await.unwrap();
+    // Resumed with another default (Run): the session keeps its own.
+    let (ctl, mut events) = resume(&dir, &id, Some(run())).await.unwrap();
     next(&mut events).await;
     let snap = ctl.snapshot();
     assert_eq!(snap.session_id, id);
@@ -730,25 +647,25 @@ async fn a_session_stores_its_policy_and_resumes_with_it_not_with_the_default() 
 async fn a_new_session_copies_the_default_and_then_keeps_its_own_policy() {
     let dir = tempfile::tempdir().unwrap();
     let catalog = ScriptedCatalog::new(&["a"], Script::new(vec![Reply::text("bonjour")]));
-    let mut env = start(dir, catalog, bricks(), Some(execute())).await;
+    let mut env = start(dir, catalog, bricks(), Some(run())).await;
     run_answering(&mut env, "salut", Decision::Deny).await;
     let first_id = env.ctl.session_id();
     let snap = env.ctl.snapshot();
     assert_eq!(
         (snap.permission_policy, snap.permission_revision),
-        (execute(), 0)
+        (run(), 0)
     );
     let stored = load_session_policy(&session_files(env.dir.path(), &first_id))
         .unwrap()
         .expect("the copy is stored with the session");
-    assert_eq!(stored.policy, execute());
+    assert_eq!(stored.policy, run());
     let root = env.dir.path().to_path_buf();
     env.ctl.close().await;
 
     // The default changes; the session still has the policy it was given.
     let (ctl, mut events) = resume(&root, &first_id, Some(ask())).await.unwrap();
     next(&mut events).await;
-    assert_eq!(ctl.snapshot().permission_policy, execute());
+    assert_eq!(ctl.snapshot().permission_policy, run());
     ctl.close().await;
 
     // A new session in the same folder copies the new default.
@@ -775,7 +692,7 @@ async fn resume_new(dir: &Path, default: Option<SessionPolicy>) -> (Controller, 
 }
 
 #[tokio::test]
-async fn an_unreadable_session_policy_is_an_error_never_an_allow() {
+async fn an_unreadable_session_policy_opens_as_not_chosen_and_never_allows() {
     let mut env = open(None, vec![Reply::text("bonjour")]).await;
     run_answering(&mut env, "salut", Decision::Deny).await;
     let id = env.ctl.session_id();
@@ -787,19 +704,20 @@ async fn an_unreadable_session_policy_is_an_error_never_an_allow() {
     )
     .unwrap();
 
-    let err = match resume(&root, &id, Some(execute())).await {
-        Err(e) => e,
-        Ok(_) => panic!("a session whose policy cannot be read must not open"),
-    };
-    assert!(err.contains("permissions.json"), "{err}");
+    // Not the default either (Run): nobody chose it for this session.
+    let (ctl, mut events) = resume(&root, &id, Some(run())).await.unwrap();
+    next(&mut events).await;
+    let snap = ctl.snapshot();
+    assert_eq!(snap.session_id, id);
+    assert_eq!(snap.permission_policy, SessionPolicy::unchosen());
 }
 
 /// A sub-agent's own asks are not put to anyone: its launch is the approval.
-/// Its write, which the session's CUSTOM rule asks, runs without a question.
+/// Its write, which the session's Choose rule asks, runs without a question.
 #[tokio::test]
 async fn a_sub_agent_does_not_ask_under_its_sessions_policy() {
-    let default = custom(|c| {
-        c.tools.insert("Agent".into(), PermissionEffect::Allow);
+    let default = choose(|c| {
+        c.tools.insert("agent".into(), RuleEffect::Can);
     });
     let mut env = open_with_sub_agents(
         Some(default),
@@ -831,9 +749,9 @@ async fn a_sub_agent_does_not_ask_under_its_sessions_policy() {
 /// nobody is asked.
 #[tokio::test]
 async fn a_sub_agent_is_refused_by_a_deny_of_its_session() {
-    let default = custom(|c| {
-        c.tools.insert("Agent".into(), PermissionEffect::Allow);
-        c.tools.insert("Write".into(), PermissionEffect::Deny);
+    let default = choose(|c| {
+        c.tools.insert("agent".into(), RuleEffect::Can);
+        c.tools.insert("write".into(), RuleEffect::Cannot);
     });
     let mut env = open_with_sub_agents(
         Some(default),
@@ -861,7 +779,7 @@ async fn a_sub_agent_is_refused_by_a_deny_of_its_session() {
 
 // ─── A hook that changes the input ───────────────────────────────────────────
 
-/// A tool whose level depends on its input: `mode: "read"` reads, anything
+/// A tool that reads or writes depending on its input: `mode: "read"` reads, anything
 /// else writes.
 struct Probe;
 
@@ -872,23 +790,15 @@ impl Tool for Probe {
     }
 
     fn description(&self) -> &str {
-        "A probe whose level depends on its mode."
+        "A probe that reads or writes, by its mode."
     }
 
     fn input_schema(&self) -> Value {
         json!({"type": "object", "properties": {"mode": {"type": "string"}}})
     }
 
-    fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::Write
-    }
-
-    fn permission_level_for(&self, input: &Value) -> PermissionLevel {
-        if input["mode"] == "read" {
-            PermissionLevel::ReadOnly
-        } else {
-            PermissionLevel::Write
-        }
+    fn is_read_only(&self, input: &Value, _ctx: &ToolContext) -> bool {
+        input["mode"] == "read"
     }
 
     async fn execute(&self, input: Value, _ctx: &ToolContext) -> ToolResult {
@@ -933,7 +843,7 @@ async fn a_hook_that_changes_the_input_gets_the_new_input_decided_again() {
         .model("a")
         .working_dir(dir.path())
         .tool(Probe)
-        .permission_profile(ask())
+        .permissions(ask())
         .permission_policy(approver)
         .hook(OnPreToolUse(|ctx: &HookContext| {
             let input = ctx.tool_input.clone().unwrap_or_default();

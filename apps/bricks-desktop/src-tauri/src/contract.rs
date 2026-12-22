@@ -8,7 +8,7 @@
 //! and are typed on the frontend by `src/lib/ipc/engine.ts`, which mirrors
 //! `bricks_agent::control::protocol`.
 
-use bricks_agent::permission::SessionPolicy;
+use bricks_agent::permission::{RuleEffect, SessionPolicy, ToolGroup};
 use bricks_compression::CompressionLevel;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -861,12 +861,22 @@ pub enum SlashPresent {
 pub struct SessionToolInfo {
     pub name: String,
     pub description: String,
-    /// Permission level (`none`, `read_only`, `write`, `execute`, `dangerous`).
-    pub level: String,
-    /// What the session's policy decides for it at its declared level
-    /// (`allow`, `ask`, `deny`), and why.
-    pub decision: String,
+    /// The group whose rule it follows in the Choose mode.
+    #[ts(type = "import('../engine').ToolGroup")]
+    pub group: ToolGroup,
+    /// What the session's policy decides for it, and why.
+    #[ts(type = "import('../engine').RuleEffect")]
+    pub decision: RuleEffect,
     pub reason: String,
+}
+
+/// A tool a permission rule can name, whether or not a conversation is open.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct KnownTool {
+    pub name: String,
+    /// The group whose rule it follows in the Choose mode.
+    #[ts(type = "import('../engine').ToolGroup")]
+    pub group: ToolGroup,
 }
 
 /// The built-in Computer Use extension (Cua Driver).

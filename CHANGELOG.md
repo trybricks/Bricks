@@ -2,7 +2,19 @@
 
 ## [Unreleased]
 
-### Commit 286 (2026/12/22)
+### Commit 288 (2026/12/22)
+
+- Breaking: replace the ASK, EXECUTE and CUSTOM permission profiles with three modes: Ask (reads run, the rest is asked), Run (everything runs) and Choose (Can, Cannot or Request per group and per tool). Nothing is converted: the default must be chosen again, older conversations reopen with no mode chosen (as Ask), and sub-agent profiles use `permissions: run` instead of `execute`.
+- Breaking: replace `PermissionLevel` with `Tool::is_read_only` and `Tool::catastrophe_guard`, add `PermissionPolicy::settle`, rename `AgentBuilder::permission_profile` to `permissions`, replace `ApprovalRequest::level` with `is_read_only`, and move the event schema to version 12. The derive macro takes `read_only = true` and refuses unknown attributes.
+- Refuse obvious accidents in every mode (deleting the root or home folder, raw disk operations, fork bombs). `sudo` and ordinary `rm -rf` are no longer blocked.
+- Rework the Bash and PowerShell analysis: pipelines of readers are reads, while options, redirections, assignments and paths that write or run something are not.
+- Let `Agent` follow the policy like any other tool, and stop running sub-agents when launching them becomes stricter.
+- Browser: ask before saving a PDF, clearing cookies or starting `browser_use`, keep approved origins per session, and treat `check`, `uncheck` and `select` as page actions.
+- Desktop: add a mode selector below the composer, a one-click mode and icon rules in the settings with every known tool listed (`known_tools`), Yes and No on approvals, and no trace of approvals the person allowed. The first-choice bar no longer replaces a default already chosen.
+- Decide a call once before preparing its approval, and remove `runner/tool_approval.rs`.
+- Update the wiki and the documentation, with a migration section.
+
+### Commit 287 (2026/12/22)
 
 - Breaking: rename the `ApplyPatch` tool to `apply_patch`, with no alias, in the engine, the desktop UI, the `explore` profile, tests, and docs. Permission rules, agent profiles, and hooks that name `ApplyPatch` must be updated.
 - Add two rules to `AGENTS.md`: Claude asks before each commit whether to add a `Co-Authored-By` line, and Rust engine changes come with a documentation update, by default through a dedicated subagent.

@@ -108,7 +108,7 @@ export function snapshot(overrides: Partial<Snapshot> = {}): Snapshot {
 		usage: ZERO_USAGE,
 		pending_approvals: [],
 		memory_space: null,
-		permission_policy: { profile: 'ask', custom: { read: 'allow', write: 'ask', execute: 'ask', network: 'ask', tools: {} }, chosen: false },
+		permission_policy: { mode: 'ask', rules: { read: 'can', write: 'request', execute: 'request', web: 'request', tools: {} }, chosen: false },
 		permission_revision: 0,
 		...overrides
 	};

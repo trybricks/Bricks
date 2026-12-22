@@ -28,7 +28,7 @@ Run the app (`npx tauri build --bundles app`, then open `target/release/bundle/m
 - Start-up with a configured provider; settings open from the bottom-left button.
 - Projects: add a folder, switch projects; drafts stay per project with their model and effort.
 - « Nouvelle conversation » repeatedly: no new stored conversation until the first message is sent.
-- Streaming reply, tool lines (name, ms, state), approval with preview, allow / deny, cancel.
+- Streaming reply, tool lines (name, ms, state), approval with preview, Yes / No, cancel.
 - `/` palette by keyboard; `/skill <name> <request>` shows its label, kept after a restart.
 - `@` mentions, attachments (pick, paste, drop), input history (↑/↓).
 - Context line and cumulative usage; sub-agents and isolated changes; changes panel (conversation,

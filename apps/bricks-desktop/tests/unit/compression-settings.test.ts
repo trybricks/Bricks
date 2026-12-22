@@ -8,6 +8,7 @@ import { flushReact, mountReact, renderHtml, type MountedComponent } from './rea
 const ipc = vi.hoisted(() => ({
 	prefsSet: vi.fn().mockResolvedValue(undefined),
 	permissionsDefaultGet: vi.fn().mockResolvedValue({ policy: null, error: null }),
+	knownTools: vi.fn().mockResolvedValue([]),
 	permissionsDefaultSet: vi.fn().mockResolvedValue(undefined),
 	errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e)),
 }));

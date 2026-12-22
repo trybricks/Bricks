@@ -11,7 +11,7 @@ mod common;
 use bricks_agent::BricksConfig;
 use bricks_agent::control::scripted::{Reply, Script, ScriptedCatalog};
 use bricks_agent::control::*;
-use bricks_agent::permission::{PermissionProfile, SessionPolicy};
+use bricks_agent::permission::{PermissionMode, SessionPolicy};
 use bricks_tools::shell::procs;
 use serde_json::json;
 use std::path::Path;
@@ -28,10 +28,10 @@ async fn open(
     bricks.bash.extra_path = extra_path;
     let mut cfg = EngineConfig::new(dir, catalog, bricks, dir.join(".sessions"));
     cfg.interactive = false;
-    // Commands run without asking: the session's policy is EXECUTE.
+    // Commands run without asking: the session's policy is Run.
     cfg.permissions = Some(common::default_store(
         dir,
-        &SessionPolicy::chosen(PermissionProfile::Execute),
+        &SessionPolicy::chosen(PermissionMode::Run),
     ));
     Controller::open(
         cfg,

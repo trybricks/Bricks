@@ -49,28 +49,23 @@ pub trait Tool: Send + Sync {
     /// JSON Schema for the tool's input parameters.
     fn input_schema(&self) -> Value;
 
-    /// Permission level required for this tool.
-    fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::None
+    /// Whether this call has no side effect: the Ask mode runs it without
+    /// asking. Defaults to `false`: a tool that says nothing is asked.
+    fn is_read_only(&self, _input: &Value, _ctx: &ToolContext) -> bool {
+        false
     }
 
-    /// Permission level of one call, for tools whose actions differ (a
-    /// read-only status next to a writing apply). Defaults to
-    /// [`Tool::permission_level`].
-    fn permission_level_for(&self, _input: &Value) -> PermissionLevel {
-        self.permission_level()
-    }
-
-    /// Context-aware variant of [`Tool::permission_level_for`], allowing tools
-    /// such as `Bash` to inspect session state (for example, shell aliases or
-    /// functions overriding otherwise read-only commands).
-    fn permission_level_for_ctx(&self, input: &Value, _ctx: &ToolContext) -> PermissionLevel {
-        self.permission_level_for(input)
+    /// The obvious accident this call would cause (deleting the root or home
+    /// folder, writing a raw disk, a fork bomb), if any. Such a call is
+    /// refused in every mode.
+    fn catastrophe_guard(&self, _input: &Value) -> Option<String> {
+        None
     }
 
     /// Whether two concurrent invocations of this tool are safe to run in the
-    /// same parallel batch. Read-only tools and file-locked editors default to
-    /// `true`; mutative or stateful shells override this to `false`.
+    /// same parallel batch. This only orders calls and says nothing about
+    /// permissions: file-locked editors keep the default `true`, stateful
+    /// shells override it.
     fn is_concurrent_safe(&self, _input: &Value) -> bool {
         true
     }
@@ -145,18 +140,6 @@ pub trait ToolExecute: Send + Sync {
     type Input: serde::de::DeserializeOwned + schemars::JsonSchema;
 
     async fn run(&self, input: Self::Input, ctx: &ToolContext) -> ToolResult;
-}
-
-// ─── Permission levels ───────────────────────────────────────────────────────
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum PermissionLevel {
-    None,
-    ReadOnly,
-    Write,
-    Execute,
-    Dangerous,
-    Forbidden,
 }
 
 // ─── Tool categories ─────────────────────────────────────────────────────────

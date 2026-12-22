@@ -648,7 +648,7 @@ pub(crate) fn tool_definitions(agent: &Agent) -> Vec<ToolDefinition> {
     agent
         .tool_list()
         .iter()
-        .filter(|t| offered(agent, t.name(), t.permission_level(), t.category()))
+        .filter(|t| offered(agent, t.name()))
         .map(|t| t.to_definition())
         .collect()
 }
@@ -658,7 +658,7 @@ pub(crate) fn offered_tool_names(agent: &Agent) -> Vec<String> {
     agent
         .tool_list()
         .iter()
-        .filter(|t| offered(agent, t.name(), t.permission_level(), t.category()))
+        .filter(|t| offered(agent, t.name()))
         .map(|t| t.name().to_string())
         .collect()
 }
@@ -666,12 +666,7 @@ pub(crate) fn offered_tool_names(agent: &Agent) -> Vec<String> {
 /// Whether a tool is offered to the model now. `ReadSessionHistory` is only
 /// offered once the conversation has compaction snapshots, trimmed history, or
 /// a compaction summary, and not when the session's policy denies it.
-fn offered(
-    agent: &Agent,
-    name: &str,
-    level: bricks_tools::PermissionLevel,
-    category: bricks_tools::ToolCategory,
-) -> bool {
+fn offered(agent: &Agent, name: &str) -> bool {
     if name == crate::session_history_tool::READ_SESSION_HISTORY {
         let has_snapshots = !agent.snapshots.lock().is_empty();
         let raw_len = agent.raw_history.lock().len();
@@ -686,9 +681,7 @@ fn offered(
         if !(has_snapshots || raw_len > msgs_len || has_summary) {
             return false;
         }
-        return agent.policy_cell().is_none_or(|cell| {
-            cell.verdict(name, level, category).effect != crate::permission::PermissionEffect::Deny
-        });
+        return agent.policy_cell().is_none_or(session_history_allowed);
     }
     true
 }
@@ -1315,26 +1308,28 @@ fn bounded_summary_max_tokens(policy_max: u32, model: &ModelView) -> u32 {
     cap.max(1)
 }
 
+/// Whether the session's policy lets `ReadSessionHistory` be called.
+fn session_history_allowed(cell: &crate::permission::PolicyCell) -> bool {
+    let call = bricks_tools::permissions::CallFacts::of_tool(
+        crate::session_history_tool::READ_SESSION_HISTORY,
+        bricks_tools::ToolCategory::Memory,
+        true,
+    );
+    cell.verdict(&call).effect != crate::permission::RuleEffect::Cannot
+}
+
 fn has_session_history_tool(agent: &Agent) -> bool {
     agent
         .tool_list()
         .iter()
         .any(|t| t.name() == crate::session_history_tool::READ_SESSION_HISTORY)
-        && agent.policy_cell().is_none_or(|cell| {
-            cell.verdict(
-                crate::session_history_tool::READ_SESSION_HISTORY,
-                bricks_tools::PermissionLevel::ReadOnly,
-                bricks_tools::ToolCategory::Memory,
-            )
-            .effect
-                != crate::permission::PermissionEffect::Deny
-        })
+        && agent.policy_cell().is_none_or(session_history_allowed)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::permission::{CustomRules, PermissionEffect, PermissionProfile, SessionPolicy};
+    use crate::permission::{ChooseRules, PermissionMode, RuleEffect, SessionPolicy};
     use bricks_provider::{CompletionStream, ModelInfo, ModelLimits, Provider};
     use std::sync::{Arc, Mutex};
 
@@ -1500,19 +1495,19 @@ mod tests {
     async fn denied_session_history_tool_writes_raw_store_transcript_fallback() {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let dir = tempfile::tempdir().unwrap();
-        let mut custom = CustomRules::default();
-        custom.tools.insert(
+        let mut rules = ChooseRules::default();
+        rules.tools.insert(
             crate::session_history_tool::READ_SESSION_HISTORY.into(),
-            PermissionEffect::Deny,
+            RuleEffect::Cannot,
         );
-        let mut policy = SessionPolicy::chosen(PermissionProfile::Custom);
-        policy.custom = custom;
+        let mut policy = SessionPolicy::chosen(PermissionMode::Choose);
+        policy.rules = rules;
         let agent = Agent::builder()
             .provider(CapturingProvider {
                 max_output: 16_384,
                 seen: Arc::clone(&seen),
             })
-            .permission_profile(policy)
+            .permissions(policy)
             .with_messages(long_msgs())
             .raw_output_dir(dir.path())
             .build()

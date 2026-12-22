@@ -4,7 +4,7 @@ use bricks_agent::Agent;
 use bricks_agent::control::scripted::{Reply, Script, ScriptedProvider};
 use bricks_agent::events::{AgentEvent, AgentStream};
 use bricks_tools::permissions::{InteractivePolicy, PermissionDecision};
-use bricks_tools::{PermissionLevel, Tool, ToolContext, ToolResult};
+use bricks_tools::{Tool, ToolContext, ToolResult};
 use bricks_types::{ContentBlock, Role};
 use serde_json::{Value, json};
 use std::sync::{
@@ -25,9 +25,6 @@ impl Tool for Probe {
     }
     fn description(&self) -> &str {
         "Record execution"
-    }
-    fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::Execute
     }
     fn input_schema(&self) -> Value {
         json!({"type":"object"})

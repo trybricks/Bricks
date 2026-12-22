@@ -60,7 +60,7 @@ const APPROVAL: ApprovalRequest = {
 	approval_id: 'ap-1',
 	tool_call_id: 'tc-9',
 	tool: 'Bash',
-	level: 'execute',
+	is_read_only: false,
 	description: 'Lancer les tests',
 	input: { command: 'npm test' },
 	preview: null,
@@ -204,7 +204,7 @@ describe('needsAttention: what asks the person something stays visible', () => {
 		id: 'ap',
 		runId: RUN,
 		approval: APPROVAL,
-		...(resolved ? { resolved: { decision: 'allow', by: 'user' } } : {}),
+		...(resolved ? { refusedBy: 'user' } : {}),
 	});
 	const question = (answered: boolean): QuestionItem => ({
 		kind: 'question',

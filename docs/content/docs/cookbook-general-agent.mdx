@@ -71,7 +71,7 @@ async fn main() -> anyhow::Result<()> {
 `bricks::tools::all()` includes the shell, file, web and planning tools (`coding()` plus `TodoWrite`).
 
 <Callout type="warn">
-An agent built without `.permission_policy(...)` or `.permission_profile(...)` runs every tool call: the builder's default is EXECUTE. Choose a policy that fits the task: `.permission_policy(DenyAll)` lets reads run and refuses what would be asked, and `.permission_profile(...)` sets ASK or CUSTOM rules.
+An agent built without `.permission_policy(...)` or `.permissions(...)` runs every tool call except obvious accidents: the builder's default is the Run mode. Choose a policy that fits the task: `.permission_policy(DenyAll)` lets reads run and refuses what would be asked, and `.permissions(...)` sets the Ask mode or Choose rules.
 </Callout>
 
 <Callout type="warn">

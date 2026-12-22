@@ -1,6 +1,5 @@
 //! Agent events: the full event enum, AgentStream, and control messages.
 
-use bricks_tools::PermissionLevel;
 use bricks_tools::permissions::{PermissionDecision, PermissionRequest};
 use bricks_types::*;
 use std::time::Duration;
@@ -61,12 +60,6 @@ pub enum AgentEvent {
         name: String,
         message: String,
     },
-    ToolPermissionCheck {
-        name: String,
-        id: String,
-        level: PermissionLevel,
-    },
-
     // Permission interaction
     PermissionRequired(PermissionRequest),
 

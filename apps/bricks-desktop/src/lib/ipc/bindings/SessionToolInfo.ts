@@ -2,11 +2,10 @@
 
 export type SessionToolInfo = { name: string, description: string, 
 /**
- * Permission level (`none`, `read_only`, `write`, `execute`, `dangerous`).
+ * The group whose rule it follows in the Choose mode.
  */
-level: string, 
+group: import('../engine').ToolGroup, 
 /**
- * What the session's policy decides for it at its declared level
- * (`allow`, `ask`, `deny`), and why.
+ * What the session's policy decides for it, and why.
  */
-decision: string, reason: string, };
+decision: import('../engine').RuleEffect, reason: string, };

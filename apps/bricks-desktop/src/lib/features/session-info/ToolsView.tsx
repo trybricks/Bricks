@@ -1,5 +1,5 @@
-// Tools of the session (`/tools`): name, description, permission level and
-// the decision of the session's permission policy.
+// Tools of the session (`/tools`): name, description, group and the
+// decision of the session's permission policy.
 import { useEffect, useRef, useState } from 'react'
 import { SearchIcon } from 'lucide-react'
 import { ScrollArea } from '$lib/components/ui/scroll-area'
@@ -11,7 +11,8 @@ import { useApp } from '$lib/state/app'
 import { useConversation } from '$lib/state/conversation'
 import type { InspectorState } from '$lib/state/ui'
 import { cn } from '$lib/utils'
-import { decisionLabel, levelLabel, matchesTool } from './format'
+import { effectLabel, groupLabel } from '$lib/features/permissions/policy'
+import { matchesTool } from './format'
 
 // Opened without options: the view shows the conversation on screen.
 export function ToolsView({ args: _args }: { args: InspectorState['args'] }) {
@@ -137,19 +138,19 @@ export function ToolsView({ args: _args }: { args: InspectorState['args'] }) {
                   )}
                 </div>
                 <div className="flex shrink-0 items-center gap-2 pt-0.5 text-caption text-muted-foreground">
-                  <span>{levelLabel(tool.level)}</span>
+                  <span>{groupLabel(tool.group)}</span>
                   <span className="h-2.5 w-px bg-border-strong" aria-hidden="true" />
                   <span
                     title={tool.reason}
                     className={cn(
-                      tool.decision === 'allow'
+                      tool.decision === 'can'
                         ? 'font-medium text-foreground'
-                        : tool.decision === 'deny'
+                        : tool.decision === 'cannot'
                           ? 'font-medium text-destructive'
                           : undefined,
                     )}
                   >
-                    {decisionLabel(tool.decision)}
+                    {effectLabel(tool.decision)}
                   </span>
                 </div>
               </li>

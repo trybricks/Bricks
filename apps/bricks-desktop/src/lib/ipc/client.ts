@@ -33,6 +33,7 @@ import type { ImportedAttachment } from './bindings/ImportedAttachment'
 import type { ResolvedAttachment } from './bindings/ResolvedAttachment'
 import type { SessionItem } from './bindings/SessionItem'
 import type { SessionSearchHit } from './bindings/SessionSearchHit'
+import type { KnownTool } from './bindings/KnownTool'
 import type { PermissionsDefault } from './bindings/PermissionsDefault'
 import type { ComputerUseStatus } from './bindings/ComputerUseStatus'
 import type { ComputerUsePermission } from './bindings/ComputerUsePermission'
@@ -139,6 +140,8 @@ export const keepAwakeSet = (active: boolean) => call<void>('keep_awake_set', { 
 /** Shows the light or the dark icon in the Dock (macOS). */
 export const appIconShow = (dark: boolean) => call<void>('app_icon_show', { dark })
 export const permissionsDefaultGet = () => call<PermissionsDefault>('permissions_default_get')
+/** The tools a default permission rule can name. */
+export const knownTools = () => call<KnownTool[]>('known_tools')
 export const permissionsDefaultSet = (policy: SessionPolicy) =>
   call<void>('permissions_default_set', { policy })
 export const webSearchSettingsGet = () => call<WebSearchSettingsView>('web_search_settings_get')
@@ -341,6 +344,7 @@ export const projectFiles = (projectId: string, query: string, limit = 50, refre
 
 // ─── provider/model editing ─────────────────────────────────────
 
+export type * from './bindings/KnownTool'
 export type * from './bindings/PermissionsDefault'
 export type * from './bindings/ProvidersFile'
 export type * from './bindings/ProviderView'

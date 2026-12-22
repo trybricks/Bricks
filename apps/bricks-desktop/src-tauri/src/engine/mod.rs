@@ -240,6 +240,11 @@ impl AppState {
         self.sessions.lock().get(session_id).cloned()
     }
 
+    /// Every open session.
+    pub(crate) fn open_entries(&self) -> Vec<Arc<OpenSession>> {
+        self.sessions.lock().values().cloned().collect()
+    }
+
     /// The project whose folder is `dir`: the same folder once canonical, or,
     /// for a project whose folder vanished, the same path as recorded.
     pub(crate) fn project_id_of_dir(&self, dir: &Path) -> Option<String> {

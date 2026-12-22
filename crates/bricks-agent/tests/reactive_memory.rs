@@ -8,7 +8,7 @@ use bricks_agent::control::*;
 use bricks_agent::events::AgentEvent;
 use bricks_agent::memory_files::is_memory_update_message;
 use bricks_agent::permission::{
-    CustomRules, PermissionEffect, PermissionProfile, PermissionStore, SessionPolicy,
+    ChooseRules, PermissionMode, PermissionStore, RuleEffect, SessionPolicy,
 };
 use bricks_agent::system_prompt::SystemPromptOptions;
 use bricks_agent::{Agent, AgentBuilder};
@@ -503,7 +503,7 @@ async fn subagent_memory_access_controls_write_edit_and_apply_patch_to_memory_di
     // Use Execute profile so subagent tool writes would otherwise pass unless blocked by memory_access.
     let perm_store = PermissionStore::new(home.join("default-permissions.json"));
     perm_store
-        .set_default(&SessionPolicy::chosen(PermissionProfile::Execute))
+        .set_default(&SessionPolicy::chosen(PermissionMode::Run))
         .unwrap();
     cfg.permissions = Some(perm_store);
 
@@ -617,7 +617,7 @@ async fn readonly_memory_denies_without_prompting_ask_approver_and_custom_deny_h
         .model("test/a")
         .tools(bricks_tools::filesystem())
         .working_dir(&wd)
-        .permission_profile(SessionPolicy::chosen(PermissionProfile::Ask))
+        .permissions(SessionPolicy::chosen(PermissionMode::Ask))
         .permission_policy(CountingApprover(Arc::clone(&asks)))
         .long_term_memory(ltm.clone())
         .memory_access(bricks_agent::agents::MemoryAccess::ReadOnly)
@@ -639,12 +639,12 @@ async fn readonly_memory_denies_without_prompting_ask_approver_and_custom_deny_h
 
     // 2. Root agent with ReadWrite memory under Custom { write: Deny } ("read-only / plan" policy):
     //    Write to MEMORY.md is STILL denied by Custom policy.
-    let custom = CustomRules {
-        write: PermissionEffect::Deny,
+    let custom = ChooseRules {
+        write: RuleEffect::Cannot,
         ..Default::default()
     };
-    let mut policy = SessionPolicy::chosen(PermissionProfile::Custom);
-    policy.custom = custom;
+    let mut policy = SessionPolicy::chosen(PermissionMode::Choose);
+    policy.rules = custom;
 
     let script_custom = Script::new(vec![
         Reply::tool(
@@ -659,7 +659,7 @@ async fn readonly_memory_denies_without_prompting_ask_approver_and_custom_deny_h
         .model("test/a")
         .tools(bricks_tools::filesystem())
         .working_dir(&wd)
-        .permission_profile(policy)
+        .permissions(policy)
         .long_term_memory(ltm)
         .build()
         .unwrap();

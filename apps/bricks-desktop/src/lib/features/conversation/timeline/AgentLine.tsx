@@ -24,7 +24,7 @@ export function AgentLine({ item, conversation }: AgentLineProps) {
   const subscribedAwaitingApproval =
     useConversation(liveConversation, (c) =>
       c.items.some(
-        (i) => i.kind === 'approval' && !i.resolved && i.approval.agent_id === item.agentId,
+        (i) => i.kind === 'approval' && !i.refusedBy && i.approval.agent_id === item.agentId,
       ),
     ) ?? false
 
@@ -34,7 +34,7 @@ export function AgentLine({ item, conversation }: AgentLineProps) {
   const awaitingApproval = liveConversation
     ? subscribedAwaitingApproval
     : (conversation?.items?.some(
-        (i) => i.kind === 'approval' && !i.resolved && i.approval.agent_id === item.agentId,
+        (i) => i.kind === 'approval' && !i.refusedBy && i.approval.agent_id === item.agentId,
       ) ?? false)
 
   const live = agent ? isLive(agent.state) : false

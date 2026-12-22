@@ -103,8 +103,8 @@ async fn run() {
             println!(
                 "      {:<18} {:?} / {:?}",
                 tool.name(),
-                tool.permission_level(),
-                tool.category()
+                tool.category(),
+                ToolGroup::of(tool.category(), false)
             );
         }
         println!();
@@ -271,7 +271,7 @@ async fn run() {
         );
         check!(
             "WebFetch is ReadOnly",
-            wf.permission_level() == PermissionLevel::ReadOnly
+            wf.is_read_only(&serde_json::json!({}), &ctx)
         );
 
         let ws = bricks_tools::web_search::WebSearchTool;
@@ -281,7 +281,7 @@ async fn run() {
         );
         check!(
             "WebSearch is ReadOnly",
-            ws.permission_level() == PermissionLevel::ReadOnly
+            ws.is_read_only(&serde_json::json!({}), &ctx)
         );
         println!();
     }

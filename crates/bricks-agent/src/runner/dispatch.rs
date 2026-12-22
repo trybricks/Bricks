@@ -1,9 +1,9 @@
 //! Decision, hooks and execution of one call.
 
 use bricks_hooks::{Hook, HookAction, HookContext, HookEvent};
-#[cfg(test)]
-use bricks_tools::permissions::PermissionDecision;
-use bricks_tools::permissions::{PermissionPolicy, PermissionRequest};
+use bricks_tools::permissions::{
+    CallFacts, PermissionDecision, PermissionPolicy, PermissionRequest,
+};
 use bricks_tools::preview::{ApprovedState, ChangePreview, is_stale_approval};
 use bricks_tools::{ToolContext, ToolResult};
 use std::sync::Arc;
@@ -49,8 +49,10 @@ impl CallSite<'_> {
 /// What a call came to.
 pub(super) struct CallRun {
     pub(super) result: ToolResult,
-    /// The tool ran (it may have changed files).
+    /// The tool ran.
     pub(super) executed: bool,
+    /// The tool ran and does more than read: it may have changed files.
+    pub(super) acted: bool,
     /// The change the call was approved for, and executed.
     pub(super) change: Option<ChangePreview>,
     /// The effective/repaired input used for this call.
@@ -64,6 +66,7 @@ impl CallRun {
         Self {
             result,
             executed: false,
+            acted: false,
             change: None,
             final_input,
             post_hook_messages: Vec::new(),
@@ -190,8 +193,10 @@ pub(super) async fn decide_and_run(
     let mut hooked = false;
     let mut reapproved_after_stale = false;
     let mut stale_rounds = 0u32;
+    let mut call = Classified::of(tool, &input, site.tool_ctx);
     while stale_rounds < MAX_DECISION_ROUNDS {
-        let (approved, decide_reapproved) = match decide(site, tool, tool_name, &input).await {
+        let (approved, decide_reapproved) = match decide(site, tool, tool_name, &input, &call).await
+        {
             Decided::Run {
                 preview,
                 reapproved,
@@ -223,6 +228,7 @@ pub(super) async fn decide_and_run(
                     {
                         input = bricks_tools::tool_feedback::repair_tool_input(&schema, &candidate)
                             .unwrap_or(candidate);
+                        call = Classified::of(tool, &input, site.tool_ctx);
                         hooked = false;
                         reapproved_after_stale = false;
                         continue;
@@ -259,6 +265,7 @@ pub(super) async fn decide_and_run(
                 // Other input, other call: decided again, even when its file
                 // changes look the same.
                 input = effective;
+                call = Classified::of(tool, &input, site.tool_ctx);
                 hooked = true;
                 continue;
             }
@@ -274,7 +281,7 @@ pub(super) async fn decide_and_run(
                 state
             });
         }
-        let result = execute_admitted(tool, effective.clone(), &exec_ctx).await;
+        let result = execute_admitted(tool, effective.clone(), &exec_ctx, call.writes).await;
         if is_stale_approval(&result) {
             input = effective;
             reapproved_after_stale = true;
@@ -301,6 +308,7 @@ pub(super) async fn decide_and_run(
             {
                 input = bricks_tools::tool_feedback::repair_tool_input(&schema, &candidate)
                     .unwrap_or(candidate);
+                call = Classified::of(tool, &input, site.tool_ctx);
                 hooked = false;
                 reapproved_after_stale = false;
                 continue;
@@ -311,6 +319,7 @@ pub(super) async fn decide_and_run(
         return CallRun {
             result,
             executed: true,
+            acted: !call.is_read_only,
             change: approved,
             final_input: effective,
             post_hook_messages,
@@ -323,6 +332,26 @@ pub(super) async fn decide_and_run(
         ),
         input,
     )
+}
+
+/// What a call does, worked out once for its input.
+struct Classified {
+    is_read_only: bool,
+    catastrophe: Option<String>,
+    /// It acts in the workspace: not a read, nor a tool that manages
+    /// sub-agents.
+    writes: bool,
+}
+
+impl Classified {
+    fn of(tool: &dyn bricks_tools::Tool, input: &serde_json::Value, ctx: &ToolContext) -> Self {
+        let is_read_only = tool.is_read_only(input, ctx);
+        Self {
+            is_read_only,
+            catastrophe: tool.catastrophe_guard(input),
+            writes: !is_read_only && !crate::subagent::DELEGATION_TOOLS.contains(&tool.name()),
+        }
+    }
 }
 
 /// What deciding a call came to.
@@ -344,96 +373,109 @@ enum Decided {
 
 /// The decision on a call, and the change it was given for.
 ///
-/// The preview is computed without writing. If the files it describes move on
-/// while the decision is pending, the preview is computed again and asked
-/// again, up to [`MAX_DECISION_ROUNDS`].
+/// The policy speaks first: a refusal stops there, and a call that can run
+/// is not described to anyone. The preview is computed without writing. If
+/// the files it describes move on while a person answers, the preview is
+/// computed again and asked again, up to [`MAX_DECISION_ROUNDS`].
 async fn decide(
     site: &CallSite<'_>,
     tool: &dyn bricks_tools::Tool,
     tool_name: &str,
     input: &serde_json::Value,
+    call: &Classified,
 ) -> Decided {
-    if let Some(reason) = memory_write_denial(tool, input, site.tool_ctx, None) {
+    let settled = site.permissions.settle(&CallFacts {
+        tool_name,
+        tool_input: input,
+        category: tool.category(),
+        is_read_only: call.is_read_only,
+        catastrophe: call.catastrophe.as_deref(),
+        agent_id: None,
+    });
+    if let Some(PermissionDecision::Deny(reason)) = settled {
         return Decided::Denied(reason);
     }
-    let mut description = format!("Execute tool '{}'", tool_name);
+    let preview = tool.preview(input, site.tool_ctx).await;
+    if call.writes
+        && let Some(reason) = memory_write_denial(input, site.tool_ctx, preview.as_ref())
+    {
+        return Decided::Denied(reason);
+    }
+    // The tool would refuse it: nothing to approve, and nothing the policy
+    // refused.
+    let refused = |p: &Option<ChangePreview>| {
+        p.as_ref()
+            .and_then(|p| p.refusal.as_ref())
+            .map(|reason| Decided::NotRun(format!("{reason}\nNothing was written.")))
+    };
+    if let Some(not_run) = refused(&preview) {
+        return not_run;
+    }
+    if settled.is_some() {
+        return Decided::Run {
+            preview,
+            reapproved: false,
+        };
+    }
+
+    let mut description = format!("Execute tool '{tool_name}'");
     if let Some(details) = tool.permission_details(input, site.tool_ctx).await {
         description.push('\n');
         description.push_str(&details);
     }
-    let mut preview = tool.preview(input, site.tool_ctx).await;
+    let mut request = PermissionRequest {
+        tool_name: tool_name.to_string(),
+        tool_input: input.clone(),
+        is_read_only: call.is_read_only,
+        catastrophe: call.catastrophe.clone(),
+        category: tool.category(),
+        description,
+        id: site.tool_id.to_string(),
+        preview,
+        agent_id: None,
+        policy_revision: None,
+    };
     let mut stale_rounds = 0;
     loop {
-        if let Some(reason) = preview.as_ref().and_then(|p| p.refusal.clone()) {
-            // The tool would refuse it: nothing to approve, and nothing the
-            // policy refused.
-            return Decided::NotRun(format!("{reason}\nNothing was written."));
-        }
-        if let Some(reason) = memory_write_denial(tool, input, site.tool_ctx, preview.as_ref()) {
+        if let PermissionDecision::Deny(reason) = site.permissions.check(&request).await {
             return Decided::Denied(reason);
         }
-        let request = PermissionRequest {
-            tool_name: tool_name.to_string(),
-            tool_input: input.clone(),
-            permission_level: tool.permission_level_for_ctx(input, site.tool_ctx),
-            category: tool.category(),
-            description: description.clone(),
-            id: site.tool_id.to_string(),
-            preview: preview.clone(),
-            agent_id: None,
-            policy_revision: None,
+        let Some(Err(changed)) = request.preview.as_ref().map(|p| p.check_current()) else {
+            return Decided::Run {
+                preview: request.preview,
+                reapproved: stale_rounds > 0,
+            };
         };
-        let decision = site.permissions.check(&request).await;
-        let approval = super::tool_approval::classify_decision(&decision);
-        let allowed = matches!(
-            approval,
-            super::tool_approval::ToolApprovalDecision::Approved
-        );
-        match preview.as_ref().map(|p| p.check_current()) {
-            Some(Err(changed)) if allowed => {
-                stale_rounds += 1;
-                if stale_rounds >= MAX_DECISION_ROUNDS {
-                    return Decided::NotRun(format!(
-                        "{} changed on disk while the change was awaiting approval; \
-                         nothing was written. Read the file again and retry.",
-                        changed.join(", ")
-                    ));
-                }
-                preview = tool.preview(input, site.tool_ctx).await;
-            }
-            _ => {
-                return match approval {
-                    super::tool_approval::ToolApprovalDecision::Denied { reason } => {
-                        Decided::Denied(reason)
-                    }
-                    super::tool_approval::ToolApprovalDecision::Approved
-                    | super::tool_approval::ToolApprovalDecision::NotApplicable => Decided::Run {
-                        preview,
-                        reapproved: stale_rounds > 0,
-                    },
-                    super::tool_approval::ToolApprovalDecision::UserApproval => {
-                        Decided::Denied("tool call requires explicit per-call user approval".into())
-                    }
-                };
-            }
+        stale_rounds += 1;
+        if stale_rounds >= MAX_DECISION_ROUNDS {
+            return Decided::NotRun(format!(
+                "{} changed on disk while the change was awaiting approval; \
+                 nothing was written. Read the file again and retry.",
+                changed.join(", ")
+            ));
+        }
+        request.preview = tool.preview(input, site.tool_ctx).await;
+        if call.writes
+            && let Some(reason) =
+                memory_write_denial(input, site.tool_ctx, request.preview.as_ref())
+        {
+            return Decided::Denied(reason);
+        }
+        if let Some(not_run) = refused(&request.preview) {
+            return not_run;
         }
     }
 }
 
-/// Run a tool, enforcing isolated worktree read-only boundaries for
-/// writing calls (`write`, `execute`, `dangerous`, `forbidden`) other than
-/// delegation tools. Shared-workspace calls execute concurrently without a
-/// workspace-wide writer lock.
+/// Run a decided call; one that `writes` stays out of the other agents'
+/// worktrees, which are read-only for it. Shared-workspace calls execute
+/// concurrently without a workspace-wide writer lock.
 async fn execute_admitted(
     tool: &dyn bricks_tools::Tool,
     input: serde_json::Value,
     ctx: &ToolContext,
+    writes: bool,
 ) -> ToolResult {
-    use bricks_tools::PermissionLevel as L;
-    let writes = matches!(
-        tool.permission_level_for_ctx(&input, ctx),
-        L::Write | L::Execute | L::Dangerous | L::Forbidden
-    ) && !crate::subagent::DELEGATION_TOOLS.contains(&tool.name());
     if writes && let Some(other) = another_agents_worktree(&input, ctx) {
         return ToolResult::error(format!(
             "`{}` is in {other}'s worktree: another agent's worktree is read-only for you \
@@ -441,26 +483,16 @@ async fn execute_admitted(
             other_path(&input, ctx).unwrap_or_default()
         ));
     }
-    if let Some(reason) = memory_write_denial(tool, &input, ctx, None) {
-        return ToolResult::error(format!("Permission denied: {reason}"));
-    }
     tool.execute(input, ctx).await
 }
 
+/// Why a writing call may not touch the long-term memory it targets, by the
+/// paths it names or the files of its preview.
 fn memory_write_denial(
-    tool: &dyn bricks_tools::Tool,
     input: &serde_json::Value,
     ctx: &ToolContext,
     preview: Option<&ChangePreview>,
 ) -> Option<String> {
-    use bricks_tools::PermissionLevel as L;
-    let writes = matches!(
-        tool.permission_level_for_ctx(input, ctx),
-        L::Write | L::Execute | L::Dangerous | L::Forbidden
-    ) && !crate::subagent::DELEGATION_TOOLS.contains(&tool.name());
-    if !writes {
-        return None;
-    }
     let guard = ctx
         .extensions
         .get::<crate::memory_files::MemoryWriteGuard>()?;
@@ -545,7 +577,7 @@ mod tests {
     use crate::agents::spawn::{AgentIdentity, SpawnInfo};
     use crate::agents::workspace::WorkspaceManager;
     use async_trait::async_trait;
-    use bricks_tools::{CostTracker, Extensions, PermissionLevel, Tool};
+    use bricks_tools::{CostTracker, Extensions, Tool};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
@@ -553,15 +585,13 @@ mod tests {
 
     /// A tool that touches no disk: it counts the calls it was let run.
     struct Fake {
-        level: PermissionLevel,
         calls: Arc<AtomicUsize>,
     }
 
-    fn fake(level: PermissionLevel) -> (Fake, Arc<AtomicUsize>) {
+    fn fake() -> (Fake, Arc<AtomicUsize>) {
         let calls = Arc::new(AtomicUsize::new(0));
         (
             Fake {
-                level,
                 calls: Arc::clone(&calls),
             },
             calls,
@@ -578,9 +608,6 @@ mod tests {
         }
         fn input_schema(&self) -> serde_json::Value {
             serde_json::json!({"type": "object"})
-        }
-        fn permission_level(&self) -> PermissionLevel {
-            self.level
         }
         async fn execute(&self, _input: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
             self.calls.fetch_add(1, Ordering::SeqCst);
@@ -677,11 +704,12 @@ mod tests {
             ("sub_0000", "worktree", &me),
             ("sub_0001", "worktree", &other),
         ]);
-        let (tool, calls) = fake(PermissionLevel::Write);
+        let (tool, calls) = fake();
         let r = execute_admitted(
             &tool,
             write_to(&other.join("src/lib.rs")),
             &ctx(&rt, &me, Some("sub_0000"), None),
+            true,
         )
         .await;
         assert!(r.is_error, "{}", r.content);
@@ -696,6 +724,7 @@ mod tests {
             &tool,
             write_to(&other.join("src/lib.rs")),
             &ctx(&rt, base.path(), None, None),
+            true,
         )
         .await;
         assert!(r.is_error, "{}", r.content);
@@ -709,11 +738,12 @@ mod tests {
             ("sub_0000", "worktree", &me),
             ("sub_0001", "worktree", &base.path().join("wt_sub_0001")),
         ]);
-        let (tool, calls) = fake(PermissionLevel::Write);
+        let (tool, calls) = fake();
         let own = execute_admitted(
             &tool,
             write_to(&me.join("src/lib.rs")),
             &ctx(&rt, &me, Some("sub_0000"), None),
+            true,
         )
         .await;
         assert!(!own.is_error, "{}", own.content);
@@ -721,6 +751,7 @@ mod tests {
             &tool,
             write_to(&plain.join("notes.md")),
             &ctx(&rt, &me, Some("sub_0000"), None),
+            true,
         )
         .await;
         assert!(!outside.is_error, "{}", outside.content);
@@ -735,11 +766,12 @@ mod tests {
             ("sub_0000", "worktree", &me),
             ("sub_0001", "worktree", &other),
         ]);
-        let (tool, calls) = fake(PermissionLevel::ReadOnly);
+        let (tool, calls) = fake();
         let r = execute_admitted(
             &tool,
             write_to(&other.join("src/lib.rs")),
             &ctx(&rt, &me, Some("sub_0000"), None),
+            false,
         )
         .await;
         assert!(!r.is_error, "{}", r.content);
@@ -758,17 +790,19 @@ mod tests {
         let s1 = scheduler.acquire(&cancel, || {}).await.unwrap();
         let l0 = ActivityLease::new(Arc::clone(&scheduler), s0, cancel.clone());
         let l1 = ActivityLease::new(Arc::clone(&scheduler), s1, cancel.clone());
-        let (write, calls) = fake(PermissionLevel::Write);
+        let (write, calls) = fake();
         let r0 = execute_admitted(
             &write,
             write_to(&me.join("a.rs")),
             &ctx(&rt, &me, Some("sub_0000"), Some(Arc::clone(&l0))),
+            true,
         )
         .await;
         let r1 = execute_admitted(
             &write,
             write_to(&me.join("b.rs")),
             &ctx(&rt, &me, Some("sub_0001"), Some(Arc::clone(&l1))),
+            true,
         )
         .await;
         assert!(!r0.is_error, "{}", r0.content);
@@ -787,12 +821,13 @@ mod tests {
             ("sub_0000", "worktree", &me),
             ("sub_0001", "worktree", &other),
         ]);
-        let (tool, calls) = fake(PermissionLevel::Write);
+        let (tool, calls) = fake();
         let escaping = me.join("../wt_sub_0001/src/lib.rs");
         let r = execute_admitted(
             &tool,
             write_to(&escaping),
             &ctx(&rt, &me, Some("sub_0000"), None),
+            true,
         )
         .await;
         assert!(r.is_error, "{}", r.content);

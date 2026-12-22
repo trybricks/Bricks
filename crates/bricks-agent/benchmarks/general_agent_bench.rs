@@ -24,7 +24,7 @@ use async_trait::async_trait;
 use bricks_agent::Agent;
 use bricks_provider::{CompletionRequest, CompletionStream, Provider};
 use bricks_tools::permissions::AllowAll;
-use bricks_tools::{PermissionLevel, Tool, ToolCategory, ToolContext, ToolResult};
+use bricks_tools::{Tool, ToolCategory, ToolContext, ToolResult};
 use bricks_types::*;
 use serde::Serialize;
 use serde_json::json;
@@ -317,8 +317,8 @@ impl Tool for EchoTool {
     fn description(&self) -> &str {
         "Return the input text unchanged."
     }
-    fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::None
+    fn is_read_only(&self, _input: &serde_json::Value, _ctx: &bricks_tools::ToolContext) -> bool {
+        true
     }
     fn category(&self) -> ToolCategory {
         ToolCategory::Custom

@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import { Conversation, type ToolItem } from '../../src/lib/state/conversation';
 import { contextLine } from '../../src/lib/features/context/contextView';
-import { approvalTrace, formatToolDuration, toolLineState } from '../../src/lib/features/conversation/timeline/toolLine';
+import { refusalTrace, formatToolDuration, toolLineState } from '../../src/lib/features/conversation/timeline/toolLine';
 import type { ApprovalRequest } from '../../src/lib/ipc/engine';
 import { EnvelopeFeed, PROJECT_ID, T0, openedSession, snapshot } from './fixtures';
 
@@ -79,7 +79,7 @@ describe('tool line facts from the reducer', () => {
 });
 
 describe('resolved approval from the reducer', () => {
-	it('a request resolved by the person is one trace line', () => {
+	it('a request refused by the person is one trace line', () => {
 		const { conv, feed } = openRun();
 		conv.apply(feed.next({ type: 'approval_requested', approval: WRITE_REQUEST }));
 		conv.apply(
@@ -92,8 +92,25 @@ describe('resolved approval from the reducer', () => {
 			})
 		);
 		const item = conv.items.find((i) => i.kind === 'approval');
-		expect(item && item.kind === 'approval' ? item.resolved : undefined).toEqual({ decision: 'deny', by: 'user' });
-		expect(approvalTrace('Write', { decision: 'deny', by: 'user' })).toBe('Refusé · Write · par vous');
+		expect(item && item.kind === 'approval' ? item.refusedBy : undefined).toBe('user');
+		expect(refusalTrace('Write', 'user')).toBe('Refusé · Write · par vous');
+		expect(conv.approvals.has('ap-1')).toBe(false);
+	});
+
+	it('a request the person allowed leaves no trace', () => {
+		const { conv, feed } = openRun();
+		conv.apply(feed.next({ type: 'approval_requested', approval: WRITE_REQUEST }));
+		const others = conv.items.filter((i) => i.kind !== 'approval');
+		conv.apply(
+			feed.next({
+				type: 'approval_resolved',
+				approval_id: 'ap-1',
+				tool_call_id: 'tc-w',
+				decision: 'allow',
+				by: 'user'
+			})
+		);
+		expect(conv.items).toEqual(others);
 		expect(conv.approvals.has('ap-1')).toBe(false);
 	});
 
@@ -101,7 +118,7 @@ describe('resolved approval from the reducer', () => {
 		const { conv, feed } = openRun();
 		conv.apply(feed.next({ type: 'approval_requested', approval: WRITE_REQUEST }));
 		const item = conv.items.find((i) => i.kind === 'approval');
-		expect(item && item.kind === 'approval' ? item.resolved : 'missing').toBeUndefined();
+		expect(item && item.kind === 'approval' ? item.refusedBy : 'missing').toBeUndefined();
 		expect(conv.approvals.has('ap-1')).toBe(true);
 	});
 });

@@ -941,12 +941,12 @@ impl JobToolRawInput {
     }
 }
 
-fn classify_job_permission(input: &Value) -> PermissionLevel {
-    match input.get("action").and_then(|v| v.as_str()) {
-        Some("list" | "status" | "output") | None => PermissionLevel::ReadOnly,
-        Some("send_input" | "stop") => PermissionLevel::Execute,
-        Some(_) => PermissionLevel::Execute,
-    }
+/// `list`, `status` and `output` (or no action) only look.
+fn only_looks(input: &Value) -> bool {
+    matches!(
+        input.get("action").and_then(|v| v.as_str()),
+        Some("list" | "status" | "output") | None
+    )
 }
 
 #[async_trait]
@@ -968,16 +968,12 @@ impl Tool for JobTool {
          `stop`: terminate `job_id` (TERM then KILL, idempotent)."
     }
 
-    fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::Execute
-    }
-
-    fn permission_level_for(&self, input: &Value) -> PermissionLevel {
-        classify_job_permission(input)
+    fn is_read_only(&self, input: &Value, _ctx: &ToolContext) -> bool {
+        only_looks(input)
     }
 
     fn is_concurrent_safe(&self, input: &Value) -> bool {
-        self.permission_level_for(input) == PermissionLevel::ReadOnly
+        only_looks(input)
     }
 
     fn category(&self) -> ToolCategory {

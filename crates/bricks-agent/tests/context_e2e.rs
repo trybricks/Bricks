@@ -659,8 +659,12 @@ async fn a_reduced_tool_output_can_be_read_back_from_the_store() {
         fn description(&self) -> &str {
             "fake shell"
         }
-        fn permission_level(&self) -> bricks_tools::PermissionLevel {
-            bricks_tools::PermissionLevel::None
+        fn is_read_only(
+            &self,
+            _input: &serde_json::Value,
+            _ctx: &bricks_tools::ToolContext,
+        ) -> bool {
+            true
         }
         fn category(&self) -> bricks_tools::ToolCategory {
             bricks_tools::ToolCategory::Shell
@@ -803,8 +807,8 @@ impl bricks_tools::Tool for LongFailingBash {
     fn description(&self) -> &str {
         "fake shell"
     }
-    fn permission_level(&self) -> bricks_tools::PermissionLevel {
-        bricks_tools::PermissionLevel::None
+    fn is_read_only(&self, _input: &serde_json::Value, _ctx: &bricks_tools::ToolContext) -> bool {
+        true
     }
     fn category(&self) -> bricks_tools::ToolCategory {
         bricks_tools::ToolCategory::Shell

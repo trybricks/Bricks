@@ -1,6 +1,6 @@
 ---
 title: Built-in Tools Reference
-description: "Complete reference for the built-in tools: input schemas, permission levels, and usage notes."
+description: "Complete reference for the built-in tools: input schemas, permission groups, and usage notes."
 ---
 
 import { TypeTable } from 'fumadocs-ui/components/type-table';
@@ -32,7 +32,7 @@ built with a session's registry puts it on that registry; see
 
 Read a text file, a native document (`PDF`, `DOCX`, `ODT`, `XLSX`, `XLS`, `XLSB`, `ODS`, `PPTX` up to 50 MB), an image (`PNG`, `JPEG`, `GIF`, `WebP`), or a video (`MP4`, `MOV`, `WebM`, `AVI` up to 20 MB). For text files, returns content with line numbers. For native documents, `bricks-docs` extracts Markdown in pure Rust with zero external runtimes and supports slicing via `pages`, `sheet`, `range`, or `slides`. For images, the format is detected from the file's bytes, and inputs up to 20 MiB are adaptively resized and compressed via `bricks_tools::image_prep` so the model receives an image within 3,750,000 raw bytes and 2,000 pixels on a side (see [Multimodal Input](/docs/multimodal#images-returned-by-tools)). A relative `file_path` resolves against the working directory.
 
-**Permission:** ReadOnly
+**Permission:** Read
 
 <TypeTable
   type={{
@@ -196,7 +196,7 @@ Create or edit office and PDF documents in pure Rust via `bricks-docs` with zero
 
 Count the code, comment and blank lines of a file or a directory tree, in total, per language, per directory, or per file (`kodestats 0.3.1`, in process, no external program). The walk follows `.gitignore`, `.ignore`, `.kodestatsignore` and `.tokeignore`, nested (also under `tracked_only`, `changed`, and `git_ref`), counts hidden files, and leaves out paths marked `linguist-generated`, `linguist-vendored`, or `linguist-documentation` in `.gitattributes`. Directory links are not followed.
 
-**Permission:** ReadOnly
+**Permission:** Read
 
 <TypeTable
   type={{
@@ -288,7 +288,7 @@ A `.kodestatsignore` (or `.tokeignore`) file at the root of the tree, using `.gi
 
 Execute a shell command or manage background jobs started with `background: true`. Each command runs in its own process, started from the session's state. When a `run` ends normally, its working directory, exported variables, functions and aliases persist for the next calls; commands of a session run side by side. `Glob` and `Grep` are removed: Bricks Desktop bundles `ripgrep 16.0.0` (`rg`) for file and text search (`rg --files -g '<pattern>'`, `rg -n -- '<pattern>' <dir>`).
 
-**Permission:** ReadOnly for safe foreground commands and `list`, `status`, `output`, `wait`; Execute for `stop` and other commands.
+**Permission:** Read for a foreground command whose programs all only read, and for `list`, `status` and `output`; Execute for `stop` and any other command. An obvious accident (deleting the root or home folder, a raw disk operation, a fork bomb) is refused in every mode.
 
 <TypeTable
   type={{
@@ -351,7 +351,7 @@ Unknown fields, fields outside their allowed action, calls with neither `action`
 
 Execute a PowerShell command. Uses `pwsh` on macOS/Linux.
 
-**Permission:** Execute
+**Permission:** Read for a command that only reads, Execute for any other. An obvious accident is refused in every mode.
 
 <TypeTable
   type={{
@@ -376,7 +376,7 @@ Execute a PowerShell command. Uses `pwsh` on macOS/Linux.
 
 Fetch a URL and return readable text. HTML is converted to plain text via `html2text`.
 
-**Permission:** ReadOnly
+**Permission:** Web. It only reads, so the Ask mode runs it.
 
 <TypeTable
   type={{
@@ -397,7 +397,7 @@ Fetch a URL and return readable text. HTML is converted to plain text via `html2
 
 Search the web. DuckDuckGo is used by default, with no key. A keyed provider (Brave, Tavily or Exa) is used only when `[web.search]` in `bricks.toml` names it; its key is read from the variable named by `api_key_env`, never written in the file.
 
-**Permission:** ReadOnly
+**Permission:** Web. It only reads, so the Ask mode runs it.
 
 <TypeTable
   type={{
@@ -420,7 +420,7 @@ Search the web. DuckDuckGo is used by default, with no key. A keyed provider (Br
 
 Create and update the plan of the conversation: the complete list of its steps, with status tracking. The plan is kept with the conversation (`plan.json` in its files folder), shown to the user, and restored when the conversation is reopened.
 
-**Permission:** None
+**Permission:** Read
 
 <TypeTable
   type={{
@@ -459,7 +459,7 @@ Available profiles (`general`, `explore`, plus custom `.bricks/agents/*.md` and 
 
 Sub-agents always run in parallel. `Agent` returns their ids at once; `Managent wait` and `result` give the results.
 
-**Permission:** `Agent`: Execute. Allowing it allows that delegation only. A child's own calls follow the same policy: a call the policy would ask is allowed for the child, because launching it was the approval, while refusals still hold. A profile's `permissions` can narrow this (see `docs/agents.md` in the repository). `Managent`: ReadOnly for `list`, `status`, `result`, `wait`, `inspect_changes`, and `check_changes`; Execute for `resume`, `cancel`, and `rebase_changes` with `verify_cmd`; Write for `apply_changes`, `discard_changes`, and `rebase_changes` without `verify_cmd`. `Messagent`: ReadOnly.
+**Permission:** `Agent`: Execute, so the Ask mode asks before each launch. Your answer covers that call only. A child's own calls follow the same policy: a call the policy would request runs for the child, because launching it was the approval, while refusals still hold. A profile's `permissions` can narrow this (see `docs/agents.md` in the repository). `Managent`: Read for `list`, `status`, `result`, `wait`, `inspect_changes`, and `check_changes`; Execute for `resume`, `cancel`, `rebase_changes`, `apply_changes`, and `discard_changes`. `resume` follows the stricter of the `Agent` and `Managent` rules. `Messagent`: Read.
 
 The `Managent` actions, by their parameters:
 
@@ -473,7 +473,7 @@ The `Managent` actions, by their parameters:
 | `cancel` | `agent_id` | requests cancellation of `agent_id` and its descendants |
 | `inspect_changes` | `changeset_id` or `agent_id` | shows changed files and patch diff for an isolated worktree ChangeSet |
 | `check_changes` | `changeset_id` or `agent_id` | checks whether the ChangeSet applies cleanly without writing files |
-| `rebase_changes` | `changeset_id` or `agent_id`, optional `verify_cmd` | rebases the ChangeSet onto `HEAD` in a temporary worktree and optionally runs `verify_cmd` |
+| `rebase_changes` | `changeset_id` or `agent_id`, optional `verify_cmd` | rebases the ChangeSet onto `HEAD` in a temporary worktree and optionally runs `verify_cmd`, which the safety guard checks first |
 | `apply_changes` | `changeset_id` or `agent_id` | applies the ChangeSet to the working tree without committing |
 | `discard_changes` | `changeset_id` or `agent_id` | discards the ChangeSet and removes its worktree while keeping its patch record |
 
@@ -485,7 +485,7 @@ Team mail between the agents of a session: `send`, `read` (new messages, or the 
 
 Recipients read a message between two turns, after the tool calls of the turn in progress; a message never interrupts a running command. A message does not restart an ended sub-agent. Refusals are explicit (unknown recipient, empty content, over 16 KiB, 32 messages already waiting for a recipient); nothing is reported as sent when it was not. Without an agent runtime in the session, nothing is sent or read.
 
-**Permission:** ReadOnly
+**Permission:** Read
 
 <TypeTable
   type={{
@@ -521,7 +521,7 @@ Recipients read a message between two turns, after the tool calls of the turn in
 
 Activates an [Agent Skill](https://agentskills.io/specification) (reads its full instructions), lists the skills the agent may activate, locates one of a skill's files, checks a skill folder (`validate`) or installs one in Bricks' store (`install`). Activating runs nothing and grants no permission. Present only on agents built with a skills service (`AgentBuilder::skills`; Bricks Desktop configures this automatically).
 
-**Permission:** ReadOnly, except `install`, which writes in the store and asks the write permission.
+**Permission:** Read, except `install`, which writes in the store and is in the Execute group.
 
 <TypeTable
   type={{
@@ -554,7 +554,7 @@ See `docs/skills.md` in the repository for sources, the store, activation, withd
 
 Search or paginate through the session's unreduced `raw_history` and pre-compaction `snapshots` without making secondary LLM calls. Mounted automatically by `Agent::builder().build()` unless already present in the tool list.
 
-**Permission:** ReadOnly
+**Permission:** Read
 
 <TypeTable
   type={{
@@ -611,9 +611,11 @@ Search or paginate through the session's unreduced `raw_history` and pre-compact
 
 ## Permission Summary
 
-| Level | Tools |
+The group decides which rule a call follows in the Choose mode. The Ask mode runs every call that only reads and asks about the rest. See [Permissions](/docs/api-tools#permissions).
+
+| Group | Tools |
 |-------|-------|
-| **None** (1) | TodoWrite |
-| **ReadOnly** (7) | Read, CodeStats, WebFetch, WebSearch, ReadSessionHistory, Skill (ReadOnly except `install`), Messagent |
-| **Write** (4) | Write, Edit, apply_patch, DocBuild |
-| **Execute** (2) | Bash (ReadOnly for safe foreground commands and `list`, `status`, `output`, `wait`), PowerShell (when available) |
+| **Read** | Read, CodeStats, TodoWrite, ReadSessionHistory, Messagent, Skill (except `install`), Bash and PowerShell commands that only read, Managent actions that only read |
+| **Write** | Write, Edit, apply_patch, DocBuild |
+| **Execute** | Bash, PowerShell (when available), Agent, Managent actions that change something, Skill `install` |
+| **Web** | WebFetch, WebSearch (both only read) |

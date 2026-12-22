@@ -29,8 +29,8 @@ impl Tool for WordCountTool {
     fn description(&self) -> &str {
         "Count the number of words, lines, and characters in the given text."
     }
-    fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::None
+    fn is_read_only(&self, _input: &serde_json::Value, _ctx: &bricks_tools::ToolContext) -> bool {
+        true
     }
     fn category(&self) -> ToolCategory {
         ToolCategory::Custom
@@ -84,8 +84,8 @@ impl Tool for KvLookupTool {
     fn description(&self) -> &str {
         "Look up a value by key from the key-value store. Returns the value or 'not found'."
     }
-    fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::ReadOnly
+    fn is_read_only(&self, _input: &serde_json::Value, _ctx: &bricks_tools::ToolContext) -> bool {
+        true
     }
 
     fn input_schema(&self) -> serde_json::Value {

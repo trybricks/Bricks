@@ -1,10 +1,10 @@
 // One trace line per tool call (its title says what it does or did), and the
-// one-line trace of a resolved approval. Shared by the timeline and the
+// one-line trace of a refused approval. Shared by the timeline and the
 // sub-agent lines. Pure functions only.
 
 import { t } from '$lib/i18n/i18n';
-import { DECIDED_BY_LABEL, DECISION_LABEL, formatDuration, formatToolName } from '../format';
-import type { DecidedBy, Decision } from '$lib/ipc/engine';
+import { DECIDED_BY_LABEL, formatDuration, formatToolName } from '../format';
+import type { DecidedBy } from '$lib/ipc/engine';
 import type { MessageKey } from '$lib/i18n/messages/en';
 
 /** What the line says about a call. */
@@ -154,13 +154,7 @@ export function formatToolDuration(ms: number | undefined): string | null {
 	return formatDuration(ms);
 }
 
-/**
- * The trace that replaces a resolved approval: `Autorisé · Bash · par vous`. Conversations
- * stored before answers covered one call only may carry other values: shown as allowed.
- */
-export function approvalTrace(tool: string, resolved: { decision: Decision; by: DecidedBy }): string {
-	const label = formatToolName(tool);
-	const decision = DECISION_LABEL[resolved.decision] ?? DECISION_LABEL.allow;
-	const by = DECIDED_BY_LABEL[resolved.by];
-	return by ? `${decision} · ${label} · ${by}` : `${decision} · ${label}`;
+/** A refused approval in one line: the tool, and who refused it. */
+export function refusalTrace(tool: string, by: DecidedBy): string {
+	return `${t('common.refused2')} · ${formatToolName(tool)} · ${DECIDED_BY_LABEL[by]}`;
 }

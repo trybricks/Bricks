@@ -43,8 +43,8 @@ The model `acme/fast` is declared in `~/.bricks/providers.toml`. The
   `anthropic_messages`), configured in a file with limits, prices and reasoning
   profiles.
 - **Tools.** File reading and editing, pure-Rust native document reading (`Read`) and creation/editing (`DocBuild`) via `bricks-docs`, adaptive image compression (`image_prep`), search, shell commands with background jobs, web search and fetching, `CodeStats`, and planning (`TodoWrite`). The library chooses the set; a session of the frontends gets the coding set.
-- **Approvals.** One policy in `bricks.toml` for every frontend. File changes
-  are shown as a diff first.
+- **Permissions.** Each session has one policy (Ask, Run or Choose), decided by
+  one engine for every frontend. File changes are shown as a diff first.
 - **Memory and skills.** Session storage and resumption, long-term notes kept
   as Markdown files (opt-in), and Agent Skills in the `SKILL.md` format.
 - **MCP.** A client over stdio and Streamable HTTP.

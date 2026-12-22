@@ -8,7 +8,7 @@
 //!   a policy, and loses the key on the next save.
 
 use bricks_agent::permission::{
-    CustomRules, PermissionEffect, PermissionProfile, PermissionStore, SessionPolicy,
+    ChooseRules, PermissionMode, PermissionStore, RuleEffect, SessionPolicy,
 };
 use bricks_desktop_lib::contract::{Preferences, Theme};
 use bricks_desktop_lib::services::prefs::PrefsStore;
@@ -25,24 +25,21 @@ fn the_default_policy_is_chosen_once_and_read_at_every_start() {
     assert_eq!(store.initial_policy(), SessionPolicy::unchosen());
 
     store
-        .set_default(&SessionPolicy::chosen(PermissionProfile::Execute))
+        .set_default(&SessionPolicy::chosen(PermissionMode::Run))
         .unwrap();
     // The next start: a new store on the same home.
     let next_start = PermissionStore::in_home(home.path());
     let kept = next_start.initial_policy();
-    assert_eq!(kept.profile, PermissionProfile::Execute);
+    assert_eq!(kept.mode, PermissionMode::Run);
     assert!(kept.chosen, "a saved default is a choice");
 
     // A new choice replaces it; the next start reads that one.
-    let mut custom = SessionPolicy::chosen(PermissionProfile::Custom);
-    custom
-        .custom
-        .tools
-        .insert("Bash".into(), PermissionEffect::Deny);
-    next_start.set_default(&custom).unwrap();
+    let mut choose = SessionPolicy::chosen(PermissionMode::Choose);
+    choose.rules.tools.insert("bash".into(), RuleEffect::Cannot);
+    next_start.set_default(&choose).unwrap();
     assert_eq!(
         PermissionStore::in_home(home.path()).initial_policy(),
-        custom
+        choose
     );
 }
 
@@ -62,28 +59,57 @@ fn an_unreadable_default_file_is_an_error_and_new_sessions_ask() {
     );
 }
 
+/// No former format is converted: a file written before the Ask, Run and
+/// Choose modes is unreadable, whatever it allowed, and a new choice replaces
+/// it.
 #[test]
-fn a_custom_default_round_trips_with_its_rules() {
+fn a_default_in_the_former_format_is_not_converted() {
     let home = tempfile::tempdir().unwrap();
     let store = PermissionStore::in_home(home.path());
-    let mut policy = SessionPolicy::chosen(PermissionProfile::Custom);
-    policy.custom = CustomRules {
-        read: PermissionEffect::Allow,
-        write: PermissionEffect::Deny,
-        execute: PermissionEffect::Ask,
-        network: PermissionEffect::Deny,
-        tools: [("Write".to_string(), PermissionEffect::Allow)]
-            .into_iter()
-            .collect(),
+    for former in [
+        r#"{"version":1,"default":{"profile":"execute","chosen":true}}"#,
+        r#"{"version":1,"default":{"mode":"choose","rules":{"write":"allow"},"chosen":true}}"#,
+    ] {
+        std::fs::write(home.path().join("permissions.json"), former).unwrap();
+        assert!(store.default_policy().is_err(), "{former}");
+        assert_eq!(store.initial_policy(), SessionPolicy::unchosen());
+    }
+    let run = SessionPolicy::chosen(PermissionMode::Run);
+    store.set_default(&run).unwrap();
+    assert_eq!(store.default_policy().unwrap(), Some(run));
+}
+
+#[test]
+fn a_choose_default_round_trips_with_its_rules() {
+    let home = tempfile::tempdir().unwrap();
+    let store = PermissionStore::in_home(home.path());
+    let mut policy = SessionPolicy::chosen(PermissionMode::Choose);
+    policy.rules = ChooseRules {
+        read: RuleEffect::Can,
+        write: RuleEffect::Cannot,
+        execute: RuleEffect::Request,
+        web: RuleEffect::Cannot,
+        tools: [("Write".to_string(), RuleEffect::Can)].into(),
     };
     store.set_default(&policy).unwrap();
-    assert_eq!(store.default_policy().unwrap(), Some(policy.clone()));
-    // The wire form the frontend reads and writes.
+    // The wire form the frontend reads and writes: names in lowercase.
     let wire = serde_json::to_value(&policy).unwrap();
-    assert_eq!(wire["profile"], "custom");
-    assert_eq!(wire["chosen"], true);
-    assert_eq!(wire["custom"]["write"], "deny");
-    assert_eq!(wire["custom"]["tools"]["Write"], "allow");
+    assert_eq!(
+        wire,
+        serde_json::json!({
+            "mode": "choose",
+            "rules": {
+                "read": "can",
+                "write": "cannot",
+                "execute": "request",
+                "web": "cannot",
+                "tools": { "write": "can" }
+            },
+            "chosen": true
+        })
+    );
+    policy.rules.tools = [("write".to_string(), RuleEffect::Can)].into();
+    assert_eq!(store.default_policy().unwrap(), Some(policy));
 }
 
 #[test]

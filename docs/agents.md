@@ -59,11 +59,11 @@ Use `Managent` to monitor, wait for, resume, cancel, and integrate sub-agents:
 | `status` | `agent_id` | Shows the same enriched status for one sub-agent. |
 | `result` | `agent_id` | Returns the sub-agent's final summary, changed files, commands run, and warnings. |
 | `wait` | `mode`, `agent_id` or `agent_ids`, `timeout_ms` | Waits for sub-agents up to `timeout_ms` (default `60000`, max `600000`; timeout stops nothing). `mode: "any"` (default) returns on the first delivery or finished target; `mode: "all"` waits until all targeted (or active visible) sub-agents finish. Returns both `finished` and `pending` entries. |
-| `resume` | `agent_id`, `prompt` | Resumes an ended sub-agent in its own conversation with a new prompt. Under CUSTOM, it needs the same `Agent` permission as a new launch. |
+| `resume` | `agent_id`, `prompt` | Resumes an ended sub-agent in its own conversation with a new prompt. It follows the stricter of the `Agent` and `Managent` permission rules. |
 | `cancel` | `agent_id` | Requests cancellation of `agent_id` and its descendants. |
 | `inspect_changes` | `changeset_id` or `agent_id` | Shows changed files and patch diff for an isolated worktree ChangeSet. |
 | `check_changes` | `changeset_id` or `agent_id` | Checks whether the ChangeSet applies cleanly to the working tree without writing files. |
-| `rebase_changes` | `changeset_id` or `agent_id`, optional `verify_cmd` | Rebases the ChangeSet onto current `HEAD` in a temporary worktree and optionally runs `verify_cmd` (`sh -c`). On success it registers a new `ready` ChangeSet with `rebased_from` set to the original. On a conflict, the original is kept as `conflict` and the conflicting files are listed. If `verify_cmd` fails, nothing is registered. |
+| `rebase_changes` | `changeset_id` or `agent_id`, optional `verify_cmd` | Rebases the ChangeSet onto current `HEAD` in a temporary worktree and optionally runs `verify_cmd` (`sh -c`), which the safety guard checks first. On success it registers a new `ready` ChangeSet with `rebased_from` set to the original. On a conflict, the original is kept as `conflict` and the conflicting files are listed. If `verify_cmd` fails, nothing is registered. |
 | `apply_changes` | `changeset_id` or `agent_id` | Applies the ChangeSet to the working tree without committing. All or nothing: on a conflict, nothing is written and both versions are kept. |
 | `discard_changes` | `changeset_id` or `agent_id` | Discards the ChangeSet and removes its worktree while keeping its patch record. |
 
@@ -123,7 +123,7 @@ Allowed frontmatter fields:
 * `name` (required): 1 to 64 characters among `a-z`, `0-9`, `_`, `-`, starting with a letter or digit.
 * `description` (required): non-empty summary, at most 1024 characters.
 * `tools` (optional, default `inherit`): `inherit`, `{ allow: [...] }`, or `{ deny: [...] }` (up to 256 tool names).
-* `permissions` (optional, default `inherit`): `inherit`, `read_only`, `ask`, or `execute`. See [Isolation and permissions](#isolation-and-permissions).
+* `permissions` (optional, default `inherit`): `inherit`, `read_only`, `ask`, or `run`. See [Isolation and permissions](#isolation-and-permissions).
 * `model` (optional, default `inherit`): `inherit` or `provider_id/model_id`.
 * `effort` (optional, default `inherit`): `inherit`, `low`, `medium`, `high`, or a reasoning id (1 to 64 characters among letters, digits, `_`, `-`, `.`).
 * `isolation` (optional, default `shared`): `shared` or `worktree`.
@@ -136,14 +136,15 @@ Example custom profiles live in [`docs/agents/examples/`](agents/examples/).
 
 * `shared`: runs in the parent's working directory. Writing tool calls (`Edit`, `Write`, `apply_patch`, `DocBuild`) coordinate with a file/writer lease so parallel writers do not corrupt files.
 * `worktree`: runs in a dedicated git worktree created from the parent's current tracked and untracked state. Changes return as a **ChangeSet** managed via `Managent`. Worktree sub-agents need a git repository; outside one, the call is refused before anything starts.
-* `Agent` never prompts. Under `EXECUTE` it runs. Under `CUSTOM` it runs only when the `Agent` tool is set to allow. Under `ASK` it is refused.
+* `Agent` follows the session's permission policy like any other tool. In Ask, you answer Yes or No to each `Agent` call. In Run, it runs. In Choose, it follows its own rule, or else the one of the execute group.
 * A launched sub-agent does not ask for each of its own calls: its launch was the approval. Its profile's `permissions` sets how far it goes:
-  * `inherit` (default) and `execute`: its calls follow the session's policy. Calls the policy would ask are allowed; calls it refuses stay refused.
-  * `read_only`: only tools at the `None` or `ReadOnly` level run. Every other call is refused.
-  * `ask`: its read calls run. Its other calls follow the session's policy, except that a call the policy would ask goes to the person's approver instead of being allowed.
-* A session's deny rules hold for every sub-agent. A sub-agent never gains a permission its parent policy refuses.
+  * `inherit` (default) and `run`: its calls follow the session's policy. Calls the policy would request are allowed; calls it refuses stay refused. `run` does not override the session's mode.
+  * `read_only`: only calls without side effects run, under the session's policy. Every other call is refused.
+  * `ask`: its calls follow the session's policy, except that a call the policy says to request goes to the person instead of being allowed. This includes reads, for example `WebFetch` when the web group is set to Request.
+* The refusals of a session (Cannot rules and the safety guard) hold for every sub-agent. A sub-agent never gains a permission its parent policy refuses.
 * When `child_depth >= max_depth`, or when a profile denies the delegation tools (such as `explore`), `Agent`, `Managent`, and `Messagent` are left out of the child's tools.
-* `Managent` is read-level for `list`, `status`, `result`, `wait`, `inspect_changes`, and `check_changes`. It is execute-level for `cancel`, `resume`, and `rebase_changes` with `verify_cmd`, and write-level for `apply_changes`, `discard_changes`, and `rebase_changes` without `verify_cmd`.
+* `Managent` only reads for `list`, `status`, `result`, `wait`, `inspect_changes`, and `check_changes`. Its other actions (`resume`, `cancel`, `rebase_changes`, `apply_changes`, and `discard_changes`) are in the execute group, so Ask asks first.
+* If a policy change makes launching sub-agents stricter (for example from Run to Ask), the running sub-agents stop. Their partial results and ChangeSets are kept.
 
 ## Limits
 
@@ -178,7 +179,7 @@ Messages are delivered between turns, after the tool calls of the turn in progre
 
 ## Runner modules (`crates/bricks-agent/src/runner/`)
 
-The agent execution loop delegates four cross-cutting concerns to focused internal modules under `crates/bricks-agent/src/runner/`:
+The agent execution loop delegates three cross-cutting concerns to focused internal modules under `crates/bricks-agent/src/runner/`:
 
 * **`stop_when.rs`**: declarative `StopCondition` (`StepCount`, `NoProgress`, `MaxTokensContinuations`, `BenchmarkRetries`, `Cancelled`, `AnyOf`) evaluated against a `StopState` snapshot via `evaluate()` and `is_cancelled()`. Cancellation is tracked separately so cancelled runs return `Err(BricksError::Cancelled)` instead of fabricating a `Termination`. `ProgressTracker` tracks recent tool-round signatures (`PROGRESS_WINDOW = 4`), warning once at `NO_PROGRESS_WARN = 3` and stopping at `NO_PROGRESS_STOP = 5`; `MAX_TOKENS_RETRY_LIMIT = 3` bounds output-truncation continuations.
 * **`prepare_step.rs`**: per-turn preparation wrapper over `PreModelTurn` hooks (`run_prepare_step`, `PrepareStepInput`, `PrepareStepOutput`, `apply_extra_instructions`). Its lifetime contract splits fields cleanly:
@@ -187,4 +188,5 @@ The agent execution loop delegates four cross-cutting concerns to focused intern
 * **`context_handles.rs`**: typed run-scoped handle groups installed into `agent.extensions` at run start via `install_into_extensions`, keeping `ToolContext` lookup paths compatible for existing tools:
   * `RuntimeContext`: `cancellation`, `job_owner`, `agent_identity`, `parent_model`, `live_children`, `long_term_memory`, `await_non_daemon_jobs`, and `root_run_hint`.
   * `ToolsContext`: `read_file_state`, `video_support`, `native_web_search`, and `progress_sink`.
-* **`tool_approval.rs`**: declarative `ToolApprovalDecision` (`NotApplicable`, `Approved`, `Denied { reason }`, `UserApproval`) with `classify_verdict` and `classify_decision`, layered over `PermissionEngine`, `PolicyCell`, `SessionPolicy`, `ApprovalBroker`, and `BrokerApprover`. It does not replace those types, and approvals remain strictly per-call (`Decision::Allow` and `Decision::Deny`) with no session-wide allow grants.
+
+Tool calls are decided in `dispatch.rs`. The session's policy speaks first: a refusal stops there, and only a call it says to request is described to the approver. An answer covers that call only.

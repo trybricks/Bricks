@@ -86,7 +86,7 @@ imports a sub-crate directly uses the `bricks_*` name in the table above.
 ### The `Tool` derive
 
 `#[derive(Tool)]` expands to paths under `bricks_tools`
-(`bricks_tools::PermissionLevel`, `bricks_tools::ToolCategory`, …). A crate
+(`bricks_tools::ToolContext`, `bricks_tools::ToolCategory`, …). A crate
 that uses the derive declares `bricks-tools` as a dependency, as it had to
 declare `cersei-tools`. The derive itself is re-exported by `bricks::prelude`.
 
@@ -351,7 +351,7 @@ background commands are described in [Background Tasks](/docs/background-tasks).
    prompts and tests, and use the replacements of section 12.
 9. Remove `NotebookEdit` from the same places (section 14).
 10. Delete the `[permissions]` sections of your `bricks.toml` files, choose a
-    profile for each session (section 16), and replace the removed policy
+    mode for each session (sections 16 and 27), and replace the removed policy
     types and the "allow for the session" answers.
 11. Remove `EnterWorktree`, `ExitWorktree`, `SyntheticOutput` and `ToolSearch`
     from tool lists, prompts, permission rules and tests, and use the
@@ -399,6 +399,8 @@ Embedders that want the former folders pass them explicitly
 `bricks_skills::standard_roots`).
 
 ## 16. Changed in 14.10: permissions
+
+The names and some behaviours of this section changed again: see section 27.
 
 One engine now decides every tool call, in the desktop application, in the
 `bricks` command and in the library. Each session has one policy, a profile
@@ -614,3 +616,50 @@ What changes with it:
 ## 26. Changed: `ApplyPatch` is now `apply_patch`
 
 The patch tool is announced as `apply_patch`. There is no alias: a call to `ApplyPatch` is an unknown tool. Update permission rules, agent profiles and hooks that name it. The other tool names do not change.
+
+## 27. Changed: permission modes and read-only tools
+
+The profiles ASK, EXECUTE and CUSTOM are now the modes **Ask**, **Run** and **Choose**, and permission levels are gone. A tool only says whether a call has no side effect. See [Permissions](/docs/api-tools#permissions).
+
+Nothing is converted, and no alias is kept: choose the default for new conversations again, and conversations stored with the old format reopen with no mode chosen (Ask).
+
+**Renamed or replaced**
+
+| Before | Now |
+|---|---|
+| `PermissionProfile::{Ask, Execute, Custom}` | `PermissionMode::{Ask, Run, Choose}` |
+| `PermissionEffect::{Allow, Ask, Deny}` | `RuleEffect::{Can, Request, Cannot}` |
+| `CustomRules`, with `network` | `ChooseRules`, with `web` |
+| `SessionPolicy { profile, custom, chosen }` | `SessionPolicy { mode, rules, chosen }` |
+| `ActionClass` | `ToolGroup` |
+| `AgentBuilder::permission_profile(...)` | `AgentBuilder::permissions(...)` |
+| `PermissionLevel`, `permission_level`, `permission_level_for`, `permission_level_for_ctx` | `Tool::is_read_only(input, ctx)` (default `false`) |
+| `PermissionLevel::Forbidden` | `Tool::catastrophe_guard(input)` (default `None`) |
+| `#[tool(permission = "read_only")]` | `#[tool(read_only = true)]` |
+| `#[tool(permission = "...")]`, any other value | remove it; unknown attributes are now compile errors |
+| `PermissionRequest::permission_level` | `is_read_only` and `catastrophe` |
+| `ApprovalRequest::level` (`approval.level` in the JSONL events) | `is_read_only` |
+| `ToolInfo::level` | `ToolInfo::group` |
+| `bash_safety::{is_safe, is_forbidden}`, `BashRiskLevel`, `BashAnalysis::risk` | `bash_safety::{is_read_only, is_catastrophic}` and the `BashAnalysis` fields of the same names |
+| `permissions: execute` in a sub-agent profile | `permissions: run` |
+| `AgentEvent::ToolPermissionCheck` | removed, it was never sent |
+
+**Changed behaviour**
+
+* A custom tool that declared no level used to run freely. The Ask mode now asks before each call, unless the tool implements `is_read_only`.
+* The Ask mode runs every call that only reads. This now includes `WebFetch` and `WebSearch`, so the approver `DenyAll` no longer refuses them. To refuse them, use the Choose mode with `web` set to `cannot`.
+* `Agent` is no longer refused in Ask: you are asked before each launch. In Choose, it follows its own rule or the `execute` rule. `Managent` `resume` follows the stricter of the `Agent` and `Managent` rules.
+* A change of policy that makes launching sub-agents stricter stops the ones that are running.
+* `sudo`, `fdisk`, `parted`, `mount`, `umount` and the `diskutil` commands that erase nothing are no longer refused outright: the policy decides. The command `sudo` runs is still checked. `dd`, `mkfs`, `diskutil` erase commands, fork bombs and the recursive deletion of the root or home folder stay refused in every mode.
+* A pipeline whose commands all only read is now read-only, so Ask runs it.
+* Some commands that used to count as reads no longer do, and Ask now asks: `find . 2>/dev/null -delete`, `npm version patch`, `sort -uo out f`, `export PATH=...`, or a program given by a path outside the system folders.
+* The JSONL event schema is now version 12.
+* Tool names in rules match whatever their case, and are stored in lowercase.
+* A session whose stored policy cannot be read opens with no mode chosen, instead of not opening.
+
+**Migrating**
+
+1. Choose the default mode in Settings, General. Set your rules again in Choose.
+2. Replace `permissions: execute` with `permissions: run` in your sub-agent profiles. The old value is refused.
+3. In each custom tool, implement `is_read_only` when the call has no side effect, and remove `permission_level` and `permission = "..."`.
+4. Rename the builder call and the types above, and read `is_read_only` instead of `level` in consumers of the JSONL events.

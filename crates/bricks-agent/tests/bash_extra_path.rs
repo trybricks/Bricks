@@ -11,7 +11,7 @@ use bricks_agent::BricksConfig;
 use bricks_agent::agents::ProfileSources;
 use bricks_agent::control::scripted::{Reply, Script, ScriptedCatalog};
 use bricks_agent::control::*;
-use bricks_agent::permission::{PermissionProfile, SessionPolicy};
+use bricks_agent::permission::{PermissionMode, SessionPolicy};
 use bricks_agent::system_prompt::SystemPromptOptions;
 use bricks_provider::{CompletionRequest, Provider};
 use serde_json::json;
@@ -98,7 +98,7 @@ async fn run(extra_path: &Path, replies: Vec<Reply>) -> Vec<CompletionRequest> {
     cfg.interactive = false;
     cfg.permissions = Some(common::default_store(
         &wd,
-        &SessionPolicy::chosen(PermissionProfile::Execute),
+        &SessionPolicy::chosen(PermissionMode::Run),
     ));
     cfg.project_loader = Some(Arc::new(Loader {
         extra_path: vec![extra_path.display().to_string()],

@@ -107,6 +107,7 @@ fn export_bindings() {
         RunFile,
         RunCommand,
         PermissionsDefault,
+        KnownTool,
         ProvidersFile,
         ProviderView,
         ProviderTemplate,

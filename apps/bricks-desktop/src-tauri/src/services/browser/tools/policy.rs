@@ -1,9 +1,9 @@
-//! Security policy, untrusted-content framing, permission classification,
+//! Security policy, untrusted-content framing, read-only classification,
 //! workspace upload containment, and host-facts metadata for browser tools.
 
 use super::super::{BrowserService, OriginTrust, classify_url_origin};
+use bricks_tools::ToolResult;
 use bricks_tools::tool_feedback::strip_null_fields;
-use bricks_tools::{PermissionLevel, ToolResult};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use tauri::Url;
@@ -116,33 +116,47 @@ pub fn with_host_facts(
     result
 }
 
-/// Permission level for `browser_use`.
-pub fn permission_for_browser_use(browser: &BrowserService, input: &Value) -> PermissionLevel {
-    let clean = strip_null_fields(input);
-    let Some(url) = clean
-        .get("url")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    else {
-        return PermissionLevel::ReadOnly;
-    };
-    if let OriginTrust::External(origin) = classify_url_origin(url)
-        && !browser.is_origin_approved(&origin)
-    {
-        PermissionLevel::Write
-    } else {
-        PermissionLevel::ReadOnly
+/// Whether a call of the `Browser` tool runs without asking in the Ask mode:
+/// it only observes, or acts on a local page or an origin `session_id` was
+/// already let open.
+pub fn browser_call_is_read_only(
+    browser: &BrowserService,
+    session_id: &str,
+    input: &Value,
+) -> bool {
+    clean_call_is_read_only(
+        &Pages {
+            origin_of: &|tab_id| current_tab_origin(browser, tab_id),
+            is_approved: &|origin| browser.is_origin_approved(session_id, origin),
+        },
+        &strip_null_fields(input),
+    )
+}
+
+/// What the classification needs to know of the browser.
+struct Pages<'a> {
+    /// The origin of a tab (`None`: the active one), when one is open.
+    origin_of: &'a dyn Fn(Option<&str>) -> Option<OriginTrust>,
+    /// Whether a person approved an external origin.
+    is_approved: &'a dyn Fn(&str) -> bool,
+}
+
+impl Pages<'_> {
+    /// A local or blank page, or an external origin a person approved.
+    fn trusts(&self, origin: &OriginTrust) -> bool {
+        match origin {
+            OriginTrust::Loopback | OriginTrust::Blank => true,
+            OriginTrust::External(origin) => (self.is_approved)(origin),
+        }
+    }
+
+    /// Whether the tab a call acts on is trusted (`false` with no tab open).
+    fn trusts_tab(&self, tab_id: Option<&str>) -> bool {
+        (self.origin_of)(tab_id).is_some_and(|origin| self.trusts(&origin))
     }
 }
 
-/// Permission level for the unified `Browser` tool.
-pub fn permission_for_browser_tool(browser: &BrowserService, input: &Value) -> PermissionLevel {
-    let clean = strip_null_fields(input);
-    permission_for_clean_call(browser, &clean)
-}
-
-fn permission_for_clean_call(browser: &BrowserService, input: &Value) -> PermissionLevel {
+fn clean_call_is_read_only(pages: &Pages<'_>, input: &Value) -> bool {
     let action = input
         .get("action")
         .and_then(Value::as_str)
@@ -156,23 +170,17 @@ fn permission_for_clean_call(browser: &BrowserService, input: &Value) -> Permiss
 
     match action.as_str() {
         // Pure observation and passive waits.
-        "snapshot" | "screenshot" | "pdf" | "cookies" | "storage" | "wait" | "get" => {
-            PermissionLevel::ReadOnly
-        }
+        "snapshot" | "screenshot" | "wait" | "get" => true,
+        // `what` is passed on as it is: `clear` and the like change the page's
+        // data. (`pdf` writes the file it is given, so it is an action.)
+        "cookies" => matches!(what(input), None | Some("get")),
+        "storage" => matches!(what(input), None | Some("local" | "session")),
 
-        "tabs" => {
-            let op = input
-                .get("tab_action")
-                .or_else(|| input.get("op"))
-                .and_then(Value::as_str)
-                .map(|s| s.trim().to_ascii_lowercase())
-                .unwrap_or_else(|| "list".to_string());
-            if op == "list" {
-                PermissionLevel::ReadOnly
-            } else {
-                PermissionLevel::Write
-            }
-        }
+        "tabs" => input
+            .get("tab_action")
+            .or_else(|| input.get("op"))
+            .and_then(Value::as_str)
+            .is_none_or(|s| s.trim().eq_ignore_ascii_case("list")),
 
         "open" => {
             let url = input
@@ -181,7 +189,7 @@ fn permission_for_clean_call(browser: &BrowserService, input: &Value) -> Permiss
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .unwrap_or("about:blank");
-            permission_for_target_url(browser, url)
+            pages.trusts(&classify_url_origin(url))
         }
 
         "navigate" => {
@@ -191,88 +199,71 @@ fn permission_for_clean_call(browser: &BrowserService, input: &Value) -> Permiss
                 .map(str::trim)
                 .unwrap_or("");
             match url.to_ascii_lowercase().as_str() {
-                "" | "back" | "forward" | "reload" => permission_for_tab_origin(browser, tab_id),
-                _ => permission_for_target_url(browser, url),
+                "" | "back" | "forward" | "reload" => pages.trusts_tab(tab_id),
+                _ => pages.trusts(&classify_url_origin(url)),
             }
         }
 
-        // Uploading local workspace files to any external origin (or after a batch
-        // step that may change the active tab/origin) always requires Write.
-        "upload" => match current_tab_origin(browser, tab_id) {
-            Some(OriginTrust::Loopback | OriginTrust::Blank) => PermissionLevel::ReadOnly,
-            Some(OriginTrust::External(_)) | None => PermissionLevel::Write,
-        },
+        // Uploading local workspace files to an external origin, even an
+        // approved one, is always asked.
+        "upload" => matches!(
+            (pages.origin_of)(tab_id),
+            Some(OriginTrust::Loopback | OriginTrust::Blank)
+        ),
 
         "batch" => {
             let Some(steps) = input.get("steps").and_then(Value::as_array) else {
-                return PermissionLevel::ReadOnly;
+                return true;
             };
+            // A step that may change the active tab or origin makes the
+            // target of a later upload unknown.
             let mut may_shift_origin = false;
-            for step in steps {
+            steps.iter().all(|step| {
                 let step_action = step
                     .get("action")
                     .and_then(Value::as_str)
                     .map(|s| s.trim().to_ascii_lowercase())
                     .unwrap_or_default();
-                let step_perm = if may_shift_origin && step_action == "upload" {
-                    PermissionLevel::Write
-                } else {
-                    permission_for_clean_call(browser, step)
-                };
-                if step_perm == PermissionLevel::Write {
-                    return PermissionLevel::Write;
-                }
-                if matches!(step_action.as_str(), "open" | "navigate" | "tabs") {
-                    may_shift_origin = true;
-                }
-            }
-            PermissionLevel::ReadOnly
+                let reads = !(may_shift_origin && step_action == "upload")
+                    && clean_call_is_read_only(pages, step);
+                may_shift_origin |= matches!(step_action.as_str(), "open" | "navigate" | "tabs");
+                reads
+            })
         }
 
-        // Mutative actions and eval: ReadOnly on loopback/blank or already-approved external origin;
-        // Write on unapproved external origin (or when no tab is open yet).
-        "click" | "hover" | "drag" | "fill" | "type" | "press" | "scroll" | "dialog"
-        | "viewport" | "eval" => permission_for_tab_origin(browser, tab_id),
-
-        _ => PermissionLevel::Write,
-    }
-}
-
-fn permission_for_target_url(browser: &BrowserService, url: &str) -> PermissionLevel {
-    match classify_url_origin(url) {
-        OriginTrust::Loopback | OriginTrust::Blank => PermissionLevel::ReadOnly,
-        OriginTrust::External(origin) => {
-            if browser.is_origin_approved(&origin) {
-                PermissionLevel::ReadOnly
-            } else {
-                PermissionLevel::Write
-            }
+        // Actions on the page, eval included: free on a local page or an
+        // approved origin only.
+        "back" | "forward" | "reload" | "click" | "hover" | "drag" | "fill" | "type" | "press"
+        | "check" | "uncheck" | "select" | "scroll" | "dialog" | "viewport" | "eval" => {
+            pages.trusts_tab(tab_id)
         }
+
+        _ => false,
     }
 }
 
 fn current_tab_origin(browser: &BrowserService, tab_id: Option<&str>) -> Option<OriginTrust> {
     let state = browser.state();
-    let tab = tab_id
-        .and_then(|id| state.tabs.iter().find(|t| t.id == id))
-        .or_else(|| {
-            state
-                .active_tab_id
-                .as_deref()
-                .and_then(|id| state.tabs.iter().find(|t| t.id == id))
-        })
-        .or_else(|| state.tabs.last())?;
+    let tab = match tab_id {
+        // A tab named but not found here (an `agent-browser` alias): its page
+        // is unknown, never taken for the active one.
+        Some(id) => state.tabs.iter().find(|t| t.id == id)?,
+        None => state
+            .active_tab_id
+            .as_deref()
+            .and_then(|id| state.tabs.iter().find(|t| t.id == id))
+            .or_else(|| state.tabs.last())?,
+    };
     Some(classify_url_origin(&tab.url))
 }
 
-fn permission_for_tab_origin(browser: &BrowserService, tab_id: Option<&str>) -> PermissionLevel {
-    match current_tab_origin(browser, tab_id) {
-        Some(OriginTrust::Loopback | OriginTrust::Blank) => PermissionLevel::ReadOnly,
-        Some(OriginTrust::External(origin)) if browser.is_origin_approved(&origin) => {
-            PermissionLevel::ReadOnly
-        }
-        Some(OriginTrust::External(_)) | None => PermissionLevel::Write,
-    }
+/// The `what` of a call, if it gives one.
+fn what(input: &Value) -> Option<&str> {
+    input
+        .get("what")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
 }
 
 /// Validates and canonicalizes file paths for `Browser(action="upload")`.
@@ -322,4 +313,101 @@ pub fn resolve_upload_files(
         out.push(canon_file.to_string_lossy().into_owned());
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whether `input` is read-only with `tab` as the active page
+    /// (`https://ok.com` is the approved origin).
+    fn reads(tab: Option<&str>, input: Value) -> bool {
+        clean_call_is_read_only(
+            &Pages {
+                origin_of: &|_| tab.map(classify_url_origin),
+                is_approved: &|origin| origin == "https://ok.com",
+            },
+            &input,
+        )
+    }
+
+    #[test]
+    fn page_actions_are_free_on_local_and_approved_pages_only() {
+        for action in [
+            "click", "fill", "type", "press", "check", "uncheck", "select", "hover", "scroll",
+            "eval", "back", "forward", "reload",
+        ] {
+            let call = || json!({ "action": action });
+            assert!(reads(Some("http://localhost:3000/"), call()), "{action}");
+            assert!(reads(Some("https://ok.com/form"), call()), "{action}");
+            assert!(!reads(Some("https://other.com/"), call()), "{action}");
+            assert!(!reads(None, call()), "{action}");
+        }
+        assert!(!reads(
+            Some("http://localhost/"),
+            json!({ "action": "unknown" })
+        ));
+    }
+
+    #[test]
+    fn observing_is_free_everywhere() {
+        for action in [
+            "snapshot",
+            "screenshot",
+            "cookies",
+            "storage",
+            "wait",
+            "get",
+            "tabs",
+        ] {
+            assert!(
+                reads(Some("https://other.com/"), json!({ "action": action })),
+                "{action}"
+            );
+        }
+        for call in [
+            json!({ "action": "tabs", "tab_action": "close" }),
+            json!({ "action": "pdf", "path": "/home/me/.zshrc" }),
+            json!({ "action": "cookies", "what": "clear" }),
+            json!({ "action": "storage", "what": "clear" }),
+        ] {
+            assert!(!reads(Some("http://localhost/"), call.clone()), "{call}");
+        }
+    }
+
+    #[test]
+    fn opening_and_uploading_follow_the_target() {
+        assert!(reads(
+            None,
+            json!({ "action": "open", "url": "http://127.0.0.1:8080" })
+        ));
+        assert!(reads(
+            None,
+            json!({ "action": "open", "url": "https://ok.com/a" })
+        ));
+        assert!(!reads(
+            None,
+            json!({ "action": "open", "url": "https://other.com" })
+        ));
+        // An upload to an external origin is asked, even an approved one.
+        assert!(reads(
+            Some("http://localhost/"),
+            json!({ "action": "upload" })
+        ));
+        assert!(!reads(
+            Some("https://ok.com/"),
+            json!({ "action": "upload" })
+        ));
+        // After a step that may change the page, its target is unknown.
+        assert!(!reads(
+            Some("http://localhost/"),
+            json!({ "action": "batch", "steps": [
+                { "action": "navigate", "url": "https://ok.com" }, { "action": "upload" }
+            ]})
+        ));
+        assert!(reads(
+            Some("http://localhost/"),
+            json!({ "action": "batch", "steps": [{ "action": "upload" }, { "action": "click" }]})
+        ));
+    }
 }

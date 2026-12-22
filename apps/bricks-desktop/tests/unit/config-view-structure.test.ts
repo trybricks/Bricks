@@ -39,7 +39,7 @@ describe('the other settings', () => {
 	it('the permissions card keeps the approval line and the policy editor, and no default-permissions line', () => {
 		expect(config).toContain(`label={${call('Approbations')}}`);
 		expect(config).toContain(`value={config.interactive ? ${call('demandées')} : ${call('refusées')}}`);
-		expect(config).toContain('<PolicyEditor policy={policy} tools={toolNames} disabled={saving} onchange={change} />');
+		expect(config).toContain('<PolicyEditor policy={policy} tools={tools} disabled={saving} onchange={change} />');
 		expect(config).not.toMatch(/<ConfigField\b[\s\S]{0,80}common\.permissions/);
 	});
 });

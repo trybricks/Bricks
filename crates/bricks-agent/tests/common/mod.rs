@@ -43,28 +43,26 @@ pub fn provider(endpoint: &str, protocol: &str, max_input_tokens: u64) -> Config
         .expect("provider builds")
 }
 
-/// A CUSTOM policy: `edit` sets its class effects and per-tool rules (the
-/// classes start at the ASK effects).
+/// A Choose policy: `edit` sets its class effects and per-tool rules (the
+/// classes start at the Ask effects).
 #[allow(dead_code)]
-pub fn custom(
-    edit: impl FnOnce(&mut bricks_agent::permission::CustomRules),
+pub fn choose(
+    edit: impl FnOnce(&mut bricks_agent::permission::ChooseRules),
 ) -> bricks_agent::permission::SessionPolicy {
-    use bricks_agent::permission::{PermissionProfile, SessionPolicy};
-    let mut policy = SessionPolicy::chosen(PermissionProfile::Custom);
-    edit(&mut policy.custom);
+    use bricks_agent::permission::{PermissionMode, SessionPolicy};
+    let mut policy = SessionPolicy::chosen(PermissionMode::Choose);
+    edit(&mut policy.rules);
     policy
 }
 
-/// A CUSTOM policy that allows exactly `tools`; the classes keep the ASK
+/// A Choose policy that allows exactly `tools`; the classes keep the Ask
 /// effects (reads run, writes, commands and network are asked).
 #[allow(dead_code)]
 pub fn allow_tools(tools: &[&str]) -> bricks_agent::permission::SessionPolicy {
-    use bricks_agent::permission::PermissionEffect;
-    custom(|rules| {
+    use bricks_agent::permission::RuleEffect;
+    choose(|rules| {
         for tool in tools {
-            rules
-                .tools
-                .insert(tool.to_string(), PermissionEffect::Allow);
+            rules.tools.insert(tool.to_string(), RuleEffect::Can);
         }
     })
 }

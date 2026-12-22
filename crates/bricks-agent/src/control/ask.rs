@@ -13,7 +13,7 @@
 
 use crate::events::AgentEvent;
 use async_trait::async_trait;
-use bricks_tools::{PermissionLevel, Tool, ToolCategory, ToolContext, ToolResult};
+use bricks_tools::{Tool, ToolCategory, ToolContext, ToolResult};
 use bricks_types::ToolDefinition;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -374,8 +374,8 @@ impl Tool for AskTool {
         true
     }
 
-    fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::None
+    fn is_read_only(&self, _input: &Value, _ctx: &ToolContext) -> bool {
+        true
     }
 
     fn category(&self) -> ToolCategory {

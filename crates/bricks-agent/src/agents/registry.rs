@@ -593,7 +593,7 @@ mod tests {
         assert_eq!(browser.model, ModelPref::Inherit);
         assert_eq!(browser.effort.as_deref(), Some("inherit"));
         assert_eq!(browser.requested_effort(), None);
-        assert_eq!(browser.permissions, ProfilePermissions::Execute);
+        assert_eq!(browser.permissions, ProfilePermissions::Run);
         assert_eq!(browser.isolation, Isolation::Shared);
         assert_eq!(browser.memory, Some(MemoryAccess::Off));
         for allowed in ["Browser", "Read", "Messagent", "mcp__demo__read"] {

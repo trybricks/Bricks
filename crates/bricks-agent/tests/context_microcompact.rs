@@ -131,8 +131,8 @@ impl bricks_tools::Tool for FailingBashTool {
     fn description(&self) -> &str {
         "synthetic tool"
     }
-    fn permission_level(&self) -> bricks_tools::PermissionLevel {
-        bricks_tools::PermissionLevel::None
+    fn is_read_only(&self, _input: &serde_json::Value, _ctx: &bricks_tools::ToolContext) -> bool {
+        true
     }
     fn category(&self) -> bricks_tools::ToolCategory {
         bricks_tools::ToolCategory::Shell

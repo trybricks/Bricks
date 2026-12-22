@@ -57,7 +57,7 @@ The calling agent's jobs are managed on `Bash` with `action`. Every action excep
 
 Unknown fields, fields outside their allowed action, calls with neither `action` nor `command`, and out-of-range values are refused, not corrected. A job that is not yours, or an unknown id, gets `No accessible job with this id`: the same answer in both cases.
 
-**Permission:** Execute for `stop`; ReadOnly for `list`, `status`, `output` and `wait`.
+**Permission:** `list`, `status` and `output` only read, so the Ask mode runs them. `stop` is an action, so it asks.
 
 The full input and output of each action are in `docs/shell.md` in the repository, section 3.
 

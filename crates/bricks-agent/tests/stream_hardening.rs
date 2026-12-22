@@ -9,7 +9,7 @@ use bricks_memory::{JsonlMemory, Memory};
 use bricks_provider::{CompletionRequest, CompletionStream, Provider, ProviderRegistry};
 use bricks_testkit::{Length, Reply, TestServer};
 use bricks_tools::permissions::AllowAll;
-use bricks_tools::{PermissionLevel, Tool, ToolContext, ToolResult};
+use bricks_tools::{Tool, ToolContext, ToolResult};
 use bricks_types::*;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -475,8 +475,12 @@ async fn test_5_cut_after_early_tool_does_not_retry_and_keeps_tool_with_result()
         fn description(&self) -> &str {
             "probe"
         }
-        fn permission_level(&self) -> PermissionLevel {
-            PermissionLevel::ReadOnly
+        fn is_read_only(
+            &self,
+            _input: &serde_json::Value,
+            _ctx: &bricks_tools::ToolContext,
+        ) -> bool {
+            true
         }
         fn input_schema(&self) -> Value {
             json!({"type": "object"})

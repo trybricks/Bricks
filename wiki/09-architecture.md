@@ -5,7 +5,7 @@
 ```text
 apps/bricks-desktop   desktop application (CTauri v3 + CEF + React 19, macOS ARM64 & Windows x64)
 bricks-config         shared engine assembly for the desktop app and SDK consumers
-bricks-agent          runtime: agent loop, modular runner/ (stop_when, prepare_step, context_handles, tool_approval), controller (protocol v11), permissions, microcompaction, compaction, ReadSessionHistory, sub-agents
+bricks-agent          runtime: agent loop, modular runner/ (stop_when, prepare_step, context_handles), controller (protocol v12), permissions, microcompaction, compaction, ReadSessionHistory, sub-agents
   bricks-provider     model registry, HTTP/SSE protocol clients (Anthropic cache_control breakpoints), and LanguageModelMiddleware (WrappedProvider, SecretRedactionMiddleware, WireTraceMiddleware, PricingMiddleware)
   bricks-tools        built-in tools (including DocBuild, extended Read, image_prep) and PermissionPolicy
   bricks-docs         pure-Rust document reader (PDF, DOCX, ODT, XLSX/XLS/XLSB/ODS, PPTX) and builder (XLSX, DOCX, PPTX with notesMaster, PDF)
@@ -28,7 +28,7 @@ The workspace in `Cargo.toml` has 22 members, including `bricks` (the facade cra
 
 - **Global side-panel tabs and Reader:** A unified side panel for switching between views such as context, sub-agents, questions, and the built-in browser, plus `ReaderPanel` Markdown preview and Finder reveal for supported documents inside or outside the workspace.
 - **Attachments and queued steering:** Document attachments (`AttachmentKind::Document`), adaptive image compression via `image_prep`, and the `QueuedMessages` panel above the composer (`message_queued`, `message_dequeued`, `message_injected`) to send now, edit, or remove steering messages without interrupting an active stream.
-- **Settings and permissions:** Default `CompressionLevel::Minimal` selector in General settings and `EXECUTE (recommended)` permission profile labeling.
+- **Settings and permissions:** Default `CompressionLevel::Minimal` selector and default permission mode (Ask, Run, or Choose) in General settings, plus a mode selector below the composer for the open conversation.
 - **Embedded Chromium browser:** Multi-tab web browsing inside the side panel with an omnibox address bar, screenshot capture into chat attachments, and download management.
 - **Computer use and bundled shell search:** Integration with **Cua Driver `0.73.7`** (`cua-driver` / `cua-driver.exe`) for GUI automation and **ripgrep `16.0.0`** (`rg` / `rg.exe`) bundled in macOS ARM64 and Windows x64 desktop releases for `Bash` file and text search.
 
@@ -151,5 +151,5 @@ Agent loop emits AgentEvent
 3. **Scoped session services:** Tools like `TodoWrite` write to a per-session `PlanService` (`plan.json` in the session files folder) rather than a global singleton. `ShellSessions` tracks shell state per session id and cleans up when the session closes.
 4. **Streaming-first:** Providers emit canonical `StreamPart` items (optionally wrapped via `LanguageModelMiddleware` and `WrappedProvider<P>`); `StreamAccumulator` turns them into responses while listeners receive deltas right away.
 5. **Typed shared contracts:** `bricks-types` defines `FilePart`/`FileData` (mutually exclusive multimodal sources), `Usage` v7 (`input_token_details` and `output_token_details` with explicit `billable_non_cache_tokens()` and `total_with_cache_tokens()` helpers), and separate `ModelMessage` vs `UIMessage` representations (`UIMessage::from_model_messages` hides internal system notes).
-6. **Headless-first:** The SDK has no terminal UI dependency. Frontends (`apps/bricks-desktop` and custom SDK consumers) drive the engine over protocol schema v11 and consume events.
+6. **Headless-first:** The SDK has no terminal UI dependency. Frontends (`apps/bricks-desktop` and custom SDK consumers) drive the engine over protocol schema v12 and consume events.
 7. **Zero-cost defaults:** Hooks, memory, and broadcast channels are off until you configure them.

@@ -240,7 +240,7 @@ const ENGINE: { type: string; registry: boolean; command: Command }[] = [
 		registry: false,
 		command: {
 			type: 'set_permission_policy',
-			policy: { profile: 'execute', custom: { read: 'allow', write: 'ask', execute: 'ask', network: 'ask', tools: {} }, chosen: true }
+			policy: { mode: 'run', rules: { read: 'can', write: 'request', execute: 'request', web: 'request', tools: {} }, chosen: true }
 		}
 	}
 ];
@@ -609,19 +609,19 @@ describe('set_permission_policy: the open session gets the policy, none is kept 
 		kind: 'engine',
 		command: {
 			type: 'set_permission_policy',
-			policy: { profile: 'execute', custom: { read: 'allow', write: 'ask', execute: 'ask', network: 'ask', tools: {} }, chosen: true }
+			policy: { mode: 'run', rules: { read: 'can', write: 'request', execute: 'request', web: 'request', tools: {} }, chosen: true }
 		}
 	});
 
 	it('is sent to the open session as it is', async () => {
 		const fake = fakeHost(setPolicy());
-		await runSlashLine('/permissions execute', fake.host);
+		await runSlashLine('/permissions run', fake.host);
 		expect(sendsOfType(fake.calls, 'set_permission_policy')).toBe(1);
 	});
 
 	it('without an open session it is refused, and nothing is sent', async () => {
 		const fake = fakeHost(setPolicy(), { session: null });
-		const outcome = await runSlashLine('/permissions execute', fake.host);
+		const outcome = await runSlashLine('/permissions run', fake.host);
 		expect(outcome.kind).toBe('refused');
 		expect(sendsOfType(fake.calls, 'set_permission_policy')).toBe(0);
 	});

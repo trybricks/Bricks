@@ -9,7 +9,7 @@ import { TypeTable } from 'fumadocs-ui/components/type-table';
 
 # bricks-tools
 
-Tool execution system with built-in tools, a granular permission model, a bash command safety analysis (SDK primitive), and Agent Skills (`SKILL.md`) served by `bricks-skills`.
+Tool execution system with built-in tools, a permission model with one engine, a safety analysis of shell commands, and Agent Skills (`SKILL.md`) served by `bricks-skills`.
 
 ---
 
@@ -29,11 +29,14 @@ pub trait Tool: Send + Sync {
     /// JSON Schema for the input parameters
     fn input_schema(&self) -> Value;
 
-    /// Permission level required
-    fn permission_level(&self) -> PermissionLevel { PermissionLevel::None }
+    /// Whether this call has no side effect: the Ask mode runs it without asking
+    fn is_read_only(&self, _input: &Value, _ctx: &ToolContext) -> bool { false }
 
-    /// Permission level for this specific input (default: permission_level())
-    fn permission_level_for(&self, _input: &Value) -> PermissionLevel { self.permission_level() }
+    /// The obvious accident this call would cause, if any: refused in every mode
+    fn catastrophe_guard(&self, _input: &Value) -> Option<String> { None }
+
+    /// Whether two calls may run side by side. Scheduling only, not a permission
+    fn is_concurrent_safe(&self, _input: &Value) -> bool { true }
 
     /// Category for grouping
     fn category(&self) -> ToolCategory { ToolCategory::Custom }
@@ -121,18 +124,18 @@ Convenience functions that return pre-configured tool collections:
 
 ### Tool Catalog
 
-The permission level is the one each tool declares in code (`permission_level()`).
+The permission column gives the group of each call: Read, Write, Execute or Web. See [Permissions](#permissions).
 
 **Filesystem (6 tools)**
 
 | Tool | Permission | Description |
 |------|-----------|-------------|
-| `FileReadTool` (`Read`) | ReadOnly | Read text files (with line `offset`/`limit`), native documents (`PDF`, `DOCX`, `ODT`, `XLSX`, `XLS`, `XLSB`, `ODS`, `PPTX` via `bricks-docs` with `pages`, `sheet`, `range`, `slides` slicing), images (PNG, JPEG, GIF, WebP with adaptive `image_prep` compression), and videos (MP4, MOV, WebM, AVI). |
+| `FileReadTool` (`Read`) | Read | Read text files (with line `offset`/`limit`), native documents (`PDF`, `DOCX`, `ODT`, `XLSX`, `XLS`, `XLSB`, `ODS`, `PPTX` via `bricks-docs` with `pages`, `sheet`, `range`, `slides` slicing), images (PNG, JPEG, GIF, WebP with adaptive `image_prep` compression), and videos (MP4, MOV, WebM, AVI). |
 | `FileWriteTool` (`Write`) | Write | Create or overwrite files. Creates parent directories automatically. |
 | `FileEditTool` (`Edit`) | Write | String replacement: one replacement, or several (`edits`) applied in order and written all or nothing. Tolerates indentation drift; refuses ambiguous matches. |
 | `ApplyPatchTool` (`apply_patch`) | Write | Apply a unified diff patch with strict context validation and rollback on failure. |
 | `DocBuildTool` (`DocBuild`) | Write | Pure-Rust creation and in-place editing of office and PDF documents via `bricks-docs` with zero external runtimes (`xlsx`, `docx`, `pptx` with OOXML `notesMaster` speaker notes, and `pdf` creation). Denied in read-only `explore` sub-agents. |
-| `CodeStatsTool` (`CodeStats`) | ReadOnly | Count the code, comment and blank lines of a file or a tree, in total, per language, per directory (`detail: "dirs"` with `dir_depth`) or per file (`kodestats 0.3.1`, in process). Supports `code_only`, `no_tests`, `tracked_only`, `changed`, `git_ref`, `max_file_size`, `timeout_secs`, and `.kodestatsignore`. Totals cover the whole analysis; check `partial` before presenting them as complete. |
+| `CodeStatsTool` (`CodeStats`) | Read | Count the code, comment and blank lines of a file or a tree, in total, per language, per directory (`detail: "dirs"` with `dir_depth`) or per file (`kodestats 0.3.1`, in process). Supports `code_only`, `no_tests`, `tracked_only`, `changed`, `git_ref`, `max_file_size`, `timeout_secs`, and `.kodestatsignore`. Totals cover the whole analysis; check `partial` before presenting them as complete. |
 
 `Glob` and `Grep` are removed. Use `Bash` with bundled `ripgrep 16.0.0` (`rg --files -g '<pattern>'` and `rg -n -- '<pattern>' <dir>`) for file discovery and content search.
 
@@ -140,8 +143,8 @@ The permission level is the one each tool declares in code (`permission_level()`
 
 | Tool | Permission | Description |
 |------|-----------|-------------|
-| `BashTool` | Execute (`run` unsafe, `stop`) / ReadOnly (`run` safe, `list`, `status`, `output`, `wait`) | Run a command as its own process (`action: "run"`), or list, inspect, read, wait for and stop the calling agent's background jobs. With `BashTool::default()` (no registry), `background: true` and job actions are refused before anything starts. |
-| `PowerShellTool` | Execute | Windows PowerShell execution, with one interpreter per session. |
+| `BashTool` | Read (a foreground command that only reads, `list`, `status`, `output`) / Execute (any other command, `stop`) | Run a command as its own process (`action: "run"`), or list, inspect, read, wait for and stop the calling agent's background jobs. With `BashTool::default()` (no registry), `background: true` and job actions are refused before anything starts. |
+| `PowerShellTool` | Read (a command that only reads) / Execute | Windows PowerShell execution, with one interpreter per session. |
 
 `BashTaskStatus`, `BashTaskOutput`, `BashTaskStop` and `Job` are removed. A call to one of them is an unknown tool.
 
@@ -149,27 +152,27 @@ The permission level is the one each tool declares in code (`permission_level()`
 
 | Tool | Permission | Description |
 |------|-----------|-------------|
-| `WebFetchTool` | ReadOnly | Fetch a URL as paged Markdown, with a question, or read a stored document. |
-| `WebSearchTool` | ReadOnly | Web search. DuckDuckGo by default; Brave, Tavily or Exa when `bricks.toml` names them in `[web.search]`. |
+| `WebFetchTool` | Web (only reads) | Fetch a URL as paged Markdown, with a question, or read a stored document. |
+| `WebSearchTool` | Web (only reads) | Web search. DuckDuckGo by default; Brave, Tavily or Exa when `bricks.toml` names them in `[web.search]`. |
 
 **Planning (1 tool)**
 
 | Tool | Permission | Description |
 |------|-----------|-------------|
-| `TodoWriteTool` | None | Create and update the plan of a conversation: the complete ordered list of up to 12 steps (`pending`, `in_progress`, `completed`, `skipped`, or `failed`; multiple concurrent `in_progress` steps allowed), validated and written with a revision. Its plan is the `PlanHandle` extension (`todo_write::PlanService`): kept in `plan.json` when the agent has a session folder, in memory otherwise. |
+| `TodoWriteTool` | Read | Create and update the plan of a conversation: the complete ordered list of up to 12 steps (`pending`, `in_progress`, `completed`, `skipped`, or `failed`; multiple concurrent `in_progress` steps allowed), validated and written with a revision. Its plan is the `PlanHandle` extension (`todo_write::PlanService`): kept in `plan.json` when the agent has a session folder, in memory otherwise. |
 
 **Sub-agent tools**: `Agent` and `Managent` are described in [Sub-agent tools](/docs/built-in-tools#sub-agent-tools). The native runtime tool `Messagent` is registered with them, not by `bricks::tools::all()`:
 
 | Tool | Permission | Description |
 |------|-----------|-------------|
-| `bricks_agent::agents::MessagentTool` | ReadOnly | Native runtime tool: `send`, `read` and `members` for the team mail of a session. Registered with the native agent tools, not by `bricks::tools::all()`. |
+| `bricks_agent::agents::MessagentTool` | Read | Native runtime tool: `send`, `read` and `members` for the team mail of a session. Registered with the native agent tools, not by `bricks::tools::all()`. |
 
 **Other (2 tools)**
 
 | Tool | Permission | Description |
 |------|-----------|-------------|
-| `SkillTool` | ReadOnly (`install`: Write) | Manage skills: list, activate (read instructions), resource (locate files), validate a folder, or install a checked copy in Bricks. Activation runs nothing and grants no permission. |
-| `bricks_agent::ReadSessionHistoryTool` (`ReadSessionHistory`) | ReadOnly | Search or paginate the session's unreduced `raw_history` and pre-compaction `snapshots` without secondary LLM calls. Mounted automatically by `Agent::builder().build()`. |
+| `SkillTool` | Read (`install`: Execute) | Manage skills: list, activate (read instructions), resource (locate files), validate a folder, or install a checked copy in Bricks. Activation runs nothing and grants no permission. |
+| `bricks_agent::ReadSessionHistoryTool` (`ReadSessionHistory`) | Read | Search or paginate the session's unreduced `raw_history` and pre-compaction `snapshots` without secondary LLM calls. Mounted automatically by `Agent::builder().build()`. |
 
 ---
 
@@ -185,7 +188,7 @@ use schemars::JsonSchema;   // the prelude exports the crates, not the derive na
 use serde::Deserialize;
 
 #[derive(Tool)]
-#[tool(name = "search", description = "Search the documentation", permission = "read_only")]
+#[tool(name = "search", description = "Search the documentation", read_only = true)]
 struct SearchTool;
 
 #[async_trait]
@@ -221,11 +224,14 @@ fn do_search(_query: &str, _limit: usize) -> Vec<String> { Vec::new() }
 |-----------|--------|-------------|
 | `name` | any string | Tool name the model uses to invoke it |
 | `description` | any string | Shown to the model in the tool list |
-| `permission` | `none`, `read_only`, `write`, `execute`, `dangerous` | Required permission level |
+| `read_only` | `true` or `false` (default) | Whether the tool has no side effect. Without it, the Ask mode asks before each call |
+| `category` | `"filesystem"`, `"shell"`, `"web"`, `"memory"`, `"orchestration"`, `"mcp"` (default: custom) | Used to pick the group of the call |
+
+Any other attribute is a compile error.
 
 The `Input` type must derive `Deserialize` (serde) and `JsonSchema` (schemars). Field doc comments become parameter descriptions in the schema. An input field the tool does not declare is an error, with a message that suggests the correct name.
 
-The expansion names the types it uses by their full paths under `bricks_tools` (`bricks_tools::PermissionLevel`, `bricks_tools::ToolCategory`, …). A crate that uses `#[derive(Tool)]` therefore declares `bricks-tools` as a dependency next to `bricks`. See [Migration](/docs/migration).
+The expansion names the types it uses by their full paths under `bricks_tools` (`bricks_tools::ToolContext`, `bricks_tools::ToolCategory`, …). A crate that uses `#[derive(Tool)]` therefore declares `bricks-tools` as a dependency next to `bricks`. See [Migration](/docs/migration).
 
 ### Manual Implementation
 
@@ -255,8 +261,9 @@ impl Tool for ManualTool {
         })
     }
 
-    fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::ReadOnly
+    // No side effect: the Ask mode runs it without asking.
+    fn is_read_only(&self, _input: &Value, _ctx: &ToolContext) -> bool {
+        true
     }
 
     async fn execute(&self, input: Value, _ctx: &ToolContext) -> ToolResult {
@@ -279,56 +286,48 @@ let agent = Agent::builder()
 
 ---
 
-## Permission Levels
+## Permissions
 
-Every tool declares a permission level. The level gives the call its class of action (read, write, execute or network), and the session's permission policy decides the call before it runs. See [Permissions](#permissions-the-engine-and-the-approver) below.
+For each call, a tool answers two questions:
 
-<TypeTable
-  type={{
-    None: {
-      type: 'PermissionLevel::None',
-      description: 'Class: read. Planning, status checks. Allowed under ASK and EXECUTE; CUSTOM may refuse it.',
-    },
-    ReadOnly: {
-      type: 'PermissionLevel::ReadOnly',
-      description: 'File reads, searches, listing. Class: read (network for the web tools). No side effects.',
-    },
-    Write: {
-      type: 'PermissionLevel::Write',
-      description: 'File creation, modification. Class: write. Reversible changes.',
-    },
-    Execute: {
-      type: 'PermissionLevel::Execute',
-      description: 'Shell commands, task creation, sub-agents. Class: execute. Side effects.',
-    },
-    Dangerous: {
-      type: 'PermissionLevel::Dangerous',
-      description: 'Destructive operations. Class: execute, asked under ASK.',
-    },
-    Forbidden: {
-      type: 'PermissionLevel::Forbidden',
-      description: 'Refused by the permission engine in every profile, before any approver is asked.',
-    },
-  }}
-/>
+- **`is_read_only(input, ctx)`**: does this call have no side effect? The default is `false`, so a tool that says nothing is asked about in the Ask mode.
+- **`catastrophe_guard(input)`**: would this call cause an obvious accident? The default is `None`. A call with a reason here is refused in every mode, whatever the rules. The built-in `Bash` and `PowerShell` tools use it (see [Bash Safety Analysis](#bash-safety-analysis)).
+
+`is_concurrent_safe` only orders calls. It says nothing about permissions.
+
+The answer and the tool's category give the call its group:
+
+| `ToolGroup` | Calls |
+|-------------|-------|
+| `Web` | Every call of a tool in the `Web` category, reads included |
+| `Read` | Any other call that is read-only |
+| `Write` | Other calls of tools in the `FileSystem` and `Memory` categories |
+| `Execute` | Everything else: commands, sub-agents, MCP tools that act, custom tools |
 
 ### Permissions: the engine and the approver
 
 Each agent decides its calls with one engine (`bricks_agent::permission`).
-The engine reads the session's **policy**, a `SessionPolicy` with a profile
-and, for CUSTOM, its rules. The calls it says to ask about go to the
+The engine reads the session's **policy**, a `SessionPolicy` with a mode
+and, for Choose, its rules. The calls it says to request go to the
 **approver**, a `PermissionPolicy` that answers for one call only.
 
-| Profile | Read | Write | Execute | Network (web tools) |
-|---------|------|-------|---------|---------------------|
-| `PermissionProfile::Ask` | allowed | asked | asked | asked |
-| `PermissionProfile::Execute` | allowed | allowed | allowed | allowed |
-| `PermissionProfile::Custom` | the effect of its class, or of its tool | the same | the same | the same |
+| Mode | Calls that only read | Everything else |
+|------|----------------------|-----------------|
+| `PermissionMode::Ask` | run, web reads included | requested |
+| `PermissionMode::Run` | run | run |
+| `PermissionMode::Choose` | the rule of the tool, or of its group | the same |
 
-A tool's own CUSTOM rule wins over its class. `Forbidden` tools are refused
-in every profile. A policy never chosen behaves as ASK.
+A rule is a `RuleEffect`: `Can`, `Request` or `Cannot`. `ChooseRules` has one
+per group (`read`, `write`, `execute`, `web`) and one per tool in `tools`. A
+tool's own rule wins over its group. Tool names match whatever their case and
+are stored in lowercase. By default `read` is `Can` and the others are
+`Request`. A mode never chosen (`SessionPolicy::unchosen()`) behaves as Ask.
 
-| Approver | Answer to a call the policy asks about |
+`Agent` follows the policy like any other tool. `Managent` with
+`action: "resume"` follows the stricter of the `Agent` and `Managent` rules. A
+launched sub-agent is not asked about each call, but refusals still hold.
+
+| Approver | Answer to a call the policy says to request |
 |----------|-----------------------------------------|
 | `AllowAll` | Allows the call. |
 | `DenyAll` | Refuses the call, with a reason. |
@@ -341,39 +340,39 @@ later calls. A call decided under a policy stays decided by it when the
 policy changes meanwhile; calls decided afterwards follow the new revision
 (`PermissionVerdict::policy_revision`).
 
-The builder chooses the profile and the approver:
+The builder chooses the policy and the approver:
 
-- `.permission_policy(approver)` sets the approver. Alone, it gives the ASK profile.
-- `.permission_profile(SessionPolicy)` sets the policy. Without it, an agent with an approver is ASK, and one without an approver is EXECUTE.
+- `.permission_policy(approver)` sets the approver. Alone, it gives the Ask mode.
+- `.permissions(SessionPolicy)` sets the policy. Without it, an agent with an approver is in Ask, and one without an approver is in Run.
 - `.permission_cell(cell)` shares one policy with other agents of the same session, so a change reaches them at their next call. Sub-agents use `.permission_engine_arc(..)` with their parent's engine.
 
 ```rust
 use bricks::prelude::*;
 
-// ASK with an approver that refuses: reads run, writes, commands and web calls are refused.
+// Ask with an approver that refuses: reads run (web reads included), the rest is refused.
 let read_only = Agent::builder()
     .provider(bricks::provider_from_config(None, "my-provider/my-model")?)
     .tools(bricks::tools::coding())
     .permission_policy(DenyAll)
     .build()?;
 
-// EXECUTE: everything runs, nothing is asked.
+// Run: everything runs, nothing is asked.
 let open = Agent::builder()
     .provider(bricks::provider_from_config(None, "my-provider/my-model")?)
     .tools(bricks::tools::coding())
-    .permission_profile(SessionPolicy::chosen(PermissionProfile::Execute))
+    .permissions(SessionPolicy::chosen(PermissionMode::Run))
     .build()?;
 
-// CUSTOM: no shell or sub-agent, writes asked, the web tools allowed.
-let mut policy = SessionPolicy::chosen(PermissionProfile::Custom);
-policy.custom.execute = PermissionEffect::Deny;
-policy.custom.write = PermissionEffect::Ask;
-policy.custom.tools.insert("WebFetch".into(), PermissionEffect::Allow);
-let custom = Agent::builder()
+// Choose: no command that acts and no sub-agent, writes requested, WebFetch runs.
+let mut policy = SessionPolicy::chosen(PermissionMode::Choose);
+policy.rules.execute = RuleEffect::Cannot;
+policy.rules.write = RuleEffect::Request;
+policy.rules.tools.insert("webfetch".into(), RuleEffect::Can);
+let choose = Agent::builder()
     .provider(bricks::provider_from_config(None, "my-provider/my-model")?)
     .tools(bricks::tools::coding())
-    .permission_profile(policy)
-    .permission_policy(DenyAll) // answers the calls that are asked
+    .permissions(policy)
+    .permission_policy(DenyAll) // answers the calls to request
     .build()?;
 ```
 
@@ -386,16 +385,25 @@ session.
 
 ## Bash Safety Analysis
 
-`BashTool` is an `Execute`-level call. The session policy decides it: asked
-under ASK, allowed under EXECUTE, and decided by its own rule under CUSTOM.
-Nothing classifies the command text before it runs, and the decision does not
-depend on it.
+`BashTool` analyzes each command before the policy decides. The analysis gives
+two answers:
 
-`bricks_tools::tool_primitives::bash_safety::analyze_command` is a separate
-primitive: it parses a command with tree-sitter and reports a risk level
-(`BashRiskLevel`: `Safe`, `Moderate`, `High`, `Forbidden`), the commands seen and the paths
-written. A caller may use it, for example to show a warning; it is not wired
-into the tool's permissions. See
+- **Read-only.** A foreground command whose programs all only read is a read:
+  the Ask mode runs it, and Choose applies the `read` rule. Any other command
+  is in the `Execute` group. A program redefined by an alias or a function of
+  the session is not read-only, nor is a variable assignment, a program outside
+  the system folders, or a reader given an option that writes or runs something.
+- **Obvious accident.** A recursive deletion of the root or home folder, a raw
+  disk operation (`dd`, `mkfs`, `diskutil` erase commands) or a fork bomb is
+  refused in every mode, Run included.
+
+`PowerShellTool` answers the same two questions for PowerShell commands, disk
+cmdlets such as `Format-Volume` included. `sudo` is not refused: the program it
+runs is checked, and the call is never read-only.
+
+`bricks_tools::tool_primitives::bash_safety::analyze_command` gives the full
+analysis: both answers, the reasons, the commands seen and the paths read and
+written. It is a heuristic over the syntax, not a sandbox. See
 [Code intelligence](/docs/code-intelligence#bash-command-safety-analysis).
 
 The heuristic `bricks_tools::bash_classifier` module (`classify_bash_command`,

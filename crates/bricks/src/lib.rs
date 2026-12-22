@@ -47,7 +47,7 @@ pub use bricks_provider::{
 pub mod prelude {
     // Core agent
     pub use crate::permission::{
-        CustomRules, PermissionEffect, PermissionProfile, PermissionVerdict, SessionPolicy,
+        ChooseRules, PermissionMode, PermissionVerdict, RuleEffect, SessionPolicy, ToolGroup,
     };
     pub use crate::{Agent, AgentBuilder, AgentOutput, StepResult};
     pub use crate::{AgentEvent, AgentStream, Reporter};
@@ -69,8 +69,7 @@ pub mod prelude {
         PermissionRequest,
     };
     pub use bricks_tools::{
-        CostTracker, Extensions, PermissionLevel, Tool, ToolCategory, ToolContext, ToolExecute,
-        ToolResult,
+        CostTracker, Extensions, Tool, ToolCategory, ToolContext, ToolExecute, ToolResult,
     };
 
     // Memory

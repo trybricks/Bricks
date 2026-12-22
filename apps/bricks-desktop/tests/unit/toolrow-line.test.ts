@@ -6,7 +6,7 @@ import { attachmentKind, summarizeInput } from '../../src/lib/features/conversat
 import { Conversation, type ToolItem } from '../../src/lib/state/conversation';
 import {
 	TOOL_LINE_LABEL,
-	approvalTrace,
+	refusalTrace,
 	formatToolDuration,
 	toolLineState,
 	toolTitle
@@ -90,25 +90,11 @@ describe('formatToolDuration', () => {
 	});
 });
 
-describe('approvalTrace', () => {
-	it('reads as decision, tool, and who decided', () => {
-		expect(approvalTrace('Bash', { decision: 'allow', by: 'user' })).toBe('Autorisé · Bash · par vous');
-		expect(approvalTrace('Write', { decision: 'deny', by: 'user' })).toBe('Refusé · Write · par vous');
-		expect(approvalTrace('Edit', { decision: 'deny', by: 'non_interactive' })).toBe(
-			'Refusé · Edit · mode non interactif'
-		);
-		expect(approvalTrace('mcp__computer-use__click', { decision: 'allow', by: 'user' })).toBe(
-			'Autorisé · Computer Use · click · par vous'
-		);
-	});
-
-	it('shows a stored value of the former session grant as an allow, without a cause', () => {
-		// Conversations stored before answers covered one call only.
-		const stored = { decision: 'allow_for_session', by: 'session' } as unknown as {
-			decision: 'allow';
-			by: 'user';
-		};
-		expect(approvalTrace('Edit', stored)).toBe('Autorisé · Edit');
+describe('refusalTrace', () => {
+	it('reads as refused, tool, and who refused', () => {
+		expect(refusalTrace('Write', 'user')).toBe('Refusé · Write · par vous');
+		expect(refusalTrace('Edit', 'non_interactive')).toBe('Refusé · Edit · mode non interactif');
+		expect(refusalTrace('mcp__computer-use__click', 'user')).toBe('Refusé · Computer Use · click · par vous');
 	});
 });
 

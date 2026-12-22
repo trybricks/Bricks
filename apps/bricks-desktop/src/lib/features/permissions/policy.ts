@@ -1,93 +1,134 @@
-// The permission policy as the interface shows and edits it (French labels,
-// pure functions). The engine decides; these helpers only build the policy
-// a person chose.
+// The permission policy as the interface shows and edits it (pure functions).
+// The engine decides; these helpers only build the policy a person chose.
+// The mode and effect names are the product's own terms, the same in every language.
 
+import {
+	CheckIcon,
+	HandIcon,
+	ScaleIcon,
+	SlidersHorizontalIcon,
+	XIcon,
+	ZapIcon,
+	type LucideIcon
+} from 'lucide-react';
 import { t, localeTag } from '$lib/i18n/i18n'
 import type {
-	CustomRules,
-	PermissionEffect,
-	PermissionProfile,
-	SessionPolicy
+	ChooseRules,
+	PermissionMode,
+	RuleEffect,
+	SessionPolicy,
+	ToolGroup
 } from '$lib/ipc/engine';
 
-export const PROFILE_OPTIONS: ReadonlyArray<{ value: PermissionProfile; label: string; detail: string }> = [
-	{ value: 'ask', label: 'ASK', get detail() { return t('permissions.readsAllowedTheRestAsked') } },
-	{ value: 'execute', get label() { return t('permissions.executeRecommended') }, get detail() { return t('permissions.everythingAllowed') } },
-	{ value: 'custom', label: 'CUSTOM', get detail() { return t('permissions.rulesPerActionAndPerTool') } }
+export interface ModeOption {
+	value: PermissionMode;
+	label: string;
+	/** What the mode means, for the menu of the conversation. */
+	detail: string;
+	icon: LucideIcon;
+	recommended?: boolean;
+}
+
+export const MODE_OPTIONS: readonly ModeOption[] = [
+	{ value: 'ask', label: 'Ask', icon: HandIcon, get detail() { return t('permissions.askDetail') } },
+	{ value: 'run', label: 'Run', icon: ZapIcon, recommended: true, get detail() { return t('permissions.runDetail') } },
+	{ value: 'choose', label: 'Choose', icon: SlidersHorizontalIcon, get detail() { return t('permissions.chooseDetail') } }
 ];
 
-export const EFFECT_OPTIONS: ReadonlyArray<{ value: PermissionEffect; label: string }> = [
-	{ value: 'allow', get label() { return t('common.allow') } },
-	{ value: 'ask', get label() { return t('permissions.ask') } },
-	{ value: 'deny', get label() { return t('common.refuse') } }
+export const EFFECT_OPTIONS: ReadonlyArray<{ value: RuleEffect; label: string; icon: LucideIcon }> = [
+	{ value: 'can', label: 'Can', icon: CheckIcon },
+	{ value: 'cannot', label: 'Cannot', icon: XIcon },
+	{ value: 'request', label: 'Request', icon: ScaleIcon }
 ];
 
-/** The classes of action of the CUSTOM profile, in the order shown. */
-export const CLASS_ROWS: ReadonlyArray<{ key: Exclude<keyof CustomRules, 'tools'>; label: string }> = [
+/** The groups of the Choose mode, in the order shown. */
+export const GROUP_ROWS: ReadonlyArray<{ key: ToolGroup; label: string }> = [
 	{ key: 'read', get label() { return t('permissions.readAndSearch') } },
-	{ key: 'write', get label() { return t('common.write') } },
+	{ key: 'write', get label() { return t('permissions.writeFiles') } },
 	{ key: 'execute', get label() { return t('permissions.commandsAndSubAgents') } },
-	{ key: 'network', get label() { return t('permissions.network') } }
+	{ key: 'web', get label() { return t('permissions.webAndBrowser') } }
 ];
 
-/** The CUSTOM rules a policy starts from: the ASK profile's effects. */
-export function defaultCustomRules(): CustomRules {
-	return { read: 'allow', write: 'ask', execute: 'ask', network: 'ask', tools: {} };
+/** A tool a rule can name, with the group it follows without one. */
+export interface PolicyTool {
+	name: string;
+	group: ToolGroup;
 }
 
-/** Nothing chosen yet: behaves as ASK. */
+/** A line of the per-tool rules. */
+export interface ToolRow {
+	name: string;
+	/** Its own rule, if it has one. */
+	own: RuleEffect | null;
+	/** What its group says (`null`: a tool not known here, whose group is not either). */
+	inherited: RuleEffect | null;
+}
+
+/** The rules a policy starts from. */
+export function defaultRules(): ChooseRules {
+	return { read: 'can', write: 'request', execute: 'request', web: 'request', tools: {} };
+}
+
+/** Nothing chosen yet: behaves as Ask. */
 export function unchosenPolicy(): SessionPolicy {
-	return { profile: 'ask', custom: defaultCustomRules(), chosen: false };
+	return { mode: 'ask', rules: defaultRules(), chosen: false };
 }
 
-export function isPermissionProfile(value: unknown): value is PermissionProfile {
-	return PROFILE_OPTIONS.some((o) => o.value === value);
+export function isPermissionMode(value: unknown): value is PermissionMode {
+	return MODE_OPTIONS.some((o) => o.value === value);
 }
 
-export function isPermissionEffect(value: unknown): value is PermissionEffect {
+export function isRuleEffect(value: unknown): value is RuleEffect {
 	return EFFECT_OPTIONS.some((o) => o.value === value);
 }
 
-export function profileLabel(policy: SessionPolicy | null | undefined): string {
-	if (!policy || !policy.chosen) return t('permissions.notChosen');
-	return PROFILE_OPTIONS.find((o) => o.value === policy.profile)?.label ?? policy.profile;
+export function modeLabel(policy: SessionPolicy): string {
+	if (!policy.chosen) return t('permissions.notChosen');
+	return MODE_OPTIONS.find((o) => o.value === policy.mode)?.label ?? policy.mode;
 }
 
-export function effectLabel(effect: PermissionEffect): string {
+export function effectLabel(effect: RuleEffect): string {
 	return EFFECT_OPTIONS.find((o) => o.value === effect)?.label ?? effect;
 }
 
-/** The policy with `profile` chosen; the CUSTOM rules are kept for a later return. */
-export function withProfile(policy: SessionPolicy, profile: PermissionProfile): SessionPolicy {
-	return { profile, custom: cloneRules(policy.custom), chosen: true };
+export function groupLabel(group: ToolGroup): string {
+	return GROUP_ROWS.find((row) => row.key === group)?.label ?? group;
 }
 
-/** The CUSTOM policy with one class of action set to `effect`. */
-export function withClass(
-	policy: SessionPolicy,
-	key: (typeof CLASS_ROWS)[number]['key'],
-	effect: PermissionEffect
-): SessionPolicy {
-	return { profile: 'custom', custom: { ...cloneRules(policy.custom), [key]: effect }, chosen: true };
+/** The policy with `mode` chosen; the rules are kept for a later return to Choose. */
+export function withMode(policy: SessionPolicy, mode: PermissionMode): SessionPolicy {
+	return { mode, rules: cloneRules(policy.rules), chosen: true };
 }
 
-/** The CUSTOM policy with a rule of its own for `tool` (`null` removes it). */
-export function withTool(policy: SessionPolicy, tool: string, effect: PermissionEffect | null): SessionPolicy {
-	const custom = cloneRules(policy.custom);
-	const name = tool.trim();
-	if (!name) return policy;
-	if (effect === null) delete custom.tools[name];
-	else custom.tools[name] = effect;
-	return { profile: 'custom', custom, chosen: true };
+/** The Choose policy with one group set to `effect`. */
+export function withGroup(policy: SessionPolicy, group: ToolGroup, effect: RuleEffect): SessionPolicy {
+	return { mode: 'choose', rules: { ...cloneRules(policy.rules), [group]: effect }, chosen: true };
 }
 
-/** The tool rules of a policy, sorted by name. */
-export function toolRules(policy: SessionPolicy): Array<{ name: string; effect: PermissionEffect }> {
-	return Object.entries(policy.custom.tools)
-		.map(([name, effect]) => ({ name, effect }))
-		.sort((a, b) => a.name.localeCompare(b.name, localeTag()));
+/** The Choose policy with a rule of its own for `tool` (`null`: back to its group's). */
+export function withTool(policy: SessionPolicy, tool: string, effect: RuleEffect | null): SessionPolicy {
+	const rules = cloneRules(policy.rules);
+	const name = tool.toLowerCase();
+	if (effect === null) delete rules.tools[name];
+	else rules.tools[name] = effect;
+	return { mode: 'choose', rules, chosen: true };
 }
 
-function cloneRules(rules: CustomRules): CustomRules {
+/** Every tool with its rule: the known ones, and those only a rule names (an MCP server not
+ *  connected now), sorted by name. */
+export function toolRows(policy: SessionPolicy, tools: readonly PolicyTool[]): ToolRow[] {
+	const known = new Set(tools.map((tool) => tool.name.toLowerCase()));
+	const rows: ToolRow[] = tools.map((tool) => ({
+		name: tool.name,
+		own: policy.rules.tools[tool.name.toLowerCase()] ?? null,
+		inherited: policy.rules[tool.group]
+	}));
+	for (const [name, own] of Object.entries(policy.rules.tools)) {
+		if (!known.has(name)) rows.push({ name, own, inherited: null });
+	}
+	return rows.sort((a, b) => a.name.localeCompare(b.name, localeTag()));
+}
+
+function cloneRules(rules: ChooseRules): ChooseRules {
 	return { ...rules, tools: { ...rules.tools } };
 }

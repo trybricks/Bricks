@@ -941,13 +941,12 @@ impl Agent {
         let can_write_tool = |name: &str| {
             has(name)
                 && self.policy_cell().is_none_or(|cell| {
-                    cell.verdict(
+                    let write = bricks_tools::permissions::CallFacts::of_tool(
                         name,
-                        bricks_tools::PermissionLevel::Write,
                         bricks_tools::ToolCategory::FileSystem,
-                    )
-                    .effect
-                        != permission::PermissionEffect::Deny
+                        false,
+                    );
+                    cell.verdict(&write).effect != permission::RuleEffect::Cannot
                 })
         };
         let writable = self.memory_access == agents::MemoryAccess::ReadWrite
@@ -967,6 +966,23 @@ impl Agent {
     pub(crate) fn take_needs_memory_maintenance(&self) -> bool {
         self.needs_memory_maintenance
             .swap(false, std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// What this agent's tools run in, with `permissions` as their policy.
+    pub(crate) fn tool_context_with(
+        &self,
+        permissions: Arc<dyn PermissionPolicy>,
+    ) -> bricks_tools::ToolContext {
+        bricks_tools::ToolContext {
+            working_dir: self.working_dir.clone(),
+            // One shell session per agent (not per run): state persists across
+            // turns and `reply` calls; sub-agents have their own.
+            session_id: self.shell_session_id.clone(),
+            permissions,
+            cost_tracker: Arc::clone(&self.cost_tracker),
+            mcp_manager: self.mcp_manager(),
+            extensions: self.extensions.clone(),
+        }
     }
 
     /// The session's permission policy, when this agent was built with one
@@ -1500,7 +1516,7 @@ pub struct AgentBuilder {
     seed_usage: Option<Usage>,
     working_dir: Option<PathBuf>,
     permission_approver: Option<Arc<dyn PermissionPolicy>>,
-    permission_profile: Option<permission::SessionPolicy>,
+    permissions: Option<permission::SessionPolicy>,
     permission_cell: Option<permission::PolicyCell>,
     permission_engine: Option<Arc<dyn PermissionPolicy>>,
     memory: Option<Arc<dyn Memory>>,
@@ -1554,7 +1570,7 @@ impl Default for AgentBuilder {
             seed_usage: None,
             working_dir: None,
             permission_approver: None,
-            permission_profile: None,
+            permissions: None,
             permission_cell: None,
             permission_engine: None,
             memory: None,
@@ -1680,8 +1696,8 @@ impl AgentBuilder {
 
     /// The approver: who answers the calls the policy says to ask (a person
     /// through a callback, a stream, a fixed answer). It never decides the
-    /// others. Without a policy set, giving an approver means the ASK
-    /// profile, so a call that used to be asked is still asked.
+    /// others. Without a policy set, giving an approver means the Ask
+    /// mode, so a call that used to be asked is still asked.
     pub fn permission_policy(mut self, p: impl PermissionPolicy + 'static) -> Self {
         self.permission_approver = Some(Arc::new(p));
         self
@@ -1693,10 +1709,10 @@ impl AgentBuilder {
         self
     }
 
-    /// The agent's permission policy (ASK, EXECUTE or CUSTOM). Default:
-    /// EXECUTE without an approver, ASK with one.
-    pub fn permission_profile(mut self, policy: permission::SessionPolicy) -> Self {
-        self.permission_profile = Some(policy);
+    /// The agent's permission policy (Ask, Run or Choose). Default: Run
+    /// without an approver, Ask with one.
+    pub fn permissions(mut self, policy: permission::SessionPolicy) -> Self {
+        self.permissions = Some(policy);
         self
     }
 
@@ -1969,11 +1985,11 @@ impl AgentBuilder {
                     .permission_approver
                     .unwrap_or_else(|| Arc::new(bricks_tools::permissions::DenyAll));
                 let cell = self.permission_cell.unwrap_or_else(|| {
-                    let policy = self.permission_profile.unwrap_or_else(|| {
+                    let policy = self.permissions.unwrap_or_else(|| {
                         permission::SessionPolicy::chosen(if has_approver {
-                            permission::PermissionProfile::Ask
+                            permission::PermissionMode::Ask
                         } else {
-                            permission::PermissionProfile::Execute
+                            permission::PermissionMode::Run
                         })
                     });
                     permission::PolicyCell::new(policy, 0)

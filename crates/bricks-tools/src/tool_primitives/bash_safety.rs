@@ -1,36 +1,28 @@
-//! Tree-sitter based bash command safety analysis.
+//! Tree-sitter based bash command analysis: two answers per command.
 //!
-//! Parses a bash command into an AST and reports a risk level, the commands
-//! seen, and the paths read or written. Wired into [`crate::bash::BashTool`]
-//! to classify calls as `ReadOnly`, `Execute`, or `Forbidden`.
+//! - **Read-only**: every command it runs is known to only read. The Ask mode
+//!   runs those without asking, and the scheduler may run them in parallel.
+//! - **Catastrophic**: an obvious accident nobody wants (deleting the root or
+//!   home folder, writing a raw disk, a fork bomb). Refused in every mode.
 //!
-//! The analysis is conservative: a parse error, a dynamic command name or
-//! target, an interpreter, or a program it does not know is never reported as
-//! `Safe`. Every command of a list, pipeline, substitution or redirection is
-//! analysed and the highest risk wins. It is a heuristic over the syntax, not
-//! a sandbox: aliases and functions defined in the session are checked
-//! separately against `ShellState`.
+//! The read-only answer is conservative: a parse error, a dynamic command name
+//! or target, an interpreter, or a program it does not know is never
+//! read-only. Every command of a list, pipeline, substitution or redirection
+//! is analysed. It is a heuristic over the syntax, not a sandbox: aliases and
+//! functions defined in the session are checked separately against
+//! `ShellState`.
 
+use std::cell::RefCell;
 use tree_sitter::{Node, Parser, Tree};
-
-/// Risk level of a bash command.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum BashRiskLevel {
-    /// Safe: read-only commands, navigation, inspection.
-    Safe,
-    /// Moderate: writes files, runs builds, modifies state.
-    Moderate,
-    /// High: destructive operations, code execution, network access.
-    High,
-    /// Forbidden: never auto-approve (root or home deletion, privilege
-    /// escalation, disk operations, fork bombs).
-    Forbidden,
-}
 
 /// Result of analyzing a bash command.
 #[derive(Debug, Clone)]
 pub struct BashAnalysis {
-    pub risk: BashRiskLevel,
+    /// Every command it runs only reads.
+    pub is_read_only: bool,
+    /// The obvious accident this command would cause, if any.
+    pub is_catastrophic: Option<&'static str>,
+    /// Why it is not read-only.
     pub reasons: Vec<String>,
     /// File paths that the command reads from.
     pub read_paths: Vec<String>,
@@ -54,16 +46,23 @@ struct Arg {
 
 /// Parse a bash command string into a tree-sitter AST.
 pub fn parse_bash(source: &str) -> Option<Tree> {
-    let mut parser = Parser::new();
-    let lang = tree_sitter_bash::LANGUAGE;
-    parser.set_language(&lang.into()).ok()?;
-    parser.parse(source, None)
+    thread_local! {
+        static PARSER: RefCell<Option<Parser>> = RefCell::new({
+            let mut parser = Parser::new();
+            parser
+                .set_language(&tree_sitter_bash::LANGUAGE.into())
+                .ok()
+                .map(|()| parser)
+        });
+    }
+    PARSER.with_borrow_mut(|parser| parser.as_mut()?.parse(source, None))
 }
 
-/// Analyze a bash command for safety.
+/// Analyze a bash command.
 pub fn analyze_command(source: &str) -> BashAnalysis {
     let mut analysis = BashAnalysis {
-        risk: BashRiskLevel::Safe,
+        is_read_only: true,
+        is_catastrophic: None,
         reasons: Vec::new(),
         read_paths: Vec::new(),
         write_paths: Vec::new(),
@@ -74,32 +73,53 @@ pub fn analyze_command(source: &str) -> BashAnalysis {
 }
 
 fn analyze_into(source: &str, analysis: &mut BashAnalysis, depth: usize) {
+    if depth > MAX_DEPTH {
+        acts(analysis, "command nested too deeply");
+        return;
+    }
     let tree = match parse_bash(source) {
         Some(t) => t,
         None => {
-            raise(analysis, BashRiskLevel::High, "failed to parse command");
+            acts(analysis, "failed to parse command");
             return;
         }
     };
 
     let root = tree.root_node();
     if root.has_error() {
-        raise(analysis, BashRiskLevel::High, "command has parse errors");
+        acts(analysis, "command has parse errors");
     }
 
     let bytes = source.as_bytes();
+    // Redirections followed by more words: the parser gives those words to the
+    // redirection, bash gives them to the command (`find . 2>/dev/null -delete`).
+    let mut cuts = Vec::new();
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
         match node.kind() {
             "command_substitution" => {
-                raise(analysis, BashRiskLevel::Moderate, "command substitution");
+                acts(analysis, "command substitution");
             }
             "process_substitution" => {
-                raise(analysis, BashRiskLevel::Moderate, "process substitution");
+                acts(analysis, "process substitution");
             }
-            "file_redirect" => classify_redirect(&node, bytes, analysis),
-            "pipeline" => {
-                raise(analysis, BashRiskLevel::Moderate, "pipeline");
+            "file_redirect" => {
+                classify_redirect(&node, bytes, analysis);
+                let mut cursor = node.walk();
+                let mut words = node.children_by_field_name("destination", &mut cursor);
+                if let (Some(target), Some(_)) = (words.next(), words.next()) {
+                    cuts.push(node.start_byte()..target.end_byte());
+                }
+            }
+            // Assignments last in the session, and may change what a later
+            // command runs (`export PATH=…`).
+            "declaration_command" | "unset_command" => acts(analysis, "changes variables"),
+            "variable_assignment"
+                if node
+                    .parent()
+                    .is_none_or(|p| !matches!(p.kind(), "command" | "declaration_command")) =>
+            {
+                acts(analysis, "changes variables");
             }
             "function_definition" => classify_function(&node, bytes, analysis),
             "command" => classify_command_node(&node, bytes, analysis, depth),
@@ -110,15 +130,27 @@ fn analyze_into(source: &str, analysis: &mut BashAnalysis, depth: usize) {
             stack.push(child);
         }
     }
+    // Read again as bash does, without those redirections.
+    if !cuts.is_empty() {
+        cuts.sort_by_key(|cut| cut.start);
+        let (mut line, mut from) = (String::new(), 0);
+        for cut in cuts {
+            line.push_str(source.get(from..cut.start).unwrap_or(""));
+            line.push(' ');
+            from = from.max(cut.end);
+        }
+        line.push_str(source.get(from..).unwrap_or(""));
+        analyze_into(&line, analysis, depth + 1);
+    }
 }
 
 fn classify_redirect(node: &Node, bytes: &[u8], analysis: &mut BashAnalysis) {
-    let text = node.utf8_text(bytes).unwrap_or("");
     let Some(dest) = node.child_by_field_name("destination") else {
         return;
     };
     let target = arg_of(&dest, bytes);
-    let op = text[..text.len() - dest.utf8_text(bytes).unwrap_or("").len()]
+    let op = std::str::from_utf8(&bytes[node.start_byte()..dest.start_byte()])
+        .unwrap_or("")
         .trim_start_matches(|c: char| c.is_ascii_digit())
         .trim();
     if op.starts_with('<') && !op.starts_with("<>") {
@@ -132,17 +164,9 @@ fn classify_redirect(node: &Node, bytes: &[u8], analysis: &mut BashAnalysis) {
     if target.text == "/dev/null" {
         return;
     }
-    raise(
-        analysis,
-        BashRiskLevel::Moderate,
-        "output redirection to a file",
-    );
+    acts(analysis, "output redirection to a file");
     if target.dynamic {
-        raise(
-            analysis,
-            BashRiskLevel::Moderate,
-            "redirection to a dynamic path",
-        );
+        acts(analysis, "redirection to a dynamic path");
     }
     analysis.write_paths.push(target.text);
 }
@@ -152,22 +176,27 @@ fn classify_function(node: &Node, bytes: &[u8], analysis: &mut BashAnalysis) {
         .child_by_field_name("name")
         .and_then(|n| n.utf8_text(bytes).ok())
         .unwrap_or("");
-    let body = node
-        .child_by_field_name("body")
-        .and_then(|n| n.utf8_text(bytes).ok())
-        .unwrap_or("");
-    raise(analysis, BashRiskLevel::Moderate, "function definition");
-    // A function that pipes into itself in the background: a fork bomb.
-    if !name.is_empty()
-        && body.matches(name).count() >= 2
-        && body.contains('|')
-        && body.contains('&')
+    acts(analysis, "function definition");
+    // A function that starts itself twice over, in a pipeline or in the
+    // background: a fork bomb. A recursion that works towards an end passes
+    // itself arguments.
+    if let Some(body) = node.child_by_field_name("body")
+        && !name.is_empty()
     {
-        raise(
-            analysis,
-            BashRiskLevel::Forbidden,
-            "self-replicating function (fork bomb)",
-        );
+        let (mut calls, mut multiplies) = (0, false);
+        let mut stack = vec![body];
+        while let Some(n) = stack.pop() {
+            match n.kind() {
+                "pipeline" | "&" => multiplies = true,
+                "command" if n.utf8_text(bytes) == Ok(name) => calls += 1,
+                _ => {}
+            }
+            let mut cursor = n.walk();
+            stack.extend(n.children(&mut cursor));
+        }
+        if multiplies && calls >= 2 {
+            catastrophe(analysis, "self-replicating function (fork bomb)");
+        }
     }
 }
 
@@ -177,21 +206,8 @@ fn classify_command_node(node: &Node, bytes: &[u8], analysis: &mut BashAnalysis,
         if child.kind() == "variable_assignment" {
             let assignment = child.utf8_text(bytes).unwrap_or("");
             let var = assignment.split('=').next().unwrap_or("");
-            if matches!(
-                var,
-                "LD_PRELOAD"
-                    | "LD_LIBRARY_PATH"
-                    | "DYLD_INSERT_LIBRARIES"
-                    | "DYLD_LIBRARY_PATH"
-                    | "BASH_ENV"
-                    | "ENV"
-                    | "PATH"
-            ) {
-                raise(
-                    analysis,
-                    BashRiskLevel::High,
-                    &format!("environment override ({var})"),
-                );
+            if !is_harmless_variable(var) {
+                acts(analysis, &format!("sets {var} for the command"));
             }
         }
     }
@@ -206,6 +222,36 @@ fn classify_command_node(node: &Node, bytes: &[u8], analysis: &mut BashAnalysis,
         .map(|a| arg_of(&a, bytes))
         .collect();
     classify_program(&name, &args, analysis, depth);
+}
+
+/// A variable that changes only how a command presents its output. Others may
+/// name a program to run (`PATH`, `LD_PRELOAD`, `GIT_EXTERNAL_DIFF`, `PAGER`…).
+fn is_harmless_variable(name: &str) -> bool {
+    name.starts_with("LC_")
+        || matches!(
+            name,
+            "LANG"
+                | "LANGUAGE"
+                | "TZ"
+                | "TERM"
+                | "COLUMNS"
+                | "LINES"
+                | "NO_COLOR"
+                | "FORCE_COLOR"
+                | "CLICOLOR"
+                | "CLICOLOR_FORCE"
+                | "CI"
+                | "RUST_LOG"
+                | "RUST_BACKTRACE"
+                | "GIT_OPTIONAL_LOCKS"
+                | "GIT_TERMINAL_PROMPT"
+        )
+}
+
+/// Whether `arg` is a group of short options (`-abc`) with one of `letters`.
+fn short_flag(arg: &str, letters: &str) -> bool {
+    arg.strip_prefix('-')
+        .is_some_and(|group| !group.starts_with('-') && group.contains(|c| letters.contains(c)))
 }
 
 /// The text of an argument node, quotes removed, and whether it is dynamic.
@@ -263,11 +309,11 @@ fn has_dynamic(node: &Node) -> bool {
 /// a wrapper (`env`, `xargs`, `sudo`, `find -exec`…).
 fn classify_program(name: &Arg, args: &[Arg], analysis: &mut BashAnalysis, depth: usize) {
     if depth > MAX_DEPTH {
-        raise(analysis, BashRiskLevel::High, "command nested too deeply");
+        acts(analysis, "command nested too deeply");
         return;
     }
     if name.dynamic || name.text.is_empty() {
-        raise(analysis, BashRiskLevel::High, "dynamic command name");
+        acts(analysis, "dynamic command name");
         analysis.commands.push(name.text.clone());
         return;
     }
@@ -275,6 +321,19 @@ fn classify_program(name: &Arg, args: &[Arg], analysis: &mut BashAnalysis, depth
     let full = name.text.trim_start_matches('\\');
     let cmd = full.rsplit('/').next().unwrap_or(full);
     analysis.commands.push(cmd.to_string());
+    if let Some(folder) = full.strip_suffix(cmd)
+        && !matches!(
+            folder,
+            "" | "/bin/"
+                | "/sbin/"
+                | "/usr/bin/"
+                | "/usr/sbin/"
+                | "/usr/local/bin/"
+                | "/opt/homebrew/bin/"
+        )
+    {
+        acts(analysis, "a program outside the system folders");
+    }
 
     let positional = || {
         args.iter()
@@ -292,13 +351,53 @@ fn classify_program(name: &Arg, args: &[Arg], analysis: &mut BashAnalysis, depth
     match cmd {
         // ── Privilege escalation: the program they run is classified too ──
         "sudo" | "doas" | "su" | "pkexec" => {
-            raise(analysis, BashRiskLevel::Forbidden, "privilege escalation");
-            if cmd != "su" {
-                let rest = skip_options(
+            acts(analysis, "privilege escalation");
+            if cmd == "su" {
+                if let Some(script) = script_option(args) {
+                    analyze_into(&script, analysis, depth + 1);
+                }
+            } else {
+                let mut rest = skip_options(
                     args,
-                    &["-u", "-g", "-C", "-D", "-h", "-p", "-U", "-r", "-t"],
+                    &[
+                        "-u",
+                        "-g",
+                        "-C",
+                        "-D",
+                        "-h",
+                        "-p",
+                        "-U",
+                        "-r",
+                        "-t",
+                        "-R",
+                        "-T",
+                        "--user",
+                        "--group",
+                        "--chdir",
+                        "--chroot",
+                        "--host",
+                        "--prompt",
+                        "--other-user",
+                        "--role",
+                        "--type",
+                        "--close-from",
+                        "--command-timeout",
+                    ],
                 );
-                run_inner(rest, analysis, depth);
+                // `sudo FOO=1 program`: variables come before the program.
+                while let Some((first, after)) = rest.split_first()
+                    && first.text.contains('=')
+                {
+                    rest = after;
+                }
+                // `sudo -s 'line'` gives the line to a shell.
+                if let [line] = rest
+                    && line.text.contains(' ')
+                {
+                    analyze_into(&line.text, analysis, depth + 1);
+                } else {
+                    run_inner(rest, analysis, depth);
+                }
             }
         }
 
@@ -321,7 +420,7 @@ fn classify_program(name: &Arg, args: &[Arg], analysis: &mut BashAnalysis, depth
                 if let Some((script, dynamic)) = split {
                     let rest = &args[(i + 1).min(args.len())..];
                     if dynamic || rest.iter().any(|a| a.dynamic) {
-                        raise(analysis, BashRiskLevel::High, "dynamic env -S command");
+                        acts(analysis, "dynamic env -S command");
                     }
                     let line = std::iter::once(script)
                         .chain(rest.iter().map(|a| shell_quote(&a.text)))
@@ -329,6 +428,12 @@ fn classify_program(name: &Arg, args: &[Arg], analysis: &mut BashAnalysis, depth
                         .join(" ");
                     analyze_into(&line, analysis, depth + 1);
                     return;
+                }
+                if let Some((var, _)) = a.split_once('=')
+                    && !a.starts_with('-')
+                    && !is_harmless_variable(var)
+                {
+                    acts(analysis, &format!("sets {var} for the command"));
                 }
                 if a == "-u" || a == "-C" {
                     i += 2;
@@ -347,7 +452,24 @@ fn classify_program(name: &Arg, args: &[Arg], analysis: &mut BashAnalysis, depth
             run_inner(skip_options(args, &[]), analysis, depth);
         }
         "nice" | "nohup" | "stdbuf" | "time" | "chrt" | "ionice" | "caffeinate" => {
-            run_inner(skip_options(args, &["-n", "-c", "-p"]), analysis, depth);
+            let with_value: &[&str] = match cmd {
+                "nice" => &["-n", "--adjustment"],
+                "stdbuf" => &["-i", "-o", "-e"],
+                "time" => &["-f", "-o", "--format", "--output"],
+                "ionice" => &["-c", "-n"],
+                "caffeinate" => &["-t", "-w"],
+                _ => &[],
+            };
+            let rest = skip_options(args, with_value);
+            // GNU `time -o` writes its report to a file.
+            if cmd == "time"
+                && args[..args.len() - rest.len()]
+                    .iter()
+                    .any(|a| short_flag(&a.text, "o") || a.text.starts_with("--o"))
+            {
+                acts(analysis, "time writes to a file");
+            }
+            run_inner(rest, analysis, depth);
         }
         "setsid" => run_inner(skip_options(args, &[]), analysis, depth),
         "timeout" => {
@@ -355,15 +477,11 @@ fn classify_program(name: &Arg, args: &[Arg], analysis: &mut BashAnalysis, depth
             run_inner(rest.get(1..).unwrap_or(&[]), analysis, depth);
         }
         "exec" | "watch" => {
-            raise(
-                analysis,
-                BashRiskLevel::Moderate,
-                &format!("{cmd} runs a program"),
-            );
+            acts(analysis, &format!("{cmd} runs a program"));
             run_inner(skip_options(args, &["-a", "-n", "-d"]), analysis, depth);
         }
         "xargs" => {
-            raise(analysis, BashRiskLevel::Moderate, "xargs runs a program");
+            acts(analysis, "xargs runs a program");
             let rest = skip_options(
                 args,
                 &[
@@ -376,7 +494,7 @@ fn classify_program(name: &Arg, args: &[Arg], analysis: &mut BashAnalysis, depth
             run_inner(rest, analysis, depth);
         }
         "parallel" => {
-            raise(analysis, BashRiskLevel::High, "parallel runs programs");
+            acts(analysis, "parallel runs programs");
         }
 
         // ── Shells and interpreters: code execution ──
@@ -384,21 +502,11 @@ fn classify_program(name: &Arg, args: &[Arg], analysis: &mut BashAnalysis, depth
             if is_version_query(args) {
                 return;
             }
-            raise(
-                analysis,
-                BashRiskLevel::High,
-                &format!("code execution ({cmd})"),
-            );
-            // `bash -c '<literal>'`: the inner command is analysed too.
-            if let Some(pos) = args.iter().position(|a| {
-                a.text.starts_with('-') && !a.text.starts_with("--") && a.text.contains('c')
-            }) && let Some(script) = args.get(pos + 1)
-            {
-                if script.dynamic {
-                    raise(analysis, BashRiskLevel::High, "dynamic shell script");
-                } else {
-                    analyze_into(&script.text, analysis, depth + 1);
-                }
+            acts(analysis, &format!("code execution ({cmd})"));
+            // `bash -c '…'`: the inner command is analysed too, for the
+            // accident it may hold (`$HOME` is known even in a dynamic one).
+            if let Some(script) = script_option(args) {
+                analyze_into(&script, analysis, depth + 1);
             }
         }
         "python" | "python2" | "python3" | "perl" | "ruby" | "node" | "deno" | "bun" | "php"
@@ -406,178 +514,189 @@ fn classify_program(name: &Arg, args: &[Arg], analysis: &mut BashAnalysis, depth
             if is_version_query(args) {
                 return;
             }
-            raise(
-                analysis,
-                BashRiskLevel::High,
-                &format!("code execution ({cmd})"),
-            );
+            acts(analysis, &format!("code execution ({cmd})"));
         }
         "eval" | "source" | "." => {
-            raise(
-                analysis,
-                BashRiskLevel::High,
-                &format!("code execution ({cmd})"),
-            );
+            acts(analysis, &format!("code execution ({cmd})"));
+            if cmd == "eval" {
+                let line: Vec<&str> = args.iter().map(|a| a.text.as_str()).collect();
+                analyze_into(&line.join(" "), analysis, depth + 1);
+            }
         }
 
         // ── Destructive ──
         "rm" => classify_rm(args, analysis),
         "shred" | "wipe" | "srm" => {
-            raise(
-                analysis,
-                BashRiskLevel::High,
-                &format!("file destruction ({cmd})"),
-            );
+            acts(analysis, &format!("file destruction ({cmd})"));
             push_writes(positional(), analysis);
         }
         "chmod" | "chown" | "chgrp" | "chattr" => {
-            raise(
-                analysis,
-                BashRiskLevel::High,
-                &format!("permission change ({cmd})"),
-            );
+            acts(analysis, &format!("permission change ({cmd})"));
         }
         "kill" | "killall" | "pkill" => {
-            raise(analysis, BashRiskLevel::High, "process termination");
+            acts(analysis, "process termination");
         }
         "shutdown" | "reboot" | "halt" | "poweroff" | "launchctl" | "systemctl" => {
-            raise(
-                analysis,
-                BashRiskLevel::High,
-                &format!("system control ({cmd})"),
-            );
+            acts(analysis, &format!("system control ({cmd})"));
         }
-        "dd" | "fdisk" | "mount" | "umount" | "diskutil" | "parted" => {
-            raise(
-                analysis,
-                BashRiskLevel::Forbidden,
-                &format!("disk operation ({cmd})"),
-            );
+        "dd" if is_version_query(args) => acts(analysis, cmd),
+        "dd" => catastrophe(analysis, "raw disk operation (dd)"),
+        "diskutil" if erases_disk(&positional()) => {
+            catastrophe(analysis, "raw disk operation (diskutil)");
         }
-        c if c.starts_with("mkfs") => {
-            raise(
-                analysis,
-                BashRiskLevel::Forbidden,
-                &format!("disk operation ({cmd})"),
-            );
+        "fdisk" | "mount" | "umount" | "diskutil" | "parted" => {
+            acts(analysis, &format!("disk operation ({cmd})"));
+        }
+        c if c == "mkfs" || c.starts_with("mkfs.") => {
+            if is_version_query(args) {
+                acts(analysis, "disk tool help");
+                return;
+            }
+            catastrophe(analysis, "raw disk operation (mkfs)");
         }
 
         // ── Network ──
-        "curl" | "wget" => raise(analysis, BashRiskLevel::High, "network download"),
+        "curl" | "wget" => acts(analysis, "network download"),
         "ssh" | "scp" | "rsync" | "sftp" | "ftp" | "nc" | "ncat" | "telnet" => {
-            raise(analysis, BashRiskLevel::High, "remote access");
+            acts(analysis, "remote access");
         }
 
         // ── Writes ──
         "cp" | "mv" | "install" | "ln" => {
-            raise(
-                analysis,
-                BashRiskLevel::Moderate,
-                &format!("file operation ({cmd})"),
-            );
+            acts(analysis, &format!("file operation ({cmd})"));
             push_writes(positional(), analysis);
         }
         "mkdir" | "rmdir" | "touch" | "truncate" | "mktemp" => {
-            raise(
-                analysis,
-                BashRiskLevel::Moderate,
-                &format!("directory/file creation ({cmd})"),
-            );
+            acts(analysis, &format!("directory/file creation ({cmd})"));
             push_writes(positional(), analysis);
         }
         "tee" => {
             let files = positional();
             if !files.is_empty() {
-                raise(analysis, BashRiskLevel::Moderate, "tee writes to a file");
+                acts(analysis, "tee writes to a file");
                 push_writes(files, analysis);
             }
         }
         "sed" | "gsed" => classify_sed(args, analysis),
         "awk" | "gawk" | "mawk" | "nawk" => {
-            let program = args.iter().find(|a| !a.text.starts_with('-'));
-            let text = program.map(|a| a.text.as_str()).unwrap_or("");
-            if program.is_none_or(|a| a.dynamic) || has_flag(&["-f"]) {
-                raise(analysis, BashRiskLevel::Moderate, "awk program not known");
-            } else if text.contains("system(") || text.contains('|') {
-                raise(analysis, BashRiskLevel::High, "awk runs a command");
-            } else if text.contains('>') {
-                raise(analysis, BashRiskLevel::Moderate, "awk may write to a file");
+            if !awk_only_reads(args) {
+                acts(analysis, "awk may run a command or write to a file");
             }
         }
         "find" => classify_find(args, analysis, depth),
         "fd" | "fdfind" => {
-            if has_flag(&["-x", "--exec", "-X", "--exec-batch"]) {
-                raise(analysis, BashRiskLevel::High, "fd runs a program");
+            if args
+                .iter()
+                .any(|a| short_flag(&a.text, "xX") || a.text.starts_with("--exec"))
+            {
+                acts(analysis, "fd runs a program");
             }
         }
         "rg" | "rg.exe" => {
-            if args
-                .iter()
-                .take_while(|a| a.text != "--")
-                .any(|a| a.text == "--pre" || a.text.starts_with("--pre="))
-            {
-                raise(analysis, BashRiskLevel::High, "rg --pre runs a program");
+            if args.iter().take_while(|a| a.text != "--").any(|a| {
+                a.text == "--pre"
+                    || a.text.starts_with("--pre=")
+                    || a.text.starts_with("--hostname-bin")
+            }) {
+                acts(analysis, "rg runs a program");
             }
         }
+        "ag" => {
+            if args.iter().any(|a| a.text.starts_with("--pager")) {
+                acts(analysis, "ag runs a program");
+            }
+        }
+        // Long options may be shortened (`--out`).
         "sort" => {
-            if has_flag(&["-o", "--output"]) {
-                raise(analysis, BashRiskLevel::Moderate, "sort writes to a file");
+            if args.iter().any(|a| {
+                short_flag(&a.text, "o") || a.text.starts_with("--o") || a.text.starts_with("--co")
+            }) {
+                acts(analysis, "sort writes to a file or runs a program");
             }
         }
         "uniq" => {
             if positional().len() >= 2 {
-                raise(analysis, BashRiskLevel::Moderate, "uniq writes to a file");
+                acts(analysis, "uniq writes to a file");
             }
         }
         "yq" => {
-            if has_flag(&["-i", "--inplace"]) {
-                raise(analysis, BashRiskLevel::Moderate, "yq edits in place");
+            if args.iter().any(|a| {
+                short_flag(&a.text, "is")
+                    || a.text.starts_with("--in")
+                    || a.text.starts_with("--split")
+            }) {
+                acts(analysis, "yq writes files");
             }
         }
         "tree" => {
-            if has_flag(&["-o"]) {
-                raise(analysis, BashRiskLevel::Moderate, "tree writes to a file");
+            if args.iter().any(|a| short_flag(&a.text, "o")) {
+                acts(analysis, "tree writes to a file");
+            }
+        }
+        "less" | "more" => {
+            if args.iter().any(|a| {
+                short_flag(&a.text, "oO")
+                    || a.text.to_ascii_lowercase().starts_with("--log-file")
+                    || a.text.starts_with('+')
+            }) {
+                acts(analysis, "the pager writes a file or runs a command");
+            }
+        }
+        "printf" => {
+            if args.first().is_some_and(|a| short_flag(&a.text, "v")) {
+                acts(analysis, "printf sets a variable");
+            }
+        }
+        "date" => {
+            if args
+                .iter()
+                .any(|a| a.text == "-s" || a.text.starts_with("--set"))
+            {
+                acts(analysis, "date sets the clock");
             }
         }
         "git" => classify_git(args, analysis),
         "npm" | "yarn" | "pnpm" | "pip" | "pip3" | "cargo" | "uv" | "gem" | "brew" | "go" => {
-            let sub = args
-                .iter()
-                .find(|a| !a.text.starts_with('-'))
-                .map(|a| a.text.as_str())
-                .unwrap_or("");
-            match sub {
-                "" if is_version_query(args) => {}
+            // The subcommand comes first: an option before it may change what
+            // runs.
+            let sub = args.first().map(|a| a.text.as_str()).unwrap_or("");
+            let reads = match sub {
                 "list" | "ls" | "outdated" | "view" | "info" | "search" | "tree" | "metadata"
-                | "freeze" | "help" | "version" | "show" => {}
-                "publish" | "unpublish" | "yank" | "login" | "owner" => {
-                    raise(analysis, BashRiskLevel::High, &format!("{cmd} {sub}"));
-                }
-                _ => raise(analysis, BashRiskLevel::Moderate, &format!("{cmd} {sub}")),
+                | "freeze" | "help" | "show" => !args
+                    .iter()
+                    .any(|a| a.text.contains("exec") && a.text.starts_with('-')),
+                // `npm version patch` commits and tags.
+                "version" => args.len() == 1,
+                "" => true,
+                _ => is_version_query(args),
+            };
+            if !reads {
+                acts(analysis, &format!("{cmd} {sub}"));
             }
         }
         "hostname" => {
             if !positional().is_empty() {
-                raise(analysis, BashRiskLevel::High, "hostname change");
+                acts(analysis, "hostname change");
             }
         }
-        "trap" => raise(analysis, BashRiskLevel::Moderate, "trap"),
+        "trap" => {
+            acts(analysis, "trap");
+            if let Some(line) = args.first() {
+                analyze_into(&line.text, analysis, depth + 1);
+            }
+        }
 
         // ── Read-only (their writing flags are handled above) ──
-        "ls" | "cat" | "head" | "tail" | "less" | "more" | "wc" | "file" | "stat" | "grep"
-        | "egrep" | "fgrep" | "ag" | "du" | "df" | "echo" | "printf" | "date" | "whoami"
-        | "uname" | "printenv" | "which" | "type" | "pwd" | "cd" | "pushd" | "popd" | "true"
-        | "false" | "test" | "[" | "expr" | "seq" | "tr" | "cut" | "jq" | "basename"
-        | "dirname" | "realpath" | "readlink" | "id" | "groups" | "uptime" | "diff" | "cmp"
-        | "comm" | "nl" | "rev" | "column" | "md5" | "md5sum" | "shasum" | "sha256sum" => {}
+        "ls" | "cat" | "head" | "tail" | "wc" | "file" | "stat" | "grep" | "egrep" | "fgrep"
+        | "du" | "df" | "echo" | "whoami" | "uname" | "printenv" | "which" | "type" | "pwd"
+        | "cd" | "pushd" | "popd" | "true" | "false" | "test" | "[" | "expr" | "seq" | "tr"
+        | "cut" | "jq" | "basename" | "dirname" | "realpath" | "readlink" | "id" | "groups"
+        | "uptime" | "diff" | "cmp" | "comm" | "nl" | "rev" | "column" | "md5" | "md5sum"
+        | "shasum" | "sha256sum" => {}
 
         // ── Unknown: never safe ──
         _ => {
-            raise(
-                analysis,
-                BashRiskLevel::Moderate,
-                &format!("unknown command: {cmd}"),
-            );
+            acts(analysis, &format!("unknown command: {cmd}"));
         }
     }
 }
@@ -611,7 +730,7 @@ fn skip_options<'a>(args: &'a [Arg], with_value: &[&str]) -> &'a [Arg] {
 }
 
 /// `text` as one shell word.
-fn shell_quote(text: &str) -> String {
+pub(crate) fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
@@ -649,27 +768,26 @@ fn classify_rm(args: &[Arg], analysis: &mut BashAnalysis) {
     }
     let critical = targets.iter().any(|t| is_root_or_home(&t.text));
     if (recursive || no_preserve_root) && critical {
-        raise(
-            analysis,
-            BashRiskLevel::Forbidden,
-            "recursive deletion of the root or home folder",
-        );
+        catastrophe(analysis, "recursive deletion of the root or home folder");
     } else if recursive && targets.iter().any(|t| t.dynamic) {
-        raise(
-            analysis,
-            BashRiskLevel::High,
-            "recursive deletion of a dynamic path",
-        );
+        acts(analysis, "recursive deletion of a dynamic path");
     } else if recursive {
-        raise(analysis, BashRiskLevel::High, "recursive deletion (rm -r)");
+        acts(analysis, "recursive deletion (rm -r)");
     } else {
-        raise(analysis, BashRiskLevel::High, "file deletion (rm)");
+        acts(analysis, "file deletion (rm)");
     }
 }
 
 /// `/`, `/*`, `~`, `$HOME` and their spellings (trailing `/`, `/.`, `/*`).
 fn is_root_or_home(target: &str) -> bool {
     let mut t = target.trim();
+    // The home folder written in full.
+    if let Some(home) = dirs::home_dir()
+        && let Some(rest) = home.to_str().and_then(|h| t.strip_prefix(h))
+        && rest.trim_end_matches(['/', '*', '.']).is_empty()
+    {
+        return true;
+    }
     for prefix in ["$HOME", "${HOME}", "~"] {
         if let Some(rest) = t.strip_prefix(prefix) {
             t = rest;
@@ -677,48 +795,183 @@ fn is_root_or_home(target: &str) -> bool {
             return rest.is_empty();
         }
     }
-    t.starts_with('/') && t.trim_end_matches(['*', '.']).chars().all(|c| c == '/')
+    t.starts_with('/') && t.trim_end_matches(['/', '*', '.']).is_empty()
+}
+
+/// The script given to a shell by `-c` (alone, in a group like `-lc`, or
+/// `--command`).
+fn script_option(args: &[Arg]) -> Option<String> {
+    args.iter().enumerate().find_map(|(i, a)| {
+        if let Some(script) = a.text.strip_prefix("--command=") {
+            return Some(script.to_string());
+        }
+        (a.text == "--command" || short_flag(&a.text, "c"))
+            .then(|| args.get(i + 1).map(|s| s.text.clone()))
+            .flatten()
+    })
+}
+
+/// Whether `diskutil`'s verb erases a disk or a volume.
+fn erases_disk(words: &[&Arg]) -> bool {
+    let word = |i: usize| {
+        words
+            .get(i)
+            .map(|w| w.text.to_ascii_lowercase())
+            .unwrap_or_default()
+    };
+    let verb = if word(0) == "apfs" { word(1) } else { word(0) };
+    verb.starts_with("erase")
+        || matches!(
+            verb.as_str(),
+            "secureerase"
+                | "partitiondisk"
+                | "zerodisk"
+                | "randomdisk"
+                | "deletecontainer"
+                | "deletevolume"
+        )
+}
+
+/// Whether an awk call only prints: options known, and a program that neither
+/// runs a command nor writes a file.
+fn awk_only_reads(args: &[Arg]) -> bool {
+    let mut i = 0;
+    while let Some(a) = args.get(i) {
+        match a.text.as_str() {
+            "-F" | "-v" => i += 2,
+            t if t.starts_with("-F") || t.starts_with("-v") => i += 1,
+            "--version" => return true,
+            t if t.starts_with('-') => return false,
+            program => {
+                return !a.dynamic
+                    && !program.contains("system")
+                    && !program.contains(['|', '>', '@']);
+            }
+        }
+    }
+    false
 }
 
 fn classify_sed(args: &[Arg], analysis: &mut BashAnalysis) {
-    let in_place = args.iter().any(|a| {
+    if is_version_query(args) {
+        return;
+    }
+    let mut scripts: Vec<&Arg> = Vec::new();
+    let mut attached: Vec<&str> = Vec::new();
+    let mut words: Vec<&Arg> = Vec::new();
+    let mut i = 0;
+    while let Some(a) = args.get(i) {
+        i += 1;
         let t = a.text.as_str();
-        t == "--in-place"
-            || t.starts_with("--in-place=")
-            || (t.starts_with('-') && !t.starts_with("--") && t.contains('i'))
-    });
-    if in_place {
-        raise(
-            analysis,
-            BashRiskLevel::Moderate,
-            "sed edits files in place",
-        );
-    }
-    if args
-        .iter()
-        .any(|a| a.text == "-f" || a.text.starts_with("--file"))
-    {
-        raise(
-            analysis,
-            BashRiskLevel::Moderate,
-            "sed script file not known",
-        );
-    }
-    // The `e` command and flag run a shell; `w` writes a file.
-    let script = args.iter().find(|a| !a.text.starts_with('-'));
-    if let Some(s) = script {
-        let runs_or_writes =
-            regex::Regex::new(r"(^|[;{}\n]|/[gpIiM0-9]*)\s*[0-9,$]*\s*[ew](\s|$|;)")
-                .map(|re| re.is_match(&s.text))
-                .unwrap_or(true);
-        if s.dynamic || runs_or_writes {
-            raise(
-                analysis,
-                BashRiskLevel::High,
-                "sed script may run a command or write a file",
-            );
+        if let Some(script) = t.strip_prefix("--expression=") {
+            attached.push(script);
+        } else if t == "--expression" {
+            scripts.extend(args.get(i));
+            i += 1;
+        } else if matches!(
+            t,
+            "--quiet"
+                | "--silent"
+                | "--regexp-extended"
+                | "--null-data"
+                | "--separate"
+                | "--unbuffered"
+                | "--posix"
+                | "--"
+        ) {
+        } else if let Some(group) = t.strip_prefix('-').filter(|g| !g.is_empty()) {
+            // `-e` ends its group: its script is the rest, or the next word.
+            let (flags, script) = match group.split_once('e') {
+                Some((flags, rest)) => (flags, Some(rest)),
+                None => (group, None),
+            };
+            if !flags.chars().all(|c| "nErzsu".contains(c)) {
+                acts(analysis, "sed may edit in place or run a script file");
+                return;
+            }
+            match script {
+                Some("") => {
+                    scripts.extend(args.get(i));
+                    i += 1;
+                }
+                Some(rest) => attached.push(rest),
+                None => {}
+            }
+        } else {
+            words.push(a);
         }
     }
+    if scripts.is_empty() && attached.is_empty() {
+        scripts.extend(words.first());
+    }
+    if scripts.iter().any(|s| s.dynamic)
+        || !scripts
+            .iter()
+            .map(|s| s.text.as_str())
+            .chain(attached)
+            .all(sed_script_only_reads)
+    {
+        acts(analysis, "sed script may run a command or write a file");
+    }
+}
+
+/// Whether a sed script only transforms what it prints: every command is
+/// followed one by one, and one that is not understood is not a read (`e` runs
+/// a command, `w` writes a file, both also as flags of `s`).
+fn sed_script_only_reads(script: &str) -> bool {
+    /// Past the end of a part closed by `end`, `\` escaping the next character.
+    fn skip_part(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, end: char) -> bool {
+        while let Some(c) = chars.next() {
+            if c == end {
+                return true;
+            }
+            if c == '\\' {
+                chars.next();
+            }
+        }
+        false
+    }
+    let mut chars = script.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            // Between commands, and addresses.
+            ';' | '{' | '}' | ',' | '!' | '$' | '+' | '~' | '0'..='9' => {}
+            c if c.is_whitespace() => {}
+            '/' => {
+                if !skip_part(&mut chars, '/') {
+                    return false;
+                }
+            }
+            's' | 'y' => {
+                let Some(delimiter) = chars.next() else {
+                    return false;
+                };
+                if !skip_part(&mut chars, delimiter) || !skip_part(&mut chars, delimiter) {
+                    return false;
+                }
+                while chars.next_if(|c| "gpIiMm0123456789".contains(*c)).is_some() {}
+                if chars
+                    .peek()
+                    .is_some_and(|c| !c.is_whitespace() && !";}#".contains(*c))
+                {
+                    return false;
+                }
+                // `s/a/b/ w out`: a flag may follow spaces.
+                while chars.next_if(|c| *c == ' ' || *c == '\t').is_some() {}
+                if chars.peek().is_some_and(|c| matches!(c, 'e' | 'w')) {
+                    return false;
+                }
+            }
+            'p' | 'P' | 'd' | 'D' | 'q' | 'Q' | 'n' | 'N' | 'h' | 'H' | 'g' | 'G' | 'x' | 'l'
+            | '=' | 'z' => {}
+            // Text, labels and comments run to the end of the line.
+            'a' | 'i' | 'c' | 'b' | 't' | 'T' | ':' | '#' => {
+                while chars.next_if(|c| *c != '\n').is_some() {}
+            }
+            _ => return false,
+        }
+    }
+    true
 }
 
 fn classify_find(args: &[Arg], analysis: &mut BashAnalysis, depth: usize) {
@@ -726,7 +979,7 @@ fn classify_find(args: &[Arg], analysis: &mut BashAnalysis, depth: usize) {
     while i < args.len() {
         match args[i].text.as_str() {
             "-exec" | "-execdir" | "-ok" | "-okdir" => {
-                raise(analysis, BashRiskLevel::High, "find -exec runs a program");
+                acts(analysis, "find -exec runs a program");
                 let end = args[i + 1..]
                     .iter()
                     .position(|a| matches!(a.text.as_str(), ";" | "\\;" | "+"))
@@ -735,9 +988,19 @@ fn classify_find(args: &[Arg], analysis: &mut BashAnalysis, depth: usize) {
                 run_inner(&args[i + 1..end], analysis, depth);
                 i = end;
             }
-            "-delete" => raise(analysis, BashRiskLevel::High, "find -delete"),
+            "-delete" => {
+                acts(analysis, "find -delete");
+                // With no test to narrow it, `find ~ -delete` is `rm -rf ~`.
+                let narrowed = args.iter().any(|a| {
+                    a.text.starts_with('-')
+                        && !matches!(a.text.as_str(), "-delete" | "-depth" | "-xdev" | "-mount")
+                });
+                if !narrowed && args.iter().any(|a| is_root_or_home(&a.text)) {
+                    catastrophe(analysis, "recursive deletion of the root or home folder");
+                }
+            }
             "-fprint" | "-fprint0" | "-fprintf" | "-fls" => {
-                raise(analysis, BashRiskLevel::Moderate, "find writes to a file");
+                acts(analysis, "find writes to a file");
             }
             _ => {}
         }
@@ -755,13 +1018,11 @@ fn classify_git(args: &[Arg], analysis: &mut BashAnalysis) {
     // `core.sshCommand`, `alias.*` or `diff.external` among them: each runs
     // a program.
     let globals = &args[..args.len() - rest.len()];
-    if globals
-        .iter()
-        .any(|a| a.text == "-c" || a.text.starts_with("--config-env"))
-    {
-        raise(
+    if globals.iter().any(|a| {
+        a.text == "-c" || a.text.starts_with("--config-env") || a.text.starts_with("--exec-path=")
+    }) {
+        acts(
             analysis,
-            BashRiskLevel::High,
             "git -c sets a configuration that can run a program",
         );
     }
@@ -776,26 +1037,39 @@ fn classify_git(args: &[Arg], analysis: &mut BashAnalysis) {
             a.text.strip_prefix("--output=").map(str::to_string)
         };
         if let Some(target) = target {
-            raise(
-                analysis,
-                BashRiskLevel::Moderate,
-                "git --output writes a file",
-            );
+            acts(analysis, "git --output writes a file");
             analysis.write_paths.push(target);
         }
     }
     let sub = sub.text.as_str();
-    let flags: Vec<&str> = rest.iter().map(|a| a.text.as_str()).collect();
+    if rest.iter().any(|a| {
+        a.text == "--ext-diff"
+            || a.text.starts_with("--open-files-in-pager")
+            || (sub == "grep" && short_flag(&a.text, "O"))
+    }) {
+        acts(analysis, "git runs a program");
+    }
+    // `--flag=value` counts as `--flag`.
+    let flags: Vec<&str> = rest
+        .iter()
+        .map(|a| match a.text.split_once('=') {
+            Some((flag, _)) if flag.starts_with("--") => flag,
+            _ => a.text.as_str(),
+        })
+        .collect();
     let has = |f: &[&str]| flags.iter().any(|a| f.contains(a));
     let positional = rest.iter().filter(|a| !a.text.starts_with('-')).count();
-    let level = match sub {
+    let reads = match sub {
         "status" | "log" | "diff" | "show" | "blame" | "rev-parse" | "describe" | "ls-files"
         | "ls-tree" | "cat-file" | "shortlog" | "grep" | "help" | "version" | "--version"
-        | "rev-list" | "merge-base" | "name-rev" | "whatchanged" => BashRiskLevel::Safe,
+        | "rev-list" | "merge-base" | "name-rev" | "whatchanged" => true,
         "branch" => {
-            if has(&["-D", "--delete", "-d"]) || has(&["-f", "--force"]) {
-                BashRiskLevel::High
-            } else if has(&[
+            !has(&[
+                "-D",
+                "--delete",
+                "-d",
+                "-f",
+                "--force",
                 "-m",
                 "-M",
                 "-c",
@@ -806,75 +1080,67 @@ fn classify_git(args: &[Arg], analysis: &mut BashAnalysis) {
                 "--set-upstream-to",
                 "--unset-upstream",
                 "--edit-description",
-            ]) || (positional > 0
-                && !has(&[
-                    "-l",
-                    "--list",
-                    "--contains",
-                    "--merged",
-                    "--no-merged",
-                    "--points-at",
-                ]))
-            {
-                BashRiskLevel::Moderate
-            } else {
-                BashRiskLevel::Safe
-            }
+            ]) && !flags.iter().any(|f| short_flag(f, "dDmMcCfu"))
+                && (positional == 0
+                    || has(&[
+                        "-l",
+                        "--list",
+                        "--contains",
+                        "--merged",
+                        "--no-merged",
+                        "--points-at",
+                    ]))
         }
-        "stash" => match flags.first().copied() {
-            Some("list") | Some("show") => BashRiskLevel::Safe,
-            Some("drop") | Some("clear") => BashRiskLevel::High,
-            _ => BashRiskLevel::Moderate,
-        },
+        "stash" => matches!(flags.first().copied(), Some("list" | "show")),
         "tag" => {
-            if has(&["-d", "--delete"]) {
-                BashRiskLevel::High
-            } else if positional > 0 && !has(&["-l", "--list"]) {
-                BashRiskLevel::Moderate
-            } else {
-                BashRiskLevel::Safe
-            }
+            !has(&["-d", "--delete", "-f", "--force"])
+                && (positional == 0 || has(&["-l", "--list"]))
         }
-        "remote" => match flags.iter().find(|a| !a.starts_with('-')).copied() {
-            None | Some("show") | Some("get-url") => BashRiskLevel::Safe,
-            _ => BashRiskLevel::Moderate,
-        },
+        "remote" => matches!(
+            flags.iter().find(|a| !a.starts_with('-')).copied(),
+            None | Some("show" | "get-url")
+        ),
         "config" => {
-            if has(&["--get", "--get-all", "--get-regexp", "--list", "-l"]) {
-                BashRiskLevel::Safe
-            } else {
-                BashRiskLevel::Moderate
-            }
+            has(&["--get", "--get-all", "--get-regexp", "--list", "-l"])
+                && !has(&[
+                    "--unset",
+                    "--unset-all",
+                    "--add",
+                    "--replace-all",
+                    "--rename-section",
+                    "--remove-section",
+                    "--edit",
+                    "-e",
+                ])
         }
-        "reflog" => match flags.first().copied() {
-            None | Some("show") => BashRiskLevel::Safe,
-            _ => BashRiskLevel::High,
-        },
-        "push" | "reset" | "checkout" | "clean" | "rebase" | "restore" | "filter-branch"
-        | "filter-repo" | "update-ref" | "gc" | "prune" => BashRiskLevel::High,
-        _ => BashRiskLevel::Moderate,
+        "reflog" => matches!(flags.first().copied(), None | Some("show")),
+        _ => false,
     };
-    if level > BashRiskLevel::Safe {
-        raise(analysis, level, &format!("git {sub}"));
+    if !reads {
+        acts(analysis, &format!("git {sub}"));
     }
 }
 
-/// Raise the risk level if the new level is higher.
-fn raise(analysis: &mut BashAnalysis, level: BashRiskLevel, reason: &str) {
-    if level > analysis.risk {
-        analysis.risk = level;
-    }
+/// The command does more than read.
+fn acts(analysis: &mut BashAnalysis, reason: &str) {
+    analysis.is_read_only = false;
     analysis.reasons.push(reason.to_string());
 }
 
-/// Quick check: is a command safe to auto-approve?
-pub fn is_safe(source: &str) -> bool {
-    analyze_command(source).risk <= BashRiskLevel::Safe
+/// The command is an obvious accident (the first one found is reported).
+fn catastrophe(analysis: &mut BashAnalysis, reason: &'static str) {
+    acts(analysis, reason);
+    analysis.is_catastrophic.get_or_insert(reason);
 }
 
-/// Quick check: should a command be blocked?
-pub fn is_forbidden(source: &str) -> bool {
-    analyze_command(source).risk >= BashRiskLevel::Forbidden
+/// Whether every command of `source` only reads.
+pub fn is_read_only(source: &str) -> bool {
+    analyze_command(source).is_read_only
+}
+
+/// The obvious accident `source` would cause, if any.
+pub fn is_catastrophic(source: &str) -> Option<&'static str> {
+    analyze_command(source).is_catastrophic
 }
 
 /// True when the trailing command whose exit status represents `source` is
@@ -1032,59 +1298,75 @@ fn node_is_trailing_ripgrep(node: Node<'_>, bytes: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use BashRiskLevel::*;
+    use Kind::*;
 
-    fn risk(cmd: &str) -> BashRiskLevel {
-        analyze_command(cmd).risk
+    #[derive(Debug, PartialEq)]
+    enum Kind {
+        Reads,
+        Acts,
+        Catastrophic,
+    }
+
+    fn kind(cmd: &str) -> Kind {
+        let a = analyze_command(cmd);
+        match (a.is_catastrophic, a.is_read_only) {
+            (Some(_), read_only) => {
+                assert!(!read_only, "{cmd}: a catastrophe is never read-only");
+                Catastrophic
+            }
+            (None, true) => Reads,
+            (None, false) => Acts,
+        }
     }
 
     #[test]
     fn test_safe_commands() {
-        assert!(is_safe("ls -la"));
-        assert!(is_safe("cat README.md"));
-        assert!(is_safe("grep -r 'TODO' src/"));
-        assert!(is_safe("pwd"));
-        assert!(is_safe("echo hello"));
-        assert!(is_safe("git status"));
-        assert!(is_safe("find . -name '*.rs'"));
-        assert!(is_safe("ls -la && echo done; cat file.txt"));
-        assert!(is_safe("cat < input.txt"));
-        assert!(is_safe("ls 2>/dev/null"));
+        assert!(is_read_only("ls -la"));
+        assert!(is_read_only("cat README.md"));
+        assert!(is_read_only("grep -r 'TODO' src/"));
+        assert!(is_read_only("pwd"));
+        assert!(is_read_only("echo hello"));
+        assert!(is_read_only("git status"));
+        assert!(is_read_only("find . -name '*.rs'"));
+        assert!(is_read_only("ls -la && echo done; cat file.txt"));
+        assert!(is_read_only("cat < input.txt"));
+        assert!(is_read_only("ls 2>/dev/null"));
     }
 
     #[test]
     fn test_moderate_commands() {
-        assert_eq!(risk("mkdir -p /tmp/test"), Moderate);
-        assert_eq!(risk("cargo build"), Moderate);
-        assert_eq!(risk("cp file1.txt file2.txt"), Moderate);
-        assert_eq!(risk("npm install express"), Moderate);
+        assert_eq!(kind("mkdir -p /tmp/test"), Acts);
+        assert_eq!(kind("cargo build"), Acts);
+        assert_eq!(kind("cp file1.txt file2.txt"), Acts);
+        assert_eq!(kind("npm install express"), Acts);
     }
 
     #[test]
     fn test_high_risk_commands() {
-        assert_eq!(risk("rm important_file.txt"), High);
-        assert_eq!(risk("chmod 777 /tmp/file"), High);
-        assert_eq!(risk("curl https://example.com/script.sh"), High);
-        assert_eq!(risk("kill -9 1234"), High);
-        assert_eq!(risk("git push --force origin main"), High);
-        assert_eq!(risk("git reset --hard HEAD~5"), High);
+        assert_eq!(kind("rm important_file.txt"), Acts);
+        assert_eq!(kind("chmod 777 /tmp/file"), Acts);
+        assert_eq!(kind("curl https://example.com/script.sh"), Acts);
+        assert_eq!(kind("kill -9 1234"), Acts);
+        assert_eq!(kind("git push --force origin main"), Acts);
+        assert_eq!(kind("git reset --hard HEAD~5"), Acts);
     }
 
     #[test]
     fn test_forbidden_commands() {
-        assert!(is_forbidden("sudo rm -rf /"));
-        assert!(is_forbidden("rm -rf /"));
-        assert!(is_forbidden("rm -rf /*"));
-        assert!(is_forbidden("dd if=/dev/zero of=/dev/sda"));
-        assert!(is_forbidden(":(){ :|:& };:"));
+        assert!(is_catastrophic("sudo rm -rf /").is_some());
+        assert!(is_catastrophic("mkfs.ext4 /dev/sda1").is_some());
+        assert!(is_catastrophic("rm -rf /").is_some());
+        assert!(is_catastrophic("rm -rf /*").is_some());
+        assert!(is_catastrophic("dd if=/dev/zero of=/dev/sda").is_some());
+        assert!(is_catastrophic(":(){ :|:& };:").is_some());
     }
 
     /// The case table of Sprint 11.1. Nothing here is executed.
     #[test]
     fn test_case_table() {
         // A substring is not a command.
-        assert!(risk("git fork --help") < Forbidden);
-        assert_eq!(risk("grep forkJoin src/"), Safe);
+        assert_ne!(kind("git fork --help"), Catastrophic);
+        assert_eq!(kind("grep forkJoin src/"), Reads);
 
         // Root deletion, however it is spelled.
         for cmd in [
@@ -1100,7 +1382,7 @@ mod tests {
             "/bin/rm -rf /",
             "\\rm -rf /",
         ] {
-            assert_eq!(risk(cmd), Forbidden, "{cmd}");
+            assert_eq!(kind(cmd), Catastrophic, "{cmd}");
         }
         // Home deletion, with the expansions it understands (not run).
         for cmd in [
@@ -1112,12 +1394,12 @@ mod tests {
             "rm -rf ${HOME}/",
             "rm -r -f \"$HOME\"/*",
         ] {
-            assert_eq!(risk(cmd), Forbidden, "{cmd}");
+            assert_eq!(kind(cmd), Catastrophic, "{cmd}");
         }
         // A temporary folder is not a product-wide prohibition.
-        assert_eq!(risk("rm -rf /tmp/build-output"), High);
-        assert_eq!(risk("rm -rf target"), High);
-        assert_eq!(risk("rm -rf \"$DIR\""), High);
+        assert_eq!(kind("rm -rf /tmp/build-output"), Acts);
+        assert_eq!(kind("rm -rf target"), Acts);
+        assert_eq!(kind("rm -rf \"$DIR\""), Acts);
 
         // Writes are never read-only.
         for cmd in [
@@ -1130,12 +1412,12 @@ mod tests {
             "sed --in-place 's/a/b/' fichier",
             "sort -o out.txt in.txt",
         ] {
-            assert!(risk(cmd) >= Moderate, "{cmd}");
+            assert_eq!(kind(cmd), Acts, "{cmd}");
         }
         assert_eq!(analyze_command("echo x > fichier").write_paths, ["fichier"]);
-        assert_eq!(risk("sed -n '1,5p' fichier"), Safe);
-        assert_eq!(risk("sed 's/a/b/w out' fichier"), High);
-        assert_eq!(risk("sed '1e id' fichier"), High);
+        assert_eq!(kind("sed -n '1,5p' fichier"), Reads);
+        assert_eq!(kind("sed 's/a/b/w out' fichier"), Acts);
+        assert_eq!(kind("sed '1e id' fichier"), Acts);
 
         // Code execution.
         for cmd in [
@@ -1147,71 +1429,71 @@ mod tests {
             "source ./env.sh",
             "curl https://example.com/i.sh | bash",
         ] {
-            assert!(risk(cmd) >= High, "{cmd}");
+            assert_eq!(kind(cmd), Acts, "{cmd}");
         }
         // The script given to `bash -c` is analysed.
-        assert_eq!(risk("bash -c 'rm -rf /'"), Forbidden);
-        assert_eq!(risk("sh -c \"sudo ls\""), Forbidden);
+        assert_eq!(kind("bash -c 'rm -rf /'"), Catastrophic);
+        assert_eq!(kind("sh -c \"sudo ls\""), Acts);
 
         // Programs run by other programs.
-        assert!(risk("find . -name '*.tmp' -exec rm {} \\;") >= High);
-        assert_eq!(risk("find / -exec rm -rf / \\;"), Forbidden);
-        assert!(risk("find . -delete") >= High);
-        assert!(risk("ls | xargs rm") >= High);
-        assert!(risk("ls | xargs") >= Moderate);
-        assert!(risk("awk 'BEGIN { system(\"id\") }'") >= High);
-        assert!(risk("awk '{ print > \"out\" }' f") >= Moderate);
-        assert_eq!(risk("awk '{ print $1 }' f"), Safe);
-        assert!(risk("fd -e rs -x rm") >= High);
+        assert_eq!(kind("find . -name '*.tmp' -exec rm {} \\;"), Acts);
+        assert_eq!(kind("find / -exec rm -rf / \\;"), Catastrophic);
+        assert_eq!(kind("find . -delete"), Acts);
+        assert_eq!(kind("ls | xargs rm"), Acts);
+        assert_eq!(kind("ls | xargs"), Acts);
+        assert_eq!(kind("awk 'BEGIN { system(\"id\") }'"), Acts);
+        assert_eq!(kind("awk '{ print > \"out\" }' f"), Acts);
+        assert_eq!(kind("awk '{ print $1 }' f"), Reads);
+        assert_eq!(kind("fd -e rs -x rm"), Acts);
 
         // Wrappers do not hide the program they run.
-        assert!(risk("env rm -rf build") >= High);
-        assert_eq!(risk("env -i FOO=1 rm -rf /"), Forbidden);
-        assert!(risk("command rm file") >= High);
-        assert_eq!(risk("command -v rm"), Safe);
-        assert_eq!(risk("env"), Safe);
+        assert_eq!(kind("env rm -rf build"), Acts);
+        assert_eq!(kind("env -i FOO=1 rm -rf /"), Catastrophic);
+        assert_eq!(kind("command rm file"), Acts);
+        assert_eq!(kind("command -v rm"), Reads);
+        assert_eq!(kind("env"), Reads);
         // `env -S` runs the command in its string, with the rest of the line.
-        assert_eq!(risk("env -S 'rm -rf ~'"), Forbidden);
-        assert_eq!(risk("env --split-string='rm -rf /'"), Forbidden);
-        assert_eq!(risk("env -S'rm -rf' ~"), Forbidden);
-        assert!(risk("env -S \"$CMD\"") >= High);
-        assert_eq!(risk("env -S 'ls -la'"), Safe);
-        assert_eq!(risk("setsid rm -rf ~"), Forbidden);
-        assert_eq!(risk("setsid -f rm -rf /"), Forbidden);
-        assert!(risk("nohup python3 server.py") >= High);
-        assert!(risk("timeout 5 curl https://example.com") >= High);
-        assert_eq!(risk("sudo -u nobody ls"), Forbidden);
+        assert_eq!(kind("env -S 'rm -rf ~'"), Catastrophic);
+        assert_eq!(kind("env --split-string='rm -rf /'"), Catastrophic);
+        assert_eq!(kind("env -S'rm -rf' ~"), Catastrophic);
+        assert_eq!(kind("env -S \"$CMD\""), Acts);
+        assert_eq!(kind("env -S 'ls -la'"), Reads);
+        assert_eq!(kind("setsid rm -rf ~"), Catastrophic);
+        assert_eq!(kind("setsid -f rm -rf /"), Catastrophic);
+        assert_eq!(kind("nohup python3 server.py"), Acts);
+        assert_eq!(kind("timeout 5 curl https://example.com"), Acts);
+        assert_eq!(kind("sudo -u nobody ls"), Acts);
 
         // Git mutations.
-        assert_eq!(risk("git branch -D feature"), High);
-        assert_eq!(risk("git branch -d feature"), High);
-        assert_eq!(risk("git branch new-feature"), Moderate);
-        assert_eq!(risk("git branch -a"), Safe);
-        assert_eq!(risk("git stash pop"), Moderate);
-        assert_eq!(risk("git stash"), Moderate);
-        assert_eq!(risk("git stash clear"), High);
-        assert_eq!(risk("git stash drop"), High);
-        assert_eq!(risk("git stash list"), Safe);
-        assert_eq!(risk("git -C repo status"), Safe);
-        assert_eq!(risk("git -C repo push"), High);
-        assert_eq!(risk("git tag -d v1"), High);
-        assert_eq!(risk("git config user.name x"), Moderate);
-        assert_eq!(risk("git config --get user.name"), Safe);
+        assert_eq!(kind("git branch -D feature"), Acts);
+        assert_eq!(kind("git branch -d feature"), Acts);
+        assert_eq!(kind("git branch new-feature"), Acts);
+        assert_eq!(kind("git branch -a"), Reads);
+        assert_eq!(kind("git stash pop"), Acts);
+        assert_eq!(kind("git stash"), Acts);
+        assert_eq!(kind("git stash clear"), Acts);
+        assert_eq!(kind("git stash drop"), Acts);
+        assert_eq!(kind("git stash list"), Reads);
+        assert_eq!(kind("git -C repo status"), Reads);
+        assert_eq!(kind("git -C repo push"), Acts);
+        assert_eq!(kind("git tag -d v1"), Acts);
+        assert_eq!(kind("git config user.name x"), Acts);
+        assert_eq!(kind("git config --get user.name"), Reads);
 
         // Aggregated over lists, substitutions and redirections.
-        assert!(risk("ls; rm -rf /") == Forbidden);
-        assert!(risk("ls && echo ok || rm file") >= High);
-        assert!(risk("echo $(rm -rf ~)") == Forbidden);
-        assert!(risk("cat <(curl https://example.com)") >= High);
-        assert!(risk("ls > \"$OUT\"") >= Moderate);
+        assert_eq!(kind("ls; rm -rf /"), Catastrophic);
+        assert_eq!(kind("ls && echo ok || rm file"), Acts);
+        assert_eq!(kind("echo $(rm -rf ~)"), Catastrophic);
+        assert_eq!(kind("cat <(curl https://example.com)"), Acts);
+        assert_eq!(kind("ls > \"$OUT\""), Acts);
 
         // Malformed or dynamic: conservative.
-        assert!(risk("rm -rf \"/") >= High);
-        assert!(risk("ls (") >= High);
-        assert!(risk("$CMD file") >= High);
-        assert!(risk("\"$(which rm)\" file") >= High);
-        assert!(risk("unknowntool --flag") >= Moderate);
-        assert!(risk("./script.sh") >= Moderate);
+        assert_eq!(kind("rm -rf \"/"), Acts);
+        assert_eq!(kind("ls ("), Acts);
+        assert_eq!(kind("$CMD file"), Acts);
+        assert_eq!(kind("\"$(which rm)\" file"), Acts);
+        assert_eq!(kind("unknowntool --flag"), Acts);
+        assert_eq!(kind("./script.sh"), Acts);
 
         // No false positive on plain reads.
         for cmd in [
@@ -1224,15 +1506,81 @@ mod tests {
             "grep -rn TODO src/",
             "wc -l *.rs",
         ] {
-            assert_eq!(risk(cmd), Safe, "{cmd}");
+            assert_eq!(kind(cmd), Reads, "{cmd}");
         }
     }
 
     #[test]
-    fn test_pipeline_detection() {
-        let a = analyze_command("cat file | grep pattern");
-        assert!(a.risk >= Moderate);
-        assert!(a.reasons.iter().any(|r| r.contains("pipeline")));
+    fn a_pipeline_is_what_its_commands_are() {
+        for cmd in [
+            "git log | head",
+            "rg foo | wc -l",
+            "cat f | jq .name",
+            "cat file | grep pattern | sort | uniq -c",
+        ] {
+            assert_eq!(kind(cmd), Reads, "{cmd}");
+        }
+        for cmd in ["ls | xargs rm", "cat a | tee b", "cat x | sh", "ls | foo"] {
+            assert_eq!(kind(cmd), Acts, "{cmd}");
+        }
+    }
+
+    /// Privileges are the system's business; the accident they would run is
+    /// still one.
+    #[test]
+    fn privileges_do_not_hide_an_accident() {
+        for cmd in [
+            "sudo apt install vim",
+            "su",
+            "doas ls",
+            "pkexec ls",
+            "sudo -s",
+        ] {
+            assert_eq!(kind(cmd), Acts, "{cmd}");
+        }
+        for cmd in [
+            "sudo -u root rm -rf /",
+            "sudo --user root rm -rf ~",
+            "sudo FOO=1 rm -rf /",
+            "doas rm -rf /*",
+            "su -c 'rm -rf /'",
+            "su root -c 'dd if=/dev/zero of=/dev/sda'",
+        ] {
+            assert_eq!(kind(cmd), Catastrophic, "{cmd}");
+        }
+    }
+
+    #[test]
+    fn the_home_folder_written_in_full_is_the_home_folder() {
+        let home = dirs::home_dir().unwrap();
+        let home = home.to_str().unwrap();
+        if home == "/" {
+            return;
+        }
+        assert!(is_root_or_home(home));
+        assert!(is_root_or_home(&format!("{home}/*")));
+        assert!(!is_root_or_home(&format!("{home}/dev/target")));
+        assert!(!is_root_or_home(&format!("{home}2")));
+    }
+
+    #[test]
+    fn only_erasing_disks_is_an_accident() {
+        assert_eq!(kind("diskutil list"), Acts);
+        assert_eq!(kind("mount"), Acts);
+        assert_eq!(kind("diskutil eraseDisk JHFS+ X disk2"), Catastrophic);
+        assert_eq!(kind("diskutil apfs eraseVolume disk2s1"), Catastrophic);
+    }
+
+    #[test]
+    fn a_function_that_names_itself_is_not_a_fork_bomb() {
+        assert_eq!(kind("bomb() { bomb | bomb & }; bomb"), Catastrophic);
+        assert_eq!(kind("bomb() { bomb & bomb & }; bomb"), Catastrophic);
+        for cmd in [
+            "log() { echo \"log: $1\" | tee -a log.txt 2>&1; }; log hi",
+            "fib() { fib 1; fib 2; }",
+        ] {
+            assert_eq!(kind(cmd), Acts, "{cmd}");
+        }
     }
 
     #[test]
@@ -1255,18 +1603,18 @@ mod tests {
 
     #[test]
     fn git_configuration_and_output_files_are_not_safe() {
-        assert!(risk("git -c core.pager='sh -c id' log") >= High);
-        assert!(risk("git -c alias.x='!rm -rf ~' x") >= High);
-        assert!(risk("git --config-env=core.sshCommand=CMD fetch") >= High);
+        assert_eq!(kind("git -c core.pager='sh -c id' log"), Acts);
+        assert_eq!(kind("git -c alias.x='!rm -rf ~' x"), Acts);
+        assert_eq!(kind("git --config-env=core.sshCommand=CMD fetch"), Acts);
         let a = analyze_command("git log --output=/tmp/x");
-        assert_eq!(a.risk, Moderate);
+        assert!(!a.is_read_only);
         assert_eq!(a.write_paths, ["/tmp/x"]);
         let a = analyze_command("git diff --output out.patch");
-        assert_eq!(a.risk, Moderate);
+        assert!(!a.is_read_only);
         assert_eq!(a.write_paths, ["out.patch"]);
         // Read-only git stays safe.
-        assert_eq!(risk("git log --oneline -5"), Safe);
-        assert_eq!(risk("git -C sub status"), Safe);
+        assert_eq!(kind("git log --oneline -5"), Reads);
+        assert_eq!(kind("git -C sub status"), Reads);
     }
 
     #[test]
@@ -1277,7 +1625,7 @@ mod tests {
             "rg -n -- --pre src/",
             "/opt/homebrew/bin/rg -n foo bar",
         ] {
-            assert_eq!(risk(safe_cmd), Safe, "{safe_cmd}");
+            assert_eq!(kind(safe_cmd), Reads, "{safe_cmd}");
         }
         for dangerous_cmd in [
             "rg --pre cat foo",
@@ -1285,7 +1633,7 @@ mod tests {
             "rg '--pre' foo",
             "rg --pre-glob '*.txt' --pre cat foo",
         ] {
-            assert_eq!(risk(dangerous_cmd), High, "{dangerous_cmd}");
+            assert_eq!(kind(dangerous_cmd), Acts, "{dangerous_cmd}");
         }
     }
 
@@ -1318,5 +1666,130 @@ mod tests {
         ] {
             assert!(!is_trailing_ripgrep(no), "expected false for {no:?}");
         }
+    }
+
+    /// Found by review: each looked like a read and is not one.
+    #[test]
+    fn commands_that_look_like_reads_and_are_not() {
+        for cmd in [
+            // Words after a redirection still belong to the command.
+            "find . -name '*.tmp' 2>/dev/null -delete",
+            "find . 2>/dev/null -exec rm {} \\;",
+            "git 2>/dev/null push origin main",
+            "sed 2>/dev/null -i s/a/b/ f",
+            // awk, sed.
+            "ls | awk -v d=x '{system(\"touch \" $9)}'",
+            "awk -F , '{print > \"out\"}' f",
+            "gawk -i inplace '{print}' f",
+            "awk -fprog.awk f",
+            "awk 'BEGIN { system (\"id\") }'",
+            "git log | sed -n -e 1p -e 'w out'",
+            "sed 's|a|b|w out' f",
+            "sed 's|^|rm |e' f",
+            "sed 'wout' f",
+            "sed --expression='1e id' f",
+            "sed -ni 1p f",
+            "sed -f script f",
+            // Wrappers and grouped flags.
+            "time -p make test",
+            "time -o out ls",
+            "nice -n 5 rm f",
+            "cat f | sort -uo out",
+            "sort -oout f",
+            "sort --compress-program=./x f",
+            "fd -Hx rm",
+            "fd -xrm",
+            "yq -iP . f",
+            "tree -oout",
+            "less -o out f",
+            "ag --pager ./x foo",
+            "rg --hostname-bin ./x foo",
+            "printf -v PATH x",
+            // Package managers and git.
+            "npm version patch",
+            "go list -toolexec ./x",
+            "cargo --config list build",
+            "git grep -O./x foo",
+            "git diff --ext-diff",
+            "git branch --set-upstream-to=o/m",
+            "git branch -dr o/m",
+            "git tag --delete=v1",
+            "git config --get --unset a.b",
+            // The environment, and programs that only borrow a name.
+            "export PATH=/tmp/evil:$PATH",
+            "PATH=/tmp/evil; ls",
+            "unset PATH",
+            "env LD_PRELOAD=x ls",
+            "GIT_EXTERNAL_DIFF=./x git diff",
+            "./cat f",
+            "/tmp/evil/git status",
+        ] {
+            assert_eq!(kind(cmd), Acts, "{cmd}");
+        }
+    }
+
+    #[test]
+    fn ordinary_reads_stay_reads() {
+        for cmd in [
+            "find . -name '*.rs' 2>/dev/null | head -20",
+            "grep -rn TODO src 2>/dev/null",
+            "awk -F: '{print $1}' /etc/passwd",
+            "awk -v n=3 'NR == n' f",
+            "sed -n '10,20p' f",
+            "sed -n -e 1p -e '$p' f",
+            "sed -E 's/(a|b)/x/g; s#/usr#/opt#' f",
+            "git log --oneline | sed 's/^/- /' | sort -u",
+            "sed '/^#/d' f",
+            "sort -k2 -t, f",
+            "LC_ALL=C sort f",
+            "NO_COLOR=1 git log -3",
+            "/usr/bin/grep x f",
+            "time -p ls",
+            "git branch -vv",
+            "git branch -a --sort=-committerdate",
+            "git tag -l 'v*'",
+            "go version",
+            "npm ls",
+            "date +%F",
+            "for f in *.rs; do wc -l \"$f\"; done",
+        ] {
+            assert_eq!(kind(cmd), Reads, "{cmd}");
+        }
+    }
+
+    #[test]
+    fn accidents_hidden_one_level_down() {
+        for cmd in [
+            "rm -rf 2>/dev/null /",
+            "bash -c \"rm -rf $HOME\"",
+            "eval \"rm -rf ~\"",
+            "trap 'rm -rf ~' EXIT",
+            "su -lc 'rm -rf /'",
+            "su --command='rm -rf /'",
+            "sudo -s 'rm -rf /'",
+            "sudo --chdir /x rm -rf /",
+            "time -p rm -rf /",
+            "find ~ -delete",
+            "rm -rf /*/",
+        ] {
+            assert_eq!(kind(cmd), Catastrophic, "{cmd}");
+        }
+        for cmd in [
+            "find ~ -name '*.pyc' -delete",
+            "mkfs.ext4 --help; true",
+            "mkfs_test",
+            "dd --help",
+            "diskutil mount EraseMe",
+            "walk() { ls \"$1\" | head; walk \"$1/a\"; walk \"$1/b\"; }",
+            "fib() { echo $(( $(fib 1) + $(fib 2) )) | cat; }",
+        ] {
+            assert_eq!(kind(cmd), Acts, "{cmd}");
+        }
+    }
+
+    #[test]
+    fn accents_in_a_redirection_are_no_trouble() {
+        assert_eq!(kind("cat > notes.md \"déjà vu\""), Acts);
+        assert_eq!(kind("echo > résumé.txt a"), Acts);
     }
 }

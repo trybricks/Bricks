@@ -10,7 +10,7 @@ use super::{
 use base64::Engine as _;
 use bricks_agent::agents::{AgentSpawnRequest, SpawnerHandle, render_result};
 use bricks_tools::tool_feedback::strip_null_fields;
-use bricks_tools::{PermissionLevel, Tool, ToolCategory, ToolContext, ToolImage, ToolResult};
+use bricks_tools::{Tool, ToolCategory, ToolContext, ToolImage, ToolResult};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -85,14 +85,6 @@ impl Tool for BrowserUseTool {
         false
     }
 
-    fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::ReadOnly
-    }
-
-    fn permission_level_for(&self, input: &Value) -> PermissionLevel {
-        policy::permission_for_browser_use(&self.browser, input)
-    }
-
     fn is_concurrent_safe(&self, _input: &Value) -> bool {
         false
     }
@@ -153,19 +145,10 @@ impl Tool for BrowserUseTool {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        let (validated_url, pending_external_origin) = if let Some(raw_url) = target_url {
-            match validate_browser_url(raw_url) {
-                Ok(u) => {
-                    let ext = match classify_url_origin(u.as_str()) {
-                        OriginTrust::External(origin) => Some(origin),
-                        _ => None,
-                    };
-                    (Some(u.to_string()), ext)
-                }
-                Err(e) => return ToolResult::error(e),
-            }
-        } else {
-            (None, None)
+        let validated_url = match target_url.map(validate_browser_url) {
+            Some(Ok(url)) => Some(url.to_string()),
+            Some(Err(e)) => return ToolResult::error(e),
+            None => None,
         };
 
         let tab_id = parsed
@@ -184,10 +167,6 @@ impl Tool for BrowserUseTool {
                 tab_id.as_deref(),
             );
         };
-
-        if let Some(origin) = pending_external_origin {
-            self.browser.approve_origin(origin);
-        }
 
         let mut prompt = task.clone();
         if let Some(url) = validated_url.as_deref() {
@@ -300,12 +279,8 @@ impl Tool for BrowserTool {
         false
     }
 
-    fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::Write
-    }
-
-    fn permission_level_for(&self, input: &Value) -> PermissionLevel {
-        policy::permission_for_browser_tool(&self.browser, input)
+    fn is_read_only(&self, input: &Value, ctx: &ToolContext) -> bool {
+        policy::browser_call_is_read_only(&self.browser, &ctx.session_id, input)
     }
 
     fn is_concurrent_safe(&self, _input: &Value) -> bool {
@@ -584,7 +559,7 @@ async fn execute_browser_action(
                 }
             };
             if let OriginTrust::External(ext) = classify_url_origin(validated.as_str()) {
-                browser.approve_origin(ext);
+                browser.approve_origin(session_id, &ext);
             }
             // Let `agent-browser open` be the single initiator of Page.navigate to avoid
             // racing CEF with a duplicate `browser.navigate(...)` call.

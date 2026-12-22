@@ -56,7 +56,6 @@ pub(super) fn error_budget_note(tool_name: &str, count: u32) -> String {
 pub(super) async fn keep_interrupted_answer(
     agent: &Agent,
     event_tx: &mpsc::Sender<AgentEvent>,
-    tool_ctx: &ToolContext,
     finished: Vec<ContentBlock>,
     running: futures::stream::FuturesUnordered<futures::future::BoxFuture<'_, FinishedCall>>,
     mut done: Vec<FinishedCall>,
@@ -100,7 +99,7 @@ pub(super) async fn keep_interrupted_answer(
             match done.iter().position(|c| c.id == id) {
                 Some(at) => {
                     let call = done.swap_remove(at);
-                    let p = publish_call(agent, event_tx, tool_ctx, call, false).await;
+                    let p = publish_call(agent, event_tx, call, false).await;
                     let (capped, full) = p.render();
                     active.push(tool_result_block(&p.id, capped, p.result.is_error));
                     raw.push(tool_result_block(&p.id, full, p.result.is_error));
@@ -227,6 +226,8 @@ pub(super) struct FinishedCall {
     pub(super) change: Option<bricks_tools::preview::ChangePreview>,
     /// The tool itself ran (refusals and denials did not).
     pub(super) executed: bool,
+    /// The tool ran and does more than read: it may have changed files.
+    pub(super) acted: bool,
     /// Messages injected by `PostToolUse` hooks for this call.
     pub(super) post_hook_messages: Vec<Message>,
 }
@@ -262,6 +263,7 @@ pub(super) fn call_future<'a>(
                 duration: std::time::Duration::ZERO,
                 change: None,
                 executed: false,
+                acted: false,
                 post_hook_messages: Vec::new(),
             }
         });
@@ -313,6 +315,7 @@ pub(super) fn call_future<'a>(
             duration,
             change: run.change,
             executed: run.executed,
+            acted: run.acted,
             post_hook_messages: run.post_hook_messages,
         }
     })
@@ -358,7 +361,6 @@ pub(super) enum CallSlot {
 pub(super) async fn publish_call(
     agent: &Agent,
     event_tx: &mpsc::Sender<AgentEvent>,
-    _tool_ctx: &ToolContext,
     call: FinishedCall,
     verified_skill: bool,
 ) -> PublishedCall {
@@ -370,20 +372,12 @@ pub(super) async fn publish_call(
         duration,
         change,
         executed,
+        acted,
         post_hook_messages,
         ..
     } = call;
-    // Mark the git state stale for the next request when a mutative tool ran
-    // (a plan update or read-only call changes no file).
-    if executed
-        && agent.tool_list().iter().any(|t| {
-            t.name() == name
-                && !matches!(
-                    t.permission_level_for_ctx(&input, _tool_ctx),
-                    bricks_tools::PermissionLevel::ReadOnly | bricks_tools::PermissionLevel::None
-                )
-        })
-    {
+    // Mark the git state stale for the next request.
+    if acted {
         agent.workspace_may_have_changed();
     }
     if !result.is_error

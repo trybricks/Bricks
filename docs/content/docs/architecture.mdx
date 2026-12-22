@@ -52,8 +52,8 @@ calls the loaders it needs, such as `provider_from_config`.
    `bricks-provider` wraps providers with composable
    `LanguageModelMiddleware` stages (`WrappedProvider`,
    `SecretRedactionMiddleware`, `PricingMiddleware`, `WireTraceMiddleware`).
-5. **Permissions belong to the engine.** Each session's policy (ASK, EXECUTE or
-   CUSTOM) is applied by the engine for every frontend. A frontend only shows
+5. **Permissions belong to the engine.** Each session's policy (Ask, Run or
+   Choose) is applied by the engine for every frontend. A frontend only shows
    the calls the engine asks about and answers for one call.
 6. **Few subprocesses.** File, document (`bricks-docs`), image compression (`image_prep`), search, and web tools run in-process in pure Rust with zero external runtimes. A subprocess starts for a command the agent runs (`Bash`, `PowerShell`, a background job), and for a language server when one is configured.
 
@@ -69,7 +69,8 @@ can start sub-agents with the native tools `Agent`, `Managent`,
 and `Messagent`.
 
 * A sub-agent runs its own loop with a fresh context (or a forked parent
-  history when `fork: true`). It gets its parent's permissions and at most its
+  history when `fork: true`). Its launch follows the session's policy, so the
+  Ask mode asks first. It gets its parent's permissions and at most its
   parent's tools.
 * `Agent` can run one mission (`prompt`) or several independent tasks at the
   same time (`missions`, up to 16). Parallel writers can run in isolated git

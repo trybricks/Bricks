@@ -45,6 +45,13 @@ Rules:
 
 The session's permission policy decides before the command runs, from the command text. If the command uses an alias or function defined in the session, its definition is added to the approval request. So an alias such as `tidy='rm -rf ...'` cannot hide what will run.
 
+`Bash` and `PowerShell` commands are analyzed first, and the analysis gives two answers:
+
+* **Read-only.** Every program of the command is known to only read, as in `git status` or `rg -n TODO src | head`. The Ask mode runs these without asking. A background command, a program Bricks does not know, a substitution, a variable assignment or a name redefined in the session is never read-only. Neither is a program outside the system folders, such as `./cat`, or a reader given an option that writes a file or runs a program, such as `sort -o`, `find -delete` or `sed -i`.
+* **Obvious accident.** The command would delete the root or home folder recursively, run a raw disk operation (`dd` and `mkfs` whatever their target, `diskutil` erase commands, PowerShell disk cmdlets) or start a fork bomb. It is refused in every mode, Run included. Only you can run it, in your own terminal.
+
+`sudo` is not blocked, but it is never read-only, and the command it runs is checked too, like the ones given to `su -c`, `bash -c`, `eval`, `trap` or `pwsh -Command`. This reads the text of the command. It is not a sandbox.
+
 ## 2. Running, timeouts and cleanup
 
 | `Bash` input | Default | Meaning |
@@ -106,7 +113,7 @@ Each job is a separate `bash` that starts from a snapshot of the session state. 
 | `tail` | `false` | Read the last `limit` lines, for `output`. Not with `offset`. |
 | `timeout` | `60000` | 1 to 600000 ms, for `wait`. |
 
-Unknown fields, fields outside their allowed action, calls with neither `action` nor `command`, and out-of-range values are refused, never adjusted. `stop` needs Execute permission. `list`, `status`, `output` and `wait` are ReadOnly.
+Unknown fields, fields outside their allowed action, calls with neither `action` nor `command`, and out-of-range values are refused, never adjusted. For permissions, `list`, `status` and `output` only read, and `stop` is an action.
 
 * `list`: one line per job (id, state, pid, duration, readiness, output sizes, directory, command).
 * `status`: the same line, then the raw log paths.

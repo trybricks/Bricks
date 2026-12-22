@@ -166,7 +166,7 @@ describe('Conversation.apply: approvals', () => {
 					approval_id: 'ap-1',
 					tool_call_id: 'tc-4',
 					tool: 'Bash',
-					level: 'exec',
+					is_read_only: false,
 					description: 'npm install',
 					input: { command: 'npm install' },
 					preview: null
@@ -176,12 +176,12 @@ describe('Conversation.apply: approvals', () => {
 
 		expect(conv.pendingApprovals.map((a) => a.approval_id)).toEqual(['ap-1']);
 		const pending = itemOfKind(conv.items, 1, 'approval');
-		expect(pending.resolved).toBeUndefined();
+		expect(pending.refusedBy).toBeUndefined();
 
 		conv.apply(feed.next({ type: 'approval_resolved', approval_id: 'ap-1', tool_call_id: 'tc-4', decision: 'deny', by: 'user' }));
 
 		expect(conv.pendingApprovals).toHaveLength(0);
-		expect(itemOfKind(conv.items, 1, 'approval').resolved).toEqual({ decision: 'deny', by: 'user' });
+		expect(itemOfKind(conv.items, 1, 'approval').refusedBy).toBe('user');
 	});
 });
 

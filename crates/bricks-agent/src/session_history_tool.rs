@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use bricks_tools::{PermissionLevel, Tool, ToolCategory, ToolContext, ToolResult};
+use bricks_tools::{Tool, ToolCategory, ToolContext, ToolResult};
 use bricks_types::{ContentBlock, Message, MessageContent, Role, ToolResultContent};
 use parking_lot::Mutex;
 use regex::{Regex, RegexBuilder};
@@ -581,8 +581,8 @@ impl Tool for ReadSessionHistoryTool {
         })
     }
 
-    fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::ReadOnly
+    fn is_read_only(&self, _input: &Value, _ctx: &ToolContext) -> bool {
+        true
     }
 
     fn category(&self) -> ToolCategory {
@@ -720,7 +720,7 @@ mod tests {
     fn tool_metadata_is_read_only() {
         let t = make_tool(vec![], vec![]);
         assert_eq!(t.name(), READ_SESSION_HISTORY);
-        assert_eq!(t.permission_level(), PermissionLevel::ReadOnly);
+        assert!(t.is_read_only(&Value::Null, &ctx()));
         assert_eq!(t.category(), ToolCategory::Memory);
     }
 

@@ -45,7 +45,7 @@ A session of Bricks Desktop or `Controller` has these tools:
 * **With `memory` enabled**: no separate `memory_*` tools are registered; the agent reads and edits `MEMORY.md` directly with `Read`, `Edit`, and `Write` (when writable).
 * **MCP tools**, named `mcp__server__tool`.
 
-Every call goes through the session's permission policy (see [Permissions](#permissions)). Each call is one of four classes (read, write, execute, network), and the policy allows it, asks, or refuses it. The built-in tools page of the site (`docs/content/docs/built-in-tools.mdx`) describes each tool.
+Every call goes through the session's permission policy (see [Permissions](#permissions)). Each call is in one of four groups (read, write, execute, web), and the policy runs it, asks, or refuses it. The built-in tools page of the site (`docs/content/docs/built-in-tools.mdx`) describes each tool.
 
 ### When a run stops
 
@@ -69,23 +69,23 @@ If a provider's `Retry-After` is longer than `[agent] retry_after_max_wait_ms` (
 **Sub-agents** (the tools `Agent`, `Managent`, and `Messagent`, active unless `[agents] enabled = false`; see `docs/agents.md`):
 
 * `Agent` takes one mission (`prompt`), or a `missions` list (up to 16). Each sub-agent runs in the background, and `Agent` returns the ids at once.
-* Starting sub-agents follows the session profile. Under ASK it is refused. Under EXECUTE it runs. Under CUSTOM it runs only when the rule of `Agent` is `allow`. A launched sub-agent asks for nothing, and `deny` rules still hold.
+* Starting sub-agents follows the session's policy like any other call: Ask asks first, Run starts them, and Choose applies the rule of `Agent`, or else the one of the execute group. A launched sub-agent asks for nothing (unless its profile says `permissions: ask`), and refusals still hold.
 * Sub-agents get their parent's permissions and at most its tools. When `child_depth >= max_depth` or a profile denies delegation tools, they do not get the sub-agent tools themselves.
 * `Managent` (`list`, `status`, `wait`, `result`, `resume`, `cancel`, and ChangeSet actions) follows them. `Messagent` sends messages between agents.
 * They are cancelled with the parent's run. In non-interactive controller runs, sub-agents still running after the answer are waited for, at most `[agents] background_drain_ms` (`600000` by default), then cancelled.
 * Each ends as `completed`, `incomplete`, `cancelled` or `failed`, with its partial answer.
 
-## The JSONL schema (version 11)
+## The JSONL schema (version 12)
 
 Every line is one envelope:
 
 ```json
-{"schema":11,"session_id":"20261006-141502-a1b2c3","run_id":"run_5f...","seq":7,"at":1791300902123,"type":"tool_started","tool_call_id":"call_1","name":"Read","input":{"file_path":"README.md"}}
+{"schema":12,"session_id":"20261006-141502-a1b2c3","run_id":"run_5f...","seq":7,"at":1791300902123,"type":"tool_started","tool_call_id":"call_1","name":"Read","input":{"file_path":"README.md"}}
 ```
 
 | field | |
 |---|---|
-| `schema` | `11`. It goes up on any change a consumer could notice (a removed or renamed field or event, or a changed meaning). New event types, new optional fields and new commands keep the version. Consumers ignore unknown types and fields. Version 11 makes `message_injected.id` mandatory and aligns `usage` events with the v7 `input_token_details` and `output_token_details` fields |
+| `schema` | `12`. It goes up on any change a consumer could notice (a removed or renamed field or event, or a changed meaning). New event types, new optional fields and new commands keep the version. Consumers ignore unknown types and fields. Version 12 replaces `level` with `is_read_only` in `approval_requested` and gives the permission policy its `mode` and `rules`. Version 11 made `message_injected.id` mandatory and aligned `usage` events with the v7 `input_token_details` and `output_token_details` fields |
 | `session_id` | the session |
 | `run_id` | the run (absent for session-level events) |
 | `seq` | 1, 2, 3, ... with no gap |
@@ -104,18 +104,18 @@ Events (`type`):
 | `tool_started` | `tool_call_id, name, input` | concurrent calls have distinct ids |
 | `tool_progress` | `tool_call_id?, name, message` | long calls (shell) |
 | `tool_finished` | `tool_call_id, name, is_error, duration_ms, output, executed?, status?` | sent as soon as the call is done, without waiting for the other calls of its round: several calls finish in the order they end. The history sent to the model keeps the order of the calls. `executed: false` for a call refused, denied or blocked before it ran; `status` is `success`, `failure`, `timed_out`, `cancelled` or `running` (a background command still going) |
-| `approval_requested` | `approval{approval_id, tool_call_id, tool, level, description, input, preview?, agent_id?, policy_revision?}` | the engine said to ask. `preview.files[{path, kind, before_sha256, diff, added, removed}]`; `policy_revision`: the policy revision that asked |
+| `approval_requested` | `approval{approval_id, tool_call_id, tool, is_read_only, description, input, preview?, agent_id?, policy_revision?}` | the policy said to request it. `is_read_only`: whether the call has no side effect; `preview.files[{path, kind, before_sha256, diff, added, removed}]`; `policy_revision`: the policy revision that asked |
 | `approval_resolved` | `approval_id, tool_call_id, decision, by` | `decision`: `allow` (this call only), `deny`; `by`: `user`, `non_interactive`, `cancelled` |
 | `question_asked` | `question{question_id, tool_call_id, question, options[], recommended?, timeout_seconds?, deadline_at?}` | the model used `Ask` and waits for an answer |
 | `question_resolved` | `question_id, tool_call_id, outcome` | answered, or skipped (`user`, `timeout`, `cancelled`, `non_interactive`) |
-| `permission_policy_changed` | `policy{profile, custom, chosen}, revision` | the session's policy was changed by a person; calls decided from now on follow `revision`. See [Permissions](#permissions) |
+| `permission_policy_changed` | `policy{mode, rules, chosen}, revision` | the session's policy was changed by a person; calls decided from now on follow `revision`. See [Permissions](#permissions) |
 | `edit_applied` | `tool_call_id, tool, files[{path, kind, added, removed, binary?, absolute?, patch?, patch_truncated?}], agent_id?, changeset_id?` | a change was applied to the session's workspace: a successful `Write`, `Edit` or `apply_patch` of the session agent, or of a sub-agent working in that workspace (`agent_id`), or a ChangeSet applied (`changeset_id`); never for a denial, a refusal or a failure. Counts are those of the complete diff; one event per change |
 | `memory_recalled` | `items, tokens, omitted, budget` | what went into the system prompt |
 | `context` | `status{context_used{tokens, provenance, …}, context_window, input_limit, totals, …}` | `provenance`: `measured`, `counted`, `mixed`, `estimated` |
 | `usage` | `turn{…}, total{…}` | observed token usage with v7 `input_token_details` (`no_cache_tokens`, `cache_read_tokens`, `cache_write_tokens`, `cache_write_by_variant`) and `output_token_details` (`text_tokens`, `reasoning_tokens`); `cost_usd` absent = unknown, not zero; `billing` (optional) is what a gateway such as OpenCode charged, and then `cost_usd` is that amount |
 | `message_queued` | `id, text` | a user steering message was accepted into the pending queue of the active run |
 | `message_dequeued` | `id` | a pending user steering message was removed before delivery |
-| `message_injected` | `id, text` | a user steering message was delivered into the conversation history at a turn boundary; `id` is mandatory in schema 11 |
+| `message_injected` | `id, text` | a user steering message was delivered into the conversation history at a turn boundary; `id` is mandatory since schema 11 |
 | `compaction` | `reason, outcome, compacted` | |
 | `model_changed` | `model, reasoning?, effective_reasoning?, applies` | `next_turn` during a run, `next_run` otherwise |
 | `reasoning_changed` | `model, requested?, previous?, previous_label?, effective?, effective_label?, applies` | answer to `set_reasoning`: the effective profile before and after (ids and configured labels); `requested` absent = the model's default |
@@ -152,12 +152,12 @@ Events (`type`):
 A short run:
 
 ```text
-{"schema":11,"session_id":"…","seq":1,"at":…,"type":"session_opened","working_dir":"/p","model":"demo/scripted","resumed":false,"message_count":0,"warnings":[]}
-{"schema":11,"session_id":"…","run_id":"run_…","seq":2,"at":…,"type":"run_started","prompt":"Find the README","attachments":[],"model":"demo/scripted"}
-{"schema":11,…,"seq":3,"type":"tool_started","tool_call_id":"call_0","name":"Read","input":{"file_path":"README.md"}}
-{"schema":11,…,"seq":4,"type":"tool_finished","tool_call_id":"call_0","name":"Read","is_error":false,"duration_ms":3,"output":"1\t# Bricks\n...","executed":true,"status":"success"}
-{"schema":11,…,"seq":9,"type":"text_delta","text":"I listed the Markdown files. …"}
-{"schema":11,…,"seq":14,"type":"run_finished","outcome":"succeeded","termination":{"kind":"completed"},"text":"…","turns":3}
+{"schema":12,"session_id":"…","seq":1,"at":…,"type":"session_opened","working_dir":"/p","model":"demo/scripted","resumed":false,"message_count":0,"warnings":[]}
+{"schema":12,"session_id":"…","run_id":"run_…","seq":2,"at":…,"type":"run_started","prompt":"Find the README","attachments":[],"model":"demo/scripted"}
+{"schema":12,…,"seq":3,"type":"tool_started","tool_call_id":"call_0","name":"Read","input":{"file_path":"README.md"}}
+{"schema":12,…,"seq":4,"type":"tool_finished","tool_call_id":"call_0","name":"Read","is_error":false,"duration_ms":3,"output":"1\t# Bricks\n...","executed":true,"status":"success"}
+{"schema":12,…,"seq":9,"type":"text_delta","text":"I listed the Markdown files. …"}
+{"schema":12,…,"seq":14,"type":"run_finished","outcome":"succeeded","termination":{"kind":"completed"},"text":"…","turns":3}
 ```
 
 No API key, authentication header or secret appears in any event.
@@ -184,7 +184,7 @@ The state a frontend reads on demand (`Controller::snapshot`) has a `plan` field
 {"type":"resume","session_id":"…"}
 {"type":"approve","approval_id":"ap_…","decision":"allow"}
 {"type":"answer_question","question_id":"q_…","answer":{…}}
-{"type":"set_permission_policy","policy":{"profile":"custom","custom":{"read":"allow","write":"ask","execute":"deny","network":"ask","tools":{"WebFetch":"allow"}},"chosen":true}}
+{"type":"set_permission_policy","policy":{"mode":"choose","rules":{"read":"can","write":"request","execute":"cannot","web":"request","tools":{"webfetch":"can"}},"chosen":true}}
 {"type":"search","text":"needle","regex":false}
 {"type":"list_agent_profiles","query":"review","page":0}
 {"type":"reload_agent_profiles"}
@@ -236,7 +236,8 @@ Rules during a run:
 * `set_permission_policy` is accepted at any time and answered by
   `permission_policy_changed`. It is stored with the session first. A
   request already waiting for a person is not answered by it; calls decided
-  afterwards follow the new revision.
+  afterwards follow the new revision. When launching sub-agents becomes
+  stricter, the running ones stop.
 * `search` is read-only and accepted at any time; it uses the workspace's
   shared code engine (the one the agents' `CodeScout` uses) and never
   starts a language server (see `docs/semantic.md`).
@@ -265,51 +266,78 @@ stored history.
 ## Permissions
 
 One engine decides every tool call, the same way in the desktop application
-and in the headless mode. Each session has one **policy**: a profile and,
-for the CUSTOM profile, its rules. Nothing is read from `bricks.toml`.
+and in the headless mode. Each session has one **policy**: a mode and, for
+the Choose mode, its rules. Nothing is read from `bricks.toml`.
 
-### Profiles
+### Modes
 
-Every call falls in one of four classes: **read** (reads and searches of
-the workspace), **write** (file changes), **execute** (commands and
-sub-agents) and **network** (the web tools). A tool's permission level
-gives its class; a `forbidden` tool is refused in every profile.
+| mode | calls that only read | everything else |
+|---|---|---|
+| `ask` | run | asked, Yes or No for each call |
+| `run` | run | run |
+| `choose` | your rules | your rules |
 
-| profile | read | write | execute | network |
-|---|---|---|---|---|
-| `ask` | allowed | asked | asked | asked |
-| `execute` | allowed | allowed | allowed | allowed |
-| `custom` | the effect of its class, or of its tool | the same | the same | the same |
-
-* **ASK** lets reads and searches run and asks about everything else.
-* **EXECUTE** runs everything without asking.
-* **CUSTOM** gives an effect (`allow`, `ask` or `deny`) per class and per
-  tool. A tool's own rule wins over its class. It is the only profile
-  that refuses calls outright.
-* A session whose policy was never chosen behaves as ASK, and says so in
+* **Ask** runs what has no side effect: reading and searching files, a shell
+  command whose programs all only read, `WebFetch` and `WebSearch`. It asks
+  about everything else, sub-agent launches included.
+* In the browser, Ask lets the agent look at pages and act on local pages. It
+  asks before opening an external site for the first time. After that, clicks
+  and typing on that site run without asking, but only in the conversation that
+  opened it. Saving a page as PDF, clearing cookies, uploading a file to an
+  external site and starting `browser_use` are always asked.
+* **Run** runs everything without asking.
+* **Choose** gives an effect (`can`, `cannot` or `request`) per group and per
+  tool. A tool's own rule wins over its group, whatever the case of its
+  name. It is the only mode with refusals of its own.
+* A session whose mode was never chosen behaves as Ask, and says so in
   the reason shown for each decision.
+
+Choose has four groups:
+
+| group | calls | starts as |
+|---|---|---|
+| `read` | reads and searches, except on the web | `can` |
+| `write` | file changes | `request` |
+| `execute` | commands, sub-agents, MCP tools that do more than read, and any other action | `request` |
+| `web` | web tools and the browser, reads included | `request` |
+
+### Safety guard
+
+`Bash` and `PowerShell` refuse a few obvious accidents in every mode, Run
+included, and no rule turns this off:
+
+* deleting the root or home folder recursively, `find ~ -delete` included;
+* raw disk operations: `dd` and `mkfs` whatever their target, `diskutil` erase
+  commands, and in PowerShell `format C:` and disk cmdlets such as `Format-Volume`;
+* fork bombs.
+
+`sudo` is not refused, but the command it runs is checked, like the ones given
+to `su -c`, `bash -c`, `eval`, `trap` or `pwsh -Command`. The guard also checks
+the `verify_cmd` of `Managent` `rebase_changes`. It reads the text of the command. It is a safety net, not a sandbox.
 
 ### Choosing a policy
 
 * **Desktop application.** The general settings set the policy new conversations start from. While a
-  conversation's policy is not chosen, a first-choice bar above the
-  composer offers the profiles; the choice applies to that conversation and
-  becomes the default. The `/config` view edits the conversation's policy,
-  and `/tools` shows each tool's decision with its reason.
+  conversation's mode is not chosen, a first-choice bar above the
+  composer offers the three modes; the choice applies to that conversation, and
+  becomes the default when none is chosen yet. The mode selector below the composer changes the open
+  conversation only. The `/config` view edits the conversation's mode and rules,
+  and `/tools` shows each tool's group and decision with its reason.
 * **Controller.** `Controller` reads the stored policy or starts from the
-  default chosen in Bricks (none chosen: as `ask`). CUSTOM rules are set
+  default chosen in Bricks (none chosen: as `ask`). Choose rules are set
   through `set_permission_policy`.
 
 ### Storage
 
 * The default for new sessions is stored in `<bricks_home>/permissions.json`
   (`~/.bricks/permissions.json`), chosen once. An unreadable file is an error
-  and never a silent allow: the session starts with no policy chosen (as
-  ASK) and a warning says why.
+  and never a silent yes: the session starts with no mode chosen (as
+  Ask) and a warning says why.
 * Each new session copies that default into its own `permissions.json`, in
   its files folder, and keeps it: a later change of the default does not
-  reach it. A person can change a session's policy at any time. A stored
-  session policy that cannot be read stops the session from opening.
+  reach it. A person can change a session's policy at any time. When a
+  stored session policy cannot be read, the session opens with no mode chosen
+  (as Ask) until a person chooses again.
 * Sub-agents use their session's policy. They never get more.
 
 ### Revisions
@@ -319,18 +347,21 @@ revision it was made under (`approval.policy_revision` in the events). A
 request already waiting for a person is not answered by a change: calls
 decided after the change follow the new revision.
 
-### Migrating from `[permissions]`
+### Older settings
 
-The `[permissions]` section of `bricks.toml` is no longer read. Its rules,
+Nothing is converted. A `permissions.json` written in the older format
+(`profile`, `custom`) cannot be read: choose the default again, and
+conversations stored with it reopen with no mode chosen (as Ask).
+
+The `[permissions]` section of `bricks.toml` is not read either. Its rules,
 denials included, are not applied; the file reports it as a diagnostic.
-Delete the section, then choose the profile in Bricks (or pass
-`--permissions` on the command line). The rules you need are set again as
-CUSTOM rules, per class and per tool, in the conversation's `/config` view or
-in Settings.
+Delete the section, then choose a mode in Bricks. Set the rules you need
+again in the Choose mode, per group and per tool, in the conversation's
+`/config` view or in Settings.
 
 ### Approvals
 
-When a call the policy says to ask about is waiting:
+When a call the policy says to request is waiting:
 
 * **File changes** (`Write`, `Edit`, `apply_patch`). The tool
   computes the change without writing: files, kind, diff, and the SHA-256
@@ -344,9 +375,9 @@ When a call the policy says to ask about is waiting:
 * **Shell commands and MCP calls** have no file preview: their effects
   cannot be shown as a diff, and none is pretended. The approval shows the
   command and its context.
-* **An answer covers that call only.** There is no "allow for the session":
+* **An answer covers that call only.** It is Yes or No, with no "allow for the session":
   a later call of the same tool is decided by the policy again. To allow a
-  tool for good, change the policy (a CUSTOM rule for the tool).
+  tool for good, change the policy (a Choose rule for the tool).
 
 
 ## The desktop application
@@ -358,7 +389,7 @@ The interactive interface is the desktop application, `apps/bricks-desktop` (CTa
 * **Large pastes.** Pasting more than 10,000 characters into the composer automatically creates a `pasted.txt` attachment instead of flooding the input box.
 * **Provider keys.** Keys are kept in `providers.toml` (see `docs/providers.md`).
 * **Resume.** `/resume` opens the session picker. `/resume <id>` resumes that session (see [Sessions and resume](#sessions-and-resume)).
-* **Approvals.** A pending approval shows the change before anything is written. You can allow this call or refuse it. The policy is the one of [Permissions](#permissions).
+* **Approvals.** A pending approval shows the change before anything is written. You answer Yes or No for this call. The policy is the one of [Permissions](#permissions).
 * **Questions.** When the model uses `Ask`, the question appears in the conversation. You can pick an option, type your own answer, or skip.
 * **Runs and files.** Each run ends with a card: its duration, the files it changed (the sum of the applied edits, not a Git diff) and its commands. A reader in the right column shows the files, each read whole up to 2 MiB, with the source, a preview for Markdown, and the recorded patches. Sub-agent branches stream text and thinking deltas live, with thinking collapsed by default. Mid-stream retries show a notice while recovering.
 * **Images.** A successful `Read` of an image shows a thumbnail under its line.

@@ -314,72 +314,80 @@ Files are ranked by importance score:
 
 ## Bash Command Safety Analysis
 
-Located in `bricks_tools::tool_primitives::bash_safety`. Uses tree-sitter to parse bash commands into ASTs and classify them by risk level.
+Located in `bricks_tools::tool_primitives::bash_safety`. Uses tree-sitter to parse bash commands into ASTs and answers two questions: does the command only read, and is it an obvious accident?
 
-It is an SDK primitive: nothing calls it before the `Bash` tool runs a command, and it changes no permission. The tool is approved by the permission policy at the `Execute` level. The analysis runs nothing, and it is conservative: a parse error, a dynamic command name or target (`$CMD`, `"$DIR"`), an interpreter or an unknown program is never `Safe`, and every segment of a list, pipeline, substitution or redirection counts. It does not see aliases, functions defined elsewhere, `PATH` or the content of scripts.
+The `Bash` tool uses both answers for permissions. A read-only command runs in the Ask mode without asking, and an obvious accident is refused in every mode (see [Permissions](/docs/api-tools#permissions)). The analysis runs nothing, and the read-only answer is conservative: a parse error, a dynamic command name (`$CMD`), a substitution, an interpreter or an unknown program is never read-only, and every segment of a list, pipeline or redirection counts. It does not see aliases, functions defined elsewhere, `PATH` or the content of scripts. The `Bash` tool checks the aliases and functions of its session separately.
 
 ### Usage
 
 ```rust
-use bricks_tools::tool_primitives::bash_safety::{analyze_command, is_safe, is_forbidden};
+use bricks_tools::tool_primitives::bash_safety::{analyze_command, is_catastrophic, is_read_only};
 
-// Safe commands
-assert!(is_safe("ls -la"));
-assert!(is_safe("grep -r 'TODO' src/"));
-assert!(is_safe("git status"));
+// Commands that only read
+assert!(is_read_only("ls -la"));
+assert!(is_read_only("grep -r 'TODO' src/ | head"));
+assert!(is_read_only("git status"));
 
-// Dangerous commands
-assert!(is_forbidden("sudo rm -rf /"));
-assert!(is_forbidden("dd if=/dev/zero of=/dev/sda"));
+// Obvious accidents: the reason is returned
+assert!(is_catastrophic("sudo rm -rf /").is_some());
+assert!(is_catastrophic("dd if=/dev/zero of=/dev/sda").is_some());
+
+// Neither: the permission policy decides
+assert!(!is_read_only("rm -rf build"));
+assert!(is_catastrophic("rm -rf build").is_none());
 
 // Detailed analysis
-let analysis = analyze_command("git push origin main && rm temp.txt");
-println!("Risk: {:?}", analysis.risk);        // High
-println!("Reasons: {:?}", analysis.reasons);   // ["git push", "file deletion (rm)"]
-println!("Commands: {:?}", analysis.commands);  // ["git", "rm"]
-println!("Write paths: {:?}", analysis.write_paths); // ["temp.txt"]
+let analysis = analyze_command("rm temp.txt");
+println!("Read-only: {}", analysis.is_read_only);          // false
+println!("Accident: {:?}", analysis.is_catastrophic);      // None
+println!("Reasons: {:?}", analysis.reasons);               // ["file deletion (rm)"]
+println!("Commands: {:?}", analysis.commands);             // ["rm"]
+println!("Write paths: {:?}", analysis.write_paths);       // ["temp.txt"]
 ```
 
-### Risk Levels
+### The Two Answers
 
-| Level | Description | Example Commands |
-|-------|-------------|-----------------|
-| **Safe** | Read-only, navigation, inspection | `ls`, `cat`, `grep`, `pwd`, `git status`, `git stash list`, `echo` |
-| **Moderate** | Writes files, runs builds, unknown programs | `mkdir`, `cp`, `echo x > f`, `tee f`, `sed -i`, `cargo build`, `git add`, `git stash pop`, `xargs` |
-| **High** | Destructive, code execution, network, permissions | `rm`, `rm -rf build`, `chmod`, `curl`, `bash -c`, `python3 -c`, `find -exec`, `git push`, `git branch -D`, `git stash clear` |
-| **Forbidden** | Never auto-approve | `sudo`, recursive deletion of `/` or the home folder (`rm -fr /`, `rm -rf "$HOME"`), `dd`, `mkfs`, fork bombs |
+| Answer | Description | Example Commands |
+|--------|-------------|-----------------|
+| **Read-only** | Reading, navigation, inspection | `ls`, `cat`, `grep`, `pwd`, `git status`, `git stash list`, `echo`, `cat a \| wc -l` |
+| **Neither** | Writes, builds, network, code execution, unknown programs | `mkdir`, `echo x > f`, `sed -i`, `sort -o out f`, `find . -delete`, `export A=1`, `./cat f`, `cargo build`, `git push`, `rm -rf build`, `curl`, `python3 -c`, `sudo ls` |
+| **Obvious accident** | Refused in every mode | recursive deletion of `/` or the home folder (`rm -fr /`, `rm -rf "$HOME"`, `find ~ -delete`), `dd`, `mkfs`, `diskutil eraseDisk`, fork bombs |
 
-Wrappers do not hide the program they run: `env`, `command`, `nice`, `nohup`, `timeout`, `xargs`, `find -exec` and `sudo` are followed, and the literal script of `bash -c '…'` is analysed too.
+Wrappers do not hide the program they run: `env`, `command`, `nice`, `nohup`, `timeout`, `xargs`, `find -exec` and `sudo` are followed. The commands given to `bash -c`, `su -c`, `eval` and `trap` are analysed too.
 
 ### Detected Constructs
 
 The analyzer detects these AST patterns:
 
-| Construct | Detection | Risk Impact |
+| Construct | Detection | Effect |
 |-----------|-----------|-------------|
-| Command substitution `$(...)` | `command_substitution` node | Moderate, plus the commands inside |
-| Process substitution `<(...)` | `process_substitution` node | Moderate, plus the commands inside |
-| Output redirection `> file` | `file_redirect` node | Moderate (extracts target path); `< file`, `2>&1` and `/dev/null` are not writes |
-| Pipeline `cmd1 \| cmd2` | `pipeline` node | Moderate, plus every stage |
-| Parse error | `ERROR` node | High |
-| Dynamic command name `$CMD` | expansion in the name | High |
-| Privilege escalation `sudo` | command name check | Forbidden, plus the program it runs |
-| Recursive deletion of `/` or `~` | flags and targets (`-fr`, `-r -f`, `--recursive`, `"/"`, `$HOME`) | Forbidden |
+| Command substitution `$(...)` | `command_substitution` node | Not read-only; the commands inside are checked |
+| Process substitution `<(...)` | `process_substitution` node | Not read-only; the commands inside are checked |
+| Output redirection `> file` | `file_redirect` node | Not read-only (extracts target path); `< file`, `2>&1` and `/dev/null` are not writes |
+| Words after a redirection, `find . 2>/dev/null -delete` | second analysis without the redirection | They count as arguments of the command |
+| Variable assignment `A=1`, `export`, `unset` | assignment and declaration nodes | Not read-only; before a command, display variables such as `LC_ALL` or `NO_COLOR` are allowed |
+| Program given by path, `./cat` | folder of the command name | Not read-only outside the system folders |
+| Pipeline `cmd1 \| cmd2` | every `command` node | Read-only when every stage is |
+| Parse error | `ERROR` node | Not read-only |
+| Dynamic command name `$CMD` | expansion in the name | Not read-only |
+| Privilege escalation `sudo` | command name check | Not read-only; the program it runs is checked |
+| Recursive deletion of `/` or `~` | flags and targets (`-fr`, `-r -f`, `--recursive`, `"/"`, `$HOME`) | Obvious accident |
 
 ### API Reference
 
 <TypeTable type={{
   'analyze_command(source)': { description: 'Full safety analysis', type: 'BashAnalysis' },
   'parse_bash(source)': { description: 'Parse bash into tree-sitter AST', type: 'Option<Tree>' },
-  'is_safe(source)': { description: 'Quick check: risk <= Safe', type: 'bool' },
-  'is_forbidden(source)': { description: 'Quick check: risk >= Forbidden', type: 'bool' },
+  'is_read_only(source)': { description: 'Whether every command only reads', type: 'bool' },
+  'is_catastrophic(source)': { description: 'The obvious accident the command would cause, if any', type: "Option<&'static str>" },
 }} />
 
 #### `BashAnalysis`
 
 <TypeTable type={{
-  risk: { description: 'Overall risk level', type: 'BashRiskLevel' },
-  reasons: { description: 'Human-readable explanations', type: 'Vec<String>' },
+  is_read_only: { description: 'Every command it runs only reads', type: 'bool' },
+  is_catastrophic: { description: 'The obvious accident it would cause, if any', type: "Option<&'static str>" },
+  reasons: { description: 'Why it is not read-only', type: 'Vec<String>' },
   read_paths: { description: 'File paths the command reads', type: 'Vec<String>' },
   write_paths: { description: 'File paths the command writes', type: 'Vec<String>' },
   commands: { description: 'Command names detected', type: 'Vec<String>' },

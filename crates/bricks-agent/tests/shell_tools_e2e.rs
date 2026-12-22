@@ -517,23 +517,24 @@ async fn cancelling_a_turn_stops_the_running_command() {
     );
 }
 
-/// `BashTool` wires `tool_primitives::bash_safety`: a command rated `Safe`
-/// (with no session alias/function override) runs as `ReadOnly` under `ASK`,
-/// while a mutative command still asks (`Execute`), a `CUSTOM` deny on `Bash`
-/// still blocks even `Safe` commands, and a `Forbidden` command is always
+/// `BashTool` wires `tool_primitives::bash_safety`: a command rated read-only
+/// (with no session alias/function override) runs as `ReadOnly` under `Ask`,
+/// while a mutative command still asks (`Execute`), a `Choose` deny on `Bash`
+/// still blocks even read-only commands, and a catastrophic command is always
 /// refused regardless of profile.
 #[tokio::test]
-async fn a_safe_command_runs_readonly_while_mutative_asks_and_forbidden_is_denied() {
+async fn a_safe_command_runs_readonly_while_mutative_asks_and_catastrophic_is_denied() {
     use bricks_agent::control::{ApprovalBroker, BrokerApprover};
-    use bricks_agent::permission::{PermissionEffect, PermissionProfile, SessionPolicy};
-    use bricks_tools::tool_primitives::bash_safety::{is_forbidden, is_safe};
+    use bricks_agent::permission::{PermissionMode, RuleEffect, SessionPolicy};
+    use bricks_tools::tool_primitives::bash_safety::{is_catastrophic, is_read_only};
 
     let safe_cmd = "ls > /dev/null";
-    let forbidden_cmd = "sudo rm -rf /";
-    assert!(is_safe(safe_cmd));
-    assert!(is_forbidden(forbidden_cmd));
+    // Copies nothing, should the guard ever let it run.
+    let catastrophic_cmd = "dd if=/dev/null of=/dev/null";
+    assert!(is_read_only(safe_cmd));
+    assert!(is_catastrophic(catastrophic_cmd).is_some());
 
-    // Under ASK (non-interactive): `ls > /dev/null` auto-runs as ReadOnly,
+    // Under Ask (non-interactive): `ls > /dev/null` auto-runs as ReadOnly,
     // `touch ran` is asked as Execute (and refused since non-interactive).
     {
         let work = tempfile::tempdir().unwrap();
@@ -544,7 +545,7 @@ async fn a_safe_command_runs_readonly_while_mutative_asks_and_forbidden_is_denie
         ]);
         let broker = ApprovalBroker::new(false);
         let a = agent(&url, work.path())
-            .permission_profile(SessionPolicy::chosen(PermissionProfile::Ask))
+            .permissions(SessionPolicy::chosen(PermissionMode::Ask))
             .permission_policy(BrokerApprover::new(broker.clone()))
             .build()
             .unwrap();
@@ -566,16 +567,16 @@ async fn a_safe_command_runs_readonly_while_mutative_asks_and_forbidden_is_denie
         let asked = broker.unsatisfied();
         assert_eq!(asked.len(), 1);
         assert_eq!(asked[0].tool, "Bash");
-        assert_eq!(asked[0].level, "execute");
+        assert!(!asked[0].is_read_only);
     }
 
-    // Under CUSTOM with `Bash: Deny`: even a `Safe` command is denied.
+    // Under Choose with `Bash: Deny`: even a read-only command is denied.
     {
-        let mut deny_bash = SessionPolicy::chosen(PermissionProfile::Custom);
+        let mut deny_bash = SessionPolicy::chosen(PermissionMode::Choose);
         deny_bash
-            .custom
+            .rules
             .tools
-            .insert("Bash".into(), PermissionEffect::Deny);
+            .insert("bash".into(), RuleEffect::Cannot);
         let work = tempfile::tempdir().unwrap();
         let url = serve(vec![
             tool_call("s1", "Bash", json!({ "command": safe_cmd })),
@@ -583,7 +584,7 @@ async fn a_safe_command_runs_readonly_while_mutative_asks_and_forbidden_is_denie
         ]);
         let broker = ApprovalBroker::new(false);
         let a = agent(&url, work.path())
-            .permission_profile(deny_bash)
+            .permissions(deny_bash)
             .permission_policy(BrokerApprover::new(broker))
             .build()
             .unwrap();
@@ -596,16 +597,16 @@ async fn a_safe_command_runs_readonly_while_mutative_asks_and_forbidden_is_denie
         );
     }
 
-    // Under EXECUTE: a `Forbidden` command is still denied without asking.
+    // Under Run: a catastrophic command is still denied without asking.
     {
         let work = tempfile::tempdir().unwrap();
         let url = serve(vec![
-            tool_call("s1", "Bash", json!({ "command": forbidden_cmd })),
+            tool_call("s1", "Bash", json!({ "command": catastrophic_cmd })),
             text("ok"),
         ]);
         let broker = ApprovalBroker::new(false);
         let a = agent(&url, work.path())
-            .permission_profile(SessionPolicy::chosen(PermissionProfile::Execute))
+            .permissions(SessionPolicy::chosen(PermissionMode::Run))
             .permission_policy(BrokerApprover::new(broker.clone()))
             .build()
             .unwrap();

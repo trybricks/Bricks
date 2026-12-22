@@ -10,6 +10,7 @@
 
 use super::*;
 use crate::shell::{self, powershell::PwshStatus};
+use crate::tool_primitives::bash_safety;
 use crate::tool_report::{ToolBody, ToolReport, ToolStatus};
 use serde::Deserialize;
 use std::time::Duration;
@@ -88,7 +89,7 @@ fn scan_powershell(input: &str) -> ScanInfo {
                 }
                 if b == b'$' && i + 1 < len && bytes[i + 1] == b'(' {
                     info.has_subexpr = true;
-                    // Capture inner $(...) for Forbidden scanning.
+                    // Capture inner $(...) to look for an accident in it.
                     if let Some((inner, end)) = extract_balanced_paren(input, i + 1) {
                         info.nested_scripts.push(inner);
                         i = end;
@@ -523,6 +524,14 @@ fn is_ps_critical_target(target: &str) -> bool {
         return false;
     }
     let lower = t.to_ascii_lowercase();
+    // The home folder written in full.
+    if let Some(home) = dirs::home_dir()
+        && let Some(home) = home.to_str().map(str::to_ascii_lowercase)
+        && let Some(rest) = lower.strip_prefix(&home)
+        && rest.trim_end_matches(['/', '\\', '*', '.']).is_empty()
+    {
+        return true;
+    }
     for env_prefix in [
         "$home",
         "${home}",
@@ -569,14 +578,16 @@ fn is_ps_recursive_flag(flag: &str) -> bool {
     false
 }
 
-fn is_segment_forbidden(tokens: &[PsToken]) -> bool {
+const RAW_DISK: &str = "raw disk operation";
+
+/// The obvious accident a segment would cause, if any (see
+/// `bash_safety`: the root or home folder, a raw disk).
+fn segment_catastrophe(tokens: &[PsToken]) -> Option<&'static str> {
     let mut idx = 0;
     while idx < tokens.len() && matches!(tokens[idx].unquoted.as_str(), "&" | ".") {
         idx += 1;
     }
-    let Some(first) = tokens.get(idx) else {
-        return false;
-    };
+    let first = tokens.get(idx)?;
     let raw_first = first.unquoted.as_str();
     let stripped = raw_first
         .strip_prefix('&')
@@ -590,10 +601,47 @@ fn is_segment_forbidden(tokens: &[PsToken]) -> bool {
     let args = &tokens[idx + 1..];
 
     match cmd.as_str() {
-        "sudo" | "doas" | "pkexec" | "su" => true,
+        // The privileges are the system's business, not the accident they run.
+        "sudo" | "doas" | "pkexec" | "su" => {
+            // Bash knows their options and the native programs; the cmdlets
+            // they run are looked for here.
+            let native = bash_safety::is_catastrophic(&as_bash_line(&cmd, args));
+            native.or_else(|| {
+                let mut program = 0;
+                while let Some(a) = args.get(program)
+                    && a.unquoted.starts_with('-')
+                {
+                    let takes_value = matches!(a.unquoted.as_str(), "-u" | "-g" | "-D" | "-h");
+                    program += if takes_value { 2 } else { 1 };
+                }
+                segment_catastrophe(args.get(program..)?)
+            })
+        }
+        "bash" | "sh" | "zsh" | "env" | "find" | "diskutil" => {
+            bash_safety::is_catastrophic(&as_bash_line(&cmd, args))
+        }
+        "pwsh" | "powershell" => {
+            let script = args.iter().position(|a| {
+                let flag = a.unquoted.to_ascii_lowercase();
+                flag.len() > 1 && "-command".starts_with(&flag)
+            })?;
+            let line: Vec<&str> = args[script + 1..]
+                .iter()
+                .map(|a| a.unquoted.as_str())
+                .collect();
+            catastrophe_of(&line.join(" "))
+        }
+        "format"
+            if args.iter().any(|a| {
+                let drive = a.unquoted.as_bytes();
+                drive.len() == 2 && drive[0].is_ascii_alphabetic() && drive[1] == b':'
+            }) =>
+        {
+            Some(RAW_DISK)
+        }
         "format-volume" | "clear-disk" | "initialize-disk" | "remove-partition"
-        | "reset-physicaldisk" | "diskpart" | "dd" => true,
-        c if c.starts_with("mkfs") => true,
+        | "reset-physicaldisk" | "diskpart" | "dd" => Some(RAW_DISK),
+        c if c.starts_with("mkfs") => Some(RAW_DISK),
         "remove-item" | "rm" | "ri" | "del" | "erase" | "rd" | "rmdir" => {
             let recursive = args
                 .iter()
@@ -611,9 +659,9 @@ fn is_segment_forbidden(tokens: &[PsToken]) -> bool {
                 }
                 is_ps_critical_target(u)
             });
-            recursive && has_critical
+            (recursive && has_critical).then_some("recursive deletion of the root or home folder")
         }
-        _ => false,
+        _ => None,
     }
 }
 
@@ -750,79 +798,14 @@ fn has_unsafe_word_syntax(word: &str) -> bool {
     false
 }
 
-fn is_readonly_git(args: &[PsToken]) -> bool {
-    let mut i = 0;
-    let mut saw_unsafe_global = false;
-    while i < args.len() {
-        let a = args[i].unquoted.as_str();
-        if a == "-c" || a.starts_with("--config-env") {
-            saw_unsafe_global = true;
-        }
-        if matches!(a, "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace") {
-            i += 2;
-        } else if a.starts_with('-') {
-            i += 1;
-        } else {
-            break;
-        }
-    }
-    if saw_unsafe_global {
-        return false;
-    }
-    let Some(sub) = args.get(i) else {
-        return args
-            .iter()
-            .any(|a| matches!(a.unquoted.as_str(), "--version" | "-v" | "--help"));
-    };
-    let rest = &args[i + 1..];
-    if rest
-        .iter()
-        .any(|a| a.unquoted == "--output" || a.unquoted.starts_with("--output="))
-    {
-        return false;
-    }
-    let flags: Vec<&str> = rest.iter().map(|a| a.unquoted.as_str()).collect();
-    let has = |f: &[&str]| flags.iter().any(|a| f.contains(a));
-    let positional = rest.iter().filter(|a| !a.unquoted.starts_with('-')).count();
-
-    match sub.unquoted.as_str() {
-        "status" | "log" | "diff" | "show" | "blame" | "rev-parse" | "describe" | "ls-files"
-        | "ls-tree" | "cat-file" | "shortlog" | "grep" | "help" | "version" | "--version"
-        | "rev-list" | "merge-base" | "name-rev" | "whatchanged" => true,
-        "branch" => {
-            !has(&["-D", "--delete", "-d", "-f", "--force"])
-                && !has(&[
-                    "-m",
-                    "-M",
-                    "-c",
-                    "-C",
-                    "--move",
-                    "--copy",
-                    "-u",
-                    "--set-upstream-to",
-                    "--unset-upstream",
-                    "--edit-description",
-                ])
-                && (positional == 0
-                    || has(&[
-                        "-l",
-                        "--list",
-                        "--contains",
-                        "--merged",
-                        "--no-merged",
-                        "--points-at",
-                    ]))
-        }
-        "stash" => matches!(flags.first().copied(), Some("list" | "show")),
-        "tag" => !has(&["-d", "--delete"]) && (positional == 0 || has(&["-l", "--list"])),
-        "remote" => matches!(
-            flags.iter().find(|a| !a.starts_with('-')).copied(),
-            None | Some("show" | "get-url")
-        ),
-        "config" => has(&["--get", "--get-all", "--get-regexp", "--list", "-l"]),
-        "reflog" => matches!(flags.first().copied(), None | Some("show")),
-        _ => false,
-    }
+/// A native program and its arguments as one bash line, so that both shells
+/// judge the same program the same way.
+fn as_bash_line(cmd: &str, args: &[PsToken]) -> String {
+    let words = args.iter().map(|a| bash_safety::shell_quote(&a.unquoted));
+    std::iter::once(cmd.to_string())
+        .chain(words)
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn is_segment_readonly(tokens: &[PsToken]) -> bool {
@@ -874,7 +857,7 @@ fn is_segment_readonly(tokens: &[PsToken]) -> bool {
                 }
             }
             PsTokenKind::Paren(inner) => {
-                if classify_powershell_command(inner) != PermissionLevel::ReadOnly {
+                if !is_read_only_command(inner) {
                     return false;
                 }
             }
@@ -911,7 +894,6 @@ fn is_segment_readonly(tokens: &[PsToken]) -> bool {
         | "gpv"
         | "get-command"
         | "gcm"
-        | "man"
         | "write-output"
         | "echo"
         | "select-object"
@@ -952,95 +934,63 @@ fn is_segment_readonly(tokens: &[PsToken]) -> bool {
         "get-help" | "help" => !args
             .iter()
             .any(|a| a.unquoted.eq_ignore_ascii_case("-online")),
-        "sort-object" | "sort" => !args.iter().any(|a| {
-            matches!(a.unquoted.as_str(), "-o" | "--output") || a.unquoted.starts_with("--output=")
-        }),
+        "sort-object" => true,
+        // `sort` is the native program where there is one.
+        "sort" => bash_safety::is_read_only(&as_bash_line("sort", args)),
         // Native read-only CLI tools (allowing .exe suffix on Windows)
         _ => match cmd_no_exe {
-            "rg" => !args
-                .iter()
-                .take_while(|a| a.unquoted != "--")
-                .any(|a| a.unquoted == "--pre" || a.unquoted.starts_with("--pre=")),
-            "fd" | "fdfind" => !args.iter().any(|a| {
-                matches!(a.unquoted.as_str(), "-x" | "--exec" | "-X" | "--exec-batch")
-                    || a.unquoted.starts_with("--exec=")
-                    || a.unquoted.starts_with("--exec-batch=")
-            }),
-            "hostname" => args.iter().all(|a| a.unquoted.starts_with('-')),
-            "env" => args.iter().all(|a| {
-                matches!(
-                    a.unquoted.as_str(),
-                    "-0" | "--null" | "--help" | "--version"
-                )
-            }),
-            "head" | "tail" | "wc" | "which" | "where" | "uname" | "whoami" | "printenv" | "id"
-            | "date" | "file" | "stat" | "basename" | "dirname" | "realpath" | "readlink"
-            | "cut" | "tr" | "nl" | "rev" | "column" | "seq" | "jq" | "grep" | "egrep"
-            | "fgrep" | "ag" | "du" | "df" | "md5" | "md5sum" | "shasum" | "sha256sum" | "true"
-            | "false" | "findstr" => true,
-            "git" => is_readonly_git(args),
+            "head" | "tail" | "wc" | "which" | "uname" | "whoami" | "printenv" | "id" | "date"
+            | "file" | "stat" | "basename" | "dirname" | "realpath" | "readlink" | "cut" | "tr"
+            | "nl" | "rev" | "column" | "seq" | "jq" | "grep" | "egrep" | "fgrep" | "ag" | "rg"
+            | "fd" | "fdfind" | "git" | "env" | "hostname" | "du" | "df" | "md5" | "md5sum"
+            | "shasum" | "sha256sum" | "true" | "false" => {
+                bash_safety::is_read_only(&as_bash_line(cmd_no_exe, args))
+            }
+            "findstr" => true,
             _ => false,
         },
     }
 }
 
-/// Classify a PowerShell command string into `Forbidden`, `ReadOnly`, or `Execute`.
-pub fn classify_powershell_command(command: &str) -> PermissionLevel {
+/// Whether every program of a PowerShell command only reads.
+pub fn is_read_only_command(command: &str) -> bool {
     let scan = scan_powershell(command);
-    let mut forbidden = false;
-    let mut all_readonly = !scan.segments.is_empty()
+    !scan.segments.is_empty()
         && !scan.unbalanced
         && !scan.has_redirection
         && !scan.has_subexpr
         && !scan.has_dotnet_call
         && !scan.has_call_operator
-        && !scan.has_unsafe_syntax;
-
-    for nested in &scan.nested_scripts {
-        if classify_powershell_command(nested) == PermissionLevel::Forbidden {
-            forbidden = true;
-        }
-    }
-
-    for seg in &scan.segments {
-        let Some(tokens) = tokenize_segment(seg) else {
-            all_readonly = false;
-            continue;
-        };
-        if tokens.is_empty() {
-            all_readonly = false;
-            continue;
-        }
-        if is_segment_forbidden(&tokens) {
-            forbidden = true;
-        }
-        for tok in &tokens {
-            if let PsTokenKind::Brace(inner) | PsTokenKind::Paren(inner) = &tok.kind
-                && classify_powershell_command(inner) == PermissionLevel::Forbidden
-            {
-                forbidden = true;
-            }
-        }
-        if all_readonly && !is_segment_readonly(&tokens) {
-            all_readonly = false;
-        }
-    }
-
-    if forbidden {
-        PermissionLevel::Forbidden
-    } else if all_readonly {
-        PermissionLevel::ReadOnly
-    } else {
-        PermissionLevel::Execute
-    }
+        && !scan.has_unsafe_syntax
+        && scan.segments.iter().all(|seg| {
+            tokenize_segment(seg)
+                .is_some_and(|tokens| !tokens.is_empty() && is_segment_readonly(&tokens))
+        })
 }
 
-/// Classify a `PowerShell` tool JSON input into `Forbidden`, `ReadOnly`, or `Execute`.
-pub fn classify_powershell_permission(input: &Value) -> PermissionLevel {
-    let Some(command) = input.get("command").and_then(|v| v.as_str()) else {
-        return PermissionLevel::Execute;
-    };
-    classify_powershell_command(command)
+/// The obvious accident a PowerShell command would cause, if any, nested
+/// blocks and subexpressions included.
+pub fn catastrophe_of(command: &str) -> Option<&'static str> {
+    let scan = scan_powershell(command);
+    let nested = scan.nested_scripts.iter().find_map(|n| catastrophe_of(n));
+    nested.or_else(|| {
+        scan.segments.iter().find_map(|seg| {
+            let tokens = tokenize_segment(seg)?;
+            segment_catastrophe(&tokens).or_else(|| {
+                tokens.iter().find_map(|tok| match &tok.kind {
+                    PsTokenKind::Brace(inner) | PsTokenKind::Paren(inner) => catastrophe_of(inner),
+                    _ => None,
+                })
+            })
+        })
+    })
+}
+
+fn only_reads(input: &Value) -> bool {
+    input
+        .get("command")
+        .and_then(Value::as_str)
+        .is_some_and(is_read_only_command)
 }
 
 #[async_trait]
@@ -1055,20 +1005,14 @@ impl Tool for PowerShellTool {
          ($env:, Set-Location, variables, functions and aliases persist). `timeout_secs` in \
          seconds (default 120, max 600; supports run cancellation)."
     }
-    fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::Execute
+    fn is_read_only(&self, input: &Value, _ctx: &ToolContext) -> bool {
+        only_reads(input)
     }
-    fn permission_level_for(&self, input: &Value) -> PermissionLevel {
-        classify_powershell_permission(input)
-    }
-    fn permission_level_for_ctx(&self, input: &Value, _ctx: &ToolContext) -> PermissionLevel {
-        self.permission_level_for(input)
+    fn catastrophe_guard(&self, input: &Value) -> Option<String> {
+        catastrophe_of(input.get("command")?.as_str()?).map(String::from)
     }
     fn is_concurrent_safe(&self, input: &Value) -> bool {
-        self.permission_level_for(input) == PermissionLevel::ReadOnly
-    }
-    fn is_concurrent_safe_ctx(&self, input: &Value, ctx: &ToolContext) -> bool {
-        self.permission_level_for_ctx(input, ctx) == PermissionLevel::ReadOnly
+        only_reads(input)
     }
     fn category(&self) -> ToolCategory {
         ToolCategory::Shell
@@ -1133,7 +1077,7 @@ impl Tool for PowerShellTool {
         let started = std::time::Instant::now();
         let sessions = shell::session(&ctx.session_id, &config);
 
-        if classify_powershell_command(&parsed.command) == PermissionLevel::ReadOnly {
+        if is_read_only_command(&parsed.command) {
             let cwd = sessions
                 .pwsh_cwd()
                 .or_else(|| sessions.state().cwd())
@@ -1362,10 +1306,9 @@ mod tests {
     }
 
     #[test]
-    fn powershell_classifier_covers_readonly_forbidden_and_execute() {
+    fn powershell_classifier_covers_reads_accidents_and_the_rest() {
         let tool = PowerShellTool;
-        let classify =
-            |cmd: &str| tool.permission_level_for(&serde_json::json!({ "command": cmd }));
+        let classify = |cmd: &str| (is_read_only_command(cmd), catastrophe_of(cmd).is_some());
 
         for cmd in [
             "Get-Content Cargo.toml",
@@ -1419,8 +1362,8 @@ mod tests {
         ] {
             assert_eq!(
                 classify(cmd),
-                PermissionLevel::ReadOnly,
-                "expected ReadOnly for {cmd:?}"
+                (true, false),
+                "expected read-only for {cmd:?}"
             );
             assert!(
                 tool.is_concurrent_safe(&serde_json::json!({ "command": cmd })),
@@ -1436,15 +1379,22 @@ mod tests {
             "Remove-Item -Recurse C:\\",
             "Format-Volume -DriveLetter C",
             "Clear-Disk -Number 0",
-            "sudo ls",
+            "sudo rm -rf /",
+            "sudo -u root rm -rf /",
+            "sudo Remove-Item -Recurse /",
+            "bash -c 'rm -rf /'",
+            "pwsh -Command \"Remove-Item -Recurse -Force /\"",
+            "env rm -rf /",
+            "format C:",
+            "diskutil eraseDisk JHFS+ X disk2",
             "Get-ChildItem | ForEach-Object { Remove-Item -Recurse -Force / }",
             "&'Remove-Item' -Recurse -Force /",
             "$s = @\"\nhello\n\"@\nRemove-Item -Recurse -Force /",
         ] {
             assert_eq!(
                 classify(cmd),
-                PermissionLevel::Forbidden,
-                "expected Forbidden for {cmd:?}"
+                (false, true),
+                "expected an accident for {cmd:?}"
             );
             assert!(!tool.is_concurrent_safe(&serde_json::json!({ "command": cmd })));
         }
@@ -1452,6 +1402,14 @@ mod tests {
         for cmd in [
             "",
             "   ",
+            "sudo ls",
+            "sudo",
+            "sudo man dd",
+            "sort -uo out f",
+            "fd -Hx rm",
+            "git grep -O./x foo",
+            "rg --hostname-bin ./x foo",
+            "Remove-Item -Recurse -Force target",
             "Set-Location src",
             "cd src",
             "$env:FOO = 'bar'",
@@ -1482,16 +1440,13 @@ mod tests {
         ] {
             assert_eq!(
                 classify(cmd),
-                PermissionLevel::Execute,
-                "expected Execute for {cmd:?}"
+                (false, false),
+                "expected neither for {cmd:?}"
             );
             assert!(!tool.is_concurrent_safe(&serde_json::json!({ "command": cmd })));
         }
 
-        assert_eq!(
-            tool.permission_level_for(&serde_json::json!({})),
-            PermissionLevel::Execute
-        );
+        assert_eq!(tool.catastrophe_guard(&serde_json::json!({})), None);
         assert!(!tool.is_concurrent_safe(&serde_json::json!({})));
     }
 

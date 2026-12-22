@@ -20,7 +20,6 @@ import type {
   ChangeSet,
   ContextStatus,
   DecidedBy,
-  Decision,
   Envelope,
   Event as EngineEvent,
   InstanceState,
@@ -127,7 +126,8 @@ export interface ApprovalItem {
   id: string
   runId?: string
   approval: ApprovalRequest
-  resolved?: { decision: Decision; by: DecidedBy }
+  /** Who refused it. An allowed request leaves the timeline: the call shows for itself. */
+  refusedBy?: DecidedBy
 }
 
 /** One file of an applied change, as the engine wrote it. */
@@ -1615,7 +1615,8 @@ export class Conversation extends ObservableStore {
         )
         if (idx >= 0) {
           const item = this.items[idx] as ApprovalItem
-          this.items[idx] = { ...item, resolved: { decision: env.decision, by: env.by } }
+          if (env.decision === 'allow') this.items.splice(idx, 1)
+          else this.items[idx] = { ...item, refusedBy: env.by }
           itemsMutated = true
         }
         break

@@ -1099,15 +1099,17 @@ class AppStore extends ObservableStore {
   }
 
   /**
-   * Sets a session's permission policy. `asDefault` also makes it the policy
-   * new conversations start from. Errors are returned, not thrown.
+   * Sets a session's permission policy. `asFirstDefault` also makes it the
+   * policy new conversations start from, when none is chosen yet: a default
+   * already chosen changes in the settings only. Errors are returned, not thrown.
    */
-  async setPermissions(sessionId: string, policy: SessionPolicy, asDefault = false): Promise<string | null> {
+  async setPermissions(sessionId: string, policy: SessionPolicy, asFirstDefault = false): Promise<string | null> {
     const chosen = { ...policy, chosen: true }
     const refused = await this.command(sessionId, { type: 'set_permission_policy', policy: chosen })
-    if (refused || !asDefault) return refused
+    if (refused || !asFirstDefault) return refused
     try {
-      await ipc.permissionsDefaultSet(chosen)
+      const current = await ipc.permissionsDefaultGet()
+      if (!current.policy) await ipc.permissionsDefaultSet(chosen)
       return null
     } catch (e) {
       return ipc.errorMessage(e)

@@ -7,7 +7,7 @@
 use async_trait::async_trait;
 use bricks_agent::Agent;
 use bricks_agent::control::scripted::{Reply, Script, ScriptedProvider};
-use bricks_tools::{PermissionLevel, Tool, ToolContext, ToolResult};
+use bricks_tools::{Tool, ToolContext, ToolResult};
 use bricks_types::{ContentBlock, ToolResultContent};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -49,8 +49,8 @@ impl Tool for CustomTaskCreate {
     fn description(&self) -> &str {
         "An embedder's own task tool, unrelated to any built-in tool."
     }
-    fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::None
+    fn is_read_only(&self, _input: &serde_json::Value, _ctx: &bricks_tools::ToolContext) -> bool {
+        true
     }
     fn input_schema(&self) -> Value {
         json!({"type": "object", "properties": {"title": {"type": "string"}}, "required": ["title"]})

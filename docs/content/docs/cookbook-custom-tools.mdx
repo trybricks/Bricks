@@ -5,6 +5,8 @@ description: Build custom tools for database queries, API calls, deploy pipeline
 
 # Cookbook: Custom Tools
 
+The Ask mode asks before each call of a custom tool, unless the tool says it has no side effect (`read_only = true` in the derive, or `is_read_only`). The first three tools below can change things, so they say nothing. See [Permissions](/docs/api-tools#permissions).
+
 ## Database Query Tool
 
 ```rust
@@ -13,7 +15,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 #[derive(Tool)]
-#[tool(name = "db_query", description = "Execute a SQL query", permission = "execute")]
+#[tool(name = "db_query", description = "Execute a SQL query")]
 struct DbQueryTool {
     pool: sqlx::PgPool,
 }
@@ -40,7 +42,7 @@ struct DbQueryInput {
 
 ```rust
 #[derive(Tool)]
-#[tool(name = "api_call", description = "Call an HTTP API endpoint", permission = "execute")]
+#[tool(name = "api_call", description = "Call an HTTP API endpoint", category = "web")]
 struct ApiCallTool;
 
 #[async_trait]
@@ -79,7 +81,7 @@ fn default_get() -> String { "GET".into() }
 
 ```rust
 #[derive(Tool)]
-#[tool(name = "deploy", description = "Deploy to production", permission = "dangerous")]
+#[tool(name = "deploy", description = "Deploy to production")]
 struct DeployTool;
 
 #[async_trait]
@@ -139,7 +141,7 @@ impl Tool for ManualTool {
             "required": ["input"]
         })
     }
-    fn permission_level(&self) -> PermissionLevel { PermissionLevel::ReadOnly }
+    fn is_read_only(&self, _input: &Value, _ctx: &ToolContext) -> bool { true }
 
     async fn execute(&self, input: Value, _ctx: &ToolContext) -> ToolResult {
         let text = input["input"].as_str().unwrap_or("");

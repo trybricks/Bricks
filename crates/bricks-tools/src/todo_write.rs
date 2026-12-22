@@ -337,8 +337,8 @@ impl Tool for TodoWriteTool {
          full ordered list; multiple steps may be `in_progress` at once (for parallel work), and \
          empty clears the plan. Call in parallel with the first tool call of a step."
     }
-    fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::None
+    fn is_read_only(&self, _input: &Value, _ctx: &ToolContext) -> bool {
+        true
     }
 
     fn strict_schema(&self) -> bool {

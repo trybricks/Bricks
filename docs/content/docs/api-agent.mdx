@@ -86,13 +86,13 @@ let agent = Agent::builder()
     },
     '.permission_policy(p)': {
       type: 'impl PermissionPolicy',
-      description: 'The approver: answers the calls the session policy asks about (a callback, a stream, or a fixed answer). Alone, it gives the ASK profile.',
-      default: 'none (EXECUTE)',
+      description: 'The approver: answers the calls the session policy says to request (a callback, a stream, or a fixed answer). Alone, it gives the Ask mode.',
+      default: 'none (Run)',
     },
-    '.permission_profile(p)': {
+    '.permissions(p)': {
       type: 'SessionPolicy',
-      description: 'The session policy: ASK, EXECUTE or CUSTOM, with its rules. See the Permissions section of the tools page.',
-      default: 'EXECUTE, or ASK with an approver',
+      description: 'The session policy: Ask, Run or Choose, with its rules. See the Permissions section of the tools page.',
+      default: 'Run, or Ask with an approver',
     },
     '.memory(m)': {
       type: 'impl Memory',
@@ -311,15 +311,14 @@ The execution loop internals live in focused modules under `crates/bricks-agent/
 | `stop_when.rs` | Declarative `StopCondition` and `StopState` evaluation (`StepCount`, `NoProgress`, `MaxTokensContinuations`, `BenchmarkRetries`, `Cancelled`, `AnyOf`) plus repeated-round progress tracking. Cancellation is handled separately so runs return `Err(BricksError::Cancelled)` instead of a synthetic `Termination`. |
 | `prepare_step.rs` | Per-turn wrapper around `PreModelTurn` hooks returning `PrepareStepOutput`. `active_tools`, `tool_choice`, and `extra_instructions` apply only to the current turn (one-shot); `injected_messages` are appended persistently to conversation history. |
 | `context_handles.rs` | Typed run-scoped orchestration handles (`RuntimeContext`) installed into `agent.extensions` at run start, keeping existing extension lookups compatible for tools and sub-agents. |
-| `tool_approval.rs` | Declarative `ToolApprovalDecision` classification (`NotApplicable`, `Approved`, `Denied`, `UserApproval`) layered over `PermissionEngine`, `PermissionPolicy`, and `ApprovalBroker`. Approvals remain strictly per-call. |
 
-Supporting modules in the same directory handle per-attempt execution (`attempt.rs`), context budgeting and compaction (`context.rs`), tool dispatch (`dispatch.rs`), session history (`history.rs`), skill activation (`skills.rs`), streaming (`stream.rs`), and tool wiring (`tools.rs`).
+Supporting modules in the same directory handle per-attempt execution (`attempt.rs`), context budgeting and compaction (`context.rs`), permission decisions and tool dispatch (`dispatch.rs`), session history (`history.rs`), skill activation (`skills.rs`), streaming (`stream.rs`), and tool wiring (`tools.rs`).
 
 ---
 
 ## AgentEvent
 
-39 variants covering every observable moment in the agentic loop. The most useful are listed below; the enum in `bricks_agent::events` is the reference.
+42 variants covering every observable moment in the agentic loop. The most useful are listed below; the enum in `bricks_agent::events` is the reference.
 
 ### Content & Retry Events
 
@@ -336,7 +335,6 @@ Supporting modules in the same directory handle per-attempt execution (`attempt.
 | `ToolStart { name, id, input }` | tool name, call ID, JSON input | Tool dispatch begins |
 | `ToolProgress { name, message }` | tool name, progress message | A running tool reports progress |
 | `ToolEnd { name, id, result, is_error, duration, compression }` | tool name, call ID, result text, error flag, wall-clock time, compression stats | Tool execution completes |
-| `ToolPermissionCheck { name, id, level }` | tool name, call ID, permission level | A tool call is checked against the policy |
 
 ### Lifecycle Events
 
@@ -356,7 +354,7 @@ Supporting modules in the same directory handle per-attempt execution (`attempt.
 
 | Variant | Fields | Emitted When |
 |---------|--------|-------------|
-| `PermissionRequired(PermissionRequest)` | tool name, input, description, level, category, id, policy_revision | The policy asked, and the stream approver answers (`InteractivePolicy::via_stream`) |
+| `PermissionRequired(PermissionRequest)` | tool name, input, description, is_read_only, category, id, policy_revision | The policy says to request the call, and the stream approver answers (`InteractivePolicy::via_stream`) |
 | `ApprovalRequested` / `ApprovalResolved` | approval and decision details | An approval is asked and answered (`control` contract) |
 | `EditApplied { tool_call_id, tool, files }` | call ID, tool, changed files | A file change was written |
 | `CostUpdate { turn_cost, cumulative_cost, input_tokens, output_tokens }` | costs and token counts | After each model call |

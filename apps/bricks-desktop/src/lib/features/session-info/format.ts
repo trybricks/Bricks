@@ -3,34 +3,6 @@
 import { t, localeTag } from '$lib/i18n/i18n';
 import type { Activity } from '$lib/ipc/engine';
 
-/** Permission levels as the engine names them (`SessionToolInfo.level`). */
-const LEVEL_LABELS: Record<string, string> = {
-	get none() { return t('common.none') },
-	get read_only() { return t('common.reading') },
-	get write() { return t('common.write') },
-	get execute() { return t('common.run') },
-	get dangerous() { return t('sessionInfo.dangerous') },
-	get forbidden() { return t('sessionInfo.forbidden') }
-};
-
-export function levelLabel(level: string): string {
-	return LEVEL_LABELS[level] ?? level;
-}
-
-/** Decision of an outcome for a tool (`SessionToolInfo.decision`). */
-export function decisionLabel(decision: string): string {
-	switch (decision) {
-		case 'allow':
-			return t('common.allowed');
-		case 'ask':
-			return t('sessionInfo.onRequest');
-		case 'deny':
-			return t('common.refused2');
-		default:
-			return decision;
-	}
-}
-
 /** What the engine is doing (`Snapshot.activity`). */
 export function activityLabel(activity: Activity): string {
 	switch (activity.state) {

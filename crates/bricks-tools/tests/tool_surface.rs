@@ -8,7 +8,7 @@
 //! measurable offline and is not claimed here.
 
 use async_trait::async_trait;
-use bricks_tools::{PermissionLevel, Tool, ToolContext, ToolResult};
+use bricks_tools::{Tool, ToolContext, ToolResult};
 use serde_json::Value;
 
 #[test]
@@ -122,6 +122,32 @@ fn the_built_in_surface_is_exactly_the_kept_tools() {
     }
 }
 
+/// What each built-in tool says of a plain call: the Ask mode runs the
+/// read-only ones without asking.
+#[test]
+fn built_in_tools_say_whether_they_only_read() {
+    let ctx = ToolContext {
+        working_dir: std::env::temp_dir(),
+        session_id: "surface".into(),
+        permissions: std::sync::Arc::new(bricks_tools::permissions::AllowAll),
+        cost_tracker: std::sync::Arc::new(bricks_tools::CostTracker::new()),
+        mcp_manager: None,
+        extensions: Default::default(),
+    };
+    let input = serde_json::json!({});
+    for tool in bricks_tools::all() {
+        let expected = match tool.name() {
+            "Read" | "CodeStats" | "WebFetch" | "WebSearch" | "TodoWrite" | "Job" => true,
+            "Write" | "Edit" | "apply_patch" | "DocBuild" | "Bash" | "PowerShell" => false,
+            other => panic!("{other} is not classified"),
+        };
+        assert_eq!(tool.is_read_only(&input, &ctx), expected, "{}", tool.name());
+        assert_eq!(tool.catastrophe_guard(&input), None, "{}", tool.name());
+    }
+    // A tool that says nothing is asked.
+    assert!(!Homonym.is_read_only(&input, &ctx));
+}
+
 /// An integrator's own tool, named like a removed built-in.
 struct Homonym;
 
@@ -135,9 +161,6 @@ impl Tool for Homonym {
     }
     fn input_schema(&self) -> Value {
         serde_json::json!({ "type": "object", "properties": {} })
-    }
-    fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::ReadOnly
     }
     async fn execute(&self, _input: Value, _ctx: &ToolContext) -> ToolResult {
         ToolResult::success("own")

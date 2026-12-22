@@ -10,7 +10,7 @@ import { Callout } from 'fumadocs-ui/components/callout';
 This recipe builds an agent that reads an ML codebase, runs training scripts, and reports the results. It adds two custom tools to the coding tools, uses the code-intelligence primitive to find model definitions, and records experiments in `MEMORY.md` file memory.
 
 <Callout type="warn">
-The agent in this recipe runs `python` commands the model writes, with the permissions you give it. Run it in a project you are willing to let it change, and approve its tool calls, or use a permission policy that asks.
+The agent in this recipe runs `python` commands the model writes, with the permissions you give it. Run it in a project you are willing to let it change, and approve its tool calls, or use the Ask mode.
 </Callout>
 
 ## The agent
@@ -18,7 +18,7 @@ The agent in this recipe runs `python` commands the model writes, with the permi
 ```rust
 use async_trait::async_trait;
 use bricks::prelude::*;
-use bricks::tools::{PermissionLevel, Tool, ToolContext, ToolResult};
+use bricks::tools::{Tool, ToolContext, ToolResult};
 use std::sync::Arc;
 
 #[tokio::main]
@@ -86,7 +86,7 @@ impl Tool for TrainTool {
     fn description(&self) -> &str {
         "Run a Python training script in the project. Returns stdout and stderr."
     }
-    fn permission_level(&self) -> PermissionLevel { PermissionLevel::Execute }
+    // No `is_read_only`: the tool acts, so the Ask mode asks before each call.
 
     fn input_schema(&self) -> serde_json::Value {
         serde_json::json!({
@@ -145,7 +145,7 @@ struct GpuStatusTool;
 impl Tool for GpuStatusTool {
     fn name(&self) -> &str { "GpuStatus" }
     fn description(&self) -> &str { "Check GPU availability and memory usage." }
-    fn permission_level(&self) -> PermissionLevel { PermissionLevel::ReadOnly }
+    fn is_read_only(&self, _input: &serde_json::Value, _ctx: &ToolContext) -> bool { true }
 
     fn input_schema(&self) -> serde_json::Value {
         serde_json::json!({ "type": "object", "properties": {} })

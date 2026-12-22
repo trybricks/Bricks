@@ -2,6 +2,7 @@ use crate::contract::*;
 use crate::engine::AppState;
 use crate::i18n::{msg, tr};
 use crate::services::join_error;
+use bricks_agent::permission::ToolGroup;
 use std::sync::Arc;
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 use tauri::Manager;
@@ -310,10 +311,71 @@ pub(crate) async fn set_default_permissions(
         .map_err(|e| crate::services::error(IpcErrorCode::Io, e))
 }
 
+/// The tools the engine and the desktop add to a conversation, which exist
+/// only once one is open.
+const CONVERSATION_TOOLS: &[(&str, ToolGroup)] = &[
+    ("Agent", ToolGroup::Execute),
+    ("Ask", ToolGroup::Read),
+    ("Browser", ToolGroup::Web),
+    ("Managent", ToolGroup::Execute),
+    ("Messagent", ToolGroup::Read),
+    ("ReadSessionHistory", ToolGroup::Read),
+    ("Session", ToolGroup::Read),
+    ("Skill", ToolGroup::Read),
+    ("browser_use", ToolGroup::Web),
+];
+
+/// The tools a default permission rule can name: the built-in ones, those of
+/// the extensions running now, and those of the open conversations (their
+/// MCP servers' included).
+#[tauri::command]
+pub async fn known_tools(state: State<'_, AppState>) -> IpcResult<Vec<KnownTool>> {
+    Ok(known_tools_of(&state))
+}
+
+pub(crate) fn known_tools_of(state: &AppState) -> Vec<KnownTool> {
+    let mut groups: std::collections::BTreeMap<String, ToolGroup> = CONVERSATION_TOOLS
+        .iter()
+        .map(|(name, group)| (name.to_string(), *group))
+        .collect();
+    let ctx = bricks_tools::ToolContext {
+        working_dir: std::path::PathBuf::new(),
+        session_id: String::new(),
+        permissions: Arc::new(bricks_tools::permissions::DenyAll),
+        cost_tracker: Arc::new(bricks_tools::CostTracker::new()),
+        mcp_manager: None,
+        extensions: Default::default(),
+    };
+    let mut add = |tool: &dyn bricks_tools::Tool| {
+        let reads = tool.is_read_only(&serde_json::json!({}), &ctx);
+        groups.insert(
+            tool.name().to_string(),
+            ToolGroup::of(tool.category(), reads),
+        );
+    };
+    for tool in bricks_tools::all() {
+        add(tool.as_ref());
+    }
+    for tool in bricks_agent::ToolLender::tools(state.computer_use.as_ref()) {
+        add(tool.as_ref());
+    }
+    for entry in state.open_entries() {
+        for info in entry.controller.tools() {
+            groups.insert(info.name, info.group);
+        }
+    }
+    let mut tools: Vec<KnownTool> = groups
+        .into_iter()
+        .map(|(name, group)| KnownTool { name, group })
+        .collect();
+    tools.sort_by_key(|t| t.name.to_lowercase());
+    tools
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bricks_agent::permission::{PermissionProfile, SessionPolicy};
+    use bricks_agent::permission::{PermissionMode, SessionPolicy};
 
     #[tokio::test]
     async fn the_default_permissions_are_chosen_once_and_kept() {
@@ -325,7 +387,7 @@ mod tests {
             "not chosen yet"
         );
 
-        let mut policy = SessionPolicy::chosen(PermissionProfile::Execute);
+        let mut policy = SessionPolicy::chosen(PermissionMode::Run);
         policy.chosen = false;
         set_default_permissions(&state, policy).await.unwrap();
         let next_start =
@@ -335,8 +397,47 @@ mod tests {
             .default_policy()
             .unwrap()
             .expect("saved");
-        assert_eq!(kept.profile, PermissionProfile::Execute);
+        assert_eq!(kept.mode, PermissionMode::Run);
         assert!(kept.chosen, "a saved default is a choice");
+    }
+
+    /// Every tool a conversation gets has its line, so a rule for it can be
+    /// chosen before any conversation is open.
+    #[tokio::test]
+    async fn the_known_tools_cover_those_of_a_conversation() {
+        use bricks_agent::control::scripted::{Script, ScriptedCatalog};
+        use bricks_agent::control::{Controller, EngineConfig, OpenOptions, SessionChoice};
+
+        let home = tempfile::tempdir().unwrap();
+        let state = AppState::assemble(home.path().to_path_buf(), Err("pas de registre".into()));
+        let known = known_tools_of(&state);
+        let group = |name: &str| known.iter().find(|t| t.name == name).map(|t| t.group);
+        assert_eq!(group("Read"), Some(ToolGroup::Read));
+        assert_eq!(group("Write"), Some(ToolGroup::Write));
+        assert_eq!(group("Agent"), Some(ToolGroup::Execute));
+        assert_eq!(group("Browser"), Some(ToolGroup::Web));
+
+        let mut cfg = EngineConfig::new(
+            home.path(),
+            ScriptedCatalog::new(&["a"], Script::new(vec![])),
+            bricks_agent::BricksConfig::default(),
+            home.path().join("sessions"),
+        );
+        cfg.interactive = true;
+        let (controller, _stream) = Controller::open(
+            cfg,
+            OpenOptions {
+                session: SessionChoice::New,
+                model: Some("test/a".into()),
+                reasoning: None,
+            },
+        )
+        .await
+        .unwrap();
+        for tool in controller.tools() {
+            assert_eq!(group(&tool.name), Some(tool.group), "{}", tool.name);
+        }
+        controller.close().await;
     }
 
     #[test]
