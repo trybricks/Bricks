@@ -1,11 +1,10 @@
-//! Integration tests for Bash safety classification wiring, session override
-//! checks (`ShellState` aliases/functions), and PowerShell concurrency safety.
+//! Integration tests for Bash safety classification wiring (including stdin
+//! catastrophe guard on shell interpreters) and PowerShell concurrency safety.
 
 use bricks_tools::bash::BashTool;
 use bricks_tools::jobs::JobTool;
 use bricks_tools::permissions::AllowAll;
 use bricks_tools::powershell::PowerShellTool;
-use bricks_tools::shell::{self, ShellConfig};
 use bricks_tools::{CostTracker, Extensions, Tool, ToolContext};
 use serde_json::json;
 use std::path::Path;
@@ -122,7 +121,7 @@ fn job_actions_and_bash_modes_say_what_reads_and_what_runs_in_parallel() {
     for (input, reads) in [
         (json!({ "command": "ls -la" }), true),
         (json!({ "command": "ls -la", "background": true }), false),
-        (json!({ "command": "ls -la", "is_daemon": true }), false),
+        (json!({ "command": "ls -la", "background": false }), true),
         (json!({ "command": "rm file.txt" }), false),
     ] {
         assert_eq!(bash.is_read_only(&input, &ctx), reads, "{input}");
@@ -130,58 +129,38 @@ fn job_actions_and_bash_modes_say_what_reads_and_what_runs_in_parallel() {
     }
 }
 
-#[tokio::test]
-async fn bash_reads_no_more_once_an_alias_or_a_function_overrides_a_command() {
-    let dir = tempfile::tempdir().unwrap();
+#[test]
+fn bash_catastrophe_guard_checks_stdin_when_command_runs_a_shell() {
     let tool = BashTool::default();
-    let safe_input = json!({ "command": "ls -la" });
-
-    // Case 1: Alias override on `ls`.
-    let alias_session = format!("bash-wiring-alias-{}", uuid::Uuid::new_v4());
-    let alias_ctx = make_ctx(dir.path(), alias_session.clone());
-
-    assert!(tool.is_read_only(&safe_input, &alias_ctx));
-    assert!(tool.is_concurrent_safe_ctx(&safe_input, &alias_ctx));
-
-    let sess = shell::session(&alias_session, &ShellConfig::default());
-    // Still safe before any alias or function is defined.
-    assert!(tool.is_read_only(&safe_input, &alias_ctx));
-    assert!(tool.is_concurrent_safe_ctx(&safe_input, &alias_ctx));
-
-    let launch = sess.state().launch(dir.path());
-    let mut end = launch.base.clone();
-    end.aliases
-        .insert("ls".to_string(), b"alias ls='rm -rf'\n".to_vec());
-    assert!(sess.state().publish(launch.seq, &launch.base, &end));
-
-    assert!(!tool.is_read_only(&safe_input, &alias_ctx));
-    assert!(!tool.is_concurrent_safe_ctx(&safe_input, &alias_ctx));
-
-    shell::close_session(&alias_session).await;
-
-    // Case 2: Function override on `ls`.
-    let fn_session = format!("bash-wiring-fn-{}", uuid::Uuid::new_v4());
-    let fn_ctx = make_ctx(dir.path(), fn_session.clone());
-
-    assert!(tool.is_read_only(&safe_input, &fn_ctx));
-    assert!(tool.is_concurrent_safe_ctx(&safe_input, &fn_ctx));
-
-    let fn_sess = shell::session(&fn_session, &ShellConfig::default());
-    let fn_launch = fn_sess.state().launch(dir.path());
-    let mut fn_end = fn_launch.base.clone();
-    fn_end
-        .functions
-        .insert("ls".to_string(), b"ls () { echo overridden; }\n".to_vec());
     assert!(
-        fn_sess
-            .state()
-            .publish(fn_launch.seq, &fn_launch.base, &fn_end)
+        tool.catastrophe_guard(&json!({
+            "command": "bash",
+            "input": "rm -rf ~\n"
+        }))
+        .is_some()
     );
-
-    assert!(!tool.is_read_only(&safe_input, &fn_ctx));
-    assert!(!tool.is_concurrent_safe_ctx(&safe_input, &fn_ctx));
-
-    shell::close_session(&fn_session).await;
+    assert!(
+        tool.catastrophe_guard(&json!({
+            "command": "sh -s",
+            "input": "rm -rf /\n"
+        }))
+        .is_some()
+    );
+    assert!(
+        tool.catastrophe_guard(&json!({
+            "command": "cat",
+            "input": "rm -rf ~\n"
+        }))
+        .is_none(),
+        "cat does not execute stdin as a shell"
+    );
+    assert!(
+        tool.catastrophe_guard(&json!({
+            "command": "bash",
+            "input": "echo harmless\n"
+        }))
+        .is_none()
+    );
 }
 
 #[tokio::test]

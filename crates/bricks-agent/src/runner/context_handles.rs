@@ -4,7 +4,7 @@
 //! run start while keeping `agent.extensions`, `ToolContext::with_local`, and
 //! `for_call` 100% compatible for all existing tools and callers.
 
-use super::{AwaitNonDaemonJobs, RootRunHint};
+use super::RootRunHint;
 use crate::agents::spawn::LiveChildren;
 use crate::agents::{AgentIdentity, ParentModel};
 use crate::memory_files::RunLongTermMemory;
@@ -23,7 +23,6 @@ pub(crate) struct RuntimeContext {
     pub(crate) parent_model: Option<ParentModel>,
     pub(crate) live_children: Option<LiveChildren>,
     pub(crate) long_term_memory: Option<RunLongTermMemory>,
-    pub(crate) await_non_daemon_jobs: bool,
     pub(crate) root_run_hint: Option<String>,
 }
 
@@ -48,9 +47,6 @@ impl RuntimeContext {
         }
         if let Some(long_term_memory) = &self.long_term_memory {
             extensions.insert(long_term_memory.clone());
-        }
-        if self.await_non_daemon_jobs {
-            extensions.insert(AwaitNonDaemonJobs);
         }
         if let Some(hint) = &self.root_run_hint {
             extensions.insert(RootRunHint(hint.clone()));
@@ -83,7 +79,7 @@ mod tests {
     use tokio_util::sync::CancellationToken;
 
     #[test]
-    fn runtime_context_preserves_await_non_daemon_jobs_and_root_run_hint() {
+    fn runtime_context_preserves_root_run_hint() {
         let ctx = RuntimeContext {
             cancellation: RunCancellation(CancellationToken::new()),
             job_owner: None,
@@ -91,17 +87,14 @@ mod tests {
             parent_model: None,
             live_children: None,
             long_term_memory: None,
-            await_non_daemon_jobs: true,
             root_run_hint: Some("run_abc123".into()),
         };
 
-        assert!(ctx.await_non_daemon_jobs);
         assert_eq!(ctx.root_run_hint.as_deref(), Some("run_abc123"));
 
         let ext = Extensions::default();
         ctx.install_into_extensions(&ext);
 
-        assert!(ext.get::<AwaitNonDaemonJobs>().is_some());
         assert_eq!(
             ext.get::<RootRunHint>().map(|h| h.0.clone()),
             Some("run_abc123".to_string())
@@ -109,19 +102,17 @@ mod tests {
         assert!(ext.get::<RunCancellation>().is_some());
         assert!(ext.get::<RunCancel>().is_some());
 
-        let ctx_no_wait = RuntimeContext {
+        let ctx_no_hint = RuntimeContext {
             cancellation: RunCancellation(CancellationToken::new()),
             job_owner: None,
             agent_identity: None,
             parent_model: None,
             live_children: None,
             long_term_memory: None,
-            await_non_daemon_jobs: false,
             root_run_hint: None,
         };
-        let ext_no_wait = Extensions::default();
-        ctx_no_wait.install_into_extensions(&ext_no_wait);
-        assert!(ext_no_wait.get::<AwaitNonDaemonJobs>().is_none());
-        assert!(ext_no_wait.get::<RootRunHint>().is_none());
+        let ext_no_hint = Extensions::default();
+        ctx_no_hint.install_into_extensions(&ext_no_hint);
+        assert!(ext_no_hint.get::<RootRunHint>().is_none());
     }
 }

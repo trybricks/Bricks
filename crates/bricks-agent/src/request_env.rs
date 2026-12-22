@@ -126,6 +126,8 @@ impl RequestEnv {
 }
 
 /// The request context from its parts (everything else known locally).
+/// `shell_dir` only applies to PowerShell's persistent directory; Bash starts
+/// each command fresh in the working directory.
 pub(crate) fn context(
     env: &RequestEnv,
     tools_dir: &Path,

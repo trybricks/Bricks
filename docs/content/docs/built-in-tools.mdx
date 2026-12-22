@@ -11,17 +11,17 @@ import { Callout } from 'fumadocs-ui/components/callout';
 The built-in tools in `bricks::tools::all()` are in the categories below, and each is available through the composition functions in `bricks::tools`. `shell()` and `shell_with_jobs()` expose only the platform-native shell (`Bash` on Unix, `PowerShell` on Windows), `Skill` is added by an agent with a skills service, and `ReadSessionHistory` is mounted automatically by `Agent::builder().build()`. The sub-agent tools (`Agent`, `Managent`, `Messagent`) are not in those sets either: see [Sub-agent tools](#sub-agent-tools).
 
 ```text
-bricks::tools::all()                     // coding() + planning() (10 tools)
-bricks::tools::coding()                  // filesystem() + shell_with_jobs() + web() (9 tools)
+bricks::tools::all()                     // coding() + planning() (11 tools on Unix, 10 on Windows)
+bricks::tools::coding()                  // filesystem() + shell_with_jobs() + web() (10 on Unix, 9 on Windows)
 bricks::tools::filesystem()              // 6 tools
 bricks::tools::shell()                   // Bash on Unix (no job registry), PowerShell on Windows
-bricks::tools::shell_with_jobs(registry) // Bash on Unix, PowerShell on Windows
+bricks::tools::shell_with_jobs(registry) // Bash and Job on Unix, PowerShell on Windows
 bricks::tools::web()                     // 2 tools: WebFetch, WebSearch
 bricks::tools::planning()                // 1 tool: TodoWrite
 ```
 
-`all()` and `coding()` put `Bash` on a registry of its own. An agent
-built with a session's registry puts it on that registry; see
+`all()` and `coding()` put `Bash` and `Job` on a registry of their own. An agent
+built with a session's registry puts them on that registry; see
 [Background Tasks](/docs/background-tasks) and [bricks-tools](/docs/api-tools).
 
 ---
@@ -286,70 +286,93 @@ A `.kodestatsignore` (or `.tokeignore`) file at the root of the tree, using `.gi
 
 ### Bash
 
-Execute a shell command or manage background jobs started with `background: true`. Each command runs in its own process, started from the session's state. When a `run` ends normally, its working directory, exported variables, functions and aliases persist for the next calls; commands of a session run side by side. `Glob` and `Grep` are removed: Bricks Desktop bundles `ripgrep 16.0.0` (`rg`) for file and text search (`rg --files -g '<pattern>'`, `rg -n -- '<pattern>' <dir>`).
+Execute a shell command in a fresh, isolated `bash --noprofile --norc` process starting from the agent's working directory and Bricks' starting environment (login shell env, configured `PATH`, and `PYTHONUNBUFFERED=1` if unset). Nothing a command does to its shell (`cd`, `export`, functions, aliases, options) persists to the next call: chain changes inside the same call (`cd sub && ...`, `.venv/bin/python`). Commands of a session run side by side without sharing state.
 
-**Permission:** Read for a foreground command whose programs all only read, and for `list`, `status` and `output`; Execute for `stop` and any other command. An obvious accident (deleting the root or home folder, a raw disk operation, a fork bomb) is refused in every mode.
+Calls return sooner if they finish, never block past `wait_ms` (default 10000 ms), and automatically become `persistent: false` background jobs if still running. Use `background: true` only for long-lived servers or daemons (`persistent: true`). Temporary script paths in stderr are replaced with `bash`, and commands whose last statement is a pipeline include per-stage exit codes in a note (excluding code 141 `SIGPIPE` and exit code 1 from `grep`/`rg`; pipelines followed by another command are not covered). `Glob` and `Grep` are removed: Bricks Desktop bundles `ripgrep 16.0.0` (`rg`) for file and text search (`rg --files -g '<pattern>'`, `rg -n -- '<pattern>' <dir>`).
+
+**Permission:** Read for a foreground command whose programs all only read; Execute for any other command. An obvious accident (deleting the root or home folder, a raw disk operation, a fork bomb) is refused in every mode. The accident guard also checks `input` when the command runs a shell (`sh`, `bash`, `zsh`, and similar); non-shell commands like `cat` are not blocked. Caveat: input split across calls is not caught.
 
 <TypeTable
   type={{
-    action: {
-      type: '"run" | "list" | "status" | "output" | "wait" | "stop"',
-      description: 'What to do. `run` executes `command`; the other actions follow background jobs.',
-      default: 'run',
-    },
     command: {
       type: 'string',
-      description: 'For `run`: the bash command to execute (required for `run`).',
+      description: 'The bash command to execute.',
+      required: true,
     },
-    timeout: {
+    description: {
+      type: 'string',
+      description: 'Optional short label shown in job lists and notices instead of repeating the command.',
+    },
+    input: {
+      type: 'string',
+      description: 'Optional text given to the command on stdin. Empty stdin by default.',
+    },
+    wait_ms: {
       type: 'integer',
-      description: 'For `run` and `wait`: milliseconds from 1 to 600000 (default 120000 for `run`, 10000 for `run` with `background: true` and `ready_pattern`, 60000 for `wait`).',
+      description: 'Milliseconds to wait before returning (1 to 10000). Commands still running after wait_ms auto-background as persistent: false jobs.',
+      default: '10000',
     },
     background: {
       type: 'boolean',
-      description: 'For `run`: start a background job at once; the result gives its `job_id`.',
+      description: 'True only for long-lived servers or daemons that must stay up (starts immediately as persistent: true, never awaited by the run). False behaves like omitted background.',
       default: 'false',
     },
     ready_pattern: {
       type: 'string',
-      description: 'For `run` with `background: true`: a regex on output lines meaning the job is ready.',
-    },
-    input: {
-      type: 'string',
-      description: 'For `run`: text given to the command on stdin. Empty stdin by default.',
-    },
-    job_id: {
-      type: 'string',
-      description: 'For `status`, `output`, `wait` and `stop`: the job id returned by `Bash`.',
-    },
-    stream: {
-      type: '"stdout" | "stderr"',
-      description: 'For `output`: stream to read.',
-      default: 'stdout',
-    },
-    offset: {
-      type: 'integer',
-      description: 'For `output`: the 0-based line to start at. Not with `tail`.',
-      default: '0',
-    },
-    limit: {
-      type: 'integer',
-      description: 'For `output`: lines to return, from 1 to 2000.',
-      default: '200',
-    },
-    tail: {
-      type: 'boolean',
-      description: 'For `output`: return the last `limit` lines. Not with `offset`.',
-      default: 'false',
+      description: 'With background: true only: a regex on output lines meaning the process is ready (fixed 10 second readiness wait).',
     },
   }}
 />
 
-Unknown fields, fields outside their allowed action, calls with neither `action` nor `command`, and out-of-range values are refused. A `background: true` command and job actions (`list`, `status`, `output`, `wait`, `stop`) require the session's job registry. Without one, as with `bricks::tools::shell()`, they are refused before anything runs while foreground commands still run. Each job is visible only to the agent that started it. See [Background Tasks](/docs/background-tasks).
+`timeout_secs` and `is_daemon` are removed and refused as unknown fields. Unknown fields and out-of-range values are refused. `background: true` requires the session's job registry; without one (as with `bricks::tools::shell()`), it is refused before anything runs. `[bash] default_timeout_secs` and `max_timeout_secs` remain for `PowerShell` and standalone SDK `Bash` without a job registry. See [Background Tasks](/docs/background-tasks).
+
+### Job
+
+Non-blocking management of the calling agent's background jobs. Auto-backgrounded (`persistent: false`) jobs deliver their full result automatically when they finish, so you usually only need `Job` to inspect running jobs, answer interactive stdin, stop a job, or read logs that were cut. There is no blocking `wait` action.
+
+**Permission:** Read for `list`, `status`, and `output`; Execute for `send_input` and `stop`. `send_input` approvals show the job's command next to the input text, and the accident guard checks `input` when the job's command runs a shell (non-shell commands like `cat` are not blocked; input split across calls is not caught).
+
+<TypeTable
+  type={{
+    action: {
+      type: '"list" | "status" | "output" | "send_input" | "stop"',
+      description: 'What to do. Defaults to "output" when job_id is given, otherwise "list".',
+    },
+    job_id: {
+      type: 'string',
+      description: 'Job id returned by Bash (required for status, output, send_input, and stop).',
+    },
+    stream: {
+      type: '"stdout" | "stderr"',
+      description: 'For output: stream to read (default stdout, with stderr preview when non-empty).',
+      default: 'stdout',
+    },
+    offset: {
+      type: 'integer',
+      description: 'For output: 0-based line offset (incompatible with tail: true).',
+    },
+    limit: {
+      type: 'integer',
+      description: 'For output: lines to return, from 1 to 2000.',
+      default: '200',
+    },
+    tail: {
+      type: 'boolean',
+      description: 'For output: return the last limit lines (defaults to true unless offset is provided).',
+      default: 'true',
+    },
+    input: {
+      type: 'string',
+      description: 'For send_input: text to write to the running job stdin.',
+    },
+  }}
+/>
+
+Each job is visible only to the agent that started it. See [Background Tasks](/docs/background-tasks).
 
 ### PowerShell
 
-Execute a PowerShell command. Uses `pwsh` on macOS/Linux.
+Execute a PowerShell command in the session's persistent `pwsh` (or Windows PowerShell) interpreter.
 
 **Permission:** Read for a command that only reads, Execute for any other. An obvious accident is refused in every mode.
 
@@ -360,10 +383,10 @@ Execute a PowerShell command. Uses `pwsh` on macOS/Linux.
       description: 'PowerShell command to execute.',
       required: true,
     },
-    timeout: {
-      type: 'integer',
-      description: 'Timeout in milliseconds.',
-      default: '120000',
+    timeout_secs: {
+      type: 'number',
+      description: 'Timeout in seconds (greater than 0, max 600).',
+      default: '120',
     },
   }}
 />
@@ -615,7 +638,7 @@ The group decides which rule a call follows in the Choose mode. The Ask mode run
 
 | Group | Tools |
 |-------|-------|
-| **Read** | Read, CodeStats, TodoWrite, ReadSessionHistory, Messagent, Skill (except `install`), Bash and PowerShell commands that only read, Managent actions that only read |
+| **Read** | Read, CodeStats, TodoWrite, ReadSessionHistory, Messagent, Skill (except `install`), Bash and PowerShell commands that only read, Job (`list`, `status`, `output`), Managent actions that only read |
 | **Write** | Write, Edit, apply_patch, DocBuild |
-| **Execute** | Bash, PowerShell (when available), Agent, Managent actions that change something, Skill `install` |
+| **Execute** | Bash, PowerShell (when available), Job (`send_input`, `stop`), Agent, Managent actions that change something, Skill `install` |
 | **Web** | WebFetch, WebSearch (both only read) |

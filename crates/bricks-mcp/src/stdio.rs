@@ -141,7 +141,16 @@ pub fn spawn(config: &McpServerConfig) -> std::io::Result<(StdioProcess, StdioPi
         cmd.current_dir(dir);
     }
     #[cfg(unix)]
-    cmd.process_group(0);
+    {
+        cmd.process_group(0);
+        // SAFETY: `mark_extra_fds_cloexec` is async-signal-safe (getrlimit + fcntl only).
+        unsafe {
+            cmd.pre_exec(|| {
+                bricks_types::process::mark_extra_fds_cloexec();
+                Ok(())
+            });
+        }
+    }
     let mut child = cmd.spawn()?;
     let stdin = child.stdin.take().expect("piped");
     let stdout = child.stdout.take().expect("piped");

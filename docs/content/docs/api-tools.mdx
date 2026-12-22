@@ -41,7 +41,7 @@ pub trait Tool: Send + Sync {
     /// Category for grouping
     fn category(&self) -> ToolCategory { ToolCategory::Custom }
 
-    /// The job registry this tool records or reads jobs in (`Bash`)
+    /// The job registry this tool records or reads jobs in (`Bash`, `Job`)
     fn job_registry(&self) -> Option<Arc<JobRegistry>> { None }
 
     /// The same tool on `registry`, for a tool that works with jobs
@@ -113,11 +113,11 @@ Convenience functions that return pre-configured tool collections:
 
 | Function | Count | Tools Included |
 |----------|-------|----------------|
-| `bricks::tools::all()` | 10 | `coding()` plus `TodoWrite` |
-| `bricks::tools::coding()` | 9 | `filesystem()` + `shell_with_jobs` (on a fresh registry) + `web()` |
+| `bricks::tools::all()` | 11 (Unix) / 10 (Windows) | `coding()` plus `TodoWrite` |
+| `bricks::tools::coding()` | 10 (Unix) / 9 (Windows) | `filesystem()` + `shell_with_jobs` (on a fresh registry) + `web()` |
 | `bricks::tools::filesystem()` | 6 | `Read` (text, documents, images, videos), `Write`, `Edit`, `apply_patch`, `DocBuild`, `CodeStats` |
-| `bricks::tools::shell()` | 1 | `Bash` on Unix (no job registry: `background: true` and job actions are refused), `PowerShell` on Windows |
-| `bricks::tools::shell_with_jobs(registry)` | 1 | `Bash` on `registry` on Unix, `PowerShell` on Windows |
+| `bricks::tools::shell()` | 1 | `Bash` on Unix (no job registry: `background: true` is refused), `PowerShell` on Windows |
+| `bricks::tools::shell_with_jobs(registry)` | 2 (Unix) / 1 (Windows) | `Bash` and `Job` on `registry` on Unix, `PowerShell` on Windows |
 | `bricks::tools::web()` | 2 | WebFetch, WebSearch |
 | `bricks::tools::planning()` | 1 | TodoWrite |
 | `bricks::tools::none()` | 0 | Empty (for chat-only agents) |
@@ -139,14 +139,15 @@ The permission column gives the group of each call: Read, Write, Execute or Web.
 
 `Glob` and `Grep` are removed. Use `Bash` with bundled `ripgrep 16.0.0` (`rg --files -g '<pattern>'` and `rg -n -- '<pattern>' <dir>`) for file discovery and content search.
 
-**Shell (2 tools)**
+**Shell (3 tools)**
 
 | Tool | Permission | Description |
 |------|-----------|-------------|
-| `BashTool` | Read (a foreground command that only reads, `list`, `status`, `output`) / Execute (any other command, `stop`) | Run a command as its own process (`action: "run"`), or list, inspect, read, wait for and stop the calling agent's background jobs. With `BashTool::default()` (no registry), `background: true` and job actions are refused before anything starts. |
-| `PowerShellTool` | Read (a command that only reads) / Execute | Windows PowerShell execution, with one interpreter per session. |
+| `BashTool` (`Bash`) | Read (a command that only reads) / Execute (any other command) | Run an isolated `bash --noprofile --norc` command with `wait_ms` auto-backgrounding (max 10 s) or `background: true` for long-lived processes. With `BashTool::default()` (no registry), `background: true` is refused before anything starts. |
+| `JobTool` (`Job`) | Read (`list`, `status`, `output`) / Execute (`send_input`, `stop`) | Non-blocking control of the calling agent's background jobs. |
+| `PowerShellTool` (`PowerShell`) | Read (a command that only reads) / Execute | Windows PowerShell execution, with one persistent interpreter per session and `timeout_secs`. |
 
-`BashTaskStatus`, `BashTaskOutput`, `BashTaskStop` and `Job` are removed. A call to one of them is an unknown tool.
+`BashTaskStatus`, `BashTaskOutput`, and `BashTaskStop` are removed. A call to one of them is an unknown tool.
 
 **Web (2 tools)**
 
@@ -390,12 +391,17 @@ two answers:
 
 - **Read-only.** A foreground command whose programs all only read is a read:
   the Ask mode runs it, and Choose applies the `read` rule. Any other command
-  is in the `Execute` group. A program redefined by an alias or a function of
-  the session is not read-only, nor is a variable assignment, a program outside
-  the system folders, or a reader given an option that writes or runs something.
+  is in the `Execute` group. A variable assignment, a program outside
+  the system folders, or a reader given an option that writes or runs something
+  is not read-only. Because `Bash` calls are isolated, `permission_details` and
+  the pre-run alias/function fingerprint check are removed.
 - **Obvious accident.** A recursive deletion of the root or home folder, a raw
   disk operation (`dd`, `mkfs`, `diskutil` erase commands) or a fork bomb is
-  refused in every mode, Run included.
+  refused in every mode, Run included. The guard also checks `input` on `Bash`
+  and `send_input` on `Job` when the command runs a shell (`sh`, `bash`, `zsh`,
+  and similar); non-shell commands (such as `cat`) are not blocked. Heuristic
+  caveat: input split across multiple calls is not caught. `Job` `send_input`
+  approvals display the job's command next to the input text.
 
 `PowerShellTool` answers the same two questions for PowerShell commands, disk
 cmdlets such as `Format-Volume` included. `sudo` is not refused: the program it
@@ -431,27 +437,35 @@ let agent = Agent::builder()
 
 Sources: the store (`<bricks_home>/skills/<name>/`, where the person's installed skills live) and the built-in `create-skills`. No folder of the project or of the home directory is read: `~/.claude/skills`, `~/.agents/skills`, `<project>/.claude/skills` and `<project>/.agents/skills` are never read, copied or modified. An embedder adds its own folders explicitly, with `SkillRoot::explicit` in `SkillsSetup::extra_roots`; `bricks_skills::standard_roots` is an opt-in helper. A project folder reaches the model only when it is an explicit source and a trust decision was taken for the session. `.claude/commands/*.md` and `$ARGUMENTS` templates are not read. See `docs/skills.md` in the repository.
 
-## Persistent Shell
+## Isolated Bash and Persistent PowerShell
 
-`BashTool` runs each call as its own `bash` process, started from the agent session's state. Commands of one session run side by side. When a command ends normally, its working directory, exported variables, functions and aliases are published to the session (the most recently launched command wins per field); a command that is interrupted, times out or calls `exec` publishes nothing, and the result says so. Non-exported variables and shell options do not persist. `PowerShellTool` keeps one interpreter per agent session, unchanged. Stdin is empty unless an `input` is given, and no command has a controlling terminal. See `docs/shell.md` §1.
+Every `BashTool` call runs in a fresh, isolated `bash --noprofile --norc` process starting from the agent's working directory and Bricks' starting environment (login shell env, configured `PATH`, and `PYTHONUNBUFFERED=1` if unset). Nothing a command does to its shell (`cd`, `export`, functions, aliases, or options) persists to the next call; chain changes inside the same call (`cd sub && ...` or `.venv/bin/python`). Commands of one session run side by side without sharing state.
+
+`Bash` removes `timeout_secs` and `is_daemon` (refused as unknown fields). Calls return sooner if they finish, never block past `wait_ms` (1 to 10000 ms, default 10000), and move to the background automatically (`persistent: false`) when still running. Pass `background: true` only for long-lived servers or daemons (`persistent: true`). Stdin is empty unless `input` is given, and no command has a controlling terminal. Temporary script paths in stderr are replaced with `bash`, and pipelines whose last statement is a pipeline record per-stage exit codes in a note (excluding code 141 `SIGPIPE` and exit code 1 from `grep`/`rg`; pipelines followed by another command are not covered). Before exec on Unix, `mark_extra_fds_cloexec` marks every file descriptor above 2 as close-on-exec (allocation-free, async-signal-safe) for `Bash`, `PowerShell`, and MCP stdio servers.
+
+`PowerShellTool` keeps one persistent interpreter per agent session with `timeout_secs`. See `docs/shell.md` §1.
 
 ```rust
 // First call: cd /tmp
-// Second call: pwd → /tmp (the working directory persists)
-// Third call: export FOO=bar
-// Fourth call: echo $FOO → bar (variables persist)
+// Second call: pwd -> still the agent's working directory (isolated call)
+// Chain in one call instead: cd /tmp && pwd -> /tmp
 ```
 
 Closing the agent (`agent.close().await`, async) or dropping it stops the session's processes. Dropping does it synchronously and forced (`crates/bricks-agent/src/lib.rs:515-518`).
 
 ## Background Jobs
 
-A job is a command started with `background: true` that keeps running after its call returns. The jobs of a session are kept by a `JobRegistry` (`bricks_tools::jobs`), which holds the quota, the owner of each job, its events and its logs. `JobSettings` (the `[background]` table) sets the limits, with these defaults: `max_jobs` 16, `output_buffer_bytes` 1 MiB per stream, `max_line_bytes` 64 KiB, `raw_log_bytes` 50 MiB per log, `stop_grace_ms` 2000, `max_page_bytes` 64 KiB.
+A job is a supervised command running in the background, either auto-backgrounded after `wait_ms` (`persistent: false`) or started with `background: true` (`persistent: true`). The jobs of a session are kept by a `JobRegistry` (`bricks_tools::jobs`), which holds the quota, the owner of each job, its events, and its logs. `JobEvent` and metadata use `persistent` instead of `is_daemon`.
+
+- Auto-backgrounded jobs (`persistent: false`) are awaited by the run, never killed by a timeout, cancelled when the run is cancelled, send periodic check-ins every `check_in_secs` (default 600 s), and deliver their full result on completion (reduced with `max_output_chars` = 40000 and full log path when cut).
+- Persistent jobs (`persistent: true`) start immediately with a fixed 10 second readiness wait when `ready_pattern` is given, survive run cancellation, are not awaited by the run, and notify the agent only if they crash (with a short tail).
+
+`JobSettings` (the `[background]` table) sets the limits, with these defaults: `max_jobs` 16, `check_in_secs` 600, `output_buffer_bytes` 1 MiB per stream, `max_line_bytes` 64 KiB, `raw_log_bytes` 50 MiB per log, `stop_grace_ms` 2000, `max_page_bytes` 64 KiB. `[bash]` keeps `default_timeout_secs` and `max_timeout_secs` for `PowerShell` and standalone SDK `Bash` without a job registry.
 
 | Function | Tools |
 |---|---|
-| `shell()` | `BashTool::default()` on Unix (no registry: `background: true` and job actions are refused before anything starts), `PowerShellTool` on Windows |
-| `shell_with_jobs(registry)` | `BashTool` on `registry` on Unix, `PowerShellTool` on Windows |
+| `shell()` | `BashTool::default()` on Unix (no registry: `background: true` is refused before anything starts), `PowerShellTool` on Windows |
+| `shell_with_jobs(registry)` | `BashTool` and `JobTool` on `registry` on Unix, `PowerShellTool` on Windows |
 | `coding()`, `all()` | `shell_with_jobs` on a fresh registry |
 | `on_job_registry(tools, &registry)` | Each tool whose `job_registry()` is set moves to `registry` (`on_job_registry()`) |
 
@@ -464,6 +478,6 @@ let tools = bricks_tools::shell_with_jobs(Arc::clone(&registry));
 
 When an agent is built, `AgentBuilder::build` looks at its job tools. If its extensions hold a `JobsHandle` (sessions and sub-agents get one), the tools are put on that registry. Otherwise the registry of the tools becomes the agent's `JobsHandle`. Tools on two different registries are refused with `BricksError::Config` before any model call.
 
-A job belongs to the agent that started it: `Bash` reads the `JobOwner` in the tool context, which the runner sets for each agent. Without an owner, `Bash` refuses `background: true` and job actions with an error.
+A job belongs to the agent that started it: `Bash` and `Job` read the `JobOwner` in the tool context, which the runner sets for each agent. Without an owner, `Bash` refuses `background: true` and `Job` refuses job actions with an error.
 
 Code that reads a job's output uses `Task::read(stream, OutputPosition::Offset(n) | OutputPosition::Tail, limit)` (`bricks_tools::shell::background`). It returns a `Page`: its lines with their absolute line numbers, its totals, and `evicted`, the number of lines no longer in memory.

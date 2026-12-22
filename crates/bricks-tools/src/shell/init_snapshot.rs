@@ -86,13 +86,22 @@ fn capture_from_shell(shell: &str, timeout: std::time::Duration) -> HashMap<Stri
     use std::io::Read;
     use std::process::{Command, Stdio};
 
-    let mut child = match Command::new(shell)
-        .args(["-lic", "env -0"])
+    let mut cmd = Command::new(shell);
+    cmd.args(["-lic", "env -0"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
+        .stderr(Stdio::null());
     {
+        use std::os::unix::process::CommandExt;
+        // SAFETY: mark_extra_fds_cloexec is async-signal-safe.
+        unsafe {
+            cmd.pre_exec(|| {
+                super::procs::mark_extra_fds_cloexec();
+                Ok(())
+            });
+        }
+    }
+    let mut child = match cmd.spawn() {
         Ok(child) => child,
         Err(_) => return HashMap::new(),
     };

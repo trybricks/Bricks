@@ -636,7 +636,6 @@ fn build_agent(
         Some(files_dir(cfg, &meta.id).join("jobs")),
     );
     ext.insert(bricks_tools::jobs::JobsHandle(jobs));
-    ext.insert(crate::runner::AwaitNonDaemonJobs);
     // The session's plan, kept with its files (`plan.json`): the same file
     // whatever agent is built for the session, never a sub-agent's.
     ext.insert(bricks_tools::todo_write::PlanHandle(
@@ -2464,7 +2463,7 @@ impl Controller {
                 agent.extensions.get::<crate::agents::AgentIdentity>(),
             )
         {
-            jobs.0.stop_non_daemon_owned_by(&identity.agent_id).await;
+            jobs.0.stop_ephemeral_owned_by(&identity.agent_id).await;
         }
         q.push(rid, finished, Some(&token)).await;
         {
@@ -3094,7 +3093,7 @@ impl Controller {
         expected_agent: &std::sync::Weak<Agent>,
         job_id: &str,
         agent_id: &str,
-        is_daemon: bool,
+        persistent: bool,
         state: &str,
         log_path: Option<String>,
         summary_tail: Option<String>,
@@ -3115,22 +3114,22 @@ impl Controller {
         if identity.agent_id != agent_id {
             return;
         }
-        // Normal daemon exits or manual stops never trigger unsolicited chat notices.
-        if !is_daemon || state != "failed" {
+        // Normal persistent job exits or manual stops never trigger unsolicited chat notices.
+        if !persistent || state != "failed" {
             if let Some(jobs) = current.extensions.get::<bricks_tools::jobs::JobsHandle>()
-                && (is_daemon || state == "stopped")
+                && (persistent || state == "stopped")
             {
                 jobs.0.mark_notified(job_id, Some(agent_id));
             }
             return;
         }
-        // When a daemon crashes, always emit a non-bubble system notice
+        // When a persistent job crashes, always emit a non-bubble system notice
         // without injecting fake user chat messages.
         let is_idle = *self.inner.activity.lock() == Activity::Idle;
         if is_idle && let Some(jobs) = current.extensions.get::<bricks_tools::jobs::JobsHandle>() {
             jobs.0.mark_notified(job_id, Some(agent_id));
         }
-        let mut msg = format!("Daemon job {job_id} failed unexpectedly.");
+        let mut msg = format!("Background job {job_id} failed unexpectedly.");
         if let Some(lp) = log_path {
             msg.push_str(&format!(" Log: {lp}"));
         }
@@ -3145,7 +3144,7 @@ impl Controller {
 }
 
 /// Job events reach the queue in order, outside runs, and surface unexpected
-/// daemon crashes as non-chat notices when idle.
+/// persistent job crashes as non-chat notices when idle.
 fn install_job_sink(q: &Arc<EventQueue>, agent: &Arc<Agent>, controller: std::sync::Weak<Inner>) {
     let Some(jobs) = agent.extensions.get::<bricks_tools::jobs::JobsHandle>() else {
         return;
@@ -3159,7 +3158,7 @@ fn install_job_sink(q: &Arc<EventQueue>, agent: &Arc<Agent>, controller: std::sy
                 bricks_tools::jobs::JobEvent::Finished {
                     job_id,
                     agent_id,
-                    is_daemon,
+                    persistent,
                     state,
                     log_path,
                     summary_tail,
@@ -3167,7 +3166,7 @@ fn install_job_sink(q: &Arc<EventQueue>, agent: &Arc<Agent>, controller: std::sy
                 } => Some((
                     job_id.clone(),
                     agent_id.clone(),
-                    *is_daemon,
+                    *persistent,
                     state.clone(),
                     log_path.clone(),
                     summary_tail.clone(),
@@ -3175,7 +3174,7 @@ fn install_job_sink(q: &Arc<EventQueue>, agent: &Arc<Agent>, controller: std::sy
                 _ => None,
             };
             q.push(None, job_event(ev), None).await;
-            if let Some((job_id, agent_id, is_daemon, state, log_path, summary_tail)) =
+            if let Some((job_id, agent_id, persistent, state, log_path, summary_tail)) =
                 finished_info
                 && let Some(inner) = controller.upgrade()
             {
@@ -3184,7 +3183,7 @@ fn install_job_sink(q: &Arc<EventQueue>, agent: &Arc<Agent>, controller: std::sy
                     &weak_agent,
                     &job_id,
                     &agent_id,
-                    is_daemon,
+                    persistent,
                     &state,
                     log_path,
                     summary_tail,

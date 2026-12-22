@@ -1,23 +1,19 @@
-//! Bash tool: run Unix bash commands in the session's shell state, with
-//! automatic background promotion for long-running commands.
+//! Bash tool: run isolated Unix bash commands with automatic background
+//! promotion for long-running commands.
 //!
-//! Each command is its own `bash` process (see [`crate::shell`]), started from
-//! the session's state: working directory, exported variables, functions and
-//! aliases persist between calls when a command completes synchronously;
-//! variables that are not exported do not persist. Stdin is empty unless
-//! `input` is given (or open for interactive `Job` `send_input` when started
-//! with `background: true` without `input`).
+//! Each command runs in its own fresh `bash --noprofile --norc` process (see
+//! [`crate::shell`]) started in the tool context's working directory with a
+//! fresh copy of the starting environment (`PATH`, login-shell environment,
+//! `PYTHONUNBUFFERED=1`). No shell state (`cd`, exports, aliases, functions)
+//! carries over between calls. Stdin is empty unless `input` is given (or open
+//! for interactive `Job` `send_input` when started with `background: true`
+//! without `input`).
 //!
-//! Foreground commands run until completion, `timeout_secs` (default 120,
-//! max 600), or cancellation. When a job registry is attached and neither
-//! `background` nor `timeout_secs` is specified, commands wait up to `wait_ms`
-//! (default 10_000 ms) synchronously and automatically promote into a supervised
-//! background job if still running. Use the `Job` tool (`list`, `status`,
-//! `output`, `send_input`, `stop`) to inspect or control background jobs.
-//!
-//! Paths: the shell resolves relative paths against its own current
-//! directory, which `cd` changes. Other tools keep resolving against the
-//! agent's working directory; a `cd` in the shell does not move them.
+//! When a job registry is attached, commands wait up to `wait_ms` (1..=10_000,
+//! default 10_000 ms) synchronously and automatically promote into a supervised
+//! background job if still running. `background: true` is for long-lived
+//! servers that must stay up. Use the `Job` tool (`list`, `status`, `output`,
+//! `send_input`, `stop`) to inspect or control background jobs.
 
 use super::*;
 use crate::shell::{self, ShellConfig};
@@ -30,12 +26,11 @@ use std::time::Duration;
 /// output compressor).
 pub const STDERR_MARKER: &str = "--- stderr ---";
 
-/// Default synchronous wait window before auto-backgrounding a command when
-/// neither `background` nor `timeout_secs` is specified.
+/// Default synchronous wait window before auto-backgrounding a command.
 pub const DEFAULT_AUTO_BG_WAIT_MS: u64 = 10_000;
 
-/// Upper bound on `wait_ms` (in milliseconds), matching `MAX_JOB_WAIT_SECS`.
-pub const MAX_WAIT_MS: u64 = crate::jobs::MAX_JOB_WAIT_SECS * 1_000;
+/// Upper bound on `wait_ms` (in milliseconds).
+pub const MAX_WAIT_MS: u64 = 10_000;
 
 /// The Bash tool. Built on a job registry ([`BashTool::with_jobs`], what
 /// [`crate::shell_with_jobs`] does), `background: true` and long-running
@@ -71,15 +66,15 @@ const NO_REGISTRY: &str = "this Bash has no job registry, so `background: true` 
 struct RunInput {
     #[cfg_attr(not(unix), allow(dead_code))]
     command: String,
-    /// Seconds (foreground deadline or readiness wait; max 600).
-    timeout_secs: Option<f64>,
-    /// Sync-before-background window in milliseconds (1..=600_000).
+    /// Optional short label shown in job lists and job notices instead of the command.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    description: Option<String>,
+    /// Sync-before-background window in milliseconds (1..=10_000, default 10_000).
     wait_ms: Option<u64>,
+    /// `true`: start immediately as a long-lived background process (servers only).
     background: Option<bool>,
-    #[serde(default)]
-    is_daemon: bool,
-    /// Text given to the command's stdin (default: empty for foreground,
-    /// interactive pipe for `background: true`).
+    /// Text given to the command's stdin (default: empty, or interactive pipe
+    /// for `background: true`).
     #[cfg_attr(not(unix), allow(dead_code))]
     input: Option<String>,
     /// Background only: a regex on the task's output lines that means
@@ -102,46 +97,17 @@ pub(crate) fn progress_for(ctx: &ToolContext, tool: &'static str) -> Option<shel
     })
 }
 
-/// First word of each simple command (for permission details and override checks).
-fn invoked_names(command: &str) -> Vec<String> {
-    let mut names = Vec::new();
-    for segment in command.split(['\n', ';', '|', '&', '(', ')', '{', '}']) {
-        let word = segment
-            .split_whitespace()
-            .find(|w| !w.contains('=') || w.starts_with('='));
-        if let Some(w) = word
-            && !names.iter().any(|n: &String| n == w)
-        {
-            names.push(w.to_string());
-        }
-    }
-    names
-}
-
-/// Whether a call only reads: a foreground command whose programs all only
-/// read, none of them redefined by an alias or a function of the session.
-fn only_reads(input: &Value, session_id: Option<&str>) -> bool {
-    let flag = |k: &str| input.get(k).and_then(Value::as_bool).unwrap_or(false);
+/// Whether a call only reads: a non-background command whose programs all only
+/// read. Because every Bash call runs in a fresh isolated shell, there are no
+/// session aliases or functions to check.
+fn only_reads(input: &Value) -> bool {
     let Some(command) = input.get("command").and_then(Value::as_str) else {
         return false;
     };
-    if flag("background") || flag("is_daemon") {
+    if input.get("background").and_then(Value::as_bool) == Some(true) {
         return false;
     }
-    let analysis = crate::tool_primitives::bash_safety::analyze_command(command);
-    if !analysis.is_read_only {
-        return false;
-    }
-    let Some(sid) = session_id else {
-        return true;
-    };
-    let mut names = analysis.commands;
-    for n in invoked_names(command) {
-        if !names.contains(&n) {
-            names.push(n);
-        }
-    }
-    !shell::session_has_override(sid, &names)
+    crate::tool_primitives::bash_safety::analyze_command(command).is_read_only
 }
 
 #[async_trait]
@@ -151,23 +117,35 @@ impl Tool for BashTool {
     }
 
     fn description(&self) -> &str {
-        "Run Unix commands for search, builds, tests, and automation. Prefer rg for code search. \
-         Session state can persist. With job support, omitting background and timeout_secs \
-         (default 120, max 600) can return a job_id after wait_ms. Track it instead of launching \
-         a duplicate. Check exit status and relevant output."
+        "Run a Unix command in a fresh, isolated bash process (no state carries over between calls; \
+         use `cd dir && cmd` or absolute paths). Prefer rg for code search. Commands wait up to \
+         `wait_ms` (default and max 10000 ms) and auto-background as a job if still running: \
+         its result then reaches you automatically, so never launch a duplicate or run `sleep` to \
+         wait for it. Use `background: true` only for \
+         long-lived servers that must stay up (with optional `ready_pattern`, which waits up to \
+         10s). Pass `description` for a short label in job lists and notices."
     }
 
-    fn is_read_only(&self, input: &Value, ctx: &ToolContext) -> bool {
-        only_reads(input, Some(&ctx.session_id))
+    fn is_read_only(&self, input: &Value, _ctx: &ToolContext) -> bool {
+        only_reads(input)
     }
 
     fn catastrophe_guard(&self, input: &Value) -> Option<String> {
         let command = input.get("command")?.as_str()?;
-        crate::tool_primitives::bash_safety::is_catastrophic(command).map(String::from)
+        if let Some(reason) = crate::tool_primitives::bash_safety::is_catastrophic(command) {
+            return Some(reason.to_string());
+        }
+        if let Some(stdin_text) = input.get("input").and_then(Value::as_str)
+            && crate::tool_primitives::bash_safety::runs_shell(command)
+            && let Some(reason) = crate::tool_primitives::bash_safety::is_catastrophic(stdin_text)
+        {
+            return Some(reason.to_string());
+        }
+        None
     }
 
     fn is_concurrent_safe(&self, input: &Value) -> bool {
-        only_reads(input, None)
+        only_reads(input)
     }
 
     fn is_concurrent_safe_ctx(&self, input: &Value, ctx: &ToolContext) -> bool {
@@ -191,34 +169,27 @@ impl Tool for BashTool {
             "type": "object",
             "properties": {
                 "command": { "type": "string", "description": "The bash command to execute" },
-                "timeout_secs": {
-                    "type": "number",
-                    "exclusiveMinimum": 0,
-                    "maximum": crate::jobs::MAX_JOB_WAIT_SECS,
-                    "description": "Timeout in seconds (default 120, max 600; with background and ready_pattern: default 10)"
+                "description": {
+                    "type": "string",
+                    "description": "Optional short label shown in job lists and notices instead of the command"
                 },
                 "wait_ms": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": MAX_WAIT_MS,
-                    "description": "Milliseconds to wait synchronously before auto-backgrounding (default 10000 when neither background nor timeout_secs is given)"
+                    "description": "Milliseconds to wait synchronously before auto-backgrounding (1..=10000, default 10000)"
                 },
                 "background": {
                     "type": "boolean",
-                    "description": "true: start immediately as a background job (interactive stdin when input is omitted); false: stay foreground up to timeout_secs; omitted: auto-background after wait_ms"
-                },
-                "is_daemon": {
-                    "type": "boolean",
-                    "default": false,
-                    "description": "Mark a background job as a long-lived daemon (implies background)"
+                    "description": "For servers and long-lived processes that must stay up only: start immediately as a background job (interactive stdin when input is omitted). Omitted or false: wait up to wait_ms, then auto-background."
                 },
                 "input": {
                     "type": "string",
-                    "description": "Text to give the command on stdin (default: empty for foreground, interactive pipe for background: true)"
+                    "description": "Text to give the command on stdin (default: empty, or interactive pipe for background: true)"
                 },
                 "ready_pattern": {
                     "type": "string",
-                    "description": "For background runs: regex on output lines meaning the task is ready"
+                    "description": "For background runs: regex on output lines meaning the server is ready (waits up to 10s)"
                 }
             },
             "required": ["command"],
@@ -226,41 +197,11 @@ impl Tool for BashTool {
         })
     }
 
-    async fn permission_details(&self, input: &Value, ctx: &ToolContext) -> Option<String> {
-        let command = input.get("command")?.as_str()?;
-        #[cfg(unix)]
-        {
-            let config = shell_config(ctx);
-            let sessions = shell::session(&ctx.session_id, &config);
-            let names = invoked_names(command);
-            let state = sessions.state();
-            // What the approval is about: remembered, so that the command runs
-            // as described or not at all.
-            sessions.remember(command, state.fingerprint(&names));
-            let defs = state.describe(&names);
-            if defs.trim().is_empty() {
-                return None;
-            }
-            Some(format!(
-                "the command invokes these session-defined aliases/functions:\n{}",
-                defs.trim_end()
-            ))
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = (command, ctx);
-            None
-        }
-    }
-
     async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
         let parsed: RunInput = match crate::tool_feedback::parse_input(self, &input) {
             Ok(i) => i,
             Err(e) => return e,
         };
-        if let Err(e) = crate::jobs::validate_timeout_secs(parsed.timeout_secs) {
-            return crate::tool_feedback::invalid_input(self, &input, e);
-        }
         if let Some(ms) = parsed.wait_ms
             && !(1..=MAX_WAIT_MS).contains(&ms)
         {
@@ -270,52 +211,26 @@ impl Tool for BashTool {
                 format!("`wait_ms` must be between 1 and {MAX_WAIT_MS} (got {ms})."),
             );
         }
-        if parsed.background == Some(false) && parsed.is_daemon {
-            return crate::tool_feedback::invalid_input(
-                self,
-                &input,
-                "`is_daemon: true` cannot be used with `background: false`.",
-            );
-        }
-        if parsed.background == Some(false) && parsed.wait_ms.is_some() {
-            return crate::tool_feedback::invalid_input(
-                self,
-                &input,
-                "`wait_ms` cannot be used with `background: false`.",
-            );
-        }
         if parsed.background == Some(true) && parsed.wait_ms.is_some() {
             return crate::tool_feedback::invalid_input(
                 self,
                 &input,
-                "`wait_ms` only applies when `background` is omitted (auto-background).",
+                "`wait_ms` cannot be used with `background: true`.",
+            );
+        }
+        if parsed.ready_pattern.is_some() && parsed.background != Some(true) {
+            return crate::tool_feedback::invalid_input(
+                self,
+                &input,
+                "`ready_pattern` only applies with `background: true`.",
             );
         }
 
         let config = shell_config(ctx);
-        let max_cap = Duration::from_secs(crate::jobs::MAX_JOB_WAIT_SECS);
-        let timeout = parsed
-            .timeout_secs
-            .map(Duration::from_secs_f64)
-            .unwrap_or(config.default_timeout)
-            .min(config.max_timeout)
-            .min(max_cap);
-        let want_background = parsed.background == Some(true) || parsed.is_daemon;
+        let want_background = parsed.background == Some(true);
 
         #[cfg(unix)]
         {
-            // What was described for an approval must still be what runs.
-            let sessions = shell::session(&ctx.session_id, &config);
-            if let Some(described) = sessions.take_remembered(&parsed.command) {
-                let names = invoked_names(&parsed.command);
-                if sessions.state().fingerprint(&names) != described {
-                    return ToolResult::error(
-                        "the aliases, functions, PATH or directory of this session changed since \
-                         this command was described for approval: nothing was run. Call it again \
-                         to see the current definitions.",
-                    );
-                }
-            }
             if want_background {
                 let Some(registry) = &self.jobs else {
                     return ToolResult::error(NO_REGISTRY);
@@ -334,14 +249,8 @@ impl Tool for BashTool {
                 )
                 .await;
             }
-            if parsed.ready_pattern.is_some() {
-                return ToolResult::error("`ready_pattern` only applies with `background: true`.");
-            }
-            let try_auto_bg = parsed.background != Some(false)
-                && (parsed.wait_ms.is_some() || parsed.timeout_secs.is_none());
-            if try_auto_bg
-                && let (Some(registry), Some(owner)) =
-                    (&self.jobs, ctx.extensions.get::<crate::jobs::JobOwner>())
+            if let (Some(registry), Some(owner)) =
+                (&self.jobs, ctx.extensions.get::<crate::jobs::JobOwner>())
             {
                 let wait_window =
                     Duration::from_millis(parsed.wait_ms.unwrap_or(DEFAULT_AUTO_BG_WAIT_MS));
@@ -354,11 +263,11 @@ impl Tool for BashTool {
                 )
                 .await;
             }
-            run_foreground(&parsed, ctx, &config, timeout).await
+            run_foreground(&parsed, ctx, &config, config.default_timeout).await
         }
         #[cfg(not(unix))]
         {
-            let _ = (timeout, config, want_background);
+            let _ = (config, want_background);
             ToolResult::error(
                 "The Bash tool needs a Unix shell; on this platform use the PowerShell tool.",
             )
@@ -396,6 +305,7 @@ async fn run_auto_background(
     let promotable = match sessions
         .spawn_promotable(
             &input.command,
+            input.description.as_deref(),
             input.input.as_deref(),
             &ctx.working_dir,
             &cfg,
@@ -470,35 +380,27 @@ async fn run_auto_background(
         }
     };
     let task = promotable.promote_to_background(&sessions);
-    let remaining = cfg.max_timeout.saturating_sub(started.elapsed());
-    let bounded_task = Arc::clone(&task);
-    let grace = cfg.term_grace;
-    tokio::spawn(async move {
-        if !bounded_task.wait_finished(remaining).await {
-            bounded_task.stop(grace).await;
-        }
-    });
-    let job_id =
-        registry.register_with_options(slot, owner, Arc::clone(&task), &task.cwd, false, true);
+    let job_id = registry.register(slot, owner, Arc::clone(&task), &task.cwd, false);
     let st = task.status();
     let log_paths = crate::jobs::live_task_log_paths(&task);
     let log_path = log_paths.first().cloned();
     let elapsed = started.elapsed();
 
     let mut lines = vec![format!(
-        "Command still running after {}; moved to background job {job_id} (pid {}) in {}: {}",
+        "Still running after {}; moved to background job {job_id} (pid {}) in {}.",
         bricks_types::duration::display_ms(elapsed),
         st.pid,
         task.cwd.display(),
-        st.command
     )];
     lines.push(format!("state: {}", st.state.label()));
-    if !log_paths.is_empty() {
-        lines.push(format!("log_paths: {}", log_paths.join(", ")));
+    if let Some(summary) = crate::jobs::format_log_summary(&log_paths) {
+        lines.push(format!("logs: {summary}"));
     }
     lines.push(format!(
-        "Inspect with `Job` (job_id \"{job_id}\": action \"status\", \"output\", \"stop\"), read \
-         the log files with `Read`, or end your turn to be notified automatically when it finishes."
+        "Its full result reaches you automatically when it finishes, even after you end your turn. \
+         Do other useful work now, or end your turn if there is none: you are woken with the \
+         result and answer then. Do not wait with `sleep` or repeated `Job` checks. To look at it \
+         or stop it: `Job` (job_id \"{job_id}\": action \"status\", \"output\", \"stop\")."
     ));
     let budget = registry.settings.max_page_bytes / 2;
     for stream in [
@@ -530,7 +432,7 @@ async fn run_auto_background(
         "cwd": task.cwd.display().to_string(),
         "pid": st.pid,
         "state": st.state.label(),
-        "is_daemon": false,
+        "persistent": false,
         "auto_backgrounded": true,
         "ready": matches!(st.readiness, Readiness::Ready { .. }),
         "log_path": log_path,
@@ -645,6 +547,132 @@ fn is_rg_no_match(command: &str, exit_code: i32, stderr: &str) -> bool {
         && crate::tool_primitives::bash_safety::is_trailing_ripgrep(command)
 }
 
+/// Build a [`ToolReport`] for a finished task, matching direct `Bash` output
+/// (streams, masked script path, ripgrep no-match note, pipeline exit codes,
+/// leftover processes, spill paths, and diagnostic suggestions).
+#[cfg(unix)]
+pub fn task_result_report(task: &shell::background::Task) -> ToolReport {
+    use shell::background::TaskState;
+    use shell::capture::Captured;
+
+    let [stdout, mut stderr] = task
+        .output()
+        .unwrap_or_else(|| [Captured::default(), Captured::default()]);
+    stderr.text = task.mask_script_path(&stderr.text);
+
+    let mut rg_no_match = false;
+    let (status, exit_code, termination) = match task.state() {
+        TaskState::Completed { code } => {
+            rg_no_match = is_rg_no_match(&task.command, code, &stderr.text);
+            (ToolStatus::Success, Some(code), None)
+        }
+        TaskState::Failed {
+            code: Some(code),
+            signal: None,
+        } => {
+            rg_no_match = is_rg_no_match(&task.command, code, &stderr.text);
+            (
+                if rg_no_match {
+                    ToolStatus::Success
+                } else {
+                    ToolStatus::Failure
+                },
+                Some(code),
+                None,
+            )
+        }
+        TaskState::Failed { signal, .. } => (
+            ToolStatus::Failure,
+            None,
+            Some(match signal {
+                Some(s) => format!("command killed by signal {s}"),
+                None => "command ended without a status".into(),
+            }),
+        ),
+        TaskState::Stopped => (ToolStatus::Cancelled, None, Some("stopped".into())),
+        TaskState::Starting | TaskState::Running => (ToolStatus::Running, None, None),
+    };
+
+    let mut notes = task.launch_notes.clone();
+    if let Some(note) = task.pipeline_note() {
+        notes.push(note);
+    }
+    if let Some(t) = task.leftovers()
+        && !t.targeted.is_empty()
+    {
+        notes.push(format!(
+            "{} process(es) left running by the command were stopped ({}); use \
+             `background: true` for long-running processes",
+            t.targeted.len(),
+            t.targeted
+                .iter()
+                .map(|p| p.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+
+    build_report(
+        &task.command,
+        status,
+        exit_code,
+        termination,
+        task.elapsed(),
+        None,
+        rg_no_match,
+        stdout,
+        stderr,
+        notes,
+    )
+}
+
+#[cfg(unix)]
+#[allow(clippy::too_many_arguments)]
+fn build_report(
+    _command: &str,
+    status: ToolStatus,
+    exit_code: Option<i32>,
+    termination: Option<String>,
+    duration: Duration,
+    timeout: Option<Duration>,
+    rg_no_match: bool,
+    stdout: shell::capture::Captured,
+    stderr: shell::capture::Captured,
+    extra_notes: Vec<String>,
+) -> ToolReport {
+    let mut report = ToolReport::new(
+        status,
+        ToolBody::Streams {
+            stdout: stdout.text.clone(),
+            stderr: stderr.text.clone(),
+        },
+    );
+    report.exit_code = exit_code;
+    report.termination = termination;
+    report.duration = Some(duration);
+    report.timeout = timeout;
+    if rg_no_match {
+        report.notes.push(RG_NO_MATCH_NOTE.to_string());
+    }
+    report.notes.extend(extra_notes);
+    for (name, cap) in [("stdout", &stdout), ("stderr", &stderr)] {
+        if let Some(p) = &cap.raw_path {
+            report.notes.push(format!(
+                "{name} full raw output ({} bytes): {}",
+                cap.raw_bytes,
+                p.display()
+            ));
+        }
+    }
+    report.suggestion = suggest(status, exit_code);
+    report.data = Some(serde_json::json!({
+        "exit_code": exit_code,
+        "stdout_bytes": stdout.raw_bytes,
+        "stderr_bytes": stderr.raw_bytes,
+    }));
+    report
+}
+
 /// The result of a command that ended.
 #[cfg(unix)]
 fn finished_result(
@@ -690,39 +718,18 @@ fn finished_result(
             }),
         ),
     };
-    let exit_code_value = exit_code;
-    let mut report = ToolReport::new(
+    ToolResult::from_report(build_report(
+        command,
         status,
-        ToolBody::Streams {
-            stdout: outcome.stdout.text.clone(),
-            stderr: outcome.stderr.text.clone(),
-        },
-    );
-    report.exit_code = exit_code_value;
-    report.termination = termination;
-    report.duration = Some(outcome.duration);
-    report.timeout = (status == ToolStatus::TimedOut).then_some(timeout);
-    if rg_no_match {
-        report.notes.push(RG_NO_MATCH_NOTE.to_string());
-    }
-    report.notes.extend(outcome.notes.iter().cloned());
-    for (name, cap) in [("stdout", &outcome.stdout), ("stderr", &outcome.stderr)] {
-        if let Some(p) = &cap.raw_path {
-            report.notes.push(format!(
-                "{name} full raw output ({} bytes): {}",
-                cap.raw_bytes,
-                p.display()
-            ));
-        }
-    }
-    report.suggestion = suggest(status, exit_code_value, &outcome.stderr.text);
-    report.data = Some(serde_json::json!({
-        "cwd": outcome.cwd,
-        "exit_code": exit_code_value,
-        "stdout_bytes": outcome.stdout.raw_bytes,
-        "stderr_bytes": outcome.stderr.raw_bytes,
-    }));
-    ToolResult::from_report(report)
+        exit_code,
+        termination,
+        outcome.duration,
+        (status == ToolStatus::TimedOut).then_some(timeout),
+        rg_no_match,
+        outcome.stdout,
+        outcome.stderr,
+        outcome.notes,
+    ))
 }
 
 /// The lines of each stream shown when a started job has already ended or is
@@ -770,6 +777,7 @@ async fn start_background(
     let task = match sessions
         .start_task(
             &input.command,
+            input.description.as_deref(),
             input.input.as_deref(),
             pattern,
             &ctx.working_dir,
@@ -783,17 +791,10 @@ async fn start_background(
     // A job as soon as it runs, never out of reach while it starts. If the
     // call is abandoned before it reports (the run is cancelled), nobody got
     // its id: it is stopped.
-    let job_id =
-        registry.register_with_daemon(slot, owner, Arc::clone(&task), &task.cwd, input.is_daemon);
+    let job_id = registry.register(slot, owner, Arc::clone(&task), &task.cwd, true);
     let mut unreported = StopIfUnreported(Some(Arc::clone(&task)));
-    let max_cap = Duration::from_secs(crate::jobs::MAX_JOB_WAIT_SECS);
     let wait = if input.ready_pattern.is_some() {
-        input
-            .timeout_secs
-            .map(Duration::from_secs_f64)
-            .unwrap_or_else(|| Duration::from_secs(crate::jobs::DEFAULT_READY_SECS))
-            .min(config.max_timeout)
-            .min(max_cap)
+        Duration::from_secs(crate::jobs::DEFAULT_READY_SECS)
     } else {
         Duration::ZERO
     };
@@ -820,10 +821,9 @@ async fn start_background(
     let log_paths = crate::jobs::live_task_log_paths(&task);
     let log_path = log_paths.first().cloned();
     let mut lines = vec![format!(
-        "Started job {job_id} (pid {}) in {}: {}",
+        "Started background job {job_id} (pid {}) in {}.",
         st.pid,
         task.cwd.display(),
-        st.command
     )];
     let status = match &st.state {
         TaskState::Completed { .. } => ToolStatus::Success,
@@ -831,9 +831,6 @@ async fn start_background(
         _ => ToolStatus::Running,
     };
     lines.push(format!("state: {}", st.state.label()));
-    if input.is_daemon {
-        lines.push("is_daemon: true".to_string());
-    }
     match &st.readiness {
         Readiness::NotChecked => lines.push(
             "ready: not checked (no ready_pattern); a started process is not necessarily ready"
@@ -848,13 +845,12 @@ async fn start_background(
             bricks_types::duration::display_ms(*after)
         )),
     }
-    if !log_paths.is_empty() {
-        lines.push(format!("log_paths: {}", log_paths.join(", ")));
+    if let Some(summary) = crate::jobs::format_log_summary(&log_paths) {
+        lines.push(format!("logs: {summary}"));
     }
     lines.push(format!(
         "Follow it with `Job` (job_id \"{job_id}\": action \"status\", \"output\", \"send_input\", \
-         or \"stop\"), read the log files with `Read`, or end your turn to be notified \
-         automatically when it finishes."
+         or \"stop\") or read the logs with `Read`. You are notified if it crashes."
     ));
     // What it wrote, when that tells why it ended or is not ready yet.
     if status != ToolStatus::Running || matches!(st.readiness, Readiness::Waiting) {
@@ -883,7 +879,7 @@ async fn start_background(
         "cwd": task.cwd.display().to_string(),
         "pid": st.pid,
         "state": st.state.label(),
-        "is_daemon": input.is_daemon,
+        "persistent": true,
         "ready": matches!(st.readiness, Readiness::Ready { .. }),
         "log_path": log_path,
         "log_paths": log_paths,
@@ -926,14 +922,6 @@ fn launch_failure(e: std::io::Error, started: std::time::Instant) -> ToolResult 
 mod tests {
     use super::*;
     use crate::jobs::{JobOwner, JobRegistry, JobsHandle};
-
-    #[test]
-    fn invoked_names_are_the_first_words() {
-        assert_eq!(
-            invoked_names("FOO=1 ll -a | grep x && deploy prod; (cd y)"),
-            vec!["ll", "grep", "deploy", "cd"]
-        );
-    }
 
     fn ctx(dir: &std::path::Path) -> ToolContext {
         ToolContext {
@@ -1022,7 +1010,7 @@ mod tests {
         assert!(rep.duration.is_some());
         let data = r.metadata.unwrap();
         assert_eq!(data["exit_code"], 3);
-        assert!(data["cwd"].as_str().is_some());
+        assert!(data.get("cwd").is_none());
         assert!(r.is_error);
         assert_eq!(r.content, "--- stdout ---\nout\n--- stderr ---\nerr");
         crate::shell::close_session(&c.session_id).await;
@@ -1058,6 +1046,10 @@ mod tests {
     async fn foreground_commands_run_without_a_registry() {
         let dir = tempfile::tempdir().unwrap();
         let c = ctx(dir.path());
+        c.extensions.insert(ShellConfig {
+            default_timeout: Duration::from_millis(300),
+            ..ShellConfig::default()
+        });
         let r = BashTool::default()
             .execute(serde_json::json!({ "command": "echo hello" }), &c)
             .await;
@@ -1065,10 +1057,7 @@ mod tests {
         assert!(r.content.contains("hello"), "{}", r.content);
 
         let timed = BashTool::default()
-            .execute(
-                serde_json::json!({ "command": "sleep 30", "timeout_secs": 0.3 }),
-                &c,
-            )
+            .execute(serde_json::json!({ "command": "sleep 30" }), &c)
             .await;
         let rep = timed.report.clone().unwrap();
         assert_eq!(rep.status, ToolStatus::TimedOut, "{}", timed.content);
@@ -1080,24 +1069,23 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn background_ready_pattern_uses_timeout() {
+    async fn background_ready_pattern_returns_quickly_when_ready() {
         let dir = tempfile::tempdir().unwrap();
         let (bash, reg, c) = with_jobs(dir.path());
         let started = std::time::Instant::now();
         let r = bash
             .execute(
                 serde_json::json!({
-                    "command": "sleep 30",
+                    "command": "echo READY_NOW; sleep 30",
                     "background": true,
-                    "ready_pattern": "never",
-                    "timeout_secs": 0.2
+                    "ready_pattern": "READY_NOW"
                 }),
                 &c,
             )
             .await;
         assert!(!r.is_error, "{}", r.content);
-        assert!(started.elapsed() < Duration::from_secs(3));
-        assert!(r.content.contains("ready: not yet"), "{}", r.content);
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert!(r.content.contains("ready after"), "{}", r.content);
         reg.stop_all().await;
         crate::shell::close_session(&c.session_id).await;
     }
@@ -1142,6 +1130,8 @@ mod tests {
             r.content
         );
         for legacy in [
+            "timeout_secs",
+            "is_daemon",
             "yield_time_ms",
             "ready_timeout",
             "timeout",
@@ -1153,43 +1143,52 @@ mod tests {
                 .await;
             assert!(r.is_error, "{legacy}: {}", r.content);
             assert!(r.content.contains(legacy), "{legacy}: {}", r.content);
+            assert!(
+                r.content.contains("command") && r.content.contains("wait_ms"),
+                "error should list accepted fields for {legacy}: {}",
+                r.content
+            );
         }
         let over_cap = bash
             .execute(
-                serde_json::json!({ "command": "true", "timeout_secs": 600.5 }),
+                serde_json::json!({ "command": "true", "wait_ms": 10_001 }),
                 &c,
             )
             .await;
         assert!(over_cap.is_error, "{}", over_cap.content);
-        assert!(over_cap.content.contains("600"), "{}", over_cap.content);
+        assert!(over_cap.content.contains("10000"), "{}", over_cap.content);
     }
 
     #[test]
-    fn description_and_schema_document_timeout_secs() {
+    fn description_and_schema_document_isolated_bash_surface() {
         let tool = BashTool::default();
         let desc = tool.description();
-        assert!(desc.contains("timeout_secs"), "{desc}");
-        assert!(desc.contains("120"), "{desc}");
-        assert!(desc.contains("600"), "{desc}");
+        assert!(desc.contains("wait_ms"), "{desc}");
+        assert!(desc.contains("10000"), "{desc}");
+        assert!(desc.contains("background: true"), "{desc}");
+        assert!(desc.contains("description"), "{desc}");
+        assert!(!desc.contains("timeout_secs"), "{desc}");
+        assert!(!desc.contains("is_daemon"), "{desc}");
 
         let schema = tool.input_schema();
-        assert_eq!(schema["properties"]["timeout_secs"]["type"], "number");
-        assert_eq!(schema["properties"]["timeout_secs"]["maximum"], 600);
+        assert!(schema["properties"].get("timeout_secs").is_none());
+        assert!(schema["properties"].get("is_daemon").is_none());
         assert!(schema["properties"].get("timeout").is_none());
         assert!(schema["properties"].get("action").is_none());
-        assert!(schema["properties"].get("wait_ms").is_some());
-        assert!(schema["properties"].get("is_daemon").is_some());
+        assert!(schema["properties"].get("description").is_some());
+        assert_eq!(schema["properties"]["wait_ms"]["maximum"], 10_000);
     }
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn quick_command_completes_sync_and_slow_command_auto_backgrounds() {
+    async fn quick_command_completes_sync_and_slow_command_auto_backgrounds_without_repeating_cmd()
+    {
         let dir = tempfile::tempdir().unwrap();
         let sub = dir.path().join("sub");
         std::fs::create_dir(&sub).unwrap();
         let (bash, reg, c) = with_jobs(dir.path());
 
-        // Quick command completes synchronously and preserves shell state (`cd`).
+        // Quick command completes synchronously; `cd` does NOT leak to the next call.
         let quick = bash
             .execute(serde_json::json!({ "command": "cd sub && echo fast" }), &c)
             .await;
@@ -1205,24 +1204,52 @@ mod tests {
         );
         assert_eq!(reg.running(), 0);
 
-        // Slow command with `wait_ms: 100` auto-backgrounds into `JobRegistry` and
-        // returns `job_id`, `log_path`, and `cwd` (inheriting `sub`).
+        // Slow command with `wait_ms: 100` (and `background: false` behaves identically)
+        // auto-backgrounds into `JobRegistry` starting in `dir` (not `sub`).
+        let marker_cmd = "echo STARTED_OUT; sleep 30 # UNIQUE_MARKER_COMMENT";
         let slow = bash
             .execute(
-                serde_json::json!({ "command": "echo started; sleep 30", "wait_ms": 100 }),
+                serde_json::json!({
+                    "command": marker_cmd,
+                    "description": "long sleeper",
+                    "background": false,
+                    "wait_ms": 100
+                }),
                 &c,
             )
             .await;
         assert!(!slow.is_error, "{}", slow.content);
         let rep = slow.report.as_ref().unwrap();
         assert_eq!(rep.status, ToolStatus::Running);
+        assert!(
+            !slow.content.contains("UNIQUE_MARKER_COMMENT"),
+            "promoted message should not repeat command: {}",
+            slow.content
+        );
+        assert!(
+            slow.content.contains("(stdout.log, stderr.log)"),
+            "log dir should be factored out: {}",
+            slow.content
+        );
+        assert!(
+            slow.content.contains("reaches you automatically")
+                && slow.content.contains("Do not wait with `sleep`"),
+            "the promoted message says how to wait: {}",
+            slow.content
+        );
         let data = slow.metadata.as_ref().unwrap();
         let id = data["job_id"].as_str().expect("job_id");
         assert!(id.starts_with("job_"), "{id}");
         assert_eq!(data["auto_backgrounded"], serde_json::json!(true));
-        assert!(data["cwd"].as_str().unwrap().ends_with("/sub"), "{data}");
+        assert_eq!(data["persistent"], serde_json::json!(false));
         assert!(data["log_path"].as_str().is_some(), "{data}");
+        assert_eq!(
+            std::fs::canonicalize(data["cwd"].as_str().unwrap()).unwrap(),
+            std::fs::canonicalize(dir.path()).unwrap()
+        );
         assert_eq!(reg.running(), 1);
+        let view = reg.view(id, Some("agent-bash-test")).unwrap();
+        assert_eq!(view.task.label(), "long sleeper");
 
         reg.stop_all().await;
         crate::shell::close_session(&c.session_id).await;
@@ -1230,22 +1257,54 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn explicit_background_false_stays_foreground_up_to_timeout() {
+    async fn promoted_job_outlives_max_timeout_and_keeps_capture() {
         let dir = tempfile::tempdir().unwrap();
         let (bash, reg, c) = with_jobs(dir.path());
+        c.extensions.insert(ShellConfig {
+            max_timeout: Duration::from_secs(1),
+            ..ShellConfig::default()
+        });
+        let started = std::time::Instant::now();
         let r = bash
             .execute(
                 serde_json::json!({
-                    "command": "sleep 30",
-                    "background": false,
-                    "timeout_secs": 0.2
+                    "command": "sleep 2.2; echo SURVIVED_MAX_TIMEOUT",
+                    "wait_ms": 200
                 }),
                 &c,
             )
             .await;
-        let rep = r.report.as_ref().unwrap();
-        assert_eq!(rep.status, ToolStatus::TimedOut, "{}", r.content);
-        assert_eq!(reg.running(), 0);
+        assert!(!r.is_error, "{}", r.content);
+        assert!(started.elapsed() < Duration::from_secs(1));
+        let id = job_id_of(&r);
+        let task = reg.view(&id, Some("agent-bash-test")).unwrap().task;
+        tokio::time::sleep(Duration::from_millis(1200)).await;
+        assert!(
+            !task.state().is_finished(),
+            "promoted job must still be running past max_timeout=1s: {:?}",
+            task.state()
+        );
+        assert!(task.wait_finished(Duration::from_secs(5)).await);
+        assert_eq!(
+            task.state(),
+            shell::background::TaskState::Completed { code: 0 }
+        );
+        // The duration is the command's own, however late its result is read.
+        let ran = task.elapsed();
+        assert!(ran >= Duration::from_millis(2200), "{ran:?}");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(task.elapsed(), ran);
+        assert_eq!(task.status().elapsed, ran);
+        let report = task_result_report(&task);
+        assert_eq!(report.duration, Some(ran));
+        assert_eq!(report.status, ToolStatus::Success);
+        assert_eq!(report.exit_code, Some(0));
+        match report.body {
+            ToolBody::Streams { stdout, .. } => {
+                assert!(stdout.contains("SURVIVED_MAX_TIMEOUT"), "{stdout}");
+            }
+            other => panic!("expected streams, got {other:?}"),
+        }
         crate::shell::close_session(&c.session_id).await;
     }
 

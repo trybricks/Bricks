@@ -8,6 +8,7 @@
 
 - Run Rust tests with `cargo nextest` (for example `cargo nextest run --workspace`), not bare `cargo test`, unless running doc tests separately.
 - Keep changes tightly scoped to the request. Remove dead modules and unused code when refactoring rather than leaving legacy code behind.
+- Backward compatibility is not taken into account at all in Bricks, to avoid technical debt and dead code. Never add aliases, conversions, migrations, or deprecated paths: change or remove the old behavior directly.
 - There is no `bricks-cli` binary in the workspace (`apps/bricks-desktop` is the desktop application).
 - For substantial code or workflow changes, run a verification pass with a subagent before concluding.
 - Never run `git commit` or `git push` without explicit user approval.

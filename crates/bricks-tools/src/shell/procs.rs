@@ -761,6 +761,8 @@ mod imp {
     }
 }
 
+#[cfg(unix)]
+pub use bricks_types::process::mark_extra_fds_cloexec;
 #[cfg(windows)]
 pub use imp::DETACHED;
 pub use imp::{

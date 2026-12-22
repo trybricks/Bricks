@@ -411,18 +411,18 @@ fn tools_bullet(has: &dyn Fn(&str) -> bool) -> Option<String> {
     let doc_build = has("DocBuild").then_some("DocBuild for office and PDF documents".to_string());
     let shell_use = match (has("Bash"), has("PowerShell")) {
         (true, true) => Some(
-            "Bash (command execution and auto-background up to 600s) and PowerShell when dedicated tools do not fit"
+            "Bash (isolated commands; auto-background after 10s) and PowerShell when dedicated tools do not fit"
                 .to_string(),
         ),
         (true, false) => Some(
-            "Bash (command execution and auto-background up to 600s) when dedicated tools do not fit"
+            "Bash (isolated commands; auto-background after 10s) when dedicated tools do not fit"
                 .to_string(),
         ),
         (false, true) => Some("PowerShell when dedicated tools do not fit".to_string()),
         (false, false) => None,
     };
     let job_use = has("Job").then_some(
-        "Job for non-blocking background job output, status, input, and stop (completion wakes you automatically, so never poll in a loop)"
+        "Job for non-blocking background job output, status, input, and stop (results reach you automatically, even after you end your turn, so never poll or `sleep` to wait)"
             .to_string(),
     );
 
@@ -667,7 +667,8 @@ pub struct RequestContext {
     pub shell_persistent: Option<bool>,
     /// Where file tools resolve relative paths.
     pub tools_directory: Option<String>,
-    /// The shell's current directory, when it differs from the tools'.
+    /// The persistent shell's current directory (PowerShell), when it differs
+    /// from the tools'.
     pub shell_directory: Option<String>,
     pub model: Option<ModelIdentity>,
 }
@@ -709,10 +710,11 @@ fn render_request_context(ctx: &RequestContext) -> Vec<String> {
              and shell options do not",
             escape_data(sh)
         )),
-        (_, Some(false)) => {
-            env.push("Bash runs in a sandbox: each command starts from a fresh state".into())
-        }
-        (None, Some(true)) => env.push("Bash shell: not found on this system".into()),
+        (Some(sh), Some(false)) => env.push(format!(
+            "Bash shell: {}; each command starts fresh in the working directory",
+            escape_data(sh)
+        )),
+        (None, Some(true | false)) => env.push("Bash shell: not found on this system".into()),
         _ => {}
     }
     if let Some(dir) = &ctx.shell_directory {
@@ -862,7 +864,7 @@ mod tests {
         let alone = bricks_foundation(&tools(&["Bash"]));
         assert!(
             alone.contains(
-                "- Explore with ripgrep via Bash (`rg --files -g '<pattern>'` to find paths, `rg -n -- '<pattern>' <dir>` to search contents), batching independent lookups; use Bash (command execution and auto-background up to 600s) when dedicated tools do not fit."
+                "- Explore with ripgrep via Bash (`rg --files -g '<pattern>'` to find paths, `rg -n -- '<pattern>' <dir>` to search contents), batching independent lookups; use Bash (isolated commands; auto-background after 10s) when dedicated tools do not fit."
             ) && !alone.contains("Job"),
             "{alone}"
         );
@@ -878,21 +880,21 @@ mod tests {
         assert!(
             both.contains("ripgrep via Bash and PowerShell")
                 && both.contains("and Read, batching independent lookups")
-                && both.contains("Bash (command execution and auto-background up to 600s) and PowerShell when dedicated tools do not fit"),
+                && both.contains("Bash (isolated commands; auto-background after 10s) and PowerShell when dedicated tools do not fit"),
             "{both}"
         );
         let job_only = bricks_foundation(&tools(&["Job"]));
         assert!(
             !job_only.contains("Bash")
                 && job_only.contains(
-                    "- Use Job for non-blocking background job output, status, input, and stop (completion wakes you automatically, so never poll in a loop)."
+                    "- Use Job for non-blocking background job output, status, input, and stop (results reach you automatically, even after you end your turn, so never poll or `sleep` to wait)."
                 ),
             "{job_only}"
         );
         let bash_and_job = bricks_foundation(&tools(&["Bash", "Job"]));
         assert!(
-            bash_and_job.contains("Bash (command execution and auto-background up to 600s) when dedicated tools do not fit")
-                && bash_and_job.contains("Job for non-blocking background job output, status, input, and stop (completion wakes you automatically, so never poll in a loop)"),
+            bash_and_job.contains("Bash (isolated commands; auto-background after 10s) when dedicated tools do not fit")
+                && bash_and_job.contains("Job for non-blocking background job output, status, input, and stop (results reach you automatically, even after you end your turn, so never poll or `sleep` to wait)"),
             "{bash_and_job}"
         );
     }
@@ -949,7 +951,7 @@ mod tests {
         let f = bricks_foundation(&tools(&["Read", "Bash"]));
         assert!(
             f.contains(
-                "- Explore with ripgrep via Bash (`rg --files -g '<pattern>'` to find paths, `rg -n -- '<pattern>' <dir>` to search contents) and Read, batching independent lookups; use Bash (command execution and auto-background up to 600s) when dedicated tools do not fit."
+                "- Explore with ripgrep via Bash (`rg --files -g '<pattern>'` to find paths, `rg -n -- '<pattern>' <dir>` to search contents) and Read, batching independent lookups; use Bash (isolated commands; auto-background after 10s) when dedicated tools do not fit."
             ),
             "{f}"
         );
@@ -957,7 +959,7 @@ mod tests {
         let f = bricks_foundation(&tools(&["Edit", "Bash"]));
         assert!(
             f.contains(
-                "- Explore with ripgrep via Bash (`rg --files -g '<pattern>'` to find paths, `rg -n -- '<pattern>' <dir>` to search contents), batching independent lookups; use Edit after reading the relevant context, and Bash (command execution and auto-background up to 600s) when dedicated tools do not fit."
+                "- Explore with ripgrep via Bash (`rg --files -g '<pattern>'` to find paths, `rg -n -- '<pattern>' <dir>` to search contents), batching independent lookups; use Edit after reading the relevant context, and Bash (isolated commands; auto-background after 10s) when dedicated tools do not fit."
             ),
             "{f}"
         );
@@ -1638,5 +1640,22 @@ mod tests {
             ..default_opts()
         });
         assert!(!none_prompt.contains("Shell path note:"));
+    }
+
+    #[test]
+    fn non_persistent_bash_describes_fresh_working_directory() {
+        let mut ctx = context();
+        ctx.shell_persistent = Some(false);
+        let prompt = build_system_prompt(&SystemPromptOptions {
+            request: Some(ctx),
+            ..default_opts()
+        });
+        assert!(
+            prompt.contains(
+                "Bash shell: /bin/bash; each command starts fresh in the working directory"
+            ),
+            "{prompt}"
+        );
+        assert!(!prompt.contains("sandbox"));
     }
 }

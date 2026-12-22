@@ -1,6 +1,6 @@
 //! Commands as jobs: one registry per session over the shell's supervised
-//! tasks (`Bash` with `background: true`, `is_daemon: true`, or auto-backgrounded
-//! after `wait_ms`), with an owner, a quota, events, durable logs, and the
+//! tasks (`Bash` with `background: true`, or auto-backgrounded after
+//! `wait_ms`), with an owner, a quota, events, durable logs, and the
 //! non-blocking [`JobTool`] (`list`, `status`, `output`, `send_input`, `stop`).
 //!
 //! * Every job is a supervised background command, started by `Bash` and
@@ -9,10 +9,11 @@
 //!   and workspace); only that agent sees it through `Job` (an id guessed
 //!   from another agent or session gives nothing). Frontends see the
 //!   session's jobs.
-//! * It runs from a snapshot of its owner's shell (working directory,
-//!   exported variables, functions, aliases); what it changes never reaches
-//!   that shell. A sub-agent's jobs are stopped when it ends; the session
-//!   agent's jobs live until the session closes. No job outlives Bricks.
+//! * Each job starts in a fresh, isolated bash process. Ephemeral jobs
+//!   (`persistent: false`, auto-backgrounded) are awaited/checked-in during
+//!   the run and stopped when cancelled. Persistent jobs (`persistent: true`,
+//!   started with `background: true`) live until stopped or the session closes.
+//!   A sub-agent's jobs are stopped when it ends; no job outlives Bricks.
 //! * Quota: a place is reserved before anything starts ([`JobRegistry::reserve`],
 //!   atomic), and kept by the job until it ends; beyond `max_jobs` the start
 //!   is refused, with nothing launched.
@@ -57,6 +58,8 @@ pub struct JobSettings {
     pub stop_grace_ms: u64,
     /// Largest page `output` returns, in bytes.
     pub max_page_bytes: usize,
+    /// Seconds between automatic check-in notices for running ephemeral jobs.
+    pub check_in_secs: u64,
 }
 
 impl Default for JobSettings {
@@ -68,8 +71,20 @@ impl Default for JobSettings {
             raw_log_bytes: 50 * 1024 * 1024,
             stop_grace_ms: 2_000,
             max_page_bytes: 64 * 1024,
+            check_in_secs: 600,
         }
     }
+}
+
+/// Snapshot for a periodic check-in notice on a running ephemeral job.
+#[derive(Debug, Clone)]
+pub struct JobCheckIn {
+    pub job_id: String,
+    pub label: String,
+    pub elapsed: Duration,
+    pub idle_for: Duration,
+    pub log_dir: String,
+    pub tail: Option<String>,
 }
 
 /// Job lifecycle, for event streams.
@@ -84,7 +99,7 @@ pub enum JobEvent {
         cwd: String,
         pid: u32,
         #[serde(default)]
-        is_daemon: bool,
+        persistent: bool,
         /// Live raw log paths (`[stdout.log, stderr.log]`) on disk.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         log_paths: Vec<String>,
@@ -100,7 +115,7 @@ pub enum JobEvent {
         #[serde(default)]
         agent_id: String,
         #[serde(default)]
-        is_daemon: bool,
+        persistent: bool,
         /// `completed`, `failed`, `stopped`.
         state: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -130,8 +145,8 @@ struct Entry {
     owner: JobOwner,
     task: Arc<Task>,
     cwd: PathBuf,
-    is_daemon: bool,
-    await_in_run: bool,
+    persistent: bool,
+    next_check_in: std::time::Instant,
     notified: bool,
     logs: Vec<String>,
     logs_error: Option<String>,
@@ -227,44 +242,20 @@ impl JobRegistry {
     }
 
     /// Track a started task as a job, in the place `slot` reserved; watch it
-    /// until it ends.
+    /// until it ends. `persistent` is `true` for servers started with
+    /// `background: true`, and `false` for auto-backgrounded commands.
     pub fn register(
-        self: &Arc<Self>,
-        slot: JobSlot,
-        owner: JobOwner,
-        task: Arc<Task>,
-        cwd: &Path,
-    ) -> String {
-        self.register_with_options(slot, owner, task, cwd, false, false)
-    }
-
-    /// Track a started task as a job (optionally marked `is_daemon`), in the
-    /// place `slot` reserved; watch it until it ends.
-    pub fn register_with_daemon(
-        self: &Arc<Self>,
-        slot: JobSlot,
-        owner: JobOwner,
-        task: Arc<Task>,
-        cwd: &Path,
-        is_daemon: bool,
-    ) -> String {
-        self.register_with_options(slot, owner, task, cwd, is_daemon, false)
-    }
-
-    /// Track a started task as a job with explicit `is_daemon` and
-    /// `await_in_run` lifecycle flags.
-    pub fn register_with_options(
         self: &Arc<Self>,
         mut slot: JobSlot,
         owner: JobOwner,
         task: Arc<Task>,
         cwd: &Path,
-        is_daemon: bool,
-        await_in_run: bool,
+        persistent: bool,
     ) -> String {
         let id = format!("job_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
         let agent_id = owner.agent_id.clone();
         let start_log_paths = live_task_log_paths(&task);
+        let check_in_interval = Duration::from_secs(self.settings.check_in_secs.max(1));
         self.emit(JobEvent::Started {
             job_id: id.clone(),
             agent_id: agent_id.clone(),
@@ -272,7 +263,7 @@ impl JobRegistry {
             command: task.command.chars().take(300).collect(),
             cwd: cwd.display().to_string(),
             pid: task.pid,
-            is_daemon,
+            persistent,
             log_paths: start_log_paths,
         });
         {
@@ -285,8 +276,8 @@ impl JobRegistry {
                 owner,
                 task: Arc::clone(&task),
                 cwd: cwd.to_path_buf(),
-                is_daemon,
-                await_in_run,
+                persistent,
+                next_check_in: std::time::Instant::now() + check_in_interval,
                 notified: false,
                 logs: Vec::new(),
                 logs_error: None,
@@ -331,7 +322,7 @@ impl JobRegistry {
             me.emit(JobEvent::Finished {
                 job_id: jid,
                 agent_id,
-                is_daemon,
+                persistent,
                 state: state.into(),
                 code,
                 signal,
@@ -410,7 +401,7 @@ impl JobRegistry {
                     id: e.id.clone(),
                     task: Arc::clone(&e.task),
                     cwd: e.cwd.clone(),
-                    is_daemon: e.is_daemon,
+                    persistent: e.persistent,
                     log_paths,
                     kept_logs: e.logs.clone(),
                     logs_error: e.logs_error.clone(),
@@ -497,15 +488,83 @@ impl JobRegistry {
             .collect()
     }
 
-    /// Returns `true` when `agent_id` owns any running non-daemon job that
-    /// should complete within the current run.
-    pub fn has_pending_run_jobs(&self, agent_id: &str, include_explicit_non_daemon: bool) -> bool {
+    /// Drain check-in notices due for running ephemeral jobs owned by
+    /// `agent_id`, advancing each job's next check-in deadline.
+    pub fn take_due_check_ins(&self, agent_id: &str) -> Vec<JobCheckIn> {
+        let now = std::time::Instant::now();
+        let interval = Duration::from_secs(self.settings.check_in_secs.max(1));
+        let due: Vec<(String, Arc<Task>)> = {
+            let mut table = self.table.lock();
+            table
+                .entries
+                .iter_mut()
+                .filter(|e| {
+                    e.owner.agent_id == agent_id
+                        && !e.persistent
+                        && !e.task.state().is_finished()
+                        && now >= e.next_check_in
+                })
+                .map(|e| {
+                    e.next_check_in = now + interval;
+                    (e.id.clone(), Arc::clone(&e.task))
+                })
+                .collect()
+        };
+        due.into_iter()
+            .map(|(job_id, task)| {
+                let (out, err) = task.raw_logs();
+                let log_dir = out
+                    .parent()
+                    .or_else(|| err.parent())
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| task.dir().display().to_string());
+                JobCheckIn {
+                    job_id,
+                    label: task.label(),
+                    elapsed: task.elapsed(),
+                    idle_for: task.idle_for(),
+                    log_dir,
+                    tail: build_summary_tail(&task),
+                }
+            })
+            .collect()
+    }
+
+    /// Returns `true` when any running ephemeral job owned by `agent_id` has a
+    /// check-in notice due.
+    pub fn has_due_check_in(&self, agent_id: &str) -> bool {
+        let now = std::time::Instant::now();
         self.table.lock().entries.iter().any(|e| {
             e.owner.agent_id == agent_id
-                && !e.is_daemon
-                && (e.await_in_run || include_explicit_non_daemon)
+                && !e.persistent
                 && !e.task.state().is_finished()
+                && now >= e.next_check_in
         })
+    }
+
+    /// Time until the next check-in notice for a running ephemeral job owned by
+    /// `agent_id`, if any.
+    pub fn next_check_in_delay(&self, agent_id: &str) -> Option<Duration> {
+        let now = std::time::Instant::now();
+        self.table
+            .lock()
+            .entries
+            .iter()
+            .filter(|e| {
+                e.owner.agent_id == agent_id && !e.persistent && !e.task.state().is_finished()
+            })
+            .map(|e| e.next_check_in.saturating_duration_since(now))
+            .min()
+    }
+
+    /// Returns `true` when `agent_id` owns any running ephemeral
+    /// (non-persistent) job.
+    pub fn has_pending_run_jobs(&self, agent_id: &str) -> bool {
+        self.table
+            .lock()
+            .entries
+            .iter()
+            .any(|e| e.owner.agent_id == agent_id && !e.persistent && !e.task.state().is_finished())
     }
 
     /// Returns `true` when `agent_id` owns any finished job whose completion
@@ -518,32 +577,38 @@ impl JobRegistry {
             .any(|e| e.owner.agent_id == agent_id && !e.notified && e.task.state().is_finished())
     }
 
-    /// Suspend until at least one pending job of `agent_id` finishes (or none
-    /// remain pending).
-    pub async fn wait_any_run_job_finished(
-        &self,
-        agent_id: &str,
-        include_explicit_non_daemon: bool,
-    ) {
+    /// Suspend until at least one pending job of `agent_id` finishes, a
+    /// check-in notice becomes due, or no pending jobs remain.
+    pub async fn wait_any_run_job_finished(&self, agent_id: &str) {
         loop {
             let notified = self.auto_notify.notified();
             if self.has_unnotified_finished(agent_id)
-                || !self.has_pending_run_jobs(agent_id, include_explicit_non_daemon)
+                || self.has_due_check_in(agent_id)
+                || !self.has_pending_run_jobs(agent_id)
             {
                 return;
             }
-            notified.await;
+            let delay = self.next_check_in_delay(agent_id);
+            tokio::select! {
+                _ = notified => {}
+                _ = async {
+                    match delay {
+                        Some(d) => tokio::time::sleep(d).await,
+                        None => std::future::pending::<()>().await,
+                    }
+                } => {}
+            }
         }
     }
 
-    /// Stop every non-daemon job owned by `agent_id`.
-    pub async fn stop_non_daemon_owned_by(&self, agent_id: &str) {
+    /// Stop every ephemeral (non-persistent) job owned by `agent_id`.
+    pub async fn stop_ephemeral_owned_by(&self, agent_id: &str) {
         let tasks: Vec<Arc<Task>> = self
             .table
             .lock()
             .entries
             .iter()
-            .filter(|e| e.owner.agent_id == agent_id && !e.is_daemon)
+            .filter(|e| e.owner.agent_id == agent_id && !e.persistent)
             .map(|e| Arc::clone(&e.task))
             .collect();
         for t in tasks {
@@ -590,7 +655,7 @@ pub struct JobView {
     pub id: String,
     pub task: Arc<Task>,
     pub cwd: PathBuf,
-    pub is_daemon: bool,
+    pub persistent: bool,
     /// Active raw log paths (`[stdout, stderr]`): durable copies if kept,
     /// else live raw logs on disk.
     pub log_paths: Vec<String>,
@@ -619,7 +684,7 @@ impl JobView {
     }
 
     /// One line: id, state and exit, pid, duration, readiness, what each
-    /// stream received, directory and command.
+    /// stream received, directory and label.
     fn line(&self) -> String {
         let st = self.task.status();
         let exit = match &st.state {
@@ -631,7 +696,7 @@ impl JobView {
             },
             _ => String::new(),
         };
-        let daemon = if self.is_daemon { " (daemon)" } else { "" };
+        let kind = if self.persistent { " (background)" } else { "" };
         let ready = match &st.readiness {
             Readiness::NotChecked => "not checked".to_string(),
             Readiness::Waiting => "not yet".to_string(),
@@ -640,7 +705,7 @@ impl JobView {
             }
         };
         format!(
-            "{} [{}{exit}]{daemon} pid {} · {} · ready: {ready} · stdout {} lines / {} B · stderr {} lines / {} B · cwd {} · {}",
+            "{} [{}{exit}]{kind} pid {} · {} · ready: {ready} · stdout {} lines / {} B · stderr {} lines / {} B · cwd {} · {}",
             self.id,
             st.state.label(),
             st.pid,
@@ -650,7 +715,7 @@ impl JobView {
             st.stderr_lines,
             st.stderr_bytes,
             self.cwd.display(),
-            st.command
+            self.task.label()
         )
     }
 
@@ -665,16 +730,38 @@ impl JobView {
     }
 
     fn live_logs_line(&self) -> String {
-        if !self.kept_logs.is_empty() {
-            return format!("raw logs (kept): {}", self.kept_logs.join(", "));
+        if let Some(summary) = format_log_summary(&self.kept_logs) {
+            return format!("raw logs (kept): {summary}");
         }
         let present = live_task_log_paths(&self.task);
-        if present.is_empty() {
-            "raw logs: no longer available".to_string()
-        } else {
-            format!("raw logs: {}", present.join(", "))
+        match format_log_summary(&present) {
+            Some(summary) => format!("raw logs: {summary}"),
+            None => "raw logs: no longer available".to_string(),
         }
     }
+}
+
+/// Format log paths concisely by factoring out a shared parent directory
+/// (for example `/tmp/task-1 (stdout.log, stderr.log)`).
+pub fn format_log_summary(paths: &[String]) -> Option<String> {
+    if paths.is_empty() {
+        return None;
+    }
+    if paths.len() == 1 {
+        return Some(paths[0].clone());
+    }
+    let parsed: Vec<&Path> = paths.iter().map(|s| Path::new(s.as_str())).collect();
+    let parent = parsed[0].parent()?;
+    if !parent.as_os_str().is_empty() && parsed.iter().all(|p| p.parent() == Some(parent)) {
+        let names: Vec<String> = parsed
+            .iter()
+            .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .collect();
+        if names.len() == parsed.len() {
+            return Some(format!("{} ({})", parent.display(), names.join(", ")));
+        }
+    }
+    Some(paths.join(", "))
 }
 
 pub(crate) fn live_task_log_paths(task: &Task) -> Vec<String> {
@@ -956,8 +1043,9 @@ impl Tool for JobTool {
     }
 
     fn description(&self) -> &str {
-        "Inspect or control background jobs started by `Bash` (non-blocking; there is no `wait` \
-         action — end your turn to receive automatic completion notifications). \
+        "Inspect or control background jobs started by `Bash` (non-blocking). There is no \
+         `wait` action: a finished job's result reaches you automatically, so keep working or end \
+         your turn, and never wait with `sleep`. \
          `list` (default when `job_id` is omitted): list your background jobs. \
          `status`: show one job's state, elapsed time, and log file paths (`Read` can inspect \
          the full log files). \
@@ -1033,6 +1121,23 @@ impl Tool for JobTool {
         })
     }
 
+    async fn permission_details(&self, input: &Value, ctx: &ToolContext) -> Option<String> {
+        if input.get("action").and_then(Value::as_str) != Some("send_input") {
+            return None;
+        }
+        let job_id = input.get("job_id").and_then(Value::as_str)?.trim();
+        if job_id.is_empty() {
+            return None;
+        }
+        let registry = self.jobs.as_ref()?;
+        let owner = ctx.extensions.get::<JobOwner>()?;
+        let view = registry.view(job_id, Some(&owner.agent_id))?;
+        Some(format!(
+            "sending input to job {} running:\n{}",
+            view.id, view.task.command
+        ))
+    }
+
     async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
         let raw: JobToolRawInput = match crate::tool_feedback::parse_input(self, &input) {
             Ok(i) => i,
@@ -1064,7 +1169,7 @@ fn job_metadata(job: &JobView) -> serde_json::Value {
         "exit_code": exit_code,
         "elapsed_ms": st.elapsed.as_millis() as u64,
         "pid": st.pid,
-        "is_daemon": job.is_daemon,
+        "persistent": job.persistent,
         "cwd": job.cwd.display().to_string(),
         "log_path": log_path,
         "log_paths": log_paths,
@@ -1093,10 +1198,9 @@ pub(crate) async fn job_action(
             .iter()
             .map(|j| {
                 let logs = j.effective_log_paths();
-                if logs.is_empty() {
-                    j.line()
-                } else {
-                    format!("{} · logs: {}", j.line(), logs.join(", "))
+                match format_log_summary(&logs) {
+                    Some(summary) => format!("{} · logs: {summary}", j.line()),
+                    None => j.line(),
                 }
             })
             .collect::<Vec<_>>()
@@ -1204,6 +1308,11 @@ pub(crate) async fn job_action(
             ToolResult::from_report(report)
         }
         JobRequest::SendInput { input, .. } => {
+            if crate::tool_primitives::bash_safety::runs_shell(&job.task.command)
+                && let Some(reason) = crate::tool_primitives::bash_safety::is_catastrophic(&input)
+            {
+                return ToolResult::error(format!("Refused: {reason}"));
+            }
             if let Err(e) = reg.send_input(&id, Some(&viewer), &input).await {
                 return ToolResult::error(e);
             }
@@ -1243,17 +1352,6 @@ pub(crate) async fn job_action(
     }
 }
 
-fn truncate_command(command: &str, max_chars: usize) -> String {
-    let normalized = command.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut chars = normalized.chars();
-    let head: String = chars.by_ref().take(max_chars).collect();
-    if chars.next().is_some() {
-        format!("{head}...")
-    } else {
-        head
-    }
-}
-
 fn format_finished_notification(id: &str, task: &Task) -> String {
     let state = task.state();
     let detail = match &state {
@@ -1266,9 +1364,9 @@ fn format_finished_notification(id: &str, task: &Task) -> String {
         _ => String::new(),
     };
     let duration = bricks_types::duration::display_ms(task.elapsed());
-    let command = truncate_command(&task.command, 80);
+    let label = task.label();
     format!(
-        "{id} [{}{detail}] ({duration}) `{command}`: use `Job` `output` if needed",
+        "{id} [{}{detail}] ({duration}) `{label}`: use `Job` `output` if needed",
         state.label()
     )
 }
@@ -1552,7 +1650,7 @@ mod tests {
             &evs[0],
             JobEvent::Started {
                 agent_id,
-                is_daemon: false,
+                persistent: true,
                 log_paths,
                 ..
             } if agent_id == "agent_a" && log_paths.len() == 2
@@ -1585,11 +1683,7 @@ mod tests {
         // The run is cancelled while Bash waits for a line that never comes.
         let abandoned = tokio::time::timeout(
             Duration::from_millis(400),
-            start(
-                &a,
-                "sleep 30",
-                json!({ "ready_pattern": "never printed", "timeout_secs": 10.0 }),
-            ),
+            start(&a, "sleep 30", json!({ "ready_pattern": "never printed" })),
         )
         .await;
         assert!(abandoned.is_err(), "the call was still waiting");
@@ -1726,19 +1820,6 @@ mod tests {
         let a = ctx(dir.path(), &reg, "agent_a");
         let r = start(
             &a,
-            "sleep 300",
-            json!({ "ready_pattern": "LISTENING", "timeout_secs": 0.2 }),
-        )
-        .await;
-        let id = job_id(&r.content);
-        let st = job(&a, json!({ "action": "status", "job_id": id })).await;
-        assert!(
-            st.content.contains("running") && st.content.contains("ready: not yet"),
-            "{}",
-            st.content
-        );
-        let r = start(
-            &a,
             "sleep 0.2; echo LISTENING; sleep 300",
             json!({ "ready_pattern": "LISTENING" }),
         )
@@ -1746,6 +1827,14 @@ mod tests {
         let ready = job_id(&r.content);
         let st = job(&a, json!({ "action": "status", "job_id": ready })).await;
         assert!(st.content.contains("ready: yes"), "{}", st.content);
+        let r2 = start(&a, "sleep 300", json!({})).await;
+        let id = job_id(&r2.content);
+        let st = job(&a, json!({ "action": "status", "job_id": id })).await;
+        assert!(
+            st.content.contains("running") && st.content.contains("ready: not checked"),
+            "{}",
+            st.content
+        );
         // The agent ends: its jobs go.
         reg.stop_owned_by("agent_a").await;
         assert_eq!(reg.running(), 0);
@@ -1897,7 +1986,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn is_daemon_is_tracked_in_events_and_views() {
+    async fn persistent_is_tracked_in_events_and_views() {
         let dir = tempfile::tempdir().unwrap();
         let reg = JobRegistry::new(JobSettings::default(), None);
         let events = Arc::new(Mutex::new(Vec::new()));
@@ -1905,27 +1994,137 @@ mod tests {
         reg.set_sink(Arc::new(move |e| ev.lock().push(e)));
         let a = ctx(dir.path(), &reg, "agent_a");
 
-        let r = start(&a, "sleep 30", json!({ "is_daemon": true })).await;
+        let r = start(&a, "sleep 30", json!({ "description": "demo server" })).await;
         assert!(!r.is_error, "{}", r.content);
         let id = job_id(&r.content);
-        assert_eq!(r.metadata.as_ref().unwrap()["is_daemon"], json!(true));
+        assert_eq!(r.metadata.as_ref().unwrap()["persistent"], json!(true));
 
         let view = reg.view(&id, Some("agent_a")).expect("view");
-        assert!(view.is_daemon);
+        assert!(view.persistent);
         let list = job(&a, json!({ "action": "list" })).await;
-        assert!(list.content.contains("(daemon)"), "{}", list.content);
+        assert!(list.content.contains("(background)"), "{}", list.content);
+        assert!(list.content.contains("demo server"), "{}", list.content);
 
         job(&a, json!({ "action": "stop", "job_id": id })).await;
         tokio::time::sleep(Duration::from_millis(100)).await;
         let evs = events.lock().clone();
         assert!(evs.iter().any(|e| matches!(
             e,
-            JobEvent::Started { job_id, is_daemon: true, .. } if job_id == &id
+            JobEvent::Started { job_id, persistent: true, .. } if job_id == &id
         )));
         assert!(evs.iter().any(|e| matches!(
             e,
-            JobEvent::Finished { job_id, is_daemon: true, .. } if job_id == &id
+            JobEvent::Finished { job_id, persistent: true, .. } if job_id == &id
         )));
+    }
+
+    #[tokio::test]
+    async fn check_in_fires_for_ephemeral_jobs_and_wakes_waiter() {
+        let dir = tempfile::tempdir().unwrap();
+        let reg = JobRegistry::new(
+            JobSettings {
+                check_in_secs: 1,
+                stop_grace_ms: 200,
+                ..Default::default()
+            },
+            None,
+        );
+        let a = ctx(dir.path(), &reg, "agent_a");
+        let r = BashTool::with_jobs(Arc::clone(&reg))
+            .execute(
+                json!({
+                    "command": "echo working; sleep 30",
+                    "description": "slow build",
+                    "wait_ms": 100
+                }),
+                &a,
+            )
+            .await;
+        assert!(!r.is_error, "{}", r.content);
+        let id = job_id(&r.content);
+        assert!(reg.has_pending_run_jobs("agent_a"));
+        assert!(!reg.has_due_check_in("agent_a"));
+
+        let waited = tokio::time::timeout(
+            Duration::from_secs(3),
+            reg.wait_any_run_job_finished("agent_a"),
+        )
+        .await;
+        assert!(waited.is_ok(), "waiter should wake on check-in");
+        let check_ins = reg.take_due_check_ins("agent_a");
+        assert_eq!(check_ins.len(), 1);
+        assert_eq!(check_ins[0].job_id, id);
+        assert_eq!(check_ins[0].label, "slow build");
+        assert!(
+            check_ins[0]
+                .tail
+                .as_deref()
+                .is_some_and(|t| t.contains("working"))
+        );
+        assert!(reg.take_due_check_ins("agent_a").is_empty());
+
+        reg.stop_ephemeral_owned_by("agent_a").await;
+        assert!(!reg.has_pending_run_jobs("agent_a"));
+    }
+
+    #[tokio::test]
+    async fn send_input_guards_catastrophic_shell_input_and_exposes_permission_details() {
+        let dir = tempfile::tempdir().unwrap();
+        let reg = JobRegistry::new(
+            JobSettings {
+                stop_grace_ms: 200,
+                ..Default::default()
+            },
+            None,
+        );
+        let a = ctx(dir.path(), &reg, "agent_a");
+        let marker = dir.path().join("ran_from_stdin");
+
+        // Interactive bash job: catastrophic stdin refused, permission details show command.
+        let r = start(&a, "bash", json!({})).await;
+        assert!(!r.is_error, "{}", r.content);
+        let bash_id = job_id(&r.content);
+        let jt = JobTool::with_jobs(Arc::clone(&reg));
+        let details = jt
+            .permission_details(
+                &json!({ "action": "send_input", "job_id": bash_id, "input": "echo hi\n" }),
+                &a,
+            )
+            .await
+            .expect("permission details");
+        assert!(
+            details.contains(&bash_id) && details.contains("bash"),
+            "{details}"
+        );
+
+        let refused = job(
+            &a,
+            json!({
+                "action": "send_input",
+                "job_id": bash_id,
+                "input": "rm -rf ~\n"
+            }),
+        )
+        .await;
+        assert!(refused.is_error, "{}", refused.content);
+        assert!(refused.content.contains("Refused:"), "{}", refused.content);
+
+        // Non-shell interactive job (`cat`): same text is accepted.
+        let cat = start(&a, "cat", json!({})).await;
+        let cat_id = job_id(&cat.content);
+        let allowed = job(
+            &a,
+            json!({
+                "action": "send_input",
+                "job_id": cat_id,
+                "input": "rm -rf ~\n"
+            }),
+        )
+        .await;
+        assert!(!allowed.is_error, "{}", allowed.content);
+        assert!(!marker.exists());
+
+        reg.stop_all().await;
     }
 }
 

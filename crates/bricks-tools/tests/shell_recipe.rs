@@ -1,6 +1,6 @@
-//! Recipe gaps of the Bash session: cursors of a task's output, spawn errors,
-//! individual interruption, sequential and concurrent state changes, load and
-//! the job quota under concurrent background starts. Real processes (Unix).
+//! Recipe gaps of the Bash execution: cursors of a task's output, spawn errors,
+//! individual interruption, isolation across sequential and concurrent calls,
+//! load and the job quota under concurrent background starts. Real processes (Unix).
 //! Barriers are observable files or counts; the only clocks are upper bounds.
 //!
 //! Complements `shell_session.rs` (state, isolation, timeouts, cleanup) and
@@ -48,10 +48,6 @@ impl Fixture {
 
     fn cwd(&self) -> &Path {
         self.dir.path()
-    }
-
-    fn dir_str(&self) -> String {
-        self.cwd().display().to_string()
     }
 
     async fn spawn(&self, cmd: &str) -> shell::bash::Command {
@@ -266,71 +262,64 @@ async fn interrupting_one_command_leaves_the_other_running() {
     assert_eq!(o_quick.stdout.text, "quick-done\n");
 }
 
-/// `cd`, `export` and `unset` in sequence: each call sees what the previous
-/// ones left, and an unset variable is gone for the next calls.
+/// Sequential commands are isolated: `cd`, `export`, aliases, and functions
+/// never leak into subsequent calls.
 #[tokio::test]
-async fn cd_export_and_unset_run_in_sequence() {
+async fn sequential_commands_are_isolated() {
     let f = Fixture::new();
     std::fs::create_dir(f.cwd().join("sub")).unwrap();
-    assert_eq!(code(&f.run("export GONE=1").await), 0);
-    assert_eq!(code(&f.run("cd sub && export INSIDE=yes").await), 0);
-    assert_eq!(code(&f.run("unset GONE; cd ..").await), 0);
-    let o = f.run("echo \"[${GONE-}][${INSIDE-}]\"; pwd -P").await;
+    assert_eq!(
+        code(
+            &f.run("cd sub && export A=1 && alias ll='echo hi' && fn() { echo ok; }")
+                .await
+        ),
+        0
+    );
+    // Codes, not messages: the shell's messages are localized.
+    let o = f
+        .run(
+            "pwd -P; echo \"[${A-}]\"; alias ll >/dev/null 2>&1; echo \"ll=$?\"; \
+             type fn >/dev/null 2>&1; echo \"fn=$?\"",
+        )
+        .await;
     let canon = std::fs::canonicalize(f.cwd()).unwrap();
-    assert_eq!(o.stdout.text, format!("[][yes]\n{}\n", canon.display()));
+    assert_eq!(
+        o.stdout.text,
+        format!("{}\n[]\nll=1\nfn=1\n", canon.display())
+    );
 }
 
-/// Two commands that run together each export a different variable: both
-/// changes are kept, merged field by field.
+/// Two concurrent commands that each `cd` into a different directory neither
+/// affect each other nor the next call.
 #[tokio::test]
-async fn distinct_deltas_of_two_concurrent_commands_are_both_kept() {
+async fn concurrent_cd_calls_do_not_affect_each_other_or_next_call() {
     let f = Fixture::new();
-    let d = f.dir_str();
+    let d = f.cwd().display().to_string();
+    std::fs::create_dir(f.cwd().join("dir_a")).unwrap();
+    std::fs::create_dir(f.cwd().join("dir_b")).unwrap();
     let wait_for = |other: &str| {
         format!(
             "n=0; while [ ! -e '{d}/{other}' ] && [ $n -lt 200 ]; do sleep 0.05; n=$((n+1)); done"
         )
     };
-    let first = format!("export FIRST=one; touch '{d}/fa'; {}", wait_for("fb"));
-    let second = format!("export SECOND=two; touch '{d}/fb'; {}", wait_for("fa"));
+    let first = format!("cd '{d}/dir_a'; touch '{d}/fa'; {}; pwd -P", wait_for("fb"));
+    let second = format!("cd '{d}/dir_b'; touch '{d}/fb'; {}; pwd -P", wait_for("fa"));
     let (a, b) = tokio::join!(f.run(&first), f.run(&second));
     assert_eq!(code(&a), 0, "{}", a.stderr.text);
     assert_eq!(code(&b), 0, "{}", b.stderr.text);
-    assert_eq!(
-        f.run("echo \"$FIRST $SECOND\"").await.stdout.text,
-        "one two\n"
+    assert!(
+        a.stdout.text.trim_end().ends_with("/dir_a"),
+        "{}",
+        a.stdout.text
     );
-}
-
-/// The same variable exported by two commands: the one launched last wins,
-/// whichever of the two ends first.
-#[tokio::test]
-async fn the_last_launched_export_wins_in_both_end_orders() {
-    // `true`: the first launched ends last. `false`: the second ends last.
-    for first_ends_last in [true, false] {
-        let f = Fixture::new();
-        let gate = f.cwd().join("gate");
-        let d = f.dir_str();
-        let waiting = format!(
-            "n=0; while [ ! -e '{}' ] && [ $n -lt 200 ]; do sleep 0.05; n=$((n+1)); done",
-            gate.display()
-        );
-        if first_ends_last {
-            let mut first = f.spawn(&format!("export WHO=first; {waiting}")).await;
-            let second = f.run("export WHO=second").await;
-            assert_eq!(code(&second), 0);
-            std::fs::write(&gate, "").unwrap();
-            assert_eq!(code(&first.finish().await), 0);
-        } else {
-            let mut first = f.spawn("export WHO=first").await;
-            let mut second = f.spawn(&format!("export WHO=second; {waiting}")).await;
-            assert_eq!(code(&first.finish().await), 0);
-            std::fs::write(&gate, "").unwrap();
-            assert_eq!(code(&second.finish().await), 0);
-        }
-        let who = f.run("echo \"$WHO\"").await.stdout.text;
-        assert_eq!(who, "second\n", "first_ends_last={first_ends_last} in {d}");
-    }
+    assert!(
+        b.stdout.text.trim_end().ends_with("/dir_b"),
+        "{}",
+        b.stdout.text
+    );
+    let next = f.run("pwd -P").await;
+    let canon = std::fs::canonicalize(f.cwd()).unwrap();
+    assert_eq!(next.stdout.text.trim_end(), canon.display().to_string());
 }
 
 /// Ten commands of one agent, each waiting for the nine others to have
@@ -338,7 +327,7 @@ async fn the_last_launched_export_wins_in_both_end_orders() {
 #[tokio::test]
 async fn ten_concurrent_commands_of_one_agent_run_side_by_side() {
     let f = Fixture::new();
-    let d = f.dir_str();
+    let d = f.cwd().display().to_string();
     let cmd = |i: u32| {
         format!(
             "touch '{d}/t{i}'; n=0; while [ $(ls '{d}' | grep -c '^t') -lt 10 ] && [ $n -lt 300 ]; do sleep 0.05; n=$((n+1)); done; echo \"{i} $(ls '{d}' | grep -c '^t')\""

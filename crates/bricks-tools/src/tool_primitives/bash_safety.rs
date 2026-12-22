@@ -8,9 +8,7 @@
 //! The read-only answer is conservative: a parse error, a dynamic command name
 //! or target, an interpreter, or a program it does not know is never
 //! read-only. Every command of a list, pipeline, substitution or redirection
-//! is analysed. It is a heuristic over the syntax, not a sandbox: aliases and
-//! functions defined in the session are checked separately against
-//! `ShellState`.
+//! is analysed. It is a heuristic over the syntax, not a sandbox.
 
 use std::cell::RefCell;
 use tree_sitter::{Node, Parser, Tree};
@@ -1295,6 +1293,274 @@ fn node_is_trailing_ripgrep(node: Node<'_>, bytes: &[u8]) -> bool {
     }
 }
 
+fn is_shell_binary(cmd: &str) -> bool {
+    matches!(
+        cmd,
+        "sh" | "bash"
+            | "zsh"
+            | "dash"
+            | "ash"
+            | "ksh"
+            | "ksh93"
+            | "mksh"
+            | "pdksh"
+            | "fish"
+            | "csh"
+            | "tcsh"
+            | "posh"
+    )
+}
+
+/// True if any command executed by `source` invokes a POSIX/Unix shell binary
+/// (or `busybox` with a shell applet, or `eval`), including through common
+/// wrappers (`env`, `sudo`, `command`, `exec`, `nohup`, `nice`, `timeout`, …)
+/// and full paths such as `/bin/bash`.
+pub fn runs_shell(source: &str) -> bool {
+    runs_shell_at(source, 0)
+}
+
+fn runs_shell_at(source: &str, depth: usize) -> bool {
+    if depth > MAX_DEPTH {
+        return false;
+    }
+    let Some(tree) = parse_bash(source) else {
+        return false;
+    };
+    let bytes = source.as_bytes();
+    let mut stack = vec![tree.root_node()];
+    while let Some(node) = stack.pop() {
+        if node.kind() == "command" && command_runs_shell(&node, bytes, depth) {
+            return true;
+        }
+        let mut cursor = node.walk();
+        stack.extend(node.children(&mut cursor));
+    }
+    false
+}
+
+fn command_runs_shell(node: &Node<'_>, bytes: &[u8], depth: usize) -> bool {
+    let Some(name_node) = node.child_by_field_name("name") else {
+        return false;
+    };
+    let name = arg_of(&name_node, bytes);
+    let mut cursor = node.walk();
+    let args: Vec<Arg> = node
+        .children_by_field_name("argument", &mut cursor)
+        .map(|a| arg_of(&a, bytes))
+        .collect();
+    program_runs_shell(&name, &args, depth)
+}
+
+fn runs_shell_inner(rest: &[Arg], depth: usize) -> bool {
+    rest.split_first()
+        .is_some_and(|(name, args)| program_runs_shell(name, args, depth + 1))
+}
+
+fn program_runs_shell(name: &Arg, args: &[Arg], depth: usize) -> bool {
+    if depth > MAX_DEPTH {
+        return false;
+    }
+    let Some(cmd) = command_name_str(name) else {
+        return false;
+    };
+    if is_shell_binary(cmd) || cmd == "eval" {
+        return true;
+    }
+    match cmd {
+        "busybox" => args
+            .first()
+            .and_then(command_name_str)
+            .is_some_and(is_shell_binary),
+        "sudo" | "doas" | "pkexec" => {
+            let mut rest = skip_options(
+                args,
+                &[
+                    "-u",
+                    "-g",
+                    "-C",
+                    "-D",
+                    "-h",
+                    "-p",
+                    "-U",
+                    "-r",
+                    "-t",
+                    "-R",
+                    "-T",
+                    "--user",
+                    "--group",
+                    "--chdir",
+                    "--chroot",
+                    "--host",
+                    "--prompt",
+                    "--other-user",
+                    "--role",
+                    "--type",
+                    "--close-from",
+                    "--command-timeout",
+                ],
+            );
+            while let Some((first, after)) = rest.split_first()
+                && first.text.contains('=')
+            {
+                rest = after;
+            }
+            if let [line] = rest
+                && line.text.contains(' ')
+            {
+                runs_shell_at(&line.text, depth + 1)
+            } else {
+                runs_shell_inner(rest, depth)
+            }
+        }
+        "su" => script_option(args).is_some_and(|s| runs_shell_at(&s, depth + 1)),
+        "env" => {
+            let mut i = 0;
+            while i < args.len() {
+                let a = &args[i].text;
+                let split = if a == "-S" || a == "--split-string" {
+                    i += 1;
+                    args.get(i).map(|s| s.text.clone())
+                } else {
+                    a.strip_prefix("--split-string=")
+                        .or_else(|| a.strip_prefix("-S"))
+                        .map(str::to_string)
+                };
+                if let Some(script) = split {
+                    let rest = &args[(i + 1).min(args.len())..];
+                    let line = std::iter::once(script)
+                        .chain(rest.iter().map(|a| shell_quote(&a.text)))
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    return runs_shell_at(&line, depth + 1);
+                }
+                if a == "-u" || a == "-C" {
+                    i += 2;
+                } else if a.starts_with('-') || a.contains('=') {
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            runs_shell_inner(&args[i.min(args.len())..], depth)
+        }
+        "command" | "builtin" => {
+            if args
+                .iter()
+                .take_while(|a| a.text != "--")
+                .any(|a| a.text == "-v" || a.text == "-V")
+            {
+                return false;
+            }
+            runs_shell_inner(skip_options(args, &[]), depth)
+        }
+        "nice" | "nohup" | "stdbuf" | "time" | "chrt" | "ionice" | "caffeinate" => {
+            let with_value: &[&str] = match cmd {
+                "nice" => &["-n", "--adjustment"],
+                "stdbuf" => &["-i", "-o", "-e"],
+                "time" => &["-f", "-o", "--format", "--output"],
+                "ionice" => &["-c", "-n"],
+                "caffeinate" => &["-t", "-w"],
+                _ => &[],
+            };
+            runs_shell_inner(skip_options(args, with_value), depth)
+        }
+        "setsid" => runs_shell_inner(skip_options(args, &[]), depth),
+        "timeout" => {
+            let rest = skip_options(args, &["-s", "-k", "--signal", "--kill-after"]);
+            runs_shell_inner(rest.get(1..).unwrap_or(&[]), depth)
+        }
+        "exec" | "watch" => runs_shell_inner(skip_options(args, &["-a", "-n", "-d"]), depth),
+        "xargs" => {
+            let rest = skip_options(
+                args,
+                &[
+                    "-I", "-i", "-n", "-P", "-d", "-L", "-l", "-s", "-E", "-e", "-a",
+                ],
+            );
+            runs_shell_inner(rest, depth)
+        }
+        _ => false,
+    }
+}
+
+/// If the final statement of `source` is a pipeline of two or more stages
+/// (including the right-hand side of a trailing `&&`, `||`, or `;` list),
+/// returns a short display name for each stage command in order.
+///
+/// Returns `None` on parse errors, single commands, negated pipelines,
+/// backgrounded commands, or when another command follows the pipeline.
+pub fn trailing_pipeline_stages(source: &str) -> Option<Vec<String>> {
+    let tree = parse_bash(source)?;
+    let root = tree.root_node();
+    if root.has_error() {
+        return None;
+    }
+    let bytes = source.as_bytes();
+    let pipeline = trailing_pipeline_node(root, bytes)?;
+    let mut cursor = pipeline.walk();
+    if pipeline
+        .children(&mut cursor)
+        .any(|c| c.kind() == "!" || c.kind() == "negated_command")
+    {
+        return None;
+    }
+    let mut stage_cursor = pipeline.walk();
+    let stages: Vec<String> = pipeline
+        .named_children(&mut stage_cursor)
+        .filter(|c| c.kind() != "comment")
+        .map(|stage| stage_display_name(stage, bytes))
+        .collect();
+    (stages.len() >= 2).then_some(stages)
+}
+
+fn trailing_pipeline_node<'a>(node: Node<'a>, bytes: &[u8]) -> Option<Node<'a>> {
+    match node.kind() {
+        "program" => {
+            let last = last_statement_child(node)?;
+            trailing_pipeline_node(last, bytes)
+        }
+        "redirected_statement" => {
+            let body = node.child_by_field_name("body")?;
+            trailing_pipeline_node(body, bytes)
+        }
+        "list" => {
+            let op = list_operator(node, bytes)?;
+            if !matches!(op, "&&" | "||" | ";") {
+                return None;
+            }
+            let right = list_right(node)?;
+            trailing_pipeline_node(right, bytes)
+        }
+        "pipeline" => {
+            // Check if preceded by a `!` negation token in its source text.
+            let mut cursor = node.walk();
+            if node
+                .children(&mut cursor)
+                .any(|c| c.kind() == "!" || c.kind() == "negated_command")
+            {
+                return None;
+            }
+            Some(node)
+        }
+        _ => None,
+    }
+}
+
+fn stage_display_name(node: Node<'_>, bytes: &[u8]) -> String {
+    match node.kind() {
+        "command" => node
+            .child_by_field_name("name")
+            .map(|n| arg_of(&n, bytes))
+            .and_then(|a| command_name_str(&a).map(str::to_string))
+            .unwrap_or_else(|| "cmd".to_string()),
+        "redirected_statement" => node
+            .child_by_field_name("body")
+            .map(|body| stage_display_name(body, bytes))
+            .unwrap_or_else(|| "cmd".to_string()),
+        _ => "cmd".to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1791,5 +2057,84 @@ mod tests {
     fn accents_in_a_redirection_are_no_trouble() {
         assert_eq!(kind("cat > notes.md \"déjà vu\""), Acts);
         assert_eq!(kind("echo > résumé.txt a"), Acts);
+    }
+
+    #[test]
+    fn runs_shell_detects_shell_invocations_and_wrappers() {
+        for yes in [
+            "bash",
+            "bash -s",
+            "/bin/sh",
+            "/usr/bin/zsh -c 'echo hi'",
+            "env bash",
+            "env -i FOO=1 /bin/dash",
+            "sudo zsh",
+            "sudo -u root sh -c id",
+            "cargo test | bash",
+            "timeout 10 sh -c 'echo hi'",
+            "nohup fish",
+            "nice -n 5 ksh93",
+            "exec mksh",
+            "command bash",
+            "busybox sh",
+            "busybox ash -c 'echo hi'",
+            "eval 'echo hi'",
+            "echo $(sh -c id)",
+            "cd sub && /bin/bash script.sh",
+        ] {
+            assert!(runs_shell(yes), "expected runs_shell true for {yes:?}");
+        }
+        for no in [
+            "cat",
+            "rg bash",
+            "echo sh",
+            "python3",
+            "busybox ls",
+            "command -v bash",
+            "command -V sh",
+            "ls -la && echo done",
+            "cat README.md | grep zsh",
+        ] {
+            assert!(!runs_shell(no), "expected runs_shell false for {no:?}");
+        }
+    }
+
+    #[test]
+    fn trailing_pipeline_stages_extracts_stage_names() {
+        assert_eq!(
+            trailing_pipeline_stages("npx vitest | tail"),
+            Some(vec!["npx".into(), "tail".into()])
+        );
+        assert_eq!(
+            trailing_pipeline_stages("a | grep x | sed y"),
+            Some(vec!["a".into(), "grep".into(), "sed".into()])
+        );
+        assert_eq!(
+            trailing_pipeline_stages("cd sub && npx vitest | tail"),
+            Some(vec!["npx".into(), "tail".into()])
+        );
+        assert_eq!(
+            trailing_pipeline_stages("echo start; /usr/bin/rg foo | /usr/bin/head -5"),
+            Some(vec!["rg".into(), "head".into()])
+        );
+        assert_eq!(
+            trailing_pipeline_stages("a || b | c"),
+            Some(vec!["b".into(), "c".into()])
+        );
+        assert_eq!(
+            trailing_pipeline_stages("{ echo hi; } | tail"),
+            Some(vec!["cmd".into(), "tail".into()])
+        );
+        assert_eq!(trailing_pipeline_stages("a | b; echo done"), None);
+        assert_eq!(trailing_pipeline_stages("echo hi"), None);
+        assert_eq!(trailing_pipeline_stages("! a | b"), None);
+        assert_eq!(trailing_pipeline_stages("a | b &"), None);
+        assert_eq!(trailing_pipeline_stages("cat <<EOF\nhello"), None);
+        assert_eq!(trailing_pipeline_stages("echo 'unterminated"), None);
+    }
+
+    #[test]
+    fn catastrophic_catches_rm_rf_tilde() {
+        assert!(is_catastrophic("rm -rf ~").is_some());
     }
 }

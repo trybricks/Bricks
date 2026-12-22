@@ -1,30 +1,19 @@
-//! Ordinary commands: one `bash` process per call, supervised as a task.
+//! Ordinary commands: one isolated `bash` process per call, supervised as a task.
 //!
-//! Each command starts from a copy of the session state (see [`super::state`]):
-//! its working directory, its exported variables, its functions and aliases.
-//! It runs in its own session and process group, with its own pipes. Nothing
-//! is serialised: commands of one session run side by side, and a command
-//! that waits does not hold anything another one needs.
-//!
-//! When a command ends normally, its shell records its final state in a
-//! file (an EXIT trap; the output is never parsed), and the changes it made,
-//! compared with the copy it started from, are published to the session (see
-//! [`super::state::ShellState::publish`]). A command that is interrupted,
-//! times out, or replaces its shell with `exec` publishes nothing, and the
-//! result says so.
+//! Each command starts from the caller's directory and a fresh copy of the
+//! starting environment (see [`super::env`]). It runs in its own session and
+//! process group, with its own pipes. Nothing is serialised: commands run side
+//! by side, and nothing persists from one call to the next.
 //!
 //! The timeout is a deadline from the start, enforced by the command's
-//! watcher. The end is published once, by whichever of the
-//! caller and the watcher gets there first, before the caller sees it.
+//! watcher.
 
 #![cfg(unix)]
 
 use super::background::{Ordinary, Task, TaskSpec, TaskState};
 use super::capture::Captured;
-use super::procs;
-use super::state::{ShellState, Snapshot, parse_dump};
-use super::{ShellConfig, ShellSessions};
-use std::path::{Path, PathBuf};
+use super::{ShellConfig, ShellSessions, env, procs};
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -50,32 +39,20 @@ pub struct RunOutcome {
     pub stderr: Captured,
     /// Monotonic duration of the command.
     pub duration: std::time::Duration,
-    /// Working directory the session has after the command, when its end was
-    /// published (`None`: its changes were not kept).
-    pub cwd: Option<PathBuf>,
-    /// Facts the caller should show: a missing directory, leftover processes
-    /// stopped, environment changes not kept.
+    /// Facts the caller should show: leftover processes stopped, pipeline exit
+    /// codes when an earlier stage failed and the last exited 0.
     pub notes: Vec<String>,
     /// Processes terminated because of a timeout or a stop.
     pub terminated: procs::Termination,
 }
 
-struct Settled {
-    /// The directory the session has after the command, when published.
-    published_cwd: Option<PathBuf>,
-}
-
 /// One ordinary command, from its start to its end.
 pub struct Run {
     task: Arc<Task>,
-    seq: u64,
-    base: Snapshot,
-    state: Arc<ShellState>,
     timed_out: AtomicBool,
     stop_report: parking_lot::Mutex<procs::Termination>,
     launch_notes: Vec<String>,
-    settled: parking_lot::Mutex<Option<Settled>>,
-    /// Set once the watcher has recorded the end (stop report, publication).
+    /// Set once the watcher has recorded the end (stop report).
     watched: tokio::sync::watch::Receiver<bool>,
 }
 
@@ -85,42 +62,8 @@ impl Run {
         &self.task
     }
 
-    /// Publishes the command's end, once. Called only once the task ended.
-    fn settle(&self) {
-        let mut settled = self.settled.lock();
-        if settled.is_some() {
-            return;
-        }
-        let normal = matches!(
-            self.task.state(),
-            TaskState::Completed { .. }
-                | TaskState::Failed {
-                    code: Some(_),
-                    signal: None
-                }
-        );
-        let mut published_cwd = None;
-        if normal && !self.timed_out.load(Ordering::SeqCst) {
-            let end = self
-                .task
-                .state_file()
-                .and_then(|p| std::fs::read(p).ok())
-                .and_then(|bytes| parse_dump(&bytes));
-            if let Some(end) = end {
-                self.state.publish(self.seq, &self.base, &end);
-                published_cwd = Some(end.cwd.pwd);
-            }
-        }
-        *settled = Some(Settled { published_cwd });
-    }
-
     /// The outcome, once the task ended.
     fn outcome(&self) -> RunOutcome {
-        let published_cwd = self
-            .settled
-            .lock()
-            .as_ref()
-            .and_then(|s| s.published_cwd.clone());
         let status = if self.timed_out.load(Ordering::SeqCst) {
             RunStatus::TimedOut
         } else {
@@ -136,18 +79,14 @@ impl Run {
                 }
             }
         };
-        let [stdout, stderr] = self
+        let [stdout, mut stderr] = self
             .task
             .output()
             .unwrap_or_else(|| [Captured::default(), Captured::default()]);
+        stderr.text = self.task.mask_script_path(&stderr.text);
         let mut notes = self.launch_notes.clone();
-        if published_cwd.is_none() {
-            notes.push(
-                "environment changes not available: the command did not end normally \
-                 (interrupted, timed out, or it replaced its shell with exec), so its \
-                 directory and variables are not kept"
-                    .into(),
-            );
+        if let Some(note) = self.task.pipeline_note() {
+            notes.push(note);
         }
         if let Some(t) = self.task.leftovers()
             && !t.targeted.is_empty()
@@ -168,7 +107,6 @@ impl Run {
             stdout,
             stderr,
             duration: self.task.elapsed(),
-            cwd: published_cwd,
             notes,
             terminated: self.stop_report.lock().clone(),
         }
@@ -187,12 +125,11 @@ impl Command {
         &self.run.as_ref().expect("command already finished").task
     }
 
-    /// Waits for the command's end, publishes it and returns its outcome.
+    /// Waits for the command's end and returns its outcome.
     pub async fn finish(&mut self) -> RunOutcome {
         let run = Arc::clone(self.run.as_ref().expect("command already finished"));
         let mut watched = run.watched.clone();
         let _ = watched.wait_for(|done| *done).await;
-        run.settle();
         let outcome = run.outcome();
         self.run = None;
         outcome
@@ -208,20 +145,19 @@ impl Drop for Command {
 }
 
 impl ShellSessions {
-    /// Starts an ordinary command in `default_cwd` (used when the session
-    /// has no directory yet, or the recorded one vanished). `timeout` is a
-    /// deadline from now: at its end the command's processes are stopped.
+    /// Starts an isolated ordinary command in `cwd`. `timeout` is a deadline
+    /// from now: at its end the command's processes are stopped.
     pub async fn spawn_command(
         &self,
         command: &str,
         stdin: Option<&str>,
-        default_cwd: &Path,
+        cwd: &Path,
         config: &ShellConfig,
         timeout: Duration,
     ) -> std::io::Result<Command> {
         let n = self.next_task.fetch_add(1, Ordering::SeqCst);
         let dir = self.dir.join(format!("task-{n}"));
-        let launch = self.state.launch(default_cwd);
+        let launch_env = env::build_env(&config.prepend_path, &config.extra_path);
         let bash = super::bash_path(config)?;
         let ordinary = Ordinary {
             capture: config.capture.clone(),
@@ -234,15 +170,16 @@ impl ShellSessions {
         let task = match Task::start(TaskSpec {
             id: format!("bg-{n}"),
             command,
-            prelude: &launch.prelude,
-            cwd: &launch.base.cwd.pwd,
-            notes: &launch.notes,
-            env: &launch.env,
+            description: None,
+            cwd,
+            notes: &[],
+            env: &launch_env,
             stdin,
             ready_pattern: None,
             dir: dir.clone(),
             bash: &bash,
             limits: config.tasks.clone(),
+            pipeline_capture: true,
             ordinary: Some(ordinary),
         })
         .await
@@ -257,13 +194,9 @@ impl ShellSessions {
         let watched_rx = watched_tx.subscribe();
         let run = Arc::new(Run {
             task,
-            seq: launch.seq,
-            base: launch.base,
-            state: Arc::clone(&self.state),
             timed_out: AtomicBool::new(false),
             stop_report: parking_lot::Mutex::new(procs::Termination::default()),
-            launch_notes: launch.notes,
-            settled: parking_lot::Mutex::new(None),
+            launch_notes: Vec::new(),
             watched: watched_rx,
         });
         self.track(Arc::clone(&run));
@@ -281,7 +214,6 @@ impl ShellSessions {
                 }
             }
             watch.task.wait_end().await;
-            watch.settle();
             let _ = watched_tx.send(true);
         });
         Ok(Command { run: Some(run) })
@@ -292,22 +224,5 @@ impl ShellSessions {
         let mut commands = self.commands.lock();
         commands.retain(|r| !r.task().state().is_finished());
         commands.push(run);
-    }
-
-    /// Remembers what a command was described as for an approval.
-    pub(crate) fn remember(&self, command: &str, fingerprint: String) {
-        let mut d = self.described.lock();
-        d.retain(|(c, _)| c != command);
-        if d.len() >= 32 {
-            d.remove(0);
-        }
-        d.push((command.to_string(), fingerprint));
-    }
-
-    /// The fingerprint a command was described with, consumed.
-    pub(crate) fn take_remembered(&self, command: &str) -> Option<String> {
-        let mut d = self.described.lock();
-        let pos = d.iter().position(|(c, _)| c == command)?;
-        Some(d.remove(pos).1)
     }
 }

@@ -1,12 +1,13 @@
 //! Supervised processes of a shell session: ordinary commands and background
 //! tasks.
 //!
-//! A [`Task`] is one `bash` started from a copy of the session state (see
-//! [`super::state`]): its working directory and environment are exactly the
-//! exported variables and directory of that copy, and a prelude restores its
-//! aliases and functions. It runs in its own session and process group, with
-//! its own pipes, so it never blocks another command, its output never mixes
-//! with theirs, and it reads nothing from the caller's terminal.
+//! A [`Task`] is one fresh `bash --noprofile --norc <script>` process: its
+//! working directory and environment come from the caller's cwd and
+//! [`super::env::build_env`], with no shared shell state between calls. It runs
+//! in its own session and process group, with its own pipes, so it never blocks
+//! another command, its output never mixes with theirs, and it reads nothing
+//! from the caller's terminal. Extra inherited file descriptors (> 2) are
+//! marked `FD_CLOEXEC` before exec on Unix.
 //!
 //! Output is read continuously, whatever the limits (the pipes are always
 //! drained), into a bounded in-memory window of lines per stream — bounded
@@ -16,9 +17,8 @@
 //! file capped in size (a write error is kept and reported).
 //!
 //! An *ordinary* task (an ordinary command, see [`Ordinary`]) also keeps its
-//! output as a capture for its final result, records its final state in a
-//! file when its shell ends normally (an EXIT trap, never the output), and
-//! has the processes it left in its group stopped when it ends.
+//! output as a capture for its final result and has the processes it left in
+//! its group stopped when it ends (unless promoted to a background job).
 
 use super::capture::{CaptureLimits, Captured, StreamCapture};
 use super::clean::TerminalCleaner;
@@ -291,30 +291,27 @@ pub struct Ordinary {
     pub grace: Duration,
 }
 
-/// Name of the file the recording shell writes its final state to, and the
-/// name it is renamed to once complete (in the task's directory).
-const STATE_TMP: &str = "state.tmp";
-const STATE_FILE: &str = "state";
-
 /// What to start.
 pub struct TaskSpec<'a> {
     pub id: String,
     pub command: &'a str,
-    /// Script sourced before the command (see [`super::state::Launch`]).
-    pub prelude: &'a [u8],
+    /// Optional short label shown in job lists and notices instead of the command.
+    pub description: Option<&'a str>,
     /// Directory the task starts in.
     pub cwd: &'a Path,
-    /// Facts about the launch to report with the task (e.g. the session's
-    /// directory was gone and reset).
+    /// Facts about the launch to report with the task.
     pub notes: &'a [String],
     /// The task's whole environment.
     pub env: &'a [(OsString, OsString)],
     pub stdin: Option<&'a str>,
     pub ready_pattern: Option<regex::Regex>,
-    /// The task's own directory (command, logs, state).
+    /// The task's own directory (command, logs, optional pipestatus).
     pub dir: PathBuf,
     pub bash: &'a Path,
     pub limits: TaskLimits,
+    /// When true and the command ends with a pipeline, capture per-stage
+    /// `PIPESTATUS` codes so masked earlier failures can be reported.
+    pub pipeline_capture: bool,
     /// Set for an ordinary command.
     pub ordinary: Option<Ordinary>,
 }
@@ -322,28 +319,35 @@ pub struct TaskSpec<'a> {
 pub struct Task {
     pub id: String,
     pub command: String,
-    /// The directory the task started in: the session's when it was launched,
-    /// after the earlier commands' `cd`s.
+    /// Optional short label provided by the caller.
+    pub description: Option<String>,
+    /// The directory the task started in.
     pub cwd: PathBuf,
     /// Facts about the launch, reported with the task.
     pub launch_notes: Vec<String>,
     pub pid: u32,
     pub started_at: SystemTime,
     started: Instant,
+    /// When the shell process exited: the duration stops there, however late
+    /// the result is read.
+    ended: std::sync::OnceLock<Instant>,
+    last_output_at: parking_lot::Mutex<Instant>,
     state: parking_lot::Mutex<TaskState>,
     ready: parking_lot::Mutex<Readiness>,
     ready_pattern: Option<regex::Regex>,
     logs: [Arc<parking_lot::Mutex<Log>>; 2],
-    /// Output kept for the result of an ordinary command. Each stream's
-    /// capture is taken out under its lock once the command is released
-    /// (handed over as a job), so no byte is read or written after that.
+    /// Output kept for the result of an ordinary command (also retained if
+    /// promoted to a background job so its completion report matches a direct
+    /// `Bash` result).
     captures: Option<[parking_lot::Mutex<Option<StreamCapture>>; 2]>,
     /// The captures, once the task ended.
     captured: parking_lot::Mutex<Option<[Captured; 2]>>,
     /// Processes left in the group by an ordinary command, and stopped.
     leftovers: parking_lot::Mutex<Option<procs::Termination>>,
-    /// Final state file of an ordinary command, complete once it ended.
-    state_file: Option<PathBuf>,
+    /// Pipeline stages and the file where `PIPESTATUS` codes are recorded.
+    pipeline: Option<(Vec<String>, PathBuf)>,
+    /// Path to the generated script file (masked to `bash` in stderr).
+    script_path: PathBuf,
     /// Whether processes left in the process group should be terminated when
     /// the shell exits (true for ordinary commands, cleared if promoted to a
     /// background job).
@@ -380,38 +384,31 @@ fn finish_capture(cap: &parking_lot::Mutex<Option<StreamCapture>>) -> Option<Cap
     taken.map(StreamCapture::finish)
 }
 
-/// The recording wrapper: restores the prelude and the command, and writes
-/// the final state at the end (EXIT trap). A trap that the command replaces,
-/// or an `exec`, leaves no state, and nothing is published.
-const RECORDING_WRAPPER: &str = r#"__bricks_dump_path=$3
-__bricks_dump() {
-  {
-    set -f
-    builtin printf 'cwd\0%s\0' "$PWD"
-    if [ -n "${OLDPWD+x}" ]; then builtin printf 'oldpwd\0%s\0' "$OLDPWD"; else builtin printf 'oldpwd-unset\0'; fi
-    compgen -e | while IFS= read -r __bricks_n; do
-      case $__bricks_n in *[!A-Za-z0-9_]*|[0-9]*|'') continue ;; esac
-      case $__bricks_n in PWD|OLDPWD|SHLVL|_) continue ;; esac
-      builtin printf 'env\0%s\0%s\0' "$__bricks_n" "${!__bricks_n}"
-    done
-    compgen -A function | while IFS= read -r __bricks_n; do
-      case $__bricks_n in *[!A-Za-z0-9_]*|[0-9]*|'') continue ;; esac
-      case $__bricks_n in __bricks_*) continue ;; esac
-      builtin printf 'fn\0%s\0' "$__bricks_n"; builtin declare -f -- "$__bricks_n"; builtin printf '\0'
-    done
-    compgen -a | while IFS= read -r __bricks_n; do
-      builtin printf 'alias\0%s\0' "$__bricks_n"; builtin alias "$__bricks_n"; builtin printf '\0'
-    done
-    builtin printf 'end\0'
-  } >"$__bricks_dump_path" 2>/dev/null
+pub(crate) fn truncate_command(command: &str, max_chars: usize) -> String {
+    let normalized = command.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = normalized.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{head}...")
+    } else {
+        head
+    }
 }
-trap __bricks_dump EXIT
-builtin . "$1" 2>/dev/null
-builtin . "$2"
-"#;
 
-/// The plain wrapper: the prelude, then the command.
-const PLAIN_WRAPPER: &str = "builtin . \"$1\" 2>/dev/null; builtin . \"$2\"";
+fn shell_single_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+fn is_ignored_stage_failure(stage: &str, code: i32) -> bool {
+    if code == 141 {
+        return true;
+    }
+    let name = Path::new(stage)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(stage);
+    code == 1 && matches!(name, "grep" | "rg")
+}
 
 impl Task {
     /// Start a task (see [`TaskSpec`]).
@@ -419,7 +416,7 @@ impl Task {
         let TaskSpec {
             id,
             command,
-            prelude,
+            description,
             cwd,
             notes,
             env,
@@ -428,13 +425,33 @@ impl Task {
             dir,
             bash,
             limits,
+            pipeline_capture,
             ordinary,
         } = spec;
         std::fs::create_dir_all(&dir)?;
         let script = dir.join("command");
-        std::fs::write(&script, command)?;
-        let prelude_path = dir.join("prelude.sh");
-        std::fs::write(&prelude_path, prelude)?;
+        let (script_body, pipeline) = if pipeline_capture
+            && let Some(stages) =
+                crate::tool_primitives::bash_safety::trailing_pipeline_stages(command)
+            && stages.len() >= 2
+        {
+            let pipestatus_path = dir.join("pipestatus");
+            let mut body = command.to_string();
+            if !body.ends_with('\n') {
+                body.push('\n');
+            }
+            // `$?` is read with the stage codes, before anything resets it, and
+            // is what the script exits with: the shell's own verdict, so
+            // `set -o pipefail` still turns a failed stage into a failure.
+            body.push_str(&format!(
+                "__bricks_ps=(\"$?\" \"${{PIPESTATUS[@]}}\"); builtin printf '%s\\n' \"${{__bricks_ps[@]:1}}\" > {}; builtin exit \"${{__bricks_ps[0]}}\"\n",
+                shell_single_quote(&pipestatus_path.to_string_lossy())
+            ));
+            (body, Some((stages, pipestatus_path)))
+        } else {
+            (command.to_string(), None)
+        };
+        std::fs::write(&script, script_body)?;
         let is_ordinary = ordinary.is_some();
         let stdin_cfg = match stdin {
             Some(text) => {
@@ -446,23 +463,9 @@ impl Task {
             None => std::process::Stdio::null(),
         };
         let mut cmd = tokio::process::Command::new(bash);
-        if ordinary.is_some() {
-            cmd.args([
-                "--noprofile",
-                "--norc",
-                "-c",
-                RECORDING_WRAPPER,
-                "bricks-task",
-            ])
-            .arg(&prelude_path)
+        cmd.args(["--noprofile", "--norc"])
             .arg(&script)
-            .arg(dir.join(STATE_TMP));
-        } else {
-            cmd.args(["--noprofile", "--norc", "-c", PLAIN_WRAPPER, "bricks-task"])
-                .arg(&prelude_path)
-                .arg(&script);
-        }
-        cmd.current_dir(cwd)
+            .current_dir(cwd)
             .env_clear()
             .envs(env.iter().map(|(k, v)| (k.as_os_str(), v.as_os_str())))
             .env("PWD", cwd)
@@ -470,12 +473,13 @@ impl Task {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
         #[cfg(unix)]
-        // SAFETY: setsid is async-signal-safe.
+        // SAFETY: setsid and mark_extra_fds_cloexec are async-signal-safe.
         unsafe {
             cmd.pre_exec(|| {
                 if libc::setsid() == -1 {
                     return Err(std::io::Error::last_os_error());
                 }
+                procs::mark_extra_fds_cloexec();
                 Ok(())
             });
         }
@@ -484,17 +488,16 @@ impl Task {
         let mut child = cmd.spawn()?;
         let child_stdin = child.stdin.take();
         let pid = child.id().unwrap_or(0);
-        let is_ordinary = ordinary.is_some();
-        let (captures, grace, state_file) = match ordinary {
+        let (captures, grace) = match ordinary {
             Some(o) => {
                 let [out, err] = o.spill;
                 let caps = [
                     parking_lot::Mutex::new(Some(StreamCapture::new(o.capture.clone(), out))),
                     parking_lot::Mutex::new(Some(StreamCapture::new(o.capture, err))),
                 ];
-                (Some(caps), Some(o.grace), Some(dir.join(STATE_FILE)))
+                (Some(caps), Some(o.grace))
             }
-            None => (None, None, None),
+            None => (None, None),
         };
         let logs = [
             Arc::new(parking_lot::Mutex::new(Log::new(
@@ -506,16 +509,24 @@ impl Task {
                 limits,
             ))),
         ];
+        let started = Instant::now();
         let (done_tx, done_rx) = tokio::sync::watch::channel(false);
         let settled = tokio::sync::watch::channel(ready_pattern.is_none()).0;
+        let normalized_description = description
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
         let task = Arc::new(Task {
             id,
             command: command.to_string(),
+            description: normalized_description,
             cwd: cwd.to_path_buf(),
             launch_notes: notes.to_vec(),
             pid,
             started_at: SystemTime::now(),
-            started: Instant::now(),
+            started,
+            ended: std::sync::OnceLock::new(),
+            last_output_at: parking_lot::Mutex::new(started),
             state: parking_lot::Mutex::new(TaskState::Running),
             ready: parking_lot::Mutex::new(if ready_pattern.is_some() {
                 Readiness::Waiting
@@ -527,7 +538,8 @@ impl Task {
             captures,
             captured: parking_lot::Mutex::new(None),
             leftovers: parking_lot::Mutex::new(None),
-            state_file: state_file.clone(),
+            pipeline,
+            script_path: script,
             kill_leftovers: std::sync::atomic::AtomicBool::new(is_ordinary),
             stdin: tokio::sync::Mutex::new(child_stdin),
             finished: done_rx,
@@ -550,6 +562,7 @@ impl Task {
                     match stream.read(&mut buf).await {
                         Ok(0) | Err(_) => break,
                         Ok(n) => {
+                            *t.last_output_at.lock() = Instant::now();
                             if let Some(c) = &t.captures
                                 && let Some(cap) = c[i].lock().as_mut()
                             {
@@ -567,6 +580,7 @@ impl Task {
         let t = task.clone();
         tokio::spawn(async move {
             let status = child.wait().await;
+            let _ = t.ended.set(Instant::now());
             *t.stdin.lock().await = None;
             if t.kill_leftovers.load(std::sync::atomic::Ordering::SeqCst)
                 && pid != 0
@@ -583,10 +597,6 @@ impl Task {
             for r in readers {
                 // The streams close with the processes; bounded anyway.
                 let _ = tokio::time::timeout(Duration::from_secs(2), r).await;
-            }
-            if let (Some(tmp), Some(done)) = (dir_file(&t, STATE_TMP), &state_file) {
-                // Complete (the shell ended): then, and only then, published.
-                let _ = std::fs::rename(tmp, done);
             }
             if let Some(caps) = &t.captures
                 && let (Some(out), Some(err)) = (finish_capture(&caps[0]), finish_capture(&caps[1]))
@@ -661,7 +671,7 @@ impl Task {
             pid: self.pid,
             state: self.state(),
             readiness: self.ready.lock().clone(),
-            elapsed: self.started.elapsed(),
+            elapsed: self.elapsed(),
             stdout_lines,
             stderr_lines,
             stdout_bytes,
@@ -747,9 +757,62 @@ impl Task {
         Some([view(&caps[0])?, view(&caps[1])?])
     }
 
-    /// The final state file of an ordinary command (complete once it ended).
-    pub fn state_file(&self) -> Option<&Path> {
-        self.state_file.as_deref()
+    /// Short label for job lists and notices: trimmed `description` when set,
+    /// else a truncated copy of the command.
+    pub fn label(&self) -> String {
+        if let Some(desc) = self.description.as_deref().map(str::trim)
+            && !desc.is_empty()
+        {
+            return desc.to_string();
+        }
+        truncate_command(&self.command, 80)
+    }
+
+    /// Time elapsed since stdout or stderr last produced bytes (or since start
+    /// if no output has arrived yet).
+    pub fn idle_for(&self) -> Duration {
+        self.last_output_at.lock().elapsed()
+    }
+
+    /// Replace the temporary script path with `bash` in stderr output.
+    pub fn mask_script_path(&self, text: &str) -> String {
+        let script = self.script_path.to_string_lossy();
+        if script.is_empty() {
+            return text.to_string();
+        }
+        text.replace(script.as_ref(), "bash")
+    }
+
+    /// Note listing per-stage exit codes when an earlier stage of a trailing
+    /// pipeline failed and the last stage exited 0 (ignoring SIGPIPE `141` and
+    /// `grep`/`rg` exit code `1`).
+    pub fn pipeline_note(&self) -> Option<String> {
+        let (stages, path) = self.pipeline.as_ref()?;
+        let raw = std::fs::read_to_string(path).ok()?;
+        let codes: Vec<i32> = raw
+            .split_whitespace()
+            .map(str::parse)
+            .collect::<Result<Vec<_>, _>>()
+            .ok()?;
+        if codes.len() != stages.len() || codes.len() < 2 {
+            return None;
+        }
+        if codes.last().copied() != Some(0) {
+            return None;
+        }
+        let has_hidden_failure = stages[..stages.len() - 1]
+            .iter()
+            .zip(&codes[..codes.len() - 1])
+            .any(|(stage, &code)| code != 0 && !is_ignored_stage_failure(stage, code));
+        if !has_hidden_failure {
+            return None;
+        }
+        let parts: Vec<String> = stages
+            .iter()
+            .zip(&codes)
+            .map(|(stage, code)| format!("{stage} {code}"))
+            .collect();
+        Some(format!("pipeline exit codes: {}", parts.join(", ")))
     }
 
     /// The processes an ordinary command left running in its group, stopped
@@ -803,15 +866,12 @@ impl Task {
         )
     }
 
-    /// Release ordinary-command captures and stop treating group members as
-    /// leftovers when promoting a still-running command into a background job.
+    /// Stop treating group members as leftovers when promoting a still-running
+    /// command into a background job. Captures are retained so the completed
+    /// job can report its full captured result just like a direct `Bash` call.
     pub fn promote_to_background(&self) {
         self.kill_leftovers
             .store(false, std::sync::atomic::Ordering::SeqCst);
-        if let Some(caps) = &self.captures {
-            *caps[0].lock() = None;
-            *caps[1].lock() = None;
-        }
     }
 
     /// Write `text` to the running task's stdin pipe if it was launched with
@@ -862,16 +922,13 @@ impl Task {
         }
     }
 
-    /// Duration since the start (monotonic).
+    /// How long the command ran, or has been running so far (monotonic).
     pub fn elapsed(&self) -> Duration {
-        self.started.elapsed()
+        match self.ended.get() {
+            Some(ended) => ended.duration_since(self.started),
+            None => self.started.elapsed(),
+        }
     }
-}
-
-/// The temporary state file of a task, while it still exists.
-fn dir_file(task: &Task, name: &str) -> Option<PathBuf> {
-    let p = task.dir.join(name);
-    p.exists().then_some(p)
 }
 
 #[cfg(test)]

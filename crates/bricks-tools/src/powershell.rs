@@ -1080,7 +1080,6 @@ impl Tool for PowerShellTool {
         if is_read_only_command(&parsed.command) {
             let cwd = sessions
                 .pwsh_cwd()
-                .or_else(|| sessions.state().cwd())
                 .filter(|p| p.is_dir())
                 .unwrap_or_else(|| ctx.working_dir.clone());
             let outcome = match shell::powershell::run_stateless_readonly(

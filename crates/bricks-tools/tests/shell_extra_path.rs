@@ -6,7 +6,6 @@
 
 use bricks_tools::shell::bash::RunOutcome;
 use bricks_tools::shell::{self, ShellConfig, ShellSessions};
-use std::ffi::OsString;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -99,6 +98,7 @@ async fn a_background_task_has_the_extra_directory_too() {
             &format!("{TOOL} > out.txt"),
             None,
             None,
+            None,
             f.cwd.path(),
             &f.config,
         )
@@ -164,22 +164,29 @@ fn code_of(o: &RunOutcome) -> i32 {
     }
 }
 
-/// The list applies when the state is created: what the session does with
-/// `PATH` afterwards stands, and the process environment never moves.
+/// Each call starts from the configured `PATH` fresh: changing `PATH` in one
+/// call does not leak into the next, and the process environment never moves.
 #[tokio::test]
-async fn a_later_change_of_path_in_the_session_is_kept() {
+async fn a_path_change_in_one_call_does_not_leak_to_the_next() {
     let dir = fake(TOOL, "found");
     let later = fake("bricks-later-tool", "later");
     let before = std::env::var_os("PATH");
     let f = Fixture::new(vec![dir.path().to_path_buf()]);
     let replaced = format!("{}:/usr/bin:/bin", later.path().display());
-    assert_eq!(code_of(&f.run(&format!("export PATH={replaced}")).await), 0);
-    assert_eq!(f.out("printf %s \"$PATH\"").await, replaced);
-    assert_eq!(f.out("bricks-later-tool").await, "later");
-    assert_eq!(code_of(&f.run(TOOL).await), 127);
+    assert_eq!(
+        f.out(&format!("export PATH={replaced}; bricks-later-tool"))
+            .await,
+        "later"
+    );
+    assert_eq!(code_of(&f.run("bricks-later-tool").await), 127);
+    assert_eq!(f.out(TOOL).await, "found");
     assert_eq!(
         shell::session_path(&f.id, &f.config),
-        Some(OsString::from(&replaced))
+        Some(std::ffi::OsString::from(format!(
+            "{}:{}",
+            process_path(),
+            dir.path().display()
+        )))
     );
     assert_eq!(std::env::var_os("PATH"), before);
 }
@@ -199,7 +206,6 @@ async fn the_path_of_a_session_not_started_yet_includes_the_extra_directories() 
         path.to_str().unwrap(),
         format!("{}:{}", process_path(), dir.path().display())
     );
-    assert_eq!(shell::session_cwd(&id), None);
 }
 
 /// `prepend_path` takes priority ahead of inherited `PATH` and `extra_path`,
