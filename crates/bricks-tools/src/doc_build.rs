@@ -62,10 +62,6 @@ impl Tool for DocBuildTool {
          slides, and applying text placeholder replacements to existing .docx/.pptx files."
     }
 
-    fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::Write
-    }
-
     fn category(&self) -> ToolCategory {
         ToolCategory::FileSystem
     }

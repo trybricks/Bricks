@@ -10,6 +10,7 @@ import {
   sessionTools,
   type SessionConfigInfo,
 } from '$lib/ipc/client'
+import type { PolicyTool } from '$lib/features/permissions/policy'
 import type { SessionPolicy } from '$lib/ipc/engine'
 import EmptyState from '$lib/layout/EmptyState'
 import SectionCard from '$lib/layout/SectionCard'
@@ -38,7 +39,7 @@ export function ConfigView({ args: _args }: { args: InspectorState['args'] }) {
 
   const [config, setConfig] = useState<SessionConfigInfo | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
-  const [toolNames, setToolNames] = useState<string[]>([])
+  const [tools, setTools] = useState<PolicyTool[]>([])
   const [saving, setSaving] = useState(false)
   const [refusal, setRefusal] = useState<string | null>(null)
 
@@ -58,10 +59,10 @@ export function ConfigView({ args: _args }: { args: InspectorState['args'] }) {
     }
     const token = ++loadTokenRef.current
     void Promise.all([sessionConfig(sessionId), sessionTools(sessionId)]).then(
-      ([next, tools]) => {
+      ([next, sessionTools]) => {
         if (token !== loadTokenRef.current) return
         setConfig(next)
-        setToolNames(tools.map((tool) => tool.name))
+        setTools(sessionTools)
         setLoadError(null)
       },
       (e: unknown) => {
@@ -116,6 +117,7 @@ export function ConfigView({ args: _args }: { args: InspectorState['args'] }) {
 
       <SectionCard title={t('common.permissions')}>
         <div className="flex flex-col gap-4 px-3 pb-3 text-sm">
+          <p className="text-xs text-muted-foreground">{t('permissions.thisConversation')}</p>
           <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-6 gap-y-2">
             <ConfigField
               label={t('sessionInfo.approvals')}
@@ -123,7 +125,7 @@ export function ConfigView({ args: _args }: { args: InspectorState['args'] }) {
             />
           </dl>
 
-          {policy && <PolicyEditor policy={policy} tools={toolNames} disabled={saving} onchange={change} />}
+          {policy && <PolicyEditor policy={policy} tools={tools} disabled={saving} onchange={change} />}
           {refusal && (
             <p role="alert" className="text-xs break-words text-destructive">
               {refusal}

@@ -163,7 +163,6 @@ pub(super) async fn run_turn_attempt<'a>(
                 keep_interrupted_answer(
                     agent,
                     event_tx,
-                    tool_ctx,
                     partial,
                     early,
                     early_done,
@@ -240,7 +239,6 @@ pub(super) async fn run_turn_attempt<'a>(
         keep_interrupted_answer(
             agent,
             event_tx,
-            tool_ctx,
             partial,
             early,
             early_done,

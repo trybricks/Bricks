@@ -43,9 +43,6 @@ impl Tool for ApplyPatchTool {
          exactly; nothing is written unless the whole patch applies."
     }
 
-    fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::Write
-    }
     fn category(&self) -> ToolCategory {
         ToolCategory::FileSystem
     }

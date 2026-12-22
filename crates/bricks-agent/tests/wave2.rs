@@ -23,7 +23,7 @@ use bricks_provider::{CompletionRequest, CompletionStream, ModelInfo, ModelLimit
 use bricks_tools::permissions::{
     AllowAll, PermissionDecision, PermissionPolicy, PermissionRequest,
 };
-use bricks_tools::{PermissionLevel, Tool, ToolCategory, ToolContext, ToolResult};
+use bricks_tools::{Tool, ToolCategory, ToolContext, ToolResult};
 use bricks_types::{
     BricksError, ContentBlock, Message, OutputSchema, StopReason, StreamErrorKind, StreamPart,
     ToolChoice, ToolResultContent, Usage,
@@ -41,7 +41,7 @@ use tokio::sync::mpsc;
 
 struct CountingReadTool {
     name: &'static str,
-    level: PermissionLevel,
+    reads: bool,
     calls: Arc<AtomicUsize>,
     seen_inputs: Arc<parking_lot::Mutex<Vec<Value>>>,
 }
@@ -50,16 +50,16 @@ impl CountingReadTool {
     fn new(name: &'static str) -> Self {
         Self {
             name,
-            level: PermissionLevel::ReadOnly,
+            reads: true,
             calls: Arc::new(AtomicUsize::new(0)),
             seen_inputs: Arc::new(parking_lot::Mutex::new(Vec::new())),
         }
     }
 
-    fn with_level(name: &'static str, level: PermissionLevel) -> Self {
+    fn writing(name: &'static str) -> Self {
         Self {
             name,
-            level,
+            reads: false,
             calls: Arc::new(AtomicUsize::new(0)),
             seen_inputs: Arc::new(parking_lot::Mutex::new(Vec::new())),
         }
@@ -74,8 +74,8 @@ impl Tool for CountingReadTool {
     fn description(&self) -> &str {
         "Reads a named file path"
     }
-    fn permission_level(&self) -> PermissionLevel {
-        self.level
+    fn is_read_only(&self, _input: &serde_json::Value, _ctx: &ToolContext) -> bool {
+        self.reads
     }
     fn category(&self) -> ToolCategory {
         ToolCategory::FileSystem
@@ -515,7 +515,7 @@ async fn tool_choice_none_refuses_execution_in_stream_and_round() {
         .provider(provider)
         .tool(CountingReadTool {
             name: "ReadProbe",
-            level: PermissionLevel::ReadOnly,
+            reads: true,
             calls: Arc::clone(&async_calls),
             seen_inputs: Arc::new(parking_lot::Mutex::new(Vec::new())),
         })
@@ -1059,7 +1059,7 @@ async fn deterministic_repair_fixes_wire_failure_and_misnamed_keys_before_permis
         Reply::text("repaired silently"),
     ]);
 
-    let tool = CountingReadTool::with_level("WriteProbe", PermissionLevel::Write);
+    let tool = CountingReadTool::writing("WriteProbe");
     let tool_calls = Arc::clone(&tool.calls);
     let perm_inputs = Arc::new(parking_lot::Mutex::new(Vec::new()));
     let agent = Agent::builder()
@@ -1091,7 +1091,7 @@ async fn deterministic_repair_fixes_wire_failure_and_misnamed_keys_before_permis
 #[tokio::test]
 async fn repair_tool_call_callback_repairs_once_and_never_bypasses_permissions() {
     let dir = tempfile::tempdir().unwrap();
-    let tool = CountingReadTool::with_level("WriteProbe", PermissionLevel::Write);
+    let tool = CountingReadTool::writing("WriteProbe");
     let calls = Arc::clone(&tool.calls);
 
     // Case 1: unrecoverable wire parse failure -> repaired by callback -> executes cleanly.
@@ -1135,7 +1135,7 @@ async fn repair_tool_call_callback_repairs_once_and_never_bypasses_permissions()
     assert_eq!(agent.messages().len(), 4);
 
     // Case 2: invalid argument shape repaired to a denied path MUST still be denied by PermissionPolicy!
-    let tool2 = CountingReadTool::with_level("WriteProbe", PermissionLevel::Write);
+    let tool2 = CountingReadTool::writing("WriteProbe");
     let calls2 = Arc::clone(&tool2.calls);
     let perm_inputs2 = Arc::new(parking_lot::Mutex::new(Vec::new()));
     let script2 = Script::new(vec![
@@ -1352,8 +1352,12 @@ async fn canonical_tool_order_across_runs_sorts_lent_tools() {
         fn description(&self) -> &str {
             "named tool"
         }
-        fn permission_level(&self) -> PermissionLevel {
-            PermissionLevel::ReadOnly
+        fn is_read_only(
+            &self,
+            _input: &serde_json::Value,
+            _ctx: &bricks_tools::ToolContext,
+        ) -> bool {
+            true
         }
         fn input_schema(&self) -> Value {
             json!({"type": "object", "properties": {}})

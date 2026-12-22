@@ -20,8 +20,8 @@ impl Tool for FileReadTool {
          can narrow the slice. Do not re-read a file right after modifying it with Edit or Write \
          just to verify the write; those tools already return an error if the modification fails."
     }
-    fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::ReadOnly
+    fn is_read_only(&self, _input: &Value, _ctx: &ToolContext) -> bool {
+        true
     }
     fn category(&self) -> ToolCategory {
         ToolCategory::FileSystem

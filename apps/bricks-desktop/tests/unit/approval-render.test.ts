@@ -1,5 +1,5 @@
 // Server render of the tool approval card (ApprovalCard.tsx): a pending request shows its
-// two decisions (an answer covers one call); a resolved one is a single trace line with no
+// two decisions (an answer covers one call); a refused one is a single trace line with no
 // decision left to take.
 //.2, Haiku 4 (validation). Node environment, rendered to a string.
 import { describe, expect, it } from 'vitest';
@@ -22,7 +22,7 @@ const approval = {
 	approval_id: 'ap-1',
 	tool_call_id: 'tc-1',
 	tool: 'Write',
-	level: 'write',
+	is_read_only: false,
 	description: 'Écrire notes.txt',
 	input: { file_path: '/work/demo/notes.txt', content: 'bonjour' },
 	preview: null,
@@ -30,11 +30,12 @@ const approval = {
 } as unknown as ApprovalRequest;
 
 describe('ApprovalCard: pending request', () => {
-	it('offers the two decisions in French, in one labelled region, and no session grant', () => {
+	it('offers Yes and No, in one labelled region, and no session grant', () => {
 		const body = renderHtml(ApprovalCard, { approval, conversation });
 		const shown = text(body);
-		expect(shown).toContain('Autoriser');
-		expect(shown).toContain('Refuser');
+		expect(shown).toContain('Yes');
+		expect(shown).toContain('No');
+		expect(shown).not.toContain('Always');
 		expect(shown).not.toContain('pour la session');
 		expect(body).toContain('aria-label="Autorisation demandée"');
 	});
@@ -44,24 +45,15 @@ describe('ApprovalCard: pending request', () => {
 		expect(shown).toContain('Write');
 		expect(shown).not.toContain('Niveau :');
 		expect(shown).not.toContain('Entrée complète');
-		expect(shown).not.toMatch(/Autorisé ·|Refusé ·/);
+		expect(shown).not.toContain('Refusé ·');
 	});
 });
 
-describe('ApprovalCard: resolved request', () => {
-	it('is one trace line: decision, tool and who decided', () => {
+describe('ApprovalCard: refused request', () => {
+	it('keeps no decision button and no card region once refused', () => {
 		const body = renderHtml(ApprovalCard, {
 			approval,
-			resolved: { decision: 'allow', by: 'user' },
-			conversation
-		});
-		expect(text(body)).toBe('Autorisé · Write · par vous');
-	});
-
-	it('keeps no decision button and no card region once resolved', () => {
-		const body = renderHtml(ApprovalCard, {
-			approval,
-			resolved: { decision: 'deny', by: 'user' },
+			refusedBy: 'user',
 			conversation
 		});
 		expect(body).not.toContain('<button');
@@ -72,7 +64,7 @@ describe('ApprovalCard: resolved request', () => {
 	it('names the cause of a refusal nobody could be asked for', () => {
 		const body = renderHtml(ApprovalCard, {
 			approval,
-			resolved: { decision: 'deny', by: 'non_interactive' },
+			refusedBy: 'non_interactive',
 			conversation
 		});
 		expect(text(body)).toBe('Refusé · Write · mode non interactif');

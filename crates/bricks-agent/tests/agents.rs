@@ -9,7 +9,7 @@ use bricks_agent::BricksConfig;
 use bricks_agent::agents::{InstanceState, ProfileSources};
 use bricks_agent::control::scripted::{Reply, Script, ScriptedCatalog};
 use bricks_agent::control::*;
-use bricks_agent::permission::{PermissionEffect, SessionPolicy};
+use bricks_agent::permission::{RuleEffect, SessionPolicy};
 use bricks_provider::{CompletionRequest, Provider};
 use common::follow::{FollowHandles, Waited};
 use serde_json::json;
@@ -453,8 +453,8 @@ async fn invalid_requests_build_nothing_and_send_nothing() {
 #[tokio::test]
 async fn delegation_and_the_childs_tools_go_through_the_parents_policy() {
     // `Agent` denied by the policy: nothing is built.
-    let rules = Some(common::custom(|rules| {
-        rules.tools.insert("Agent".into(), PermissionEffect::Deny);
+    let rules = Some(common::choose(|rules| {
+        rules.tools.insert("Agent".into(), RuleEffect::Cannot);
     }));
     let mut env = open(
         vec![
@@ -477,9 +477,9 @@ async fn delegation_and_the_childs_tools_go_through_the_parents_policy() {
 
     // `Agent` allowed, `Write` denied: the child's write is refused, never
     // an implicit AllowAll.
-    let rules = Some(common::custom(|rules| {
-        rules.tools.insert("Agent".into(), PermissionEffect::Allow);
-        rules.write = PermissionEffect::Deny;
+    let rules = Some(common::choose(|rules| {
+        rules.tools.insert("Agent".into(), RuleEffect::Can);
+        rules.write = RuleEffect::Cannot;
     }));
     let mut env = open(
         vec![

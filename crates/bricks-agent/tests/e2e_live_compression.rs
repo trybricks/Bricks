@@ -16,7 +16,7 @@ use async_trait::async_trait;
 use bricks_agent::Agent;
 use bricks_compression::CompressionLevel;
 use bricks_provider::{Provider, ProviderRegistry};
-use bricks_tools::{PermissionLevel, Tool, ToolCategory, ToolContext, ToolResult};
+use bricks_tools::{Tool, ToolCategory, ToolContext, ToolResult};
 use bricks_types::Usage;
 use serde_json::{Value, json};
 use std::sync::Once;
@@ -134,8 +134,8 @@ impl Tool for NoisyCargoOutputTool {
     fn description(&self) -> &str {
         "Runs a shell command. In this test it always returns a precomputed cargo-test-like stdout."
     }
-    fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::None
+    fn is_read_only(&self, _input: &serde_json::Value, _ctx: &bricks_tools::ToolContext) -> bool {
+        true
     }
     fn category(&self) -> ToolCategory {
         ToolCategory::Shell

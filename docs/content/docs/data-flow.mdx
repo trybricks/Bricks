@@ -56,8 +56,8 @@ tool call from the model
   │
   ├─ the tool name is looked up in the session's tool set
   │    (an unknown name returns an error result to the model)
-  ├─ the session's permission policy decides: allow, ask the person, or deny
-  │    (a denial returns an error result to the model and nothing runs)
+  ├─ the session's permission policy decides: run, ask the person, or refuse
+  │    (a refusal returns an error result to the model and nothing runs)
   ├─ PreToolUse hooks run: a hook can block the call, or change its input
   │    (a changed input is decided again)
   ├─ the tool executes

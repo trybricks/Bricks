@@ -11,7 +11,7 @@ mod common;
 use bricks_agent::BricksConfig;
 use bricks_agent::control::scripted::{Reply, Script, ScriptedCatalog};
 use bricks_agent::control::*;
-use bricks_agent::permission::{PermissionEffect, SessionPolicy};
+use bricks_agent::permission::{RuleEffect, SessionPolicy};
 use bricks_provider::CompletionRequest;
 use bricks_skills::{Scope, SkillRoot};
 use bricks_types::{ContentBlock, ToolResultContent};
@@ -600,8 +600,8 @@ async fn caller_trust_applies_to_resumed_sessions_when_enabled() {
 
 #[tokio::test]
 async fn a_refused_read_activates_nothing() {
-    let rules = Some(common::custom(|rules| {
-        rules.tools.insert("Skill".into(), PermissionEffect::Deny);
+    let rules = Some(common::choose(|rules| {
+        rules.tools.insert("Skill".into(), RuleEffect::Cannot);
     }));
     let mut env = open_env(
         vec![
@@ -625,8 +625,8 @@ async fn a_refused_read_activates_nothing() {
 #[tokio::test]
 async fn an_active_skill_and_its_allowed_tools_grant_nothing() {
     // The skill says it may use Bash; the rules refuse Bash.
-    let rules = Some(common::custom(|rules| {
-        rules.tools.insert("Bash".into(), PermissionEffect::Deny);
+    let rules = Some(common::choose(|rules| {
+        rules.tools.insert("Bash".into(), RuleEffect::Cannot);
     }));
     let mut env = open_env(
         vec![

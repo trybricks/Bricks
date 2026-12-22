@@ -118,45 +118,30 @@ fn invoked_names(command: &str) -> Vec<String> {
     names
 }
 
-fn classify_bash_permission(input: &Value, session_id: Option<&str>) -> PermissionLevel {
-    use crate::tool_primitives::bash_safety::{BashRiskLevel, analyze_command};
-
-    let Some(command) = input.get("command").and_then(|v| v.as_str()) else {
-        return PermissionLevel::Execute;
+/// Whether a call only reads: a foreground command whose programs all only
+/// read, none of them redefined by an alias or a function of the session.
+fn only_reads(input: &Value, session_id: Option<&str>) -> bool {
+    let flag = |k: &str| input.get(k).and_then(Value::as_bool).unwrap_or(false);
+    let Some(command) = input.get("command").and_then(Value::as_str) else {
+        return false;
     };
-    let analysis = analyze_command(command);
-    if analysis.risk == BashRiskLevel::Forbidden {
-        return PermissionLevel::Forbidden;
+    if flag("background") || flag("is_daemon") {
+        return false;
     }
-    let background = input
-        .get("background")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false)
-        || input
-            .get("is_daemon")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-    if background {
-        return PermissionLevel::Execute;
+    let analysis = crate::tool_primitives::bash_safety::analyze_command(command);
+    if !analysis.is_read_only {
+        return false;
     }
-    match analysis.risk {
-        BashRiskLevel::Forbidden => PermissionLevel::Forbidden,
-        BashRiskLevel::Safe => {
-            if let Some(sid) = session_id {
-                let mut names = analysis.commands;
-                for n in invoked_names(command) {
-                    if !names.iter().any(|existing| existing == &n) {
-                        names.push(n);
-                    }
-                }
-                if shell::session_has_override(sid, &names) {
-                    return PermissionLevel::Execute;
-                }
-            }
-            PermissionLevel::ReadOnly
+    let Some(sid) = session_id else {
+        return true;
+    };
+    let mut names = analysis.commands;
+    for n in invoked_names(command) {
+        if !names.contains(&n) {
+            names.push(n);
         }
-        BashRiskLevel::Moderate | BashRiskLevel::High => PermissionLevel::Execute,
     }
+    !shell::session_has_override(sid, &names)
 }
 
 #[async_trait]
@@ -172,24 +157,21 @@ impl Tool for BashTool {
          a duplicate. Check exit status and relevant output."
     }
 
-    fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::Execute
+    fn is_read_only(&self, input: &Value, ctx: &ToolContext) -> bool {
+        only_reads(input, Some(&ctx.session_id))
     }
 
-    fn permission_level_for(&self, input: &Value) -> PermissionLevel {
-        classify_bash_permission(input, None)
-    }
-
-    fn permission_level_for_ctx(&self, input: &Value, ctx: &ToolContext) -> PermissionLevel {
-        classify_bash_permission(input, Some(&ctx.session_id))
+    fn catastrophe_guard(&self, input: &Value) -> Option<String> {
+        let command = input.get("command")?.as_str()?;
+        crate::tool_primitives::bash_safety::is_catastrophic(command).map(String::from)
     }
 
     fn is_concurrent_safe(&self, input: &Value) -> bool {
-        self.permission_level_for(input) == PermissionLevel::ReadOnly
+        only_reads(input, None)
     }
 
     fn is_concurrent_safe_ctx(&self, input: &Value, ctx: &ToolContext) -> bool {
-        self.permission_level_for_ctx(input, ctx) == PermissionLevel::ReadOnly
+        self.is_read_only(input, ctx)
     }
 
     fn category(&self) -> ToolCategory {

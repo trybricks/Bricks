@@ -32,7 +32,7 @@ const APPROVAL: ApprovalRequest = {
 	approval_id: 'ap-group-1',
 	tool_call_id: 'tc-ap',
 	tool: 'Bash',
-	level: 'execute',
+	is_read_only: false,
 	description: 'Run deployment',
 	input: { command: 'rm -rf dist' },
 	preview: null,

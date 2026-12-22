@@ -1,7 +1,7 @@
-// A permission request: an AgentGate card with Allow and Refuse while it waits,
-// a shimmering line while the decision travels, then one trace line with the decision.
+// A permission request: an AgentGate card with Yes and No while it waits,
+// a shimmering line while the decision travels, then one trace line when it was refused.
 import { useState } from 'react'
-import { ShieldCheckIcon, ShieldXIcon } from 'lucide-react'
+import { ShieldXIcon } from 'lucide-react'
 import { t, useLanguage } from '$lib/i18n/i18n'
 import { AgentGate } from '$lib/components/react-bits/AgentGate'
 import * as Trace from '$lib/components/ui/trace'
@@ -12,16 +12,16 @@ import { useConversation, type Conversation } from '$lib/state/conversation'
 import type { ApprovalRequest, Command, DecidedBy, Decision } from '$lib/ipc/engine'
 import { CHANGE_KIND_LABEL, formatToolName, summarizeInput } from '../format'
 import MonoBlock from './MonoBlock'
-import { approvalTrace } from './toolLine'
+import { refusalTrace } from './toolLine'
 import { toolIcon } from './toolIcons'
 
 export interface ApprovalCardProps {
   approval: ApprovalRequest
-  resolved?: { decision: Decision; by: DecidedBy }
+  refusedBy?: DecidedBy
   conversation: Conversation
 }
 
-export function ApprovalCard({ approval, resolved, conversation }: ApprovalCardProps) {
+export function ApprovalCard({ approval, refusedBy, conversation }: ApprovalCardProps) {
   useLanguage()
   const liveConversation =
     conversation && typeof conversation.subscribe === 'function' ? conversation : null
@@ -46,7 +46,7 @@ export function ApprovalCard({ approval, resolved, conversation }: ApprovalCardP
   const ToolIcon = toolIcon(approval.tool)
 
   async function decide(decision: Decision) {
-    if (sending !== null || resolved) return
+    if (sending !== null || refusedBy) return
     setSending(decision)
     setRefusal(null)
     const message: string | null = await app.command(conversation.sessionId, {
@@ -60,18 +60,14 @@ export function ApprovalCard({ approval, resolved, conversation }: ApprovalCardP
     }
   }
 
-  if (resolved) {
+  if (refusedBy) {
     return (
       <Trace.Root>
-        <Trace.Line status={resolved.decision === 'deny' ? 'error' : undefined}>
+        <Trace.Line status="error">
           <Trace.Icon>
-            {resolved.decision === 'deny' ? (
-              <ShieldXIcon />
-            ) : (
-              <ShieldCheckIcon className="text-success" />
-            )}
+            <ShieldXIcon />
           </Trace.Icon>
-          <Trace.Title className="break-words">{approvalTrace(approval.tool, resolved)}</Trace.Title>
+          <Trace.Title className="break-words">{refusalTrace(approval.tool, refusedBy)}</Trace.Title>
         </Trace.Line>
       </Trace.Root>
     )
@@ -115,8 +111,8 @@ export function ApprovalCard({ approval, resolved, conversation }: ApprovalCardP
         style={{ width: '100%' }}
         className="w-full"
         labels={{
-          allow: t('common.allow'),
-          deny: t('common.refuse'),
+          allow: t('permissions.yes'),
+          deny: t('permissions.no'),
         }}
         onDecision={(decision) => {
           if (decision === 'allow' || decision === 'deny') {

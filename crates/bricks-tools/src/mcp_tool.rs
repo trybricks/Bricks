@@ -7,10 +7,10 @@
 //! to [`MAX_IMAGE_BYTES`]; any other is described by type and size, like
 //! audio and binary resources), resource links, and the tool's own
 //! failure flag (`isError`) as the status. Progress notifications of the
-//! call are forwarded to the agent's progress events. Permission level comes
-//! from the tool's annotations (`readOnlyHint`, `destructiveHint`), which are
-//! hints from the server, not guarantees; without them the tool is treated
-//! as executing code.
+//! call are forwarded to the agent's progress events. A call is
+//! read-only when the tool's annotations say so (`readOnlyHint`), which is a
+//! hint from the server, not a guarantee; without it the tool is treated as
+//! acting.
 
 use super::*;
 use crate::tool_report::{ToolBody, ToolReport, ToolStatus};
@@ -85,19 +85,13 @@ impl Tool for McpTool {
     fn description(&self) -> &str {
         &self.description
     }
-    fn permission_level(&self) -> PermissionLevel {
-        let hint = |k: &str| {
-            self.def
-                .annotations
-                .as_ref()
-                .and_then(|a| a.get(k))
-                .and_then(Value::as_bool)
-        };
-        match (hint("readOnlyHint"), hint("destructiveHint")) {
-            (Some(true), _) => PermissionLevel::ReadOnly,
-            (_, Some(true)) => PermissionLevel::Dangerous,
-            _ => PermissionLevel::Execute,
-        }
+    fn is_read_only(&self, _input: &Value, _ctx: &ToolContext) -> bool {
+        self.def
+            .annotations
+            .as_ref()
+            .and_then(|a| a.get("readOnlyHint"))
+            .and_then(Value::as_bool)
+            == Some(true)
     }
     fn category(&self) -> ToolCategory {
         ToolCategory::Mcp

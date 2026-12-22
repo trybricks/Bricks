@@ -92,6 +92,7 @@ pub fn run() {
             commands::app::app_icon_show,
             commands::app::permissions_default_get,
             commands::app::permissions_default_set,
+            commands::app::known_tools,
             commands::app::events_subscribe,
             commands::app::events_unsubscribe,
             commands::web_search::web_search_settings_get,

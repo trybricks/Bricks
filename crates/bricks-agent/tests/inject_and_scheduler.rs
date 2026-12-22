@@ -1,5 +1,5 @@
 //! Integration tests for:
-//! 1. `PermissionLevel::Forbidden` Bash calls denied without asking across ASK, EXECUTE, and CUSTOM.
+//! 1. Catastrophic Bash calls denied without asking across Ask, Run, and Choose.
 //! 2. `Command::Inject` mid-run steering acceptance, rejection cases, and next-turn delivery.
 //! 3. Wave scheduler concurrency (`is_concurrent_safe` parallel waves vs serialized calls and result order).
 
@@ -11,14 +11,14 @@ use bricks_agent::control::scripted::{Reply, Script, ScriptedCatalog, ScriptedPr
 use bricks_agent::control::*;
 use bricks_agent::events::MAX_INJECTED_BYTES;
 use bricks_agent::permission::{
-    CustomRules, PermissionEffect, PermissionEngine, PermissionProfile, PolicyCell, SessionPolicy,
+    ChooseRules, PermissionEngine, PermissionMode, PolicyCell, RuleEffect, SessionPolicy,
 };
 use bricks_agent::{Agent, BricksConfig};
 use bricks_tools::bash::BashTool;
 use bricks_tools::permissions::{
     AllowAll, PermissionDecision, PermissionPolicy, PermissionRequest,
 };
-use bricks_tools::{PermissionLevel, Tool, ToolCategory, ToolContext, ToolResult};
+use bricks_tools::{Tool, ToolCategory, ToolContext, ToolResult};
 use bricks_types::Role;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -101,41 +101,43 @@ async fn open_controller(
     (ctl, events, script)
 }
 
-fn custom(edit: impl FnOnce(&mut CustomRules)) -> SessionPolicy {
-    common::custom(edit)
+fn choose(edit: impl FnOnce(&mut ChooseRules)) -> SessionPolicy {
+    common::choose(edit)
 }
 
-// ─── 1. Forbidden Bash calls denied without asking ───────────────────────────
+// ─── 1. Catastrophic Bash calls denied without asking ───────────────────────────
 
 #[tokio::test]
-async fn forbidden_bash_calls_are_denied_without_asking_in_engine_and_controller() {
+async fn catastrophic_bash_calls_are_denied_without_asking_in_engine_and_controller() {
     let bash = BashTool::default();
-    let forbidden_inputs = [
+    // Harmless should the guard ever let them run: `rm` itself refuses `/`,
+    // and this `dd` copies nothing.
+    let catastrophic_inputs = [
         json!({ "command": "rm -rf /" }),
-        json!({ "command": "sudo ls" }),
+        json!({ "command": "dd if=/dev/null of=/dev/null" }),
     ];
 
     let policies = [
-        ("ASK", SessionPolicy::chosen(PermissionProfile::Ask)),
-        ("EXECUTE", SessionPolicy::chosen(PermissionProfile::Execute)),
+        ("Ask", SessionPolicy::chosen(PermissionMode::Ask)),
+        ("Run", SessionPolicy::chosen(PermissionMode::Run)),
         (
-            "CUSTOM(Bash:Allow)",
-            custom(|c| {
-                c.tools.insert("Bash".into(), PermissionEffect::Allow);
+            "Choose(bash: can)",
+            choose(|c| {
+                c.tools.insert("Bash".into(), RuleEffect::Can);
             }),
         ),
         (
-            "CUSTOM(execute:Allow)",
-            custom(|c| {
-                c.execute = PermissionEffect::Allow;
+            "Choose(execute: can)",
+            choose(|c| {
+                c.execute = RuleEffect::Can;
             }),
         ),
     ];
 
     for (label, policy) in &policies {
-        for input in &forbidden_inputs {
-            let level = bash.permission_level_for(input);
-            assert_eq!(level, PermissionLevel::Forbidden, "{label} {input}");
+        for input in &catastrophic_inputs {
+            let catastrophe = bash.catastrophe_guard(input);
+            assert!(catastrophe.is_some(), "{label} {input}");
 
             let approver = Arc::new(RecordingApprover::default());
             let engine =
@@ -143,7 +145,8 @@ async fn forbidden_bash_calls_are_denied_without_asking_in_engine_and_controller
             let req = PermissionRequest {
                 tool_name: "Bash".into(),
                 tool_input: input.clone(),
-                permission_level: level,
+                is_read_only: false,
+                catastrophe,
                 category: ToolCategory::Shell,
                 description: format!("Run {}", input["command"]),
                 id: "req-1".into(),
@@ -158,20 +161,20 @@ async fn forbidden_bash_calls_are_denied_without_asking_in_engine_and_controller
             );
             assert!(
                 approver.0.lock().is_empty(),
-                "{label} {input}: Forbidden must never prompt the approver"
+                "{label} {input}: Catastrophic must never prompt the approver"
             );
         }
     }
 
-    // End-to-end through Controller for ASK, EXECUTE, and CUSTOM (with Bash: Allow & execute: Allow).
+    // End-to-end through Controller for Ask, Run, and Choose (with Bash: Allow & execute: Allow).
     let controller_policies = [
-        ("ASK", SessionPolicy::chosen(PermissionProfile::Ask)),
-        ("EXECUTE", SessionPolicy::chosen(PermissionProfile::Execute)),
+        ("Ask", SessionPolicy::chosen(PermissionMode::Ask)),
+        ("Run", SessionPolicy::chosen(PermissionMode::Run)),
         (
-            "CUSTOM(Bash:Allow,execute:Allow)",
-            custom(|c| {
-                c.execute = PermissionEffect::Allow;
-                c.tools.insert("Bash".into(), PermissionEffect::Allow);
+            "Choose(bash: can,execute: can)",
+            choose(|c| {
+                c.execute = RuleEffect::Can;
+                c.tools.insert("Bash".into(), RuleEffect::Can);
             }),
         ),
     ];
@@ -183,7 +186,11 @@ async fn forbidden_bash_calls_are_denied_without_asking_in_engine_and_controller
             vec![
                 Reply::tools(vec![
                     ("b1", "Bash", json!({ "command": "rm -rf /" })),
-                    ("b2", "Bash", json!({ "command": "sudo ls" })),
+                    (
+                        "b2",
+                        "Bash",
+                        json!({ "command": "dd if=/dev/null of=/dev/null" }),
+                    ),
                 ]),
                 Reply::text("done"),
             ],
@@ -201,7 +208,7 @@ async fn forbidden_bash_calls_are_denied_without_asking_in_engine_and_controller
         assert!(
             !evs.iter()
                 .any(|e| matches!(e.event, Event::ApprovalRequested { .. })),
-            "{label}: Forbidden must not request approval"
+            "{label}: Catastrophic must not request approval"
         );
 
         let finished: Vec<_> = evs
@@ -223,7 +230,7 @@ async fn forbidden_bash_calls_are_denied_without_asking_in_engine_and_controller
             assert_eq!(
                 executed,
                 Some(false),
-                "{label} {id}: Forbidden command must not execute"
+                "{label} {id}: Catastrophic command must not execute"
             );
         }
         ctl.close().await;
@@ -245,8 +252,8 @@ impl Tool for GateTool {
     fn description(&self) -> &str {
         "Waits for test notification before returning."
     }
-    fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::ReadOnly
+    fn is_read_only(&self, _input: &serde_json::Value, _ctx: &bricks_tools::ToolContext) -> bool {
+        true
     }
     fn input_schema(&self) -> Value {
         json!({ "type": "object" })
@@ -274,7 +281,7 @@ async fn command_inject_steers_active_run_and_reaches_next_model_turn() {
             Reply::tool("g1", "Gate", json!({})),
             Reply::text("steered reply"),
         ],
-        Some(SessionPolicy::chosen(PermissionProfile::Execute)),
+        Some(SessionPolicy::chosen(PermissionMode::Run)),
         Some(factory),
     )
     .await;
@@ -349,7 +356,7 @@ async fn command_dequeue_removes_pending_message_before_next_turn() {
             Reply::tool("g1", "Gate", json!({})),
             Reply::text("normal reply"),
         ],
-        Some(SessionPolicy::chosen(PermissionProfile::Execute)),
+        Some(SessionPolicy::chosen(PermissionMode::Run)),
         Some(factory),
     )
     .await;
@@ -430,7 +437,7 @@ async fn command_inject_rejects_idle_empty_whitespace_and_oversized() {
     let (ctl, mut events, _script) = open_controller(
         &dir,
         vec![Reply::tool("g1", "Gate", json!({})), Reply::text("done")],
-        Some(SessionPolicy::chosen(PermissionProfile::Execute)),
+        Some(SessionPolicy::chosen(PermissionMode::Run)),
         Some(factory),
     )
     .await;
@@ -542,8 +549,8 @@ impl Tool for ConcurrentSafeTool {
     fn description(&self) -> &str {
         "Concurrent-safe test tool"
     }
-    fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::ReadOnly
+    fn is_read_only(&self, _input: &serde_json::Value, _ctx: &bricks_tools::ToolContext) -> bool {
+        true
     }
     fn is_concurrent_safe(&self, _input: &Value) -> bool {
         true
@@ -589,9 +596,6 @@ impl Tool for NonSafeTool {
     }
     fn description(&self) -> &str {
         "Non-concurrent-safe test tool"
-    }
-    fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::Execute
     }
     fn is_concurrent_safe(&self, _input: &Value) -> bool {
         false

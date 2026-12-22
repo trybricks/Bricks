@@ -72,7 +72,7 @@ Changes apply without a restart.
 The model can check and install a skill folder:
 
 * `action: "validate"` with `path`: checks the folder and writes nothing.
-* `action: "install"` with `path`: copies the folder into the store, checks the copy and publishes it. This is the only action that writes, so it asks for write permission.
+* `action: "install"` with `path`: copies the folder into the store, checks the copy and publishes it. This is the only action that writes, so the Ask mode asks first.
 
 After an install, activate the skill with `action: "activate"`.
 
@@ -85,7 +85,7 @@ No project folder is read by default. A project skill reaches the model only if 
 * **Interactive (Desktop)**: Bricks asks once. `/skills` lists what it found. `/skills trust` allows them and `/skills deny` refuses them.
 * **SDK**: `SkillsSetup::trust_project`, `Controller::trust_project_skills(bool)`, or `SkillAccess::decide_project(...)`.
 
-Until a decision is made, nothing from those skills reaches the model. The model cannot approve them, and neither can a repository file. Trust lets the model read the procedures. It approves nothing they describe: `Write`, `Bash`, MCP and the network keep their own approvals.
+Until a decision is made, nothing from those skills reaches the model. The model cannot approve them, and neither can a repository file. Trust lets the model read the procedures. It approves nothing they describe: `Write`, `Bash`, MCP and the web tools still follow the session's permission policy.
 
 ## Activation
 

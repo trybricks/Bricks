@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 
 /// Version of the event and command schema. Incremented on any change a
 /// consumer could notice; documented in `docs/cli.md`.
-pub const SCHEMA_VERSION: u32 = 11;
+pub const SCHEMA_VERSION: u32 = 12;
 
 /// Largest patch an edit event carries for one file. A longer one is cut and
 /// marked (`patch_truncated`).
@@ -986,7 +986,7 @@ mod tests {
 
     #[test]
     fn the_schema_is_up_to_date_and_the_new_fields_are_only_written_when_set() {
-        assert_eq!(SCHEMA_VERSION, 11);
+        assert_eq!(SCHEMA_VERSION, 12);
         let mut w = written(false);
         let v = serde_json::to_value(&w).unwrap();
         assert!(
@@ -1019,7 +1019,7 @@ mod tests {
             },
         };
         let v = serde_json::to_value(&injected).unwrap();
-        assert_eq!(v["schema"], 11);
+        assert_eq!(v["schema"], 12);
         assert_eq!(v["type"], "message_injected");
         assert_eq!(v["id"], "msg_1");
         assert_eq!(v["text"], "steer");
@@ -1028,7 +1028,7 @@ mod tests {
 
         // In v11, message_injected.id is mandatory.
         let missing_id = serde_json::json!({
-            "schema": 11, "session_id": "s", "seq": 2, "at": 0,
+            "schema": 12, "session_id": "s", "seq": 2, "at": 0,
             "type": "message_injected", "text": "steer"
         });
         assert!(serde_json::from_value::<Envelope>(missing_id).is_err());

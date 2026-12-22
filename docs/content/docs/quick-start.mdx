@@ -53,11 +53,11 @@ cd apps/bricks-desktop
 npm run tauri dev
 ```
 
-Open your project folder in Bricks Desktop and start a conversation. Any file change or shell command that needs approval pauses and displays a diff or command preview in the UI before running.
+Open your project folder in Bricks Desktop and start a conversation. In the Ask mode, any file change or shell command that does more than read pauses and displays a diff or command preview in the UI before running.
 
 ## 3. Run an agent from Rust
 
-Add the crate as described in [Installation](/docs/installation). This program asks a question about the project. It gives the agent the coding tool set, and its approver refuses every call the policy asks about, so the agent can read and search but cannot write, run commands or use the web:
+Add the crate as described in [Installation](/docs/installation). This program asks a question about the project. It gives the agent the coding tool set, and its approver refuses every call the policy asks about, so the agent can read and search, on the web too, but cannot write or run commands that act:
 
 ```rust
 use bricks::prelude::*;
@@ -76,7 +76,7 @@ async fn main() -> anyhow::Result<()> {
 }
 ```
 
-`provider_from_config(None, …)` reads `~/.bricks/providers.toml`; pass a path instead of `None` to read another file. With an approver and no profile, the session's policy is ASK: reads run, and a write or a command is asked, then refused by `DenyAll`. `run_with` runs the loop until the model gives a final answer, and returns the answer with its usage and tool calls.
+`provider_from_config(None, …)` reads `~/.bricks/providers.toml`; pass a path instead of `None` to read another file. With an approver and no policy, the session is in the Ask mode: reads run, and a write or a command that acts is asked, then refused by `DenyAll`. `run_with` runs the loop until the model gives a final answer, and returns the answer with its usage and tool calls.
 
 ## 4. Stream the events
 

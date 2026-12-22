@@ -94,7 +94,7 @@ function TimelineEntryComponent({ item, conversation, answer = false }: Timeline
       ) : item.kind === 'approval' ? (
         <ApprovalCard
           approval={item.approval}
-          resolved={item.resolved}
+          refusedBy={item.refusedBy}
           conversation={conversation}
         />
       ) : item.kind === 'edit' ? (

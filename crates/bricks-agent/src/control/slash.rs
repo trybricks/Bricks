@@ -468,8 +468,8 @@ pub const COMMANDS: &[SlashCommand] = &[
         name: "tools",
         aliases: &[],
         args: "",
-        description: "tools available to the agent and their permission level",
-        description_fr: "outils disponibles pour l'agent et leur niveau de permission",
+        description: "tools available to the agent and their permission",
+        description_fr: "outils disponibles pour l'agent et leur permission",
         build: |_| present(Present::Tools),
     },
     SlashCommand {

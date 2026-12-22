@@ -8,7 +8,7 @@ use bricks_agent::Agent;
 use bricks_agent::events::AgentEvent;
 use bricks_provider::{CompletionRequest, CompletionStream, Provider};
 use bricks_tools::permissions::AllowAll;
-use bricks_tools::{PermissionLevel, Tool, ToolContext, ToolResult};
+use bricks_tools::{Tool, ToolContext, ToolResult};
 use bricks_types::*;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -120,8 +120,8 @@ impl Tool for Probe {
     fn description(&self) -> &str {
         "answers with its number"
     }
-    fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::ReadOnly
+    fn is_read_only(&self, _input: &serde_json::Value, _ctx: &bricks_tools::ToolContext) -> bool {
+        true
     }
     fn input_schema(&self) -> Value {
         json!({"type": "object", "properties": {"n": {"type": "integer"}}})
@@ -346,8 +346,12 @@ async fn hitting_concurrency_cap_during_stream_does_not_permanently_block_early_
         fn description(&self) -> &str {
             "blocks first 8 calls, marks 10th"
         }
-        fn permission_level(&self) -> PermissionLevel {
-            PermissionLevel::ReadOnly
+        fn is_read_only(
+            &self,
+            _input: &serde_json::Value,
+            _ctx: &bricks_tools::ToolContext,
+        ) -> bool {
+            true
         }
         fn input_schema(&self) -> Value {
             json!({"type": "object", "properties": {"n": {"type": "integer"}}})

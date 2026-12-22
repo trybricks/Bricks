@@ -255,8 +255,8 @@ fn main() {
         };
         let tool = bricks::tools::skill_tool::SkillTool::new();
         check!(
-            "read-only permission level",
-            tool.permission_level() == PermissionLevel::ReadOnly
+            "listing skills only reads",
+            tool.is_read_only(&serde_json::json!({"action": "list"}), &ctx)
         );
         let r = rt.block_on(tool.execute(serde_json::json!({"skill": "list"}), &ctx));
         check!(

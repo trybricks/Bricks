@@ -8,7 +8,7 @@ mod common;
 use bricks_agent::BricksConfig;
 use bricks_agent::control::scripted::{Reply, Script, ScriptedCatalog};
 use bricks_agent::control::*;
-use bricks_agent::permission::{PermissionEffect, PermissionProfile, SessionPolicy};
+use bricks_agent::permission::{PermissionMode, RuleEffect, SessionPolicy};
 use serde_json::json;
 use std::time::Duration;
 
@@ -52,15 +52,15 @@ async fn run(dir: &std::path::Path, replies: Vec<Reply>, policy: SessionPolicy) 
     }
 }
 
-/// A CUSTOM policy where writes run without asking.
-fn writes_with(effect: PermissionEffect) -> SessionPolicy {
-    let mut policy = SessionPolicy::chosen(PermissionProfile::Custom);
-    policy.custom.write = effect;
+/// A Choose policy where writes run without asking.
+fn writes_with(effect: RuleEffect) -> SessionPolicy {
+    let mut policy = SessionPolicy::chosen(PermissionMode::Choose);
+    policy.rules.write = effect;
     policy
 }
 
 fn allow_writes() -> SessionPolicy {
-    writes_with(PermissionEffect::Allow)
+    writes_with(RuleEffect::Can)
 }
 
 /// `(tool_call_id, [(path, added, removed)])`.
@@ -144,7 +144,7 @@ async fn refusals_denials_and_failures_report_nothing() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("a_file"), "x").unwrap();
     // Denied by the policy (nobody to ask): previewed, never written.
-    let deny = writes_with(PermissionEffect::Deny);
+    let deny = writes_with(RuleEffect::Cannot);
     let evs = run(
         dir.path(),
         vec![

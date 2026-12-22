@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import type { HistoryMessage } from '../../src/lib/ipc/client';
 import { summarizeInput } from '../../src/lib/features/conversation/format';
-import { approvalTrace, toolLineState } from '../../src/lib/features/conversation/timeline/toolLine';
+import { refusalTrace, toolLineState } from '../../src/lib/features/conversation/timeline/toolLine';
 import { Conversation, type ToolItem } from '../../src/lib/state/conversation';
 import { EnvelopeFeed, PROJECT_ID, T0, openedSession } from './fixtures';
 
@@ -115,12 +115,12 @@ describe('the call of an edit tool in the timeline', () => {
 	});
 });
 
-describe('the approval trace of the edit tools', () => {
+describe('the refusal trace of the edit tools', () => {
 	it('names an Edit as the approval gave it', () => {
-		expect(approvalTrace('Edit', { decision: 'allow', by: 'user' })).toBe('Autorisé · Edit · par vous');
+		expect(refusalTrace('Edit', 'user')).toBe('Refusé · Edit · par vous');
 	});
 
 	it('names a MultiEdit as the approval gave it, without renaming it', () => {
-		expect(approvalTrace('MultiEdit', { decision: 'deny', by: 'user' })).toBe('Refusé · MultiEdit · par vous');
+		expect(refusalTrace('MultiEdit', 'user')).toBe('Refusé · MultiEdit · par vous');
 	});
 });

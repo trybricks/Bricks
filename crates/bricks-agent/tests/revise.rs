@@ -35,7 +35,7 @@ async fn open(replies: Vec<Reply>) -> Env {
     cfg.permissions = Some(common::default_store(
         dir.path(),
         &bricks_agent::permission::SessionPolicy::chosen(
-            bricks_agent::permission::PermissionProfile::Execute,
+            bricks_agent::permission::PermissionMode::Run,
         ),
     ));
     let (ctl, events) = Controller::open(

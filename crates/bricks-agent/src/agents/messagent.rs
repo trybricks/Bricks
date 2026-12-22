@@ -15,7 +15,7 @@ use super::runtime::{AgentRuntime, RuntimeHandle};
 use super::tool::viewer;
 use crate::events::{InjectRefusal, MAX_INJECTED_BYTES, MAX_PENDING_MESSAGES};
 use async_trait::async_trait;
-use bricks_tools::{PermissionLevel, Tool, ToolCategory, ToolContext, ToolResult};
+use bricks_tools::{Tool, ToolCategory, ToolContext, ToolResult};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -424,8 +424,8 @@ impl Tool for MessagentTool {
          acknowledgement without content."
     }
 
-    fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::ReadOnly
+    fn is_read_only(&self, _input: &Value, _ctx: &ToolContext) -> bool {
+        true
     }
 
     fn category(&self) -> ToolCategory {

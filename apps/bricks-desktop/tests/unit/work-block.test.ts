@@ -17,7 +17,7 @@ const APPROVAL: ApprovalRequest = {
 	approval_id: 'ap-1',
 	tool_call_id: 'tc-9',
 	tool: 'Bash',
-	level: 'execute',
+	is_read_only: false,
 	description: 'Lancer les tests',
 	input: { command: 'npm test' },
 	preview: null,

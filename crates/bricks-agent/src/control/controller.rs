@@ -18,11 +18,12 @@ use super::protocol::*;
 use super::queue::EventQueue;
 use super::session::{SessionMeta, SessionScope, SessionSummary};
 use crate::events::AgentEvent;
-use crate::permission::{PermissionStore, PolicyCell, SessionPolicy};
+use crate::permission::{PermissionStore, PolicyCell, SessionPolicy, ToolGroup};
 use crate::{Agent, BricksConfig, CompactReason};
 use bricks_memory::{JsonlMemory, LongTermMemory, Memory};
 use bricks_provider::Provider;
 use bricks_tools::Tool;
+use bricks_tools::permissions::CallFacts;
 use bricks_types::{BricksError, Message, Usage};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -233,12 +234,17 @@ impl SkillsSetup {
 
 /// The permission policy of session `id`: the one stored with it, else the
 /// default for new sessions (stored with it at once, so a later change of
-/// the default leaves it alone). An unreadable stored policy is an error:
-/// the session does not open with a policy nobody chose.
+/// the default leaves it alone). An unreadable stored policy counts as none
+/// chosen: the session opens and asks, until a person chooses again.
 fn session_permissions(cfg: &EngineConfig, id: &str) -> Result<PolicyCell, String> {
     let dir = files_dir(cfg, id);
-    if let Some(stored) = crate::permission::load_session_policy(&dir)? {
-        return Ok(PolicyCell::new(stored.policy, stored.revision));
+    match crate::permission::load_session_policy(&dir) {
+        Ok(Some(stored)) => return Ok(PolicyCell::new(stored.policy, stored.revision)),
+        Ok(None) => {}
+        Err(e) => {
+            tracing::warn!("{e}; the session opens with no permission mode chosen");
+            return Ok(PolicyCell::new(SessionPolicy::unchosen(), 0));
+        }
     }
     let policy = cfg
         .permissions
@@ -405,9 +411,10 @@ pub struct Snapshot {
 pub struct ToolInfo {
     pub name: String,
     pub description: String,
-    pub level: String,
-    /// What the session's policy decides for this tool at its declared
-    /// level (an action may declare another level for some inputs).
+    /// The group whose rule it follows in the Choose mode.
+    pub group: ToolGroup,
+    /// What the session's policy decides for a call without input (an action
+    /// of the tool may read or act, and be decided otherwise).
     pub verdict: crate::permission::PermissionVerdict,
 }
 
@@ -1000,14 +1007,19 @@ impl Controller {
 
     pub fn tools(&self) -> Vec<ToolInfo> {
         let cell = self.inner.permissions.read().clone();
-        self.agent()
+        let agent = self.agent();
+        let ctx = agent.tool_context_with(agent.permission_policy.clone());
+        agent
             .tool_list()
             .iter()
-            .map(|t| ToolInfo {
-                name: t.name().to_string(),
-                description: t.description().to_string(),
-                level: format!("{:?}", t.permission_level()).to_lowercase(),
-                verdict: cell.verdict(t.name(), t.permission_level(), t.category()),
+            .map(|t| {
+                let reads = t.is_read_only(&serde_json::json!({}), &ctx);
+                ToolInfo {
+                    name: t.name().to_string(),
+                    description: t.description().to_string(),
+                    group: ToolGroup::of(t.category(), reads),
+                    verdict: cell.verdict(&CallFacts::of_tool(t.name(), t.category(), reads)),
+                }
             })
             .collect()
     }
@@ -1102,12 +1114,19 @@ impl Controller {
         let id = self.inner.meta.lock().id.clone();
         let cell = self.inner.permissions.read().clone();
         let dir = files_dir(&self.inner.cfg, &id);
+        let launch = CallFacts::of_tool(
+            crate::permission::DELEGATION_TOOL,
+            bricks_tools::ToolCategory::Orchestration,
+            false,
+        );
+        let before = cell.verdict(&launch).effect;
         let revision = cell.set_saved(policy.clone(), |policy, revision| {
             crate::permission::save_session_policy(&dir, policy, revision)
         })?;
-        // Delegation withdrawn: the running sub-agents stop; their work,
-        // partial results and ChangeSets are kept.
-        if policy.delegation().is_err()
+        // Launching sub-agents became stricter: the running ones, launched
+        // under the looser rule, stop; their work, partial results and
+        // ChangeSets are kept.
+        if policy.effect(&launch).0 > before
             && let Some(sp) = self.inner.spawner.read().clone()
         {
             let rt = sp.runtime();
@@ -2722,8 +2741,7 @@ async fn translate(
                 changeset_id: None,
             },
             // Internal or reported otherwise (`run_finished`, `usage`).
-            AgentEvent::ToolPermissionCheck { .. }
-            | AgentEvent::PermissionRequired(_)
+            AgentEvent::PermissionRequired(_)
             | AgentEvent::TurnStart { .. }
             | AgentEvent::ModelRequestStart { .. }
             | AgentEvent::ModelResponseStart { .. }

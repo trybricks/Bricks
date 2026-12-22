@@ -1,15 +1,15 @@
 // The first choice of permissions, above the composer, while the conversation's
-// policy is not chosen. The choice applies to this conversation and becomes the
-// one new conversations start from. CUSTOM opens the configuration to edit it.
+// policy is not chosen. The choice applies to this conversation, and to new ones when no
+// default is chosen yet. Choose opens the configuration to edit its rules.
 import { useState } from 'react'
 import { t, useLanguage } from '$lib/i18n/i18n'
 import { ShieldQuestionIcon } from 'lucide-react'
 import { Button } from '$lib/components/ui/button'
-import type { PermissionProfile } from '$lib/ipc/engine'
+import type { PermissionMode } from '$lib/ipc/engine'
 import { app } from '$lib/state/app'
 import { useConversation, type Conversation } from '$lib/state/conversation'
 import { ui } from '$lib/state/ui'
-import { PROFILE_OPTIONS, withProfile } from './policy'
+import { MODE_OPTIONS, withMode } from './policy'
 
 export interface PermissionChoiceProps {
   conversation: Conversation | null
@@ -24,13 +24,13 @@ export function PermissionChoice({ conversation }: PermissionChoiceProps) {
 
   if (!conversation || !policy || policy.chosen) return null
 
-  async function choose(profile: PermissionProfile) {
+  async function choose(mode: PermissionMode) {
     if (!conversation || !policy || sending) return
     setSending(true)
-    const err = await app.setPermissions(conversation.sessionId, withProfile(policy, profile), true)
+    const err = await app.setPermissions(conversation.sessionId, withMode(policy, mode), true)
     setRefusal(err)
     setSending(false)
-    if (!err && profile === 'custom') ui.open('config')
+    if (!err && mode === 'choose') ui.open('config')
   }
 
   return (
@@ -43,7 +43,7 @@ export function PermissionChoice({ conversation }: PermissionChoiceProps) {
         {t('common.permissions')}
       </h2>
       <div className="flex flex-wrap gap-1.5">
-        {PROFILE_OPTIONS.map((option) => (
+        {MODE_OPTIONS.map((option) => (
           <Button
             key={option.value}
             size="sm"
@@ -52,7 +52,11 @@ export function PermissionChoice({ conversation }: PermissionChoiceProps) {
             title={option.detail}
             onClick={() => void choose(option.value)}
           >
+            <option.icon aria-hidden="true" />
             {option.label}
+            {option.recommended && (
+              <span className="font-normal text-muted-foreground">{t('permissions.recommended')}</span>
+            )}
           </Button>
         ))}
       </div>

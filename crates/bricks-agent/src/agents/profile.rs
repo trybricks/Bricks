@@ -6,7 +6,7 @@
 //! description: Read-only exploration and planning sub-agent.
 //! model: inherit          # inherit | provider/model
 //! effort: inherit         # optional reasoning effort (low | medium | high | inherit | ...)
-//! permissions: inherit    # inherit | read_only | ask | execute
+//! permissions: inherit    # inherit | read_only | ask | run
 //! tools:                  # inherit | { allow: [...] } | { deny: [...] }
 //!   deny:
 //!     - Write
@@ -184,7 +184,7 @@ pub enum ProfilePermissions {
     Inherit,
     ReadOnly,
     Ask,
-    Execute,
+    Run,
 }
 
 impl ProfilePermissions {
@@ -193,9 +193,9 @@ impl ProfilePermissions {
             "inherit" => Ok(Self::Inherit),
             "read_only" | "readonly" | "read-only" => Ok(Self::ReadOnly),
             "ask" => Ok(Self::Ask),
-            "execute" => Ok(Self::Execute),
+            "run" => Ok(Self::Run),
             other => Err(format!(
-                "permissions `{other}`: expected `inherit`, `read_only`, `ask`, or `execute`"
+                "permissions `{other}`: expected `inherit`, `read_only`, `ask`, or `run`"
             )),
         }
     }
@@ -205,7 +205,7 @@ impl ProfilePermissions {
             Self::Inherit => "inherit",
             Self::ReadOnly => "read_only",
             Self::Ask => "ask",
-            Self::Execute => "execute",
+            Self::Run => "run",
         }
     }
 }
@@ -719,7 +719,7 @@ mod tests {
             ("inherit", ProfilePermissions::Inherit),
             ("read_only", ProfilePermissions::ReadOnly),
             ("ask", ProfilePermissions::Ask),
-            ("execute", ProfilePermissions::Execute),
+            ("run", ProfilePermissions::Run),
         ] {
             let p = parse_profile(
                 &format!("---\nname: a\ndescription: d\npermissions: {raw}\n---\n"),

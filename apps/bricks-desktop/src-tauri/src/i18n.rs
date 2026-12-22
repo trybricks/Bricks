@@ -213,7 +213,6 @@ messages! {
     UNKNOWN: "unknown", "inconnue";
     UNKNOWN_AGENT_IN_THIS_CONVERSATION: "unknown agent in this conversation", "agent inconnu dans cette conversation";
     UNKNOWN_ISOLATION_MODE: "unknown isolation mode: `{other}`", "mode d'isolation inconnu : `{other}`";
-    UNKNOWN_PERMISSION_LEVEL: "unknown permission level: {level}", "niveau de permission inconnu : {level}";
     UNSUPPORTED_FORMAT_UTF_8_TEXT_PNG: "unsupported format: {what} (UTF-8 text, documents, PNG, JPEG, GIF or WebP only)", "format non pris en charge : {what} (texte UTF-8, documents, PNG, JPEG, GIF ou WebP seulement)";
     WRITING_THE_DIAGRAM: "writing the diagram", "écriture du diagramme";
     WRITING_THE_IMAGE: "writing the image", "écriture de l'image";

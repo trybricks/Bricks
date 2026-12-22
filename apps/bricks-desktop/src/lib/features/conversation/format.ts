@@ -1,6 +1,6 @@
 // Display helpers for the conversation timeline. Pure functions only.
 import { t, numberFormat } from '$lib/i18n/i18n'
-import type { ChangeKind, Decision, DecidedBy, RunOutcome, Termination } from '$lib/ipc/engine'
+import type { ChangeKind, DecidedBy, RunOutcome, Termination } from '$lib/ipc/engine'
 
 const decimalFormat = numberFormat({ maximumFractionDigits: 1 })
 const integerFormat = numberFormat()
@@ -16,11 +16,6 @@ export const OUTCOME_LABEL: Record<RunOutcome, string> = {
   get incomplete() { return t('common.incomplete') },
   get failed() { return t('common.failed') },
   get cancelled() { return t('common.cancelled') },
-}
-
-export const DECISION_LABEL: Record<Decision, string> = {
-  get allow() { return t('common.allowed') },
-  get deny() { return t('common.refused2') },
 }
 
 export const DECIDED_BY_LABEL: Record<DecidedBy, string> = {

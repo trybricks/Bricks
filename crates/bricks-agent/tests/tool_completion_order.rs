@@ -10,7 +10,7 @@ use bricks_agent::events::AgentEvent;
 use bricks_provider::{CompletionRequest, CompletionStream, Provider};
 use bricks_tools::permissions::{AllowAll, DenyAll};
 use bricks_tools::preview::{ChangeKind, ChangePreview, FileChange};
-use bricks_tools::{PermissionLevel, Tool, ToolContext, ToolResult};
+use bricks_tools::{Tool, ToolContext, ToolResult};
 use bricks_types::*;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -135,8 +135,8 @@ impl Tool for Slow {
     fn description(&self) -> &str {
         "waits for its gate"
     }
-    fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::ReadOnly
+    fn is_read_only(&self, _input: &serde_json::Value, _ctx: &bricks_tools::ToolContext) -> bool {
+        true
     }
     fn input_schema(&self) -> Value {
         json!({"type": "object", "properties": {"n": {"type": "integer"}}})
@@ -160,8 +160,8 @@ impl Tool for Fast {
     fn description(&self) -> &str {
         "answers at once"
     }
-    fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::ReadOnly
+    fn is_read_only(&self, _input: &serde_json::Value, _ctx: &bricks_tools::ToolContext) -> bool {
+        true
     }
     fn input_schema(&self) -> Value {
         json!({"type": "object", "properties": {"n": {"type": "integer"}, "fail": {"type": "boolean"}}})
@@ -185,9 +185,6 @@ impl Tool for Make {
     }
     fn description(&self) -> &str {
         "creates a file"
-    }
-    fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::Write
     }
     fn input_schema(&self) -> Value {
         json!({"type": "object", "properties": {"path": {"type": "string"}}})

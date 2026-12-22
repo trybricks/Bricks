@@ -74,7 +74,7 @@ The version is fixed when the connection opens. The two are never mixed on one c
 ## What Bricks declares and allows
 
 * Bricks declares no client capability: no sampling, no elicitation, no roots. A server that asks for such input gets a clean refusal (`McpError::InputNotSupported`).
-* An MCP tool's permission level comes from the server's hints: `readOnlyHint` means read-only, `destructiveHint` means dangerous, anything else means execute. These are hints, not guarantees. Every call goes through the agent's permission policy like any other tool.
+* An MCP tool counts as read-only when the server announces `readOnlyHint: true`. Any other tool counts as an action, and no other hint changes the decision. This is a hint, not a guarantee. Every call goes through the session's permission policy like any other tool.
 
 ## Calls
 

@@ -469,7 +469,7 @@ export function ConversationTimeline({ conversation }: ConversationTimelineProps
   function announcementFor(item: TimelineItem): string | null {
     switch (item.kind) {
       case 'approval':
-        return item.resolved ? null : t('conversation.approvalRequested', { tool: item.approval.tool })
+        return item.refusedBy ? null : t('conversation.approvalRequested', { tool: item.approval.tool })
       case 'question':
         return item.outcome ? null : t('conversation.question', { question: item.question.question })
       case 'run_end': {

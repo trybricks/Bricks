@@ -10,7 +10,7 @@ mod common;
 
 use bricks_agent::BricksConfig;
 use bricks_agent::control::*;
-use bricks_agent::permission::{PermissionProfile, SessionPolicy};
+use bricks_agent::permission::{PermissionMode, SessionPolicy};
 use bricks_provider::ProviderRegistry;
 use serde_json::Value;
 use std::io::{Read, Write};
@@ -250,7 +250,7 @@ async fn open(answers: Vec<Answer>) -> Env {
     );
     cfg.permissions = Some(common::default_store(
         dir.path(),
-        &SessionPolicy::chosen(PermissionProfile::Execute),
+        &SessionPolicy::chosen(PermissionMode::Run),
     ));
     let (ctl, mut events) = Controller::open(
         cfg,

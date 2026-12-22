@@ -11,11 +11,9 @@ use crate::engine::AppState;
 use crate::engine::live::{OpenSession, session_item};
 use crate::i18n::{msg, tr};
 use crate::services::conversations::{item_from_summary, path_text};
-use crate::services::{error, io_error, join_error, not_found, shutdown_guard};
+use crate::services::{io_error, join_error, not_found, shutdown_guard};
 use bricks_agent::control::{Controller, Snapshot, list_sessions};
-use bricks_agent::permission::PermissionEffect;
 use bricks_agent::{Agent, BricksConfig};
-use bricks_tools::PermissionLevel;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,27 +29,22 @@ pub(crate) fn open_or_not_found(state: &AppState, session_id: &str) -> IpcResult
         .ok_or_else(|| not_found(tr!(msg::THIS_CONVERSATION_ISNT_OPEN)))
 }
 
-/// Tools of an open session with the decision each one gets: the verdict of
-/// the session's permission engine, taken on the level the tool declares.
-pub(crate) fn tools_of(controller: &Controller) -> IpcResult<Vec<SessionToolInfo>> {
-    let mut out = Vec::new();
-    for info in controller.tools() {
-        let level = permission_level(&info.level).ok_or_else(|| {
-            error(
-                IpcErrorCode::Internal,
-                tr!(msg::UNKNOWN_PERMISSION_LEVEL, level = info.level),
-            )
-        })?;
-        out.push(SessionToolInfo {
+/// Tools of an open session with the decision each one gets from the
+/// session's permission engine.
+pub(crate) fn tools_of(controller: &Controller) -> Vec<SessionToolInfo> {
+    let mut out: Vec<SessionToolInfo> = controller
+        .tools()
+        .into_iter()
+        .map(|info| SessionToolInfo {
             name: info.name,
             description: first_line(&info.description),
-            level: level_name(level).to_string(),
-            decision: effect_name(info.verdict.effect).to_string(),
+            group: info.group,
+            decision: info.verdict.effect,
             reason: info.verdict.reason,
-        });
-    }
+        })
+        .collect();
     out.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(out)
+    out
 }
 
 /// The MCP servers of the session with the state the engine reports.
@@ -125,14 +118,14 @@ pub(crate) async fn locate_of(state: &AppState, session_id: &str) -> IpcResult<S
 
 // ─── Tauri commands ──────────────────────────────────────────────────────────
 
-/// Tools available to an open session, with their level and decision.
+/// Tools available to an open session, with their group and decision.
 #[tauri::command]
 pub async fn session_tools(
     state: State<'_, AppState>,
     session_id: String,
 ) -> IpcResult<Vec<SessionToolInfo>> {
     let entry = open_or_not_found(&state, &session_id)?;
-    tools_of(&entry.controller)
+    Ok(tools_of(&entry.controller))
 }
 
 /// MCP servers of an open session and their state (empty when none).
@@ -208,40 +201,6 @@ pub async fn app_request_quit(app: tauri::AppHandle) -> IpcResult<()> {
 fn claim_quit(flag: &AtomicBool) -> bool {
     flag.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .is_ok()
-}
-
-/// The wire name of a permission level (as the engine's approval events).
-fn level_name(level: PermissionLevel) -> &'static str {
-    match level {
-        PermissionLevel::None => "none",
-        PermissionLevel::ReadOnly => "read_only",
-        PermissionLevel::Write => "write",
-        PermissionLevel::Execute => "execute",
-        PermissionLevel::Dangerous => "dangerous",
-        PermissionLevel::Forbidden => "forbidden",
-    }
-}
-
-/// A level as `Controller::tools` names it (`format!("{:?}")`, lowercased),
-/// or as the approval events name it.
-fn permission_level(name: &str) -> Option<PermissionLevel> {
-    Some(match name {
-        "none" => PermissionLevel::None,
-        "readonly" | "read_only" => PermissionLevel::ReadOnly,
-        "write" => PermissionLevel::Write,
-        "execute" => PermissionLevel::Execute,
-        "dangerous" => PermissionLevel::Dangerous,
-        "forbidden" => PermissionLevel::Forbidden,
-        _ => return None,
-    })
-}
-
-fn effect_name(effect: PermissionEffect) -> &'static str {
-    match effect {
-        PermissionEffect::Allow => "allow",
-        PermissionEffect::Ask => "ask",
-        PermissionEffect::Deny => "deny",
-    }
 }
 
 /// The first line of a description, bounded.
@@ -382,7 +341,9 @@ mod tests {
     use crate::contract::OpenSessionRequest;
     use bricks_agent::control::scripted::{Reply, Script, ScriptedCatalog};
     use bricks_agent::control::{Command, EngineConfig, OpenOptions, Prompt, SessionChoice};
-    use bricks_agent::permission::{CustomRules, PermissionProfile, SessionPolicy};
+    use bricks_agent::permission::{
+        ChooseRules, PermissionMode, RuleEffect, SessionPolicy, ToolGroup,
+    };
     use bricks_provider::ProviderRegistry;
     use std::time::Duration;
 
@@ -476,9 +437,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tools_carry_the_levels_and_the_verdicts_of_the_session_policy() {
+    async fn tools_carry_their_group_and_the_verdict_of_the_session_policy() {
         let fx = fixture();
-        // Not chosen yet: reading is allowed, the rest is asked. The old
+        // Not chosen yet: reading runs, the rest is requested. The old
         // `permissions` section is not applied.
         let ctl = scripted(
             &fx,
@@ -487,7 +448,7 @@ mod tests {
             false,
         )
         .await;
-        let tools = tools_of(&ctl).unwrap();
+        let tools = tools_of(&ctl);
         assert!(tools.len() > 5, "the session's tools are listed");
         assert!(
             tools.windows(2).all(|w| w[0].name <= w[1].name),
@@ -495,18 +456,18 @@ mod tests {
         );
         let read = tool(&tools, "Read");
         assert_eq!(
-            (read.level.as_str(), read.decision.as_str()),
-            ("read_only", "allow")
+            (read.group, read.decision),
+            (ToolGroup::Read, RuleEffect::Can)
         );
         let edit = tool(&tools, "Edit");
         assert_eq!(
-            (edit.level.as_str(), edit.decision.as_str()),
-            ("write", "ask")
+            (edit.group, edit.decision),
+            (ToolGroup::Write, RuleEffect::Request)
         );
         let bash = tool(&tools, "Bash");
         assert_eq!(
-            (bash.level.as_str(), bash.decision.as_str()),
-            ("execute", "ask")
+            (bash.group, bash.decision),
+            (ToolGroup::Execute, RuleEffect::Request)
         );
         assert!(
             tools.iter().all(|t| !t.reason.is_empty()),
@@ -519,23 +480,20 @@ mod tests {
         let info = config_of(&ctl, None).await.unwrap();
         assert!(!info.permission_policy.chosen);
 
-        // CUSTOM: writes allowed, Bash refused by its own rule.
-        let mut custom = SessionPolicy::chosen(PermissionProfile::Custom);
-        custom.custom = CustomRules {
-            write: PermissionEffect::Allow,
-            ..CustomRules::default()
+        // Choose: writes run, Bash is refused by its own rule.
+        let mut policy = SessionPolicy::chosen(PermissionMode::Choose);
+        policy.rules = ChooseRules {
+            write: RuleEffect::Can,
+            tools: [("bash".to_string(), RuleEffect::Cannot)].into(),
+            ..ChooseRules::default()
         };
-        custom
-            .custom
-            .tools
-            .insert("Bash".into(), PermissionEffect::Deny);
-        ctl.set_permission_policy(custom).unwrap();
-        let tools = tools_of(&ctl).unwrap();
-        assert_eq!(tool(&tools, "Edit").decision, "allow");
-        assert_eq!(tool(&tools, "Bash").decision, "deny");
-        assert_eq!(tool(&tools, "Read").decision, "allow");
+        ctl.set_permission_policy(policy).unwrap();
+        let tools = tools_of(&ctl);
+        assert_eq!(tool(&tools, "Edit").decision, RuleEffect::Can);
+        assert_eq!(tool(&tools, "Bash").decision, RuleEffect::Cannot);
+        assert_eq!(tool(&tools, "Read").decision, RuleEffect::Can);
         let info = config_of(&ctl, None).await.unwrap();
-        assert_eq!(info.permission_policy.profile, PermissionProfile::Custom);
+        assert_eq!(info.permission_policy.mode, PermissionMode::Choose);
         assert_eq!(info.permission_revision, 1);
         ctl.close().await;
     }
@@ -545,21 +503,17 @@ mod tests {
         let fx = fixture();
         let ctl = scripted(&fx, "", Script::new(vec![]), true).await;
         ctl.send(Command::SetPermissionPolicy {
-            policy: SessionPolicy::chosen(PermissionProfile::Execute),
+            policy: SessionPolicy::chosen(PermissionMode::Run),
         })
         .unwrap();
         eventually("the policy to change", || {
             ctl.snapshot().permission_revision == 1
         })
         .await;
-        let tools = tools_of(&ctl).unwrap();
-        assert!(
-            tools
-                .iter()
-                .all(|t| t.decision == "allow" || t.level == "forbidden")
-        );
+        let tools = tools_of(&ctl);
+        assert!(tools.iter().all(|t| t.decision == RuleEffect::Can));
         let info = config_of(&ctl, None).await.unwrap();
-        assert_eq!(info.permission_policy.profile, PermissionProfile::Execute);
+        assert_eq!(info.permission_policy.mode, PermissionMode::Run);
         ctl.close().await;
     }
 
@@ -780,21 +734,7 @@ mod tests {
     }
 
     #[test]
-    fn levels_and_decisions_have_the_engine_names() {
-        for (name, level) in [
-            ("none", PermissionLevel::None),
-            ("readonly", PermissionLevel::ReadOnly),
-            ("read_only", PermissionLevel::ReadOnly),
-            ("write", PermissionLevel::Write),
-            ("execute", PermissionLevel::Execute),
-            ("dangerous", PermissionLevel::Dangerous),
-            ("forbidden", PermissionLevel::Forbidden),
-        ] {
-            assert_eq!(permission_level(name), Some(level), "{name}");
-        }
-        assert_eq!(permission_level("inconnu"), None);
-        assert_eq!(level_name(PermissionLevel::ReadOnly), "read_only");
-        assert_eq!(effect_name(PermissionEffect::Deny), "deny");
+    fn selections_and_descriptions_are_cut_for_the_table() {
         assert_eq!(split_selection("p/m/v2"), ("p", "m/v2"));
         assert_eq!(split_selection("seul"), ("", "seul"));
         assert!(first_line(&"x".repeat(1000)).ends_with('…'));

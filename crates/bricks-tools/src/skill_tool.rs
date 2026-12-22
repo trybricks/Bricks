@@ -94,6 +94,11 @@ fn store_error(e: &StoreError) -> ToolResult {
     ToolResult::error(format!("{e}.{fix}")).with_metadata(meta)
 }
 
+/// Installing writes in the store; every other action only reads.
+fn installs(input: &Value) -> bool {
+    input.get("action").and_then(Value::as_str).map(str::trim) == Some("install")
+}
+
 #[async_trait]
 impl Tool for SkillTool {
     fn name(&self) -> &str {
@@ -104,20 +109,12 @@ impl Tool for SkillTool {
         "Manage skills: list, activate (read instructions), resource (locate files), validate a folder, or install a checked copy in Bricks. Activation runs nothing and grants no permission."
     }
 
-    fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::ReadOnly
-    }
-
-    /// Installing writes in the store; every other action only reads.
-    fn permission_level_for(&self, input: &Value) -> PermissionLevel {
-        match input.get("action").and_then(Value::as_str).map(str::trim) {
-            Some("install") => PermissionLevel::Write,
-            _ => PermissionLevel::ReadOnly,
-        }
+    fn is_read_only(&self, input: &Value, _ctx: &ToolContext) -> bool {
+        !installs(input)
     }
 
     fn is_concurrent_safe(&self, input: &Value) -> bool {
-        self.permission_level_for(input) != PermissionLevel::Write
+        !installs(input)
     }
 
     fn category(&self) -> ToolCategory {

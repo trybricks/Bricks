@@ -29,7 +29,7 @@ async fn main() -> anyhow::Result<()> {
     let output = Agent::builder()
         .provider(provider_from_config(None, "my-provider/my-model")?) // ~/.bricks/providers.toml
         .tools(bricks::tools::coding())                                 // files, shell, web
-        .permission_policy(AllowAll)                                    // approves every tool call
+        .permission_policy(AllowAll)                                    // approves every call it is asked about
         .run_with("Count the number of .rs files in this directory")
         .await?;
 
@@ -60,7 +60,7 @@ cargo run
 ## Next Steps
 
 - [Providers](02-providers.md): configure providers, models, and API keys
-- [Tools](03-tools.md): built-in tool sets, permission levels, and custom tools
+- [Tools](03-tools.md): built-in tool sets, permissions, and custom tools
 - [Agent Lifecycle](04-agent-lifecycle.md): how the agent loop runs and compacts history
 - [Events & Streaming](05-events-streaming.md): callbacks, broadcast channels, streams, and reporters
 - [Memory](06-memory.md): session transcripts and long-term notes kept as Markdown

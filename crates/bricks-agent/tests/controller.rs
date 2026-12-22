@@ -6,7 +6,7 @@ mod common;
 use bricks_agent::BricksConfig;
 use bricks_agent::control::scripted::{Reply, Script, ScriptedCatalog};
 use bricks_agent::control::*;
-use bricks_agent::permission::{PermissionProfile, SessionPolicy};
+use bricks_agent::permission::{PermissionMode, SessionPolicy};
 use serde_json::json;
 use std::path::Path;
 use std::sync::Arc;
@@ -452,7 +452,7 @@ async fn without_anyone_to_ask_the_run_stops_with_an_explicit_result() {
     let mut env = open_with(
         vec![write_call(&target, "x"), Reply::text("fait")],
         false,
-        Some(SessionPolicy::chosen(PermissionProfile::Execute)),
+        Some(SessionPolicy::chosen(PermissionMode::Run)),
         64,
     )
     .await;
@@ -873,7 +873,7 @@ async fn engine_config_shell_prepend_path_wins_over_extra_path_and_process_path(
     cfg.permissions = Some(common::default_store(
         dir.path(),
         &bricks_agent::permission::SessionPolicy::chosen(
-            bricks_agent::permission::PermissionProfile::Execute,
+            bricks_agent::permission::PermissionMode::Run,
         ),
     ));
     cfg.shell_prepend_path = vec![bundled.path().to_path_buf()];
@@ -919,7 +919,7 @@ async fn background_job_completes_within_single_run_without_user_message_bubble(
             Reply::text("Background job finished and observed."),
         ],
         false,
-        Some(SessionPolicy::chosen(PermissionProfile::Execute)),
+        Some(SessionPolicy::chosen(PermissionMode::Run)),
         64,
     )
     .await;
@@ -1006,7 +1006,7 @@ async fn cancelling_a_run_interrupts_background_wait_and_stops_job() {
             Reply::text("should never be requested"),
         ],
         false,
-        Some(SessionPolicy::chosen(PermissionProfile::Execute)),
+        Some(SessionPolicy::chosen(PermissionMode::Run)),
         64,
     )
     .await;
@@ -1066,7 +1066,7 @@ async fn daemon_jobs_do_not_block_turn_and_emit_notice_only_on_failure() {
                 Reply::text("unexpected wakeup"),
             ],
             false,
-            Some(SessionPolicy::chosen(PermissionProfile::Execute)),
+            Some(SessionPolicy::chosen(PermissionMode::Run)),
             64,
         )
         .await;
@@ -1107,7 +1107,7 @@ async fn daemon_jobs_do_not_block_turn_and_emit_notice_only_on_failure() {
                 Reply::text("unexpected wakeup"),
             ],
             false,
-            Some(SessionPolicy::chosen(PermissionProfile::Execute)),
+            Some(SessionPolicy::chosen(PermissionMode::Run)),
             64,
         )
         .await;
@@ -1156,7 +1156,7 @@ async fn daemon_jobs_do_not_block_turn_and_emit_notice_only_on_failure() {
                 Reply::text("Daemon started."),
             ],
             false,
-            Some(SessionPolicy::chosen(PermissionProfile::Execute)),
+            Some(SessionPolicy::chosen(PermissionMode::Run)),
             64,
         )
         .await;

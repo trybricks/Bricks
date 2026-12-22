@@ -3,7 +3,7 @@
 //! Usage:
 //! ```ignore
 //! #[derive(Tool)]
-//! #[tool(name = "my_tool", description = "Does something", permission = "read_only")]
+//! #[tool(name = "my_tool", description = "Does something", read_only = true)]
 //! struct MyTool;
 //!
 //! #[async_trait]
@@ -25,47 +25,42 @@ pub fn derive_tool(input: TokenStream) -> TokenStream {
     // Parse #[tool(...)] attributes
     let mut tool_name = name.to_string().to_lowercase();
     let mut tool_description = String::new();
-    let mut tool_permission = quote! { bricks_tools::PermissionLevel::None };
+    let mut tool_read_only = false;
     let mut tool_category = quote! { bricks_tools::ToolCategory::Custom };
 
     for attr in &input.attrs {
         if !attr.path().is_ident("tool") {
             continue;
         }
-        let _ = attr.parse_nested_meta(|meta| {
-            if let Some(ident) = meta.path.get_ident() {
-                let key = ident.to_string();
-                let value: syn::LitStr = meta.value()?.parse()?;
-                let val = value.value();
-                match key.as_str() {
-                    "name" => tool_name = val,
-                    "description" => tool_description = val,
-                    "permission" => {
-                        tool_permission = match val.as_str() {
-                            "none" => quote! { bricks_tools::PermissionLevel::None },
-                            "read_only" => quote! { bricks_tools::PermissionLevel::ReadOnly },
-                            "write" => quote! { bricks_tools::PermissionLevel::Write },
-                            "execute" => quote! { bricks_tools::PermissionLevel::Execute },
-                            "dangerous" => quote! { bricks_tools::PermissionLevel::Dangerous },
-                            _ => quote! { bricks_tools::PermissionLevel::None },
-                        };
-                    }
-                    "category" => {
-                        tool_category = match val.as_str() {
-                            "filesystem" => quote! { bricks_tools::ToolCategory::FileSystem },
-                            "shell" => quote! { bricks_tools::ToolCategory::Shell },
-                            "web" => quote! { bricks_tools::ToolCategory::Web },
-                            "memory" => quote! { bricks_tools::ToolCategory::Memory },
-                            "orchestration" => quote! { bricks_tools::ToolCategory::Orchestration },
-                            "mcp" => quote! { bricks_tools::ToolCategory::Mcp },
-                            _ => quote! { bricks_tools::ToolCategory::Custom },
-                        };
-                    }
-                    _ => {}
-                }
+        let parsed = attr.parse_nested_meta(|meta| {
+            let value = meta.value()?;
+            if meta.path.is_ident("read_only") {
+                tool_read_only = value.parse::<syn::LitBool>()?.value;
+                return Ok(());
+            }
+            let val = value.parse::<syn::LitStr>()?.value();
+            if meta.path.is_ident("name") {
+                tool_name = val;
+            } else if meta.path.is_ident("description") {
+                tool_description = val;
+            } else if meta.path.is_ident("category") {
+                tool_category = match val.as_str() {
+                    "filesystem" => quote! { bricks_tools::ToolCategory::FileSystem },
+                    "shell" => quote! { bricks_tools::ToolCategory::Shell },
+                    "web" => quote! { bricks_tools::ToolCategory::Web },
+                    "memory" => quote! { bricks_tools::ToolCategory::Memory },
+                    "orchestration" => quote! { bricks_tools::ToolCategory::Orchestration },
+                    "mcp" => quote! { bricks_tools::ToolCategory::Mcp },
+                    _ => quote! { bricks_tools::ToolCategory::Custom },
+                };
+            } else {
+                return Err(meta.error("expected `name`, `description`, `read_only` or `category`"));
             }
             Ok(())
         });
+        if let Err(e) = parsed {
+            return e.to_compile_error().into();
+        }
     }
 
     let expanded = quote! {
@@ -79,8 +74,12 @@ pub fn derive_tool(input: TokenStream) -> TokenStream {
                 #tool_description
             }
 
-            fn permission_level(&self) -> bricks_tools::PermissionLevel {
-                #tool_permission
+            fn is_read_only(
+                &self,
+                _input: &serde_json::Value,
+                _ctx: &bricks_tools::ToolContext,
+            ) -> bool {
+                #tool_read_only
             }
 
             fn category(&self) -> bricks_tools::ToolCategory {

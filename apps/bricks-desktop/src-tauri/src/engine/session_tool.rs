@@ -13,7 +13,7 @@ use crate::services::mail::{Mail, MailState};
 use crate::services::{invalid, not_found, now_ms};
 use bricks_agent::control::{Command, Prompt, SessionMeta};
 use bricks_memory::{JsonlMemory, Memory, SaveRevision, SessionHistories, session_keys};
-use bricks_tools::{PermissionLevel, Tool, ToolCategory, ToolContext, ToolResult};
+use bricks_tools::{Tool, ToolCategory, ToolContext, ToolResult};
 use bricks_types::{ContentBlock, Message, MessageContent, Role, ToolResultContent};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -667,16 +667,12 @@ impl Tool for SessionTool {
     fn description(&self) -> &str {
         DESCRIPTION
     }
-    fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::ReadOnly
-    }
-    fn permission_level_for(&self, input: &Value) -> PermissionLevel {
-        match input.get("action").and_then(Value::as_str) {
-            // A move changes where the conversation's later commands run.
-            Some("send") | Some("move") => PermissionLevel::Execute,
-            Some("fork") => PermissionLevel::Write,
-            _ => PermissionLevel::ReadOnly,
-        }
+    fn is_read_only(&self, input: &Value, _ctx: &ToolContext) -> bool {
+        // A move changes where the conversation's later commands run.
+        !matches!(
+            input.get("action").and_then(Value::as_str),
+            Some("send" | "move" | "fork")
+        )
     }
     fn category(&self) -> ToolCategory {
         ToolCategory::Orchestration

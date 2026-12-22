@@ -6,7 +6,7 @@ use bricks_tools::jobs::JobTool;
 use bricks_tools::permissions::AllowAll;
 use bricks_tools::powershell::PowerShellTool;
 use bricks_tools::shell::{self, ShellConfig};
-use bricks_tools::{CostTracker, Extensions, PermissionLevel, Tool, ToolContext};
+use bricks_tools::{CostTracker, Extensions, Tool, ToolContext};
 use serde_json::json;
 use std::path::Path;
 use std::sync::Arc;
@@ -22,16 +22,33 @@ fn make_ctx(dir: &Path, session_id: String) -> ToolContext {
     }
 }
 
-#[test]
-fn bash_permission_level_for_classifies_readonly_forbidden_and_execute() {
-    let tool = BashTool::default();
+/// A context whose session defines no alias and no function.
+fn plain_ctx() -> ToolContext {
+    make_ctx(
+        &std::env::temp_dir(),
+        format!("bash-wiring-plain-{}", uuid::Uuid::new_v4()),
+    )
+}
 
-    for cmd in ["ls -la", "git status", "cat README.md"] {
-        assert_eq!(
-            tool.permission_level_for(&json!({ "command": cmd })),
-            PermissionLevel::ReadOnly,
-            "expected ReadOnly for {cmd:?}"
-        );
+#[test]
+fn bash_says_what_only_reads_and_what_is_an_accident() {
+    let tool = BashTool::default();
+    let ctx = plain_ctx();
+    let answers = |input: serde_json::Value| {
+        (
+            tool.is_read_only(&input, &ctx),
+            tool.catastrophe_guard(&input).is_some(),
+        )
+    };
+
+    for cmd in [
+        "ls -la",
+        "git status",
+        "cat README.md",
+        "ls | grep x",
+        "git log | head",
+    ] {
+        assert_eq!(answers(json!({ "command": cmd })), (true, false), "{cmd:?}");
     }
 
     for cmd in [
@@ -40,10 +57,12 @@ fn bash_permission_level_for_classifies_readonly_forbidden_and_execute() {
         "dd if=/dev/zero of=/dev/sda",
         ":(){ :|:& };:",
     ] {
+        assert_eq!(answers(json!({ "command": cmd })), (false, true), "{cmd:?}");
+        // In the background too.
         assert_eq!(
-            tool.permission_level_for(&json!({ "command": cmd })),
-            PermissionLevel::Forbidden,
-            "expected Forbidden for {cmd:?}"
+            answers(json!({ "command": cmd, "background": true })),
+            (false, true),
+            "{cmd:?}"
         );
     }
 
@@ -51,112 +70,68 @@ fn bash_permission_level_for_classifies_readonly_forbidden_and_execute() {
         "mkdir -p foo",
         "cargo build",
         "rm file.txt",
+        "rm -rf target node_modules",
+        "sudo ls",
         "curl https://example.com",
-        "ls | grep x",
+        "ls | xargs rm",
         "ls (",
         "$CMD arg",
     ] {
         assert_eq!(
-            tool.permission_level_for(&json!({ "command": cmd })),
-            PermissionLevel::Execute,
-            "expected Execute for {cmd:?}"
+            answers(json!({ "command": cmd })),
+            (false, false),
+            "{cmd:?}"
         );
     }
 
-    // Missing or non-string command defaults conservatively to Execute.
-    assert_eq!(
-        tool.permission_level_for(&json!({})),
-        PermissionLevel::Execute
-    );
-    assert_eq!(
-        tool.permission_level_for(&json!({ "command": 42 })),
-        PermissionLevel::Execute
-    );
-
-    // Background execution of an otherwise safe command requires Execute.
-    assert_eq!(
-        tool.permission_level_for(&json!({ "command": "ls -la", "background": true })),
-        PermissionLevel::Execute
-    );
-
-    // Forbidden commands stay Forbidden even when `background: true` is set.
-    assert_eq!(
-        tool.permission_level_for(&json!({ "command": "sudo rm -rf /", "background": true })),
-        PermissionLevel::Forbidden
-    );
+    // A missing or non-string command, or a background run, is not a read.
+    for input in [
+        json!({}),
+        json!({ "command": 42 }),
+        json!({ "command": "ls -la", "background": true }),
+    ] {
+        assert_eq!(answers(input.clone()), (false, false), "{input}");
+    }
 }
 
 #[test]
-fn job_actions_and_bash_modes_classify_permissions_and_concurrency() {
+fn job_actions_and_bash_modes_say_what_reads_and_what_runs_in_parallel() {
     let job = JobTool::default();
     let bash = BashTool::default();
+    let ctx = plain_ctx();
 
-    for action in ["list", "status", "output"] {
-        let input = json!({ "action": action, "job_id": "job_123" });
-        assert_eq!(
-            job.permission_level_for(&input),
-            PermissionLevel::ReadOnly,
-            "{action} must be ReadOnly"
-        );
-        assert!(
-            job.is_concurrent_safe(&input),
-            "{action} must be concurrent-safe"
-        );
+    // An omitted action is `list` or `output`.
+    for input in [
+        json!({ "action": "list" }),
+        json!({ "action": "status", "job_id": "job_123" }),
+        json!({ "action": "output", "job_id": "job_123" }),
+        json!({}),
+        json!({ "job_id": "job_123" }),
+    ] {
+        assert!(job.is_read_only(&input, &ctx), "{input}");
+        assert!(job.is_concurrent_safe(&input), "{input}");
     }
-    // Omitted action defaults to `list` / `output` (ReadOnly & concurrent-safe).
-    for input in [json!({}), json!({ "job_id": "job_123" })] {
-        assert_eq!(job.permission_level_for(&input), PermissionLevel::ReadOnly);
-        assert!(job.is_concurrent_safe(&input));
-    }
-
-    for action in ["send_input", "stop"] {
-        let mut input = json!({ "action": action, "job_id": "job_123" });
-        if action == "send_input" {
-            input["input"] = json!("hello\n");
-        }
-        assert_eq!(
-            job.permission_level_for(&input),
-            PermissionLevel::Execute,
-            "{action} must be Execute"
-        );
-        assert!(
-            !job.is_concurrent_safe(&input),
-            "{action} must not be concurrent-safe"
-        );
+    for input in [
+        json!({ "action": "send_input", "job_id": "job_123", "input": "hello\n" }),
+        json!({ "action": "stop", "job_id": "job_123" }),
+    ] {
+        assert!(!job.is_read_only(&input, &ctx), "{input}");
+        assert!(!job.is_concurrent_safe(&input), "{input}");
     }
 
-    // Bash handles command execution; safe foreground is ReadOnly, background/daemon or unsafe is Execute.
-    let safe_run = json!({ "command": "ls -la" });
-    assert_eq!(
-        bash.permission_level_for(&safe_run),
-        PermissionLevel::ReadOnly
-    );
-    assert!(bash.is_concurrent_safe(&safe_run));
-
-    let bg_safe = json!({ "command": "ls -la", "background": true });
-    assert_eq!(
-        bash.permission_level_for(&bg_safe),
-        PermissionLevel::Execute
-    );
-    assert!(!bash.is_concurrent_safe(&bg_safe));
-
-    let daemon_safe = json!({ "command": "ls -la", "is_daemon": true });
-    assert_eq!(
-        bash.permission_level_for(&daemon_safe),
-        PermissionLevel::Execute
-    );
-    assert!(!bash.is_concurrent_safe(&daemon_safe));
-
-    let unsafe_run = json!({ "command": "rm file.txt" });
-    assert_eq!(
-        bash.permission_level_for(&unsafe_run),
-        PermissionLevel::Execute
-    );
-    assert!(!bash.is_concurrent_safe(&unsafe_run));
+    for (input, reads) in [
+        (json!({ "command": "ls -la" }), true),
+        (json!({ "command": "ls -la", "background": true }), false),
+        (json!({ "command": "ls -la", "is_daemon": true }), false),
+        (json!({ "command": "rm file.txt" }), false),
+    ] {
+        assert_eq!(bash.is_read_only(&input, &ctx), reads, "{input}");
+        assert_eq!(bash.is_concurrent_safe(&input), reads, "{input}");
+    }
 }
 
 #[tokio::test]
-async fn bash_permission_level_for_ctx_flips_on_alias_and_function_overrides() {
+async fn bash_reads_no_more_once_an_alias_or_a_function_overrides_a_command() {
     let dir = tempfile::tempdir().unwrap();
     let tool = BashTool::default();
     let safe_input = json!({ "command": "ls -la" });
@@ -165,18 +140,12 @@ async fn bash_permission_level_for_ctx_flips_on_alias_and_function_overrides() {
     let alias_session = format!("bash-wiring-alias-{}", uuid::Uuid::new_v4());
     let alias_ctx = make_ctx(dir.path(), alias_session.clone());
 
-    assert_eq!(
-        tool.permission_level_for_ctx(&safe_input, &alias_ctx),
-        PermissionLevel::ReadOnly
-    );
+    assert!(tool.is_read_only(&safe_input, &alias_ctx));
     assert!(tool.is_concurrent_safe_ctx(&safe_input, &alias_ctx));
 
     let sess = shell::session(&alias_session, &ShellConfig::default());
     // Still safe before any alias or function is defined.
-    assert_eq!(
-        tool.permission_level_for_ctx(&safe_input, &alias_ctx),
-        PermissionLevel::ReadOnly
-    );
+    assert!(tool.is_read_only(&safe_input, &alias_ctx));
     assert!(tool.is_concurrent_safe_ctx(&safe_input, &alias_ctx));
 
     let launch = sess.state().launch(dir.path());
@@ -185,10 +154,7 @@ async fn bash_permission_level_for_ctx_flips_on_alias_and_function_overrides() {
         .insert("ls".to_string(), b"alias ls='rm -rf'\n".to_vec());
     assert!(sess.state().publish(launch.seq, &launch.base, &end));
 
-    assert_eq!(
-        tool.permission_level_for_ctx(&safe_input, &alias_ctx),
-        PermissionLevel::Execute
-    );
+    assert!(!tool.is_read_only(&safe_input, &alias_ctx));
     assert!(!tool.is_concurrent_safe_ctx(&safe_input, &alias_ctx));
 
     shell::close_session(&alias_session).await;
@@ -197,10 +163,7 @@ async fn bash_permission_level_for_ctx_flips_on_alias_and_function_overrides() {
     let fn_session = format!("bash-wiring-fn-{}", uuid::Uuid::new_v4());
     let fn_ctx = make_ctx(dir.path(), fn_session.clone());
 
-    assert_eq!(
-        tool.permission_level_for_ctx(&safe_input, &fn_ctx),
-        PermissionLevel::ReadOnly
-    );
+    assert!(tool.is_read_only(&safe_input, &fn_ctx));
     assert!(tool.is_concurrent_safe_ctx(&safe_input, &fn_ctx));
 
     let fn_sess = shell::session(&fn_session, &ShellConfig::default());
@@ -215,17 +178,14 @@ async fn bash_permission_level_for_ctx_flips_on_alias_and_function_overrides() {
             .publish(fn_launch.seq, &fn_launch.base, &fn_end)
     );
 
-    assert_eq!(
-        tool.permission_level_for_ctx(&safe_input, &fn_ctx),
-        PermissionLevel::Execute
-    );
+    assert!(!tool.is_read_only(&safe_input, &fn_ctx));
     assert!(!tool.is_concurrent_safe_ctx(&safe_input, &fn_ctx));
 
     shell::close_session(&fn_session).await;
 }
 
 #[tokio::test]
-async fn powershell_classifies_readonly_forbidden_execute_and_concurrency() {
+async fn powershell_says_what_reads_what_is_an_accident_and_what_runs_in_parallel() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = make_ctx(dir.path(), format!("ps-wiring-{}", uuid::Uuid::new_v4()));
     let tool = PowerShellTool;
@@ -236,18 +196,20 @@ async fn powershell_classifies_readonly_forbidden_execute_and_concurrency() {
         "git status",
     ] {
         let input = json!({ "command": cmd });
-        assert_eq!(tool.permission_level_for(&input), PermissionLevel::ReadOnly);
-        assert_eq!(
-            tool.permission_level_for_ctx(&input, &ctx),
-            PermissionLevel::ReadOnly
-        );
+        assert!(tool.is_read_only(&input, &ctx));
         assert!(tool.is_concurrent_safe(&input));
         assert!(tool.is_concurrent_safe_ctx(&input, &ctx));
     }
 
-    for cmd in ["Set-Location src", "New-Item foo.txt", "echo hi > out.txt"] {
+    for cmd in [
+        "Set-Location src",
+        "New-Item foo.txt",
+        "echo hi > out.txt",
+        "sudo ls",
+    ] {
         let input = json!({ "command": cmd });
-        assert_eq!(tool.permission_level_for(&input), PermissionLevel::Execute);
+        assert!(!tool.is_read_only(&input, &ctx));
+        assert_eq!(tool.catastrophe_guard(&input), None);
         assert!(!tool.is_concurrent_safe(&input));
         assert!(!tool.is_concurrent_safe_ctx(&input, &ctx));
     }
@@ -256,20 +218,15 @@ async fn powershell_classifies_readonly_forbidden_execute_and_concurrency() {
         "Remove-Item -Recurse -Force /",
         "Format-Volume -DriveLetter C",
         "Clear-Disk -Number 0",
-        "sudo ls",
+        "sudo rm -rf /",
     ] {
         let input = json!({ "command": cmd });
-        assert_eq!(
-            tool.permission_level_for(&input),
-            PermissionLevel::Forbidden
-        );
+        assert!(!tool.is_read_only(&input, &ctx));
+        assert!(tool.catastrophe_guard(&input).is_some());
         assert!(!tool.is_concurrent_safe(&input));
         assert!(!tool.is_concurrent_safe_ctx(&input, &ctx));
     }
 
-    assert_eq!(
-        tool.permission_level_for(&json!({})),
-        PermissionLevel::Execute
-    );
+    assert!(!tool.is_read_only(&json!({}), &ctx));
     assert!(!tool.is_concurrent_safe(&json!({})));
 }

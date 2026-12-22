@@ -84,8 +84,8 @@ function mountComposer(conv: Conversation | null) {
 }
 
 describe('protocol schema for mid-run steering', () => {
-	it('uses SCHEMA_VERSION 11 and supports inject command and message_injected event', () => {
-		expect(SCHEMA_VERSION).toBe(11);
+	it('uses SCHEMA_VERSION 12 and supports inject command and message_injected event', () => {
+		expect(SCHEMA_VERSION).toBe(12);
 		const cmd: Command = { type: 'inject', text: 'Focus on unit tests' };
 		const event: EngineEvent = { type: 'message_injected', id: 'inj-1', text: 'Focus on unit tests' };
 		expect(cmd).toEqual({ type: 'inject', text: 'Focus on unit tests' });

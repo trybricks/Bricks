@@ -4,11 +4,12 @@ import { useEffect, useId, useState } from 'react'
 import { Select, SelectContent, SelectItem, SelectTrigger } from '$lib/components/ui/select'
 import { Switch } from '$lib/components/ui/switch'
 import PolicyEditor from '$lib/features/permissions/PolicyEditor'
-import { unchosenPolicy } from '$lib/features/permissions/policy'
+import { unchosenPolicy, type PolicyTool } from '$lib/features/permissions/policy'
 import { LANGUAGES, isLanguage, setLanguage, t, useLanguage } from '$lib/i18n/i18n'
 import {
   type CompressionLevel,
   errorMessage,
+  knownTools,
   permissionsDefaultGet,
   permissionsDefaultSet,
 } from '$lib/ipc/client'
@@ -33,6 +34,7 @@ export function GeneralSettings() {
   const keepAwake = useApp((s) => s.prefs.keep_awake)
 
   const [policy, setPolicy] = useState<SessionPolicy | null>(null)
+  const [tools, setTools] = useState<PolicyTool[]>([])
   const [loadError, setLoadError] = useState<string | null>(null)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
@@ -78,6 +80,13 @@ export function GeneralSettings() {
         if (cancelled) return
         setPolicy(unchosenPolicy())
         setLoadError(errorMessage(e))
+      })
+    void knownTools()
+      .then((known) => {
+        if (!cancelled) setTools(known)
+      })
+      .catch((e) => {
+        if (!cancelled) setLoadError(errorMessage(e))
       })
     return () => {
       cancelled = true
@@ -154,7 +163,7 @@ export function GeneralSettings() {
 
       <SettingsGroup title={t('settings.permissionsForNewConversations')}>
         <div className="flex flex-col gap-3 px-4 py-3.5">
-          {policy && <PolicyEditor policy={policy} disabled={saving} onchange={(next) => void save(next)} />}
+          {policy && <PolicyEditor policy={policy} tools={tools} disabled={saving} onchange={(next) => void save(next)} />}
           {loadError && (
             <p
               role="alert"

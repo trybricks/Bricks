@@ -9,7 +9,7 @@ use bricks_agent::control::scripted::{Reply, Script, ScriptedProvider};
 use bricks_agent::{Agent, ToolLender};
 use bricks_provider::CompletionRequest;
 use bricks_tools::permissions::AllowAll;
-use bricks_tools::{PermissionLevel, Tool, ToolContext, ToolResult};
+use bricks_tools::{Tool, ToolContext, ToolResult};
 use bricks_types::{ContentBlock, MessageContent, ToolResultContent};
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -28,8 +28,8 @@ impl Tool for Fixed {
     fn description(&self) -> &str {
         "answers with a fixed text"
     }
-    fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::ReadOnly
+    fn is_read_only(&self, _input: &serde_json::Value, _ctx: &bricks_tools::ToolContext) -> bool {
+        true
     }
     fn input_schema(&self) -> Value {
         json!({"type": "object", "properties": {}})
@@ -175,8 +175,12 @@ async fn a_lent_tool_named_like_an_own_tool_is_not_lent() {
         fn description(&self) -> &str {
             "the agent's own"
         }
-        fn permission_level(&self) -> PermissionLevel {
-            PermissionLevel::ReadOnly
+        fn is_read_only(
+            &self,
+            _input: &serde_json::Value,
+            _ctx: &bricks_tools::ToolContext,
+        ) -> bool {
+            true
         }
         fn input_schema(&self) -> Value {
             json!({"type": "object", "properties": {}})

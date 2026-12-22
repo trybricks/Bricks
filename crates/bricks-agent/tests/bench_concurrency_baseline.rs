@@ -29,7 +29,7 @@ use bricks_compression::{
 };
 use bricks_provider::{CompletionRequest, CompletionStream, Provider};
 use bricks_tools::permissions::AllowAll;
-use bricks_tools::{PermissionLevel, Tool, ToolContext, ToolResult};
+use bricks_tools::{Tool, ToolContext, ToolResult};
 use bricks_types::*;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -169,8 +169,8 @@ impl Tool for Delay {
     fn description(&self) -> &str {
         "sleeps ms milliseconds"
     }
-    fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::ReadOnly
+    fn is_read_only(&self, _input: &serde_json::Value, _ctx: &bricks_tools::ToolContext) -> bool {
+        true
     }
     fn input_schema(&self) -> Value {
         json!({"type": "object", "properties": {"id": {"type": "string"}, "ms": {"type": "integer"}}})
@@ -198,8 +198,8 @@ impl Tool for Bulk {
     fn description(&self) -> &str {
         "answers with a large text"
     }
-    fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::ReadOnly
+    fn is_read_only(&self, _input: &serde_json::Value, _ctx: &bricks_tools::ToolContext) -> bool {
+        true
     }
     fn input_schema(&self) -> Value {
         json!({"type": "object", "properties": {"id": {"type": "string"}, "ms": {"type": "integer"}}})

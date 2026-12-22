@@ -13,7 +13,7 @@
 use async_trait::async_trait;
 use bricks_agent::{Agent, Termination, UserInput};
 use bricks_provider::{CompletionRequest, CompletionStream, Provider};
-use bricks_tools::{PermissionLevel, Tool, ToolCategory, ToolContext, ToolResult};
+use bricks_tools::{Tool, ToolCategory, ToolContext, ToolResult};
 use bricks_types::*;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -168,8 +168,8 @@ impl Tool for Probe {
     fn description(&self) -> &str {
         "Echoes n."
     }
-    fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::ReadOnly
+    fn is_read_only(&self, _input: &serde_json::Value, _ctx: &bricks_tools::ToolContext) -> bool {
+        true
     }
     fn category(&self) -> ToolCategory {
         ToolCategory::FileSystem

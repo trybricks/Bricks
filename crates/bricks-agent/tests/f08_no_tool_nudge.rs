@@ -11,7 +11,7 @@
 use async_trait::async_trait;
 use bricks_agent::Agent;
 mod common;
-use bricks_tools::{PermissionLevel, Tool, ToolCategory, ToolContext, ToolResult};
+use bricks_tools::{Tool, ToolCategory, ToolContext, ToolResult};
 use serde_json::{Value, json};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -121,8 +121,8 @@ impl Tool for PingTool {
     fn description(&self) -> &str {
         "Replies with pong."
     }
-    fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::None
+    fn is_read_only(&self, _input: &serde_json::Value, _ctx: &bricks_tools::ToolContext) -> bool {
+        true
     }
     fn category(&self) -> ToolCategory {
         ToolCategory::Shell

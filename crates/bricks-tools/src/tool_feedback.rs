@@ -1573,7 +1573,7 @@ mod tests {
 
     #[test]
     fn parse_input_round_trips() {
-        use crate::{PermissionLevel, ToolCategory};
+        use crate::ToolCategory;
 
         struct Fake;
         #[async_trait::async_trait]
@@ -1587,8 +1587,8 @@ mod tests {
             fn input_schema(&self) -> Value {
                 read_schema()
             }
-            fn permission_level(&self) -> PermissionLevel {
-                PermissionLevel::ReadOnly
+            fn is_read_only(&self, _input: &Value, _ctx: &crate::ToolContext) -> bool {
+                true
             }
             fn category(&self) -> ToolCategory {
                 ToolCategory::FileSystem

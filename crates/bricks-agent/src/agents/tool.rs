@@ -3,10 +3,10 @@
 //! They are adapters of the session's spawner and runtime; none runs agents on
 //! its own.
 //!
-//! `Agent` is a delegation: the session's policy allows it (EXECUTE, or
-//! CUSTOM with `Agent` set to Allow) or refuses it at once (ASK); it never
-//! asks. A launched sub-agent asks for nothing either (unless its profile sets
-//! `permissions: ask`); Deny rules still hold for it.
+//! `Agent` follows the session's policy like any other tool: under Ask, a
+//! person says Yes or No to the launch. A launched sub-agent asks for nothing
+//! more (unless its profile sets `permissions: ask`); refusals still hold for
+//! it.
 
 use super::runtime::{
     AgentRuntime, InstanceRecord, RuntimeHandle, WaitAgentStatus, WaitManyOutcome, WaitMode,
@@ -15,7 +15,7 @@ use super::runtime::{
 use super::spawn::{AgentSpawnRequest, AgentSpawner, BatchOptions, Spawned, render_result};
 use super::workspace::{ChangeSet, ChangeSetState, RebaseOutcome, WsError};
 use async_trait::async_trait;
-use bricks_tools::{PermissionLevel, Tool, ToolCategory, ToolContext, ToolResult};
+use bricks_tools::{Tool, ToolCategory, ToolContext, ToolResult};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -134,10 +134,6 @@ impl Tool for NativeAgentTool {
 
     fn description(&self) -> &str {
         AGENT_DESCRIPTION
-    }
-
-    fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::Execute
     }
 
     fn category(&self) -> ToolCategory {
@@ -500,26 +496,17 @@ impl Tool for ManagentTool {
          `apply_changes`, `discard_changes` (by `changeset_id` or `agent_id`)."
     }
 
-    fn permission_level(&self) -> PermissionLevel {
-        PermissionLevel::Write
+    fn is_read_only(&self, input: &Value, _ctx: &ToolContext) -> bool {
+        matches!(
+            input["action"].as_str(),
+            Some("list" | "status" | "result" | "wait" | "inspect_changes" | "check_changes")
+        )
     }
 
-    /// Reads are read-only; cancel/resume (and rebase with verify_cmd) are execute; apply/discard/rebase write.
-    fn permission_level_for(&self, input: &Value) -> PermissionLevel {
-        match input["action"].as_str().unwrap_or("") {
-            "list" | "status" | "result" | "wait" | "inspect_changes" | "check_changes" => {
-                PermissionLevel::ReadOnly
-            }
-            "cancel" | "resume" => PermissionLevel::Execute,
-            "rebase_changes"
-                if input["verify_cmd"]
-                    .as_str()
-                    .is_some_and(|s| !s.trim().is_empty()) =>
-            {
-                PermissionLevel::Execute
-            }
-            _ => PermissionLevel::Write,
-        }
+    /// `verify_cmd` is a shell command like any other.
+    fn catastrophe_guard(&self, input: &Value) -> Option<String> {
+        let command = input["verify_cmd"].as_str()?;
+        bricks_tools::tool_primitives::bash_safety::is_catastrophic(command).map(String::from)
     }
 
     fn category(&self) -> ToolCategory {

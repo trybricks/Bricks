@@ -6,7 +6,7 @@ use crate::events::{AgentEvent, CompactReason};
 use crate::{Agent, AgentOutput, StepResult, ToolCallRecord, UserInput};
 use bricks_hooks::{HookAction, HookContext, HookEvent};
 use bricks_provider::{CompletionRequest, ProviderOptions};
-use bricks_tools::{ToolContext, ToolResult};
+use bricks_tools::ToolResult;
 use bricks_types::*;
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -20,7 +20,6 @@ mod prepare_step;
 mod skills;
 mod stop_when;
 mod stream;
-mod tool_approval;
 mod tools;
 
 /// Marker extension telling `runner` that non-daemon background jobs owned
@@ -905,16 +904,7 @@ async fn run_loop(
         (runtime_ctx, tools_ctx)
     };
     let _ = &tools_ctx;
-    let tool_ctx = ToolContext {
-        working_dir: agent.working_dir.clone(),
-        // One shell session per agent (not per run): state persists across
-        // turns and `reply` calls; sub-agents have their own.
-        session_id: agent.shell_session_id.clone(),
-        permissions: Arc::clone(&permissions),
-        cost_tracker: Arc::clone(&agent.cost_tracker),
-        mcp_manager: agent.mcp_manager(),
-        extensions: agent.extensions.clone(),
-    };
+    let tool_ctx = agent.tool_context_with(Arc::clone(&permissions));
 
     // Agentic loop
     loop {
@@ -1324,7 +1314,7 @@ async fn run_loop(
                 let block = match started.iter().position(|c| &c.id == id) {
                     Some(at) => {
                         let call = started.swap_remove(at);
-                        let mut p = publish_call(agent, &event_tx, &tool_ctx, call, false).await;
+                        let mut p = publish_call(agent, &event_tx, call, false).await;
                         post_hook_messages.extend(std::mem::take(&mut p.post_hook_messages));
                         let (capped, _) = p.render();
                         tool_result_block(&p.id, capped, p.result.is_error)
@@ -1518,9 +1508,7 @@ async fn run_loop(
                 slots[index] = Some(if is_skill_proposal(agent, &call) {
                     CallSlot::Deferred(call)
                 } else {
-                    CallSlot::Published(
-                        publish_call(agent, &event_tx, &tool_ctx, call, false).await,
-                    )
+                    CallSlot::Published(publish_call(agent, &event_tx, call, false).await)
                 });
             }
 
@@ -1590,9 +1578,7 @@ async fn run_loop(
                         slots[index] = Some(if is_skill_proposal(agent, &call) {
                             CallSlot::Deferred(call)
                         } else {
-                            CallSlot::Published(
-                                publish_call(agent, &event_tx, &tool_ctx, call, false).await,
-                            )
+                            CallSlot::Published(publish_call(agent, &event_tx, call, false).await)
                         });
                     }
                     drop(pending);
@@ -1626,7 +1612,7 @@ async fn run_loop(
                                 CallSlot::Deferred(call)
                             } else {
                                 CallSlot::Published(
-                                    publish_call(agent, &event_tx, &tool_ctx, call, false).await,
+                                    publish_call(agent, &event_tx, call, false).await,
                                 )
                             });
                         }
@@ -1663,7 +1649,7 @@ async fn run_loop(
                                 CallSlot::Deferred(call)
                             } else {
                                 CallSlot::Published(
-                                    publish_call(agent, &event_tx, &tool_ctx, call, false).await,
+                                    publish_call(agent, &event_tx, call, false).await,
                                 )
                             });
                         }
@@ -1701,7 +1687,7 @@ async fn run_loop(
                             );
                             let mut failed = call;
                             failed.result = ToolResult::error(text);
-                            let p = publish_call(agent, &event_tx, &tool_ctx, failed, false).await;
+                            let p = publish_call(agent, &event_tx, failed, false).await;
                             let (capped, full) = p.render();
                             active.push(tool_result_block(&p.id, capped, true));
                             raw.push(tool_result_block(&p.id, full, true));
@@ -1749,7 +1735,7 @@ async fn run_loop(
                         let verified =
                             commit_skill_activation(agent, &call.name, &mut call.result, &event_tx)
                                 .await;
-                        publish_call(agent, &event_tx, &tool_ctx, call, verified).await
+                        publish_call(agent, &event_tx, call, verified).await
                     }
                 };
                 post_hook_messages.extend(std::mem::take(&mut p.post_hook_messages));

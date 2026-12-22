@@ -258,9 +258,7 @@ mod prompt_budget_and_history_tool {
         get_compact_prompt,
     };
     use bricks_agent::context::{ContextPolicy, Estimator};
-    use bricks_agent::permission::{
-        CustomRules, PermissionEffect, PermissionProfile, SessionPolicy,
-    };
+    use bricks_agent::permission::{ChooseRules, PermissionMode, RuleEffect, SessionPolicy};
     use bricks_agent::session_history_tool::READ_SESSION_HISTORY;
     use bricks_agent::{Agent, BricksConfig};
     use bricks_compression::CompressionLevel;
@@ -561,12 +559,12 @@ mod prompt_budget_and_history_tool {
     async fn denied_read_session_history_uses_raw_store_transcript_fallback() {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let dir = tempfile::tempdir().unwrap();
-        let mut policy = SessionPolicy::chosen(PermissionProfile::Custom);
-        policy.custom = CustomRules::default();
+        let mut policy = SessionPolicy::chosen(PermissionMode::Choose);
+        policy.rules = ChooseRules::default();
         policy
-            .custom
+            .rules
             .tools
-            .insert(READ_SESSION_HISTORY.into(), PermissionEffect::Deny);
+            .insert(READ_SESSION_HISTORY.into(), RuleEffect::Cannot);
 
         let provider = ScriptedProvider {
             max_output: 32_000,
@@ -578,7 +576,7 @@ mod prompt_budget_and_history_tool {
         let agent = Agent::builder()
             .provider(provider)
             .working_dir(dir.path())
-            .permission_profile(policy)
+            .permissions(policy)
             .with_messages(long_session())
             .raw_output_dir(dir.path())
             .build()

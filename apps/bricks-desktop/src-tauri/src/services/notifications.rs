@@ -116,7 +116,7 @@ mod tests {
             approval_id: "a1".into(),
             tool_call_id: "tc1".into(),
             tool: "shell".into(),
-            level: "execute".into(),
+            is_read_only: false,
             description: "Run command".into(),
             input: serde_json::json!({}),
             preview: None,

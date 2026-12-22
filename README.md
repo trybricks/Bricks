@@ -42,7 +42,7 @@ It runs natively on CTauri v3 and CEF, without Electron, so it opens in a blink 
 ## Why Bricks
 
 - **Bring your own models.** Plug in any provider that speaks Chat Completions, Responses, or Anthropic Messages. OpenCode Go and OpenCode Zen are built in: paste a key and you are ready.
-- **You stay in control.** Every session keeps its own permission policy. Review diffs before a change lands, approve one call at a time, or let the agent run freely when you trust the task.
+- **You stay in control.** Every session keeps its own permission policy. Review diffs before a change lands, answer Yes or No one call at a time, or let the agent run freely when you trust the task.
 - **You see what happens.** Runs fold into a readable timeline with a live timer, changed files, sub-agent branches, and shell commands. Nothing happens behind your back.
 - **Your data stays local.** Sessions, usage records, and Markdown memory (`MEMORY.md`) stay on your machine.
 - **Checked releases.** Every official build is tested, scanned for secrets (`gitleaks`) and malware (ClamAV and VirusTotal), and published with SHA-256 checksums and GitHub build provenance attestations.
@@ -140,7 +140,7 @@ Everything is configured from the app:
 
 | Group | Section | What you set |
 |---|---|---|
-| **Basics** | **General** | Interface language, output compression (`minimal` by default), default permission profile (`EXECUTE (recommended)`), keep-awake, diagrams, and question timer |
+| **Basics** | **General** | Interface language, output compression (`minimal` by default), default permission mode (`Ask`, `Run`, or `Choose`), keep-awake, diagrams, and question timer |
 | **Basics** | **Appearance** | Theme (`light`, `dark`, `system`) and app icon |
 | **Basics** | **Models** | Providers, API keys, models, context limits, reasoning profiles, and tool execution |
 | **Basics** | **Browser** | Integrated Chromium browser defaults and behavior |

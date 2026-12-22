@@ -21,6 +21,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '$lib/components/ui/tool
 import { ArrowUpIcon, SquareIcon } from 'lucide-react'
 import AttachMenu from './AttachMenu'
 import AttachmentChip from './AttachmentChip'
+import ModeSelect from '$lib/features/permissions/ModeSelect'
 import ModelSelect from './ModelSelect'
 import ProjectDock from './ProjectDock'
 import SkillPicker from './SkillPicker'
@@ -2080,22 +2081,25 @@ export function Composer({ conversation }: ComposerProps) {
           </Card>
 
           <div className="mx-2 mt-1.5 flex items-center justify-between gap-2 px-1">
-            <ModelSelect
-              open={modelOpen}
-              onOpenChange={setModelOpen}
-              value={selection}
-              level={effortEffective}
-              models={app.models}
-              disabled={!editable}
-              rejectedAt={
-                conversation?.lastRejection &&
-                (conversation.lastRejection.command === 'set_model' ||
-                  conversation.lastRejection.command === 'set_reasoning')
-                  ? conversation.lastRejection.at
-                  : null
-              }
-              onPick={pickModel}
-            />
+            <div className="flex min-w-0 items-center gap-1">
+              <ModelSelect
+                open={modelOpen}
+                onOpenChange={setModelOpen}
+                value={selection}
+                level={effortEffective}
+                models={app.models}
+                disabled={!editable}
+                rejectedAt={
+                  conversation?.lastRejection &&
+                  (conversation.lastRejection.command === 'set_model' ||
+                    conversation.lastRejection.command === 'set_reasoning')
+                    ? conversation.lastRejection.at
+                    : null
+                }
+                onPick={pickModel}
+              />
+              <ModeSelect conversation={conversation} onError={setRefusal} />
+            </div>
             <ContextGauge conversation={conversation} />
           </div>
         </div>

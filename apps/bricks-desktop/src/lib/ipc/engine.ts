@@ -1,9 +1,9 @@
 // Engine protocol types, mirroring `bricks_agent::control::protocol`
-// (schema 11, see docs/cli.md). These are the JSON shapes the engine
+// (schema 12, see docs/cli.md). These are the JSON shapes the engine
 // serializes; the desktop bridge forwards them unchanged.
 // Owner: orchestrator. Keep in sync with protocol.rs.
 
-export const SCHEMA_VERSION = 11
+export const SCHEMA_VERSION = 12
 
 export type PlanStatus = 'pending' | 'in_progress' | 'completed' | 'skipped' | 'failed'
 
@@ -28,23 +28,21 @@ export type FailureKind = 'approval_required' | 'error'
 /** An answer covers the one call it was given for. */
 export type Decision = 'allow' | 'deny'
 export type DecidedBy = 'user' | 'non_interactive' | 'cancelled'
-export type PermissionEffect = 'allow' | 'ask' | 'deny'
-export type PermissionProfile = 'ask' | 'execute' | 'custom'
+/** What a rule says: runs, refused, or a person says Yes or No. */
+export type RuleEffect = 'can' | 'cannot' | 'request'
+export type PermissionMode = 'ask' | 'run' | 'choose'
+export type ToolGroup = 'read' | 'write' | 'execute' | 'web'
 export type CompressionLevel = 'off' | 'minimal' | 'aggressive'
 
-/** The rules of the CUSTOM profile: an effect per class, and per tool. */
-export interface CustomRules {
-  read: PermissionEffect
-  write: PermissionEffect
-  execute: PermissionEffect
-  network: PermissionEffect
-  tools: Record<string, PermissionEffect>
+/** The rules of the Choose mode: an effect per group, and per tool (names in lowercase). */
+export interface ChooseRules extends Record<ToolGroup, RuleEffect> {
+  tools: Record<string, RuleEffect>
 }
 
-/** A session's permission policy. Unchosen, it behaves as ASK. */
+/** A session's permission policy. Unchosen, it behaves as Ask. */
 export interface SessionPolicy {
-  profile: PermissionProfile
-  custom: CustomRules
+  mode: PermissionMode
+  rules: ChooseRules
   chosen: boolean
 }
 export type ChangeKind = 'create' | 'modify' | 'delete'
@@ -226,7 +224,8 @@ export interface ApprovalRequest {
   approval_id: string
   tool_call_id: string
   tool: string
-  level: string
+  /** Whether the call has no side effect. */
+  is_read_only: boolean
   description: string
   input: unknown
   preview: ChangePreview | null
