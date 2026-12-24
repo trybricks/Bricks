@@ -27,7 +27,7 @@ pub use controller::{
     SkillsSetup, Snapshot, ToolFactory, ToolInfo, list_sessions, list_sessions_in,
 };
 pub use protocol::{
-    AttachmentInfo, Command, Envelope, Event, FailureKind, MAX_PATCH_BYTES,
+    AgentDeltaStep, AttachmentInfo, Command, Envelope, Event, FailureKind, MAX_PATCH_BYTES,
     MAX_SUBAGENT_OUTPUT_BYTES, MAX_TOOL_OUTPUT_BYTES, MaintenanceOutcome, Prompt, PromptBlock,
     RunOutcome, SCHEMA_VERSION, SearchHit, SkillListing, SkillSourceInfo, SkillsListing,
     WrittenFile, cap_text, tool_status_name,

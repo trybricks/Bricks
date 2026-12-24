@@ -180,12 +180,15 @@ impl AppState {
         Ok(())
     }
 
-    /// Deletes a stored session. A controller open for it is cancelled and
-    /// closed first, so the deletion is final.
+    /// Deletes a stored session. Any open controller's sub-agents are killed
+    /// first (removing their worktrees and private git refs), then the
+    /// controller is closed, and any persisted worktrees are cleaned up before
+    /// deleting session files.
     pub async fn delete_session(&self, session_id: &str) -> IpcResult<()> {
         check_session_id(session_id)?;
         let _gate = self.lifecycle.lock().await;
         if let Some(entry) = self.open_entry(session_id) {
+            entry.controller.kill_all_subagents().await;
             self.retire(&entry).await;
         }
         let transcript = self.sessions_dir().join(format!("{session_id}.jsonl"));
@@ -195,6 +198,18 @@ impl AppState {
         let labelled = labels.exists(session_id) || records.exists(session_id);
         if !transcript.exists() && !files.exists() && !labelled {
             return Err(not_found(tr!(msg::UNKNOWN_CONVERSATION)));
+        }
+        // Clean up any persisted living worktrees and private git refs (for
+        // sessions that were already closed before deletion).
+        let workspaces_dir = files.join("agents").join("workspaces");
+        if let Err(e) =
+            bricks_agent::agents::workspace::WorkspaceManager::cleanup_persisted(&workspaces_dir)
+                .await
+        {
+            eprintln!(
+                "bricks-desktop: workspace cleanup {} : {e}",
+                workspaces_dir.display()
+            );
         }
         // The own folder of a conversation without a project goes with it.
         let chat_dir = load_meta(self.sessions_dir(), session_id)

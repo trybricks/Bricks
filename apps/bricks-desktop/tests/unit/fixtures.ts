@@ -182,7 +182,6 @@ export function spawnInfo(overrides: Partial<SpawnInfo> = {}): SpawnInfo {
 		task: 'Chercher les occurrences',
 		created_at: new Date(T0).toISOString(),
 		background: false,
-		depth: 1,
 		...overrides
 	};
 }

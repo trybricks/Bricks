@@ -628,11 +628,14 @@ impl Recorder {
                 run.tool_started(None, tool_call_id, name, input);
                 false
             }
-            Event::AgentToolStarted {
-                agent_id,
-                tool_call_id,
-                name,
-                input,
+            Event::AgentDelta {
+                name: agent_id,
+                delta:
+                    bricks_agent::control::AgentDeltaStep::ToolStarted {
+                        tool_call_id,
+                        name,
+                        input,
+                    },
             } => {
                 run.tool_started(Some(agent_id), tool_call_id, name, input);
                 false
@@ -656,16 +659,19 @@ impl Recorder {
                 *executed,
                 status.as_deref(),
             ),
-            Event::AgentToolFinished {
-                agent_id,
-                tool_call_id,
-                name,
-                is_error,
-                duration_ms,
-                executed,
-                status,
-                output,
-                ..
+            Event::AgentDelta {
+                name: agent_id,
+                delta:
+                    bricks_agent::control::AgentDeltaStep::ToolFinished {
+                        tool_call_id,
+                        name,
+                        is_error,
+                        duration_ms,
+                        executed,
+                        status,
+                        output,
+                        ..
+                    },
             } => run.tool_finished(
                 Some(agent_id),
                 tool_call_id,
@@ -722,14 +728,18 @@ impl Recorder {
     /// works for, a job's to the run that started it.
     fn route(&mut self, env: &Envelope) -> Option<String> {
         match &env.event {
-            Event::AgentSpawned { agent } => {
-                self.agents
-                    .insert(agent.agent_id.clone(), agent.root_run_id.clone());
+            Event::AgentSpawned { name, .. } => {
+                if let Some(root_run_id) = &env.run_id {
+                    self.agents.insert(name.clone(), root_run_id.clone());
+                }
                 None
             }
-            Event::AgentToolStarted { agent_id, .. }
-            | Event::AgentToolFinished { agent_id, .. }
-            | Event::EditApplied {
+            Event::AgentDelta { name, .. } => self
+                .agents
+                .get(name)
+                .cloned()
+                .or_else(|| env.run_id.clone()),
+            Event::EditApplied {
                 agent_id: Some(agent_id),
                 ..
             } => self
@@ -959,7 +969,6 @@ mod tests {
                 tool: "Write".into(),
                 files: vec![written("a.txt", 1, 0)],
                 agent_id: None,
-                changeset_id: None,
             },
         );
         feed(
@@ -1101,7 +1110,6 @@ mod tests {
             tool: "Write".into(),
             files: vec![file.clone()],
             agent_id: Some("ag-1".into()),
-            changeset_id: None,
         };
         rec.observe(&env(1, Some("run-1"), edit.clone()));
         rec.observe(&env(2, Some("run-1"), edit));
@@ -1113,7 +1121,6 @@ mod tests {
                 tool: "Write".into(),
                 files: vec![written("src/a.rs", 1, 0)],
                 agent_id: None,
-                changeset_id: None,
             },
         ));
         let r = rec.run("run-1").unwrap().to_record(None);
@@ -1140,7 +1147,6 @@ mod tests {
                 tool: "Write".into(),
                 files: vec![a, b],
                 agent_id: None,
-                changeset_id: None,
             },
         ));
         let r = rec.run("run-1").unwrap().to_record(None);
@@ -1187,58 +1193,48 @@ mod tests {
             1,
             Some("run-1"),
             Event::AgentSpawned {
-                agent: Box::new(sub_agent_info("ag-1", "run-1")),
+                name: "ag-1".into(),
+                profile: "explore".into(),
+                model: "m".into(),
+                effort: Some("low".into()),
+                workspace: "/work/demo".into(),
+                task: "test".into(),
             },
         ));
         rec.observe(&env(
             2,
             None,
-            Event::AgentToolStarted {
-                agent_id: "ag-1".into(),
-                tool_call_id: "tc-1".into(),
-                name: "Bash".into(),
-                input: serde_json::json!({"command": "cargo test"}),
+            Event::AgentDelta {
+                name: "ag-1".into(),
+                delta: bricks_agent::control::AgentDeltaStep::ToolStarted {
+                    tool_call_id: "tc-1".into(),
+                    name: "Bash".into(),
+                    input: serde_json::json!({"command": "cargo test"}),
+                },
             },
         ));
         // Its end comes after the run: it still belongs to the run.
         let changed = rec.observe(&env(
             3,
             None,
-            Event::AgentToolFinished {
-                agent_id: "ag-1".into(),
-                tool_call_id: "tc-1".into(),
-                name: "Bash".into(),
-                is_error: false,
-                duration_ms: 3_000,
-                executed: Some(true),
-                status: Some("success".into()),
-                output: Some("ok".into()),
-                output_truncated: false,
+            Event::AgentDelta {
+                name: "ag-1".into(),
+                delta: bricks_agent::control::AgentDeltaStep::ToolFinished {
+                    tool_call_id: "tc-1".into(),
+                    name: "Bash".into(),
+                    is_error: false,
+                    duration_ms: 3_000,
+                    executed: Some(true),
+                    status: Some("success".into()),
+                    output: Some("ok".into()),
+                    output_truncated: false,
+                },
             },
         ));
         assert_eq!(changed, None, "a run not yet ended is not written");
         let r = rec.run("run-1").unwrap().to_record(None);
         assert_eq!(r.commands[0].agent_id.as_deref(), Some("ag-1"));
         assert_eq!(r.commands[0].status, "success");
-    }
-
-    fn sub_agent_info(agent: &str, root: &str) -> bricks_agent::agents::SpawnInfo {
-        serde_json::from_value(serde_json::json!({
-            "agent_id": agent,
-            "root_run_id": root,
-            "profile": "explore",
-            "profile_source": "builtin",
-            "profile_revision": "r1",
-            "model": { "requested": "m", "applied": "m" },
-            "reasoning": { "requested": "low", "applied": "low" },
-            "workspace": "/work/demo",
-            "isolation": "none",
-            "task": "t",
-            "created_at": "2026-01-01T00:00:00Z",
-            "background": false,
-            "depth": 1
-        }))
-        .expect("a spawn info")
     }
 
     #[test]

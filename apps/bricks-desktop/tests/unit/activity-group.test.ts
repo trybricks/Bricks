@@ -58,7 +58,6 @@ function makeEdit(overrides: Partial<EditItem> & { id: string; toolCallId: strin
 		kind: 'edit',
 		runId: RUN,
 		tool: 'Edit',
-		changesetId: `cs-${overrides.id}`,
 		files: [],
 		...overrides,
 	};

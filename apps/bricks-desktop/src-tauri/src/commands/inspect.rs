@@ -300,10 +300,6 @@ fn settings_of(snap: &Snapshot, bricks: &BricksConfig, agent: &Agent) -> Vec<Con
             bricks.agents.max_concurrent.to_string(),
         ),
         entry(
-            &tr!(msg::MAXIMUM_SUB_AGENT_DEPTH),
-            bricks.agents.max_depth.to_string(),
-        ),
-        entry(
             &tr!(msg::CONCURRENT_BACKGROUND_JOBS),
             bricks.background.max_jobs.to_string(),
         ),
@@ -804,7 +800,6 @@ mod tests {
                 "Compression",
                 "Raw outputs",
                 "Concurrent sub-agents",
-                "Maximum sub-agent depth",
                 "Concurrent background jobs",
                 "Configuration warnings",
             ]

@@ -5,7 +5,7 @@
 ```text
 apps/bricks-desktop   desktop application (CTauri v3 + CEF + React 19, macOS ARM64 & Windows x64)
 bricks-config         shared engine assembly for the desktop app and SDK consumers
-bricks-agent          runtime: agent loop, modular runner/ (stop_when, prepare_step, context_handles), controller (protocol v12), permissions, microcompaction, compaction, ReadSessionHistory, sub-agents
+bricks-agent          runtime: agent loop, modular runner/ (stop_when, prepare_step, context_handles), controller (protocol v13), permissions, microcompaction, compaction, ReadSessionHistory, Concord sub-agents
   bricks-provider     model registry, HTTP/SSE protocol clients (Anthropic cache_control breakpoints), and LanguageModelMiddleware (WrappedProvider, SecretRedactionMiddleware, WireTraceMiddleware, PricingMiddleware)
   bricks-tools        built-in tools (including DocBuild, extended Read, image_prep) and PermissionPolicy
   bricks-docs         pure-Rust document reader (PDF, DOCX, ODT, XLSX/XLS/XLSB/ODS, PPTX) and builder (XLSX, DOCX, PPTX with notesMaster, PDF)
@@ -152,5 +152,5 @@ Agent loop emits AgentEvent
 3. **Scoped session services:** Tools like `TodoWrite` write to a per-session `PlanService` (`plan.json` in the session files folder) rather than a global singleton. `ShellSessions` tracks shell state per session id and cleans up when the session closes.
 4. **Streaming-first:** Providers emit canonical `StreamPart` items (optionally wrapped via `LanguageModelMiddleware` and `WrappedProvider<P>`); `StreamAccumulator` turns them into responses while listeners receive deltas right away.
 5. **Typed shared contracts:** `bricks-types` defines `FilePart`/`FileData` (mutually exclusive multimodal sources), `Usage` v7 (`input_token_details` and `output_token_details` with explicit `billable_non_cache_tokens()` and `total_with_cache_tokens()` helpers), and separate `ModelMessage` vs `UIMessage` representations (`UIMessage::from_model_messages` hides internal system notes).
-6. **Headless-first:** The SDK has no terminal UI dependency. Frontends (`apps/bricks-desktop` and custom SDK consumers) drive the engine over protocol schema v12 and consume events.
+6. **Headless-first:** The SDK has no terminal UI dependency. Frontends (`apps/bricks-desktop` and custom SDK consumers) drive the engine over protocol schema v13 and consume events.
 7. **Zero-cost defaults:** Hooks, memory, and broadcast channels are off until you configure them.

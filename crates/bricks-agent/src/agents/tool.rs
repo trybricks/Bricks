@@ -1,118 +1,81 @@
 //! The native sub-agent tools: `Agent` (one mission or several, each in the
-//! background) and `Managent` (instances, results, waits, ChangeSets, rebasing).
-//! They are adapters of the session's spawner and runtime; none runs agents on
-//! its own.
+//! background) and `Managent` (list, inspect, stop, kill, diff, apply,
+//! discard).
 //!
 //! `Agent` follows the session's policy like any other tool: under Ask, a
 //! person says Yes or No to the launch. A launched sub-agent asks for nothing
 //! more (unless its profile sets `permissions: ask`); refusals still hold for
 //! it.
 
-use super::runtime::{
-    AgentRuntime, InstanceRecord, RuntimeHandle, WaitAgentStatus, WaitManyOutcome, WaitMode,
-    WaitStatus, while_waiting,
-};
-use super::spawn::{AgentSpawnRequest, AgentSpawner, BatchOptions, Spawned, render_result};
-use super::workspace::{ChangeSet, ChangeSetState, RebaseOutcome, WsError};
+use super::runtime::{AgentRuntime, InstanceRecord, KillResult, RuntimeHandle, StopResult};
+use super::spawn::{AgentSpawnRequest, AgentSpawner, InstanceState, SpawnInfo, render_result};
+use super::workspace::WsError;
 use async_trait::async_trait;
 use bricks_tools::{Tool, ToolCategory, ToolContext, ToolResult};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
-use std::time::Duration;
 
-const AGENT_DESCRIPTION: &str = "Delegate one mission, or several with `missions`, to sub-agents \
-working in the background. Returns their ids at once; each report reaches you as it ends. \
-By default a sub-agent starts with a fresh context (pass `fork: true` to inherit the active \
-conversation cleanly before this turn).";
+const AGENT_DESCRIPTION: &str = "Start named sub-agents in the background, one for each \
+of the `missions`. Returns their names at once; end your turn when waiting \
+and each report resumes you automatically. Each sub-agent starts from a fresh context, uses \
+your model, and cannot start other sub-agents.";
 
 fn item_schema() -> Value {
     json!({
-        "prompt": {
+        "task": {
             "type": "string",
             "minLength": 1,
-            "description": "Self-contained mission instructions structured with: Objective, Scope (files/areas), Expected result, Rules/constraints, and Response format."
+            "description": "The whole mission for the sub-agent (objective, scope, expected result, rules, and response format)."
         },
-        "description": {
+        "name": {
             "type": "string",
-            "description": "Short 3-5 word label for UI and `Managent list/status` (not injected into the child prompt)."
+            "description": "Optional name for the sub-agent (1-32 chars in [a-z0-9-], not main/team/user, never reused). Generated from profile when omitted (e.g. explore-1)."
         },
         "profile": {
             "type": "string",
             "description": "Optional profile name (default \"general\"). Available profiles and their policies are listed in the tool description."
         },
-        "model": {
+        "workspace": {
             "type": "string",
-            "description": "Optional `inherit` (default) or `provider_id/model_id`. Do NOT override unless explicitly requested by the user."
+            "enum": ["inherit", "share"],
+            "description": "Workspace mode: `inherit` (default, falling back to the profile's workspace when omitted) or `share` (living git worktree kept until kill; requires a git repository)."
         },
         "effort": {
             "type": "string",
-            "description": "Optional reasoning effort (`inherit` by default, or `low`, `medium`, `high`, or a model profile id). Do NOT override unless explicitly requested by the user."
-        },
-        "fork": {
-            "type": "boolean",
-            "description": "Optional boolean (default `false`). When `true`, clones the parent's active conversation history cleanly before the current assistant turn into the child."
-        },
-        "isolation": {
-            "type": "string",
-            "enum": ["shared", "worktree"],
-            "description": "Workspace isolation: `shared` (default, falling back to the profile's isolation when omitted) or `worktree` (isolated git worktree producing a ChangeSet; requires a git repository)."
+            "description": "Optional reasoning effort (`inherit` by default, or a profile id supported by the current model). Refused if unsupported."
         }
     })
 }
 
-fn render_spawned(s: Spawned) -> ToolResult {
-    match s {
-        Spawned::Results(rs) => {
-            let n = rs.len();
-            let all_ok = rs.iter().all(|r| r.status == "completed");
-            let text = if n == 1 {
-                render_result(&rs[0])
+fn render_handles(hs: Vec<SpawnInfo>) -> ToolResult {
+    let lines: Vec<String> = hs
+        .iter()
+        .map(|h| {
+            let ws = if h.isolation == "worktree" {
+                "share"
             } else {
-                rs.iter()
-                    .enumerate()
-                    .map(|(i, r)| format!("### agents[{i}]\n{}", render_result(r)))
-                    .collect::<Vec<_>>()
-                    .join("\n\n")
+                "inherit"
             };
-            let meta = serde_json::to_value(&rs).unwrap_or(Value::Null);
-            if all_ok {
-                ToolResult::success(text).with_metadata(meta)
-            } else {
-                ToolResult::error(text).with_metadata(meta)
-            }
-        }
-        Spawned::Handles(hs) => {
-            let lines: Vec<String> = hs
-                .iter()
-                .map(|h| {
-                    let desc = h
-                        .description
-                        .as_deref()
-                        .map(|d| format!(" \"{d}\""))
-                        .unwrap_or_default();
-                    format!(
-                        "- {} ({}{}, {}{}): {}",
-                        h.agent_id,
-                        h.profile,
-                        desc,
-                        h.isolation,
-                        h.branch
-                            .as_deref()
-                            .map(|b| format!(", branch {b}"))
-                            .unwrap_or_default(),
-                        h.task
-                    )
-                })
-                .collect();
-            ToolResult::success(format!(
-                "{} sub-agent(s) started in the background. Each report reaches you between two turns as it ends; `Managent wait` waits for completion when you have nothing else to do. Messagent writes to them.\n{}",
-                hs.len(),
-                lines.join("\n")
-            ))
-            .with_metadata(serde_json::to_value(&hs).unwrap_or(Value::Null))
-        }
-    }
+            format!(
+                "- {} ({}, {}{}): {}",
+                h.agent_id,
+                h.profile,
+                ws,
+                h.branch
+                    .as_deref()
+                    .map(|b| format!(", branch {b}"))
+                    .unwrap_or_default(),
+                h.task
+            )
+        })
+        .collect();
+    ToolResult::success(format!(
+        "{} sub-agent(s) started in the background. End your turn when you have nothing left to do; each report resumes you automatically. Messagent writes to them.\n{}",
+        hs.len(),
+        lines.join("\n")
+    ))
+    .with_metadata(serde_json::to_value(&hs).unwrap_or(Value::Null))
 }
 
 /// `Agent`: delegate one or more missions to sub-agents.
@@ -122,6 +85,7 @@ pub struct NativeAgentTool {
 
 impl NativeAgentTool {
     pub fn new(spawner: Arc<AgentSpawner>) -> Self {
+        spawner.ensure_waker();
         Self { spawner }
     }
 }
@@ -145,15 +109,25 @@ impl Tool for NativeAgentTool {
     }
 
     fn input_schema(&self) -> Value {
-        let mut properties = item_schema();
-        properties["missions"] = json!({
-            "type": "array",
-            "minItems": 1,
-            "maxItems": MAX_MISSIONS,
-            "description": "Several missions at once (16 at most), instead of top-level `prompt`: each one starts its own sub-agent.",
-            "items": { "type": "object", "properties": item_schema(), "required": ["prompt"] }
-        });
-        json!({ "type": "object", "properties": properties })
+        json!({
+            "type": "object",
+            "properties": {
+                "missions": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": MAX_MISSIONS,
+                    "description": "The missions to start, even for one: each starts its own sub-agent.",
+                    "items": {
+                        "type": "object",
+                        "properties": item_schema(),
+                        "required": ["task"],
+                        "additionalProperties": false
+                    }
+                }
+            },
+            "required": ["missions"],
+            "additionalProperties": false
+        })
     }
 
     fn to_definition(&self) -> bricks_types::ToolDefinition {
@@ -179,22 +153,9 @@ impl Tool for NativeAgentTool {
                 );
             }
         };
-        let batch = requests.len() > 1;
-        match self
-            .spawner
-            .spawn_batch(
-                requests,
-                BatchOptions {
-                    background: true,
-                    fail_fast: false,
-                    batch,
-                },
-                ctx,
-            )
-            .await
-        {
+        match self.spawner.spawn_batch(requests, ctx).await {
             Err(e) => ToolResult::error(e.to_string()),
-            Ok(s) => render_spawned(s),
+            Ok(hs) => render_handles(hs),
         }
     }
 }
@@ -216,57 +177,33 @@ fn format_agent_input_error(input: &Value, err: &str) -> String {
     }
 }
 
-/// Missions of one `Agent` call, at most: every report then fits the
-/// orchestrator's queue.
+/// Missions of one `Agent` call, at most.
 const MAX_MISSIONS: usize = 16;
 
-/// The missions of an `Agent` call: one (`prompt`/`task` and its options) or a
-/// list (`missions`), never both.
+/// The missions of an `Agent` call: always a list, even for one.
 fn missions(input: Value) -> Result<Vec<AgentSpawnRequest>, String> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
-    struct Many {
+    struct Input {
         missions: Vec<AgentSpawnRequest>,
-        #[serde(default)]
-        description: Option<String>,
     }
-    if input.get("missions").is_some() {
-        let mut many: Many = serde_json::from_value(input).map_err(|e| e.to_string())?;
-        if many.missions.is_empty() {
-            return Err("`missions` is empty".into());
-        }
-        if many.missions.len() > MAX_MISSIONS {
-            return Err(format!(
-                "{} missions at once; {MAX_MISSIONS} at most",
-                many.missions.len()
-            ));
-        }
-        if let Some(desc) = many
-            .description
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            for m in &mut many.missions {
-                let missing = m.description.as_deref().is_none_or(|d| d.trim().is_empty());
-                if missing {
-                    m.description = Some(desc.to_string());
-                }
-            }
-        }
-        return Ok(many.missions);
+    let Input { missions } = serde_json::from_value(input).map_err(|e| e.to_string())?;
+    match missions.len() {
+        0 => Err("`missions` is empty".into()),
+        n if n > MAX_MISSIONS => Err(format!("{n} missions at once; {MAX_MISSIONS} at most")),
+        _ => Ok(missions),
     }
-    let one: AgentSpawnRequest = serde_json::from_value(input).map_err(|e| e.to_string())?;
-    Ok(vec![one])
 }
 
-/// `Managent`: manage sub-agents, wait on completions, read results, and review/rebase/apply ChangeSets.
+/// `Managent`: manage sub-agents (`list`, `inspect`, `stop`, `kill`) and
+/// their living workspaces (`diff`, `apply`, `discard`).
 pub struct ManagentTool {
     spawner: Arc<AgentSpawner>,
 }
 
 impl ManagentTool {
     pub fn new(spawner: Arc<AgentSpawner>) -> Self {
+        spawner.ensure_waker();
         Self { spawner }
     }
 }
@@ -276,24 +213,14 @@ impl ManagentTool {
 struct ControlInput {
     action: String,
     #[serde(default)]
-    agent_id: Option<String>,
+    name: Option<String>,
     #[serde(default)]
-    agent_ids: Option<Vec<String>>,
-    #[serde(default)]
-    mode: Option<String>,
-    #[serde(default)]
-    changeset_id: Option<String>,
+    all: Option<bool>,
     #[serde(default)]
     verify_cmd: Option<String>,
     #[serde(default)]
-    timeout_secs: Option<f64>,
-    /// `resume`: what the ended sub-agent should do now.
-    #[serde(default)]
-    prompt: Option<String>,
+    dry_run: Option<bool>,
 }
-
-const DEFAULT_WAIT_SECS: f64 = 60.0;
-const MAX_WAIT_SECS: f64 = 3600.0;
 
 /// Viewer: `None` for the session's agent (sees the session), else the
 /// sub-agent (sees its descendants).
@@ -304,181 +231,74 @@ pub(super) fn viewer(ctx: &ToolContext) -> Option<String> {
         .map(|i| i.agent_id.clone())
 }
 
-fn changeset_state_str(state: ChangeSetState) -> &'static str {
-    match state {
-        ChangeSetState::Ready => "ready",
-        ChangeSetState::Applied => "applied",
-        ChangeSetState::Conflict => "conflict",
-        ChangeSetState::Discarded => "discarded",
-    }
-}
-
-fn changeset_for_record(r: &InstanceRecord, rt: &AgentRuntime) -> Option<ChangeSet> {
-    rt.workspaces.changeset_of(&r.info.agent_id).or_else(|| {
-        r.result
-            .as_ref()
-            .and_then(|res| res.changeset.as_deref())
-            .and_then(|id| rt.workspaces.changeset(id))
-    })
-}
-
-fn record_metadata(r: &InstanceRecord, cs: Option<&ChangeSet>) -> Value {
-    let cs_id = cs
-        .map(|c| c.id.as_str())
-        .or_else(|| r.result.as_ref().and_then(|res| res.changeset.as_deref()));
-    let cs_state = cs.map(|c| changeset_state_str(c.state));
+fn record_metadata(r: &InstanceRecord, unapplied_changes: bool) -> Value {
     json!({
-        "agent_id": r.info.agent_id,
-        "description": r.description(),
+        "name": r.info.agent_id,
         "profile": r.info.profile,
         "state": r.state.as_str(),
+        "last_outcome": r.last_outcome.map(|o| o.as_str()),
+        "reason": r.reason,
+        "workspace": r.info.workspace,
         "elapsed_ms": r.elapsed_ms(),
         "last_action": r.last_action,
-        "changeset": cs_id,
-        "changeset_state": cs_state,
+        "unapplied_changes": unapplied_changes,
     })
 }
 
 pub fn render_record(r: &InstanceRecord) -> String {
-    render_record_with_changeset(r, None)
+    render_record_with_unapplied(r, false)
 }
 
-pub fn render_record_with_runtime(r: &InstanceRecord, rt: &AgentRuntime) -> String {
-    let cs = changeset_for_record(r, rt);
-    render_record_with_changeset(r, cs.as_ref())
+pub async fn render_record_with_runtime(r: &InstanceRecord, rt: &AgentRuntime) -> String {
+    let unapplied = rt.workspaces.has_unapplied_changes(&r.info.agent_id).await;
+    render_record_with_unapplied(r, unapplied)
 }
 
-pub fn render_record_with_changeset(r: &InstanceRecord, cs: Option<&ChangeSet>) -> String {
-    let elapsed_ms = r.elapsed_ms();
-    let desc = r
-        .description()
-        .map(|d| format!(" · \"{d}\""))
+pub fn render_record_with_unapplied(r: &InstanceRecord, unapplied_changes: bool) -> String {
+    let ws = if r.info.isolation == "worktree" {
+        "share"
+    } else {
+        "inherit"
+    };
+    let outcome = r
+        .last_outcome
+        .map(|o| format!(" · last_outcome: {}", o.as_str()))
+        .unwrap_or_default();
+    let reason = r
+        .reason
+        .as_deref()
+        .map(|x| format!(" ({x})"))
         .unwrap_or_default();
     let mut s = format!(
-        "{}{} · {} · {}{} · elapsed {} ({}ms) · {} · depth {} · {}",
+        "{} · {} · {}{}{} · workspace: {} ({})",
         r.info.agent_id,
-        desc,
         r.info.profile,
         r.state.as_str(),
-        r.reason
-            .as_deref()
-            .map(|x| format!(" ({x})"))
-            .unwrap_or_default(),
-        bricks_types::duration::display_ms_u64(elapsed_ms),
-        elapsed_ms,
-        if r.background {
-            "background"
-        } else {
-            "foreground"
-        },
-        r.info.depth,
-        r.info.isolation
+        reason,
+        outcome,
+        ws,
+        r.info.workspace,
     );
-    if let Some(b) = &r.info.branch {
-        s.push_str(&format!(" · branch {b}"));
-    }
     if let Some(action) = &r.last_action {
         s.push_str(&format!(" · last_action: {action}"));
     }
-    if let Some(cs) = cs {
-        s.push_str(&format!(
-            " · ChangeSet {} ({})",
-            cs.id,
-            changeset_state_str(cs.state)
-        ));
-    } else if let Some(cs_id) = r.result.as_ref().and_then(|res| res.changeset.as_deref()) {
-        s.push_str(&format!(" · ChangeSet {cs_id}"));
+    if unapplied_changes {
+        s.push_str(" · unapplied changes: yes");
+    } else {
+        s.push_str(" · unapplied changes: no");
     }
-    if let Some(res) = &r.result {
-        s.push_str(&format!(
-            " · {} in {}",
-            res.status,
-            bricks_types::duration::display_ms_u64(res.duration_ms)
-        ));
-    }
-    s.push_str(&format!("\n  task: {}", r.info.task));
     s
 }
 
-fn format_wait_agent(a: &WaitAgentStatus, finished: bool) -> String {
-    let desc = a
-        .description
-        .as_deref()
-        .map(|d| format!(" \"{d}\""))
-        .unwrap_or_default();
-    let mut line = format!(
-        "- {} ({}{}) · {} · elapsed {} ({}ms)",
-        a.agent_id,
-        a.profile,
-        desc,
-        a.state.as_str(),
-        bricks_types::duration::display_ms_u64(a.elapsed_ms),
-        a.elapsed_ms,
-    );
-    if let Some(action) = &a.last_action {
-        line.push_str(&format!(" · last_action: {action}"));
+pub fn render_inspect(r: &InstanceRecord, unapplied_changes: bool) -> String {
+    let mut lines = vec![render_record_with_unapplied(r, unapplied_changes)];
+    if let Some(res) = &r.result {
+        lines.push(String::new());
+        lines.push(render_result(res));
+    } else {
+        lines.push(format!("\nNo report yet ({}).", r.state.as_str()));
     }
-    if let Some(cs) = &a.changeset {
-        let state = a
-            .changeset_state
-            .map(changeset_state_str)
-            .unwrap_or("unknown");
-        line.push_str(&format!(" · ChangeSet {cs} ({state})"));
-    }
-    if finished {
-        if let Some(err) = &a.error {
-            line.push_str(&format!(" · error: {err}"));
-        }
-        line.push_str(&format!(
-            " — {} has ended; Managent result {} gives its report.",
-            a.agent_id, a.agent_id
-        ));
-    }
-    line
-}
-
-fn render_wait_outcome(outcome: &WaitManyOutcome, timeout: Duration) -> ToolResult {
-    let meta = serde_json::to_value(outcome).unwrap_or(Value::Null);
-    if outcome.status == WaitStatus::Cancelled {
-        return ToolResult::error("the wait was cancelled.").with_metadata(meta);
-    }
-    let mode_str = match outcome.mode {
-        WaitMode::Any => "any",
-        WaitMode::All => "all",
-    };
-    let mut lines = Vec::new();
-    match outcome.status {
-        WaitStatus::TimedOut => lines.push(format!(
-            "Timed out after {} (mode: {mode_str}; nothing was stopped).",
-            bricks_types::duration::display_ms(timeout)
-        )),
-        WaitStatus::Ready => lines.push(format!(
-            "Wait ready (mode: {mode_str}, delivered: {}, finished: {}, pending: {}).",
-            outcome.delivered,
-            outcome.finished.len(),
-            outcome.pending.len()
-        )),
-        WaitStatus::Cancelled => unreachable!(),
-    }
-    if outcome.delivered > 0 {
-        lines.push(format!(
-            "{} new delivery(ies) for you (reports or messages): you read them next turn.",
-            outcome.delivered
-        ));
-    }
-    if !outcome.finished.is_empty() {
-        lines.push(format!("Finished ({}):", outcome.finished.len()));
-        for a in &outcome.finished {
-            lines.push(format_wait_agent(a, true));
-        }
-    }
-    if !outcome.pending.is_empty() {
-        lines.push(format!("Pending ({}):", outcome.pending.len()));
-        for a in &outcome.pending {
-            lines.push(format_wait_agent(a, false));
-        }
-    }
-    ToolResult::success(lines.join("\n")).with_metadata(meta)
+    lines.join("\n")
 }
 
 #[async_trait]
@@ -488,19 +308,30 @@ impl Tool for ManagentTool {
     }
 
     fn description(&self) -> &str {
-        "Manage and monitor your sub-agents: `list` & `status` (agent_id; shows description, \
-         profile, state, elapsed_ms, last_action, ChangeSet), `result` (agent_id), `wait` \
-         (mode: \"any\" default | \"all\"; agent_id or agent_ids; timeout_secs), `resume` \
-         (agent_id, prompt), `cancel` (agent_id); and their ChangeSets (never auto-applied): \
-         `inspect_changes`, `check_changes`, `rebase_changes` (optional `verify_cmd`), \
-         `apply_changes`, `discard_changes` (by `changeset_id` or `agent_id`)."
+        "Control your sub-agents: `list` (name, profile, state, last outcome, workspace, last \
+         action, unapplied changes), `inspect` (name: full last report, files changed, commands \
+         run), `stop` (name: interrupt current turn -> idle, keeps context and background jobs), \
+         `kill` (name or all: true -> killed, stops background jobs, saves unapplied patch, \
+         removes worktree and private ref, keeps transcript), `diff` (name: files changed and \
+         patch since last apply or creation, or saved patch after kill), `apply` (name, optional \
+         `verify_cmd`, optional `dry_run`: all-or-nothing three-way merge into main's folder \
+         without a commit; keeps worktree alive), `discard` (name: drop unapplied changes and \
+         reset worktree to its starting point; keeps worktree and sub-agent alive)."
     }
 
     fn is_read_only(&self, input: &Value, _ctx: &ToolContext) -> bool {
-        matches!(
-            input["action"].as_str(),
-            Some("list" | "status" | "result" | "wait" | "inspect_changes" | "check_changes")
-        )
+        match input["action"].as_str() {
+            Some("list" | "inspect" | "diff") => true,
+            Some("apply") => {
+                let has_verify_cmd = match input.get("verify_cmd") {
+                    None | Some(Value::Null) => false,
+                    Some(Value::String(s)) => !s.trim().is_empty(),
+                    Some(_) => true,
+                };
+                input["dry_run"].as_bool() == Some(true) && !has_verify_cmd
+            }
+            _ => false,
+        }
     }
 
     /// `verify_cmd` is a shell command like any other.
@@ -525,49 +356,29 @@ impl Tool for ManagentTool {
                     "type": "string",
                     "enum": [
                         "list",
-                        "status",
-                        "result",
-                        "wait",
-                        "resume",
-                        "cancel",
-                        "inspect_changes",
-                        "check_changes",
-                        "rebase_changes",
-                        "apply_changes",
-                        "discard_changes"
+                        "inspect",
+                        "stop",
+                        "kill",
+                        "diff",
+                        "apply",
+                        "discard"
                     ]
                 },
-                "agent_id": {
+                "name": {
                     "type": "string",
-                    "description": "Target sub-agent id (for status, result, wait, resume, cancel, or finding an agent's ChangeSet)."
+                    "description": "Target sub-agent name (required for inspect, stop, diff, apply, discard; or kill without `all`)."
                 },
-                "agent_ids": {
-                    "type": "array",
-                    "items": { "type": "string" },
-                    "description": "wait: list of sub-agent ids to wait on (optional; defaults to all active visible sub-agents)."
-                },
-                "mode": {
-                    "type": "string",
-                    "enum": ["any", "all"],
-                    "description": "wait: \"any\" (default, returns on first delivery or completion) or \"all\" (waits until all targets finish)."
-                },
-                "prompt": {
-                    "type": "string",
-                    "description": "resume: what the ended sub-agent should do now."
-                },
-                "changeset_id": {
-                    "type": "string",
-                    "description": "For inspect_changes, check_changes, rebase_changes, apply_changes, discard_changes (or give agent_id)."
+                "all": {
+                    "type": "boolean",
+                    "description": "kill: true to kill all live (running or idle) sub-agents instead of specifying `name`."
                 },
                 "verify_cmd": {
                     "type": "string",
-                    "description": "rebase_changes: optional shell command (`sh -c`) run inside the temporary rebased worktree before accepting the rebased ChangeSet."
+                    "description": "apply: optional shell command run inside the temporary merged copy before writing to main's folder."
                 },
-                "timeout_secs": {
-                    "type": "number",
-                    "exclusiveMinimum": 0,
-                    "maximum": MAX_WAIT_SECS,
-                    "description": "wait: how long at most in seconds (default 60, max 3600); a timeout stops nothing."
+                "dry_run": {
+                    "type": "boolean",
+                    "description": "apply: if true, run merge (and verify_cmd if given) without writing to main's folder or advancing the starting ref (default false)."
                 }
             },
             "required": ["action"]
@@ -588,7 +399,7 @@ impl Tool for ManagentTool {
         let need_agent = |id: &str| -> Result<String, ToolResult> {
             if rt.record(id).is_none() || !rt.visible_to(id, who.as_deref()) {
                 return Err(ToolResult::error(format!(
-                    "no sub-agent `{id}` in your scope (only your own sub-agents and their descendants are visible)"
+                    "no sub-agent `{id}` in your scope"
                 )));
             }
             Ok(id.to_string())
@@ -596,11 +407,18 @@ impl Tool for ManagentTool {
         let need_opt_agent = |id: &Option<String>| -> Result<String, ToolResult> {
             let id = id
                 .as_deref()
-                .ok_or_else(|| ToolResult::error(format!("`{}` needs `agent_id`", i.action)))?;
+                .ok_or_else(|| ToolResult::error(format!("`{}` needs `name`", i.action)))?;
             need_agent(id)
         };
         match i.action.as_str() {
             "list" => {
+                if i.name.is_some()
+                    || i.all.is_some()
+                    || i.verify_cmd.is_some()
+                    || i.dry_run.is_some()
+                {
+                    return ToolResult::error("`list` takes no parameters.");
+                }
                 let recs: Vec<_> = rt
                     .records()
                     .into_iter()
@@ -613,9 +431,9 @@ impl Tool for ManagentTool {
                 let mut items = Vec::with_capacity(recs.len());
                 let mut rendered = Vec::with_capacity(recs.len());
                 for r in &recs {
-                    let cs = changeset_for_record(r, &rt);
-                    rendered.push(render_record_with_changeset(r, cs.as_ref()));
-                    items.push(record_metadata(r, cs.as_ref()));
+                    let unapplied = rt.workspaces.has_unapplied_changes(&r.info.agent_id).await;
+                    rendered.push(render_record_with_unapplied(r, unapplied));
+                    items.push(record_metadata(r, unapplied));
                 }
                 ToolResult::success(format!(
                     "{} sub-agent(s); slots {}/{} active, {} queued.\n{}",
@@ -627,122 +445,113 @@ impl Tool for ManagentTool {
                 ))
                 .with_metadata(json!({ "agents": items, "scheduler": st }))
             }
-            "status" => match need_opt_agent(&i.agent_id) {
+            "inspect" => match need_opt_agent(&i.name) {
                 Err(e) => e,
                 Ok(id) => {
                     let r = rt.record(&id).expect("checked");
-                    let cs = changeset_for_record(&r, &rt);
-                    ToolResult::success(render_record_with_changeset(&r, cs.as_ref()))
-                        .with_metadata(record_metadata(&r, cs.as_ref()))
+                    let unapplied = rt.workspaces.has_unapplied_changes(&id).await;
+                    let mut meta = record_metadata(&r, unapplied);
+                    if let Some(res) = &r.result {
+                        meta["result"] = serde_json::to_value(res).unwrap_or(Value::Null);
+                    }
+                    ToolResult::success(render_inspect(&r, unapplied)).with_metadata(meta)
                 }
             },
-            "result" => match need_opt_agent(&i.agent_id) {
+            "stop" => match need_opt_agent(&i.name) {
                 Err(e) => e,
-                Ok(id) => {
-                    let r = rt.record(&id).expect("checked");
-                    match &r.result {
-                        Some(res) => ToolResult::success(render_result(res))
-                            .with_metadata(serde_json::to_value(res).unwrap_or(Value::Null)),
-                        None => ToolResult::success(format!(
-                            "{id} has no result yet ({}). Use wait.",
-                            r.state.as_str()
-                        )),
+                Ok(id) => match rt.stop(&id, Some("stopped".into())) {
+                    StopResult::Stopping => ToolResult::success(format!(
+                        "stop requested for `{id}`: it will pause as idle (interrupted), keeping its context and background jobs."
+                    )),
+                    StopResult::AlreadyIdle => {
+                        ToolResult::success(format!("`{id}` is already idle."))
                     }
-                }
+                    StopResult::Killed => {
+                        ToolResult::error(format!("`{id}` is killed and cannot be stopped."))
+                    }
+                    StopResult::NotFound => {
+                        ToolResult::error(format!("no sub-agent `{id}` in your scope"))
+                    }
+                },
             },
-            "wait" => {
-                let mode = match i.mode.as_deref().map(str::trim) {
-                    None | Some("") => WaitMode::Any,
-                    Some(m) if m.eq_ignore_ascii_case("any") => WaitMode::Any,
-                    Some(m) if m.eq_ignore_ascii_case("all") => WaitMode::All,
-                    Some(other) => {
-                        return ToolResult::error(format!(
-                            "unknown wait `mode` `{other}`: expected `any` or `all`"
-                        ));
-                    }
-                };
-                let mut ids = Vec::new();
-                if let Some(id) = &i.agent_id {
-                    match need_agent(id) {
-                        Err(e) => return e,
-                        Ok(valid) => ids.push(valid),
-                    }
+            "kill" => match (&i.name, i.all.unwrap_or(false)) {
+                (Some(_), true) => {
+                    ToolResult::error("`kill` accepts either `name` or `all: true`, not both.")
                 }
-                if let Some(many) = &i.agent_ids {
-                    for id in many {
-                        match need_agent(id) {
-                            Err(e) => return e,
-                            Ok(valid) => {
-                                if !ids.contains(&valid) {
-                                    ids.push(valid);
-                                }
+                (None, false) => ToolResult::error("`kill` needs either `name` or `all: true`."),
+                (None, true) => {
+                    let targets: Vec<String> = rt
+                        .records()
+                        .into_iter()
+                        .filter(|r| {
+                            r.state != InstanceState::Killed
+                                && rt.visible_to(&r.info.agent_id, who.as_deref())
+                        })
+                        .map(|r| r.info.agent_id)
+                        .collect();
+                    let mut killed = Vec::new();
+                    let mut saved = Vec::new();
+                    for id in targets {
+                        if let KillResult::Killed { saved_patch, .. } = rt.kill(&id).await {
+                            if saved_patch {
+                                saved.push(id.clone());
                             }
+                            killed.push(id);
                         }
                     }
-                }
-                let secs = match i.timeout_secs {
-                    Some(s) if !s.is_finite() || s <= 0.0 => {
-                        return ToolResult::error("`timeout_secs` must be a positive number");
-                    }
-                    Some(s) => s.min(MAX_WAIT_SECS),
-                    None => DEFAULT_WAIT_SECS,
-                };
-                let t = Duration::from_secs_f64(secs);
-                let cancel = crate::subagent::run_token(&ctx.extensions).unwrap_or_default();
-                let me = who
-                    .clone()
-                    .unwrap_or_else(|| super::messagent::MAIN.to_string());
-                let outcome =
-                    while_waiting(&ctx.extensions, rt.wait_many(&me, &ids, mode, t, &cancel)).await;
-                render_wait_outcome(&outcome, t)
-            }
-            "resume" => match need_opt_agent(&i.agent_id) {
-                Err(e) => e,
-                Ok(id) => {
-                    let prompt = i.prompt.clone().unwrap_or_default();
-                    match self.spawner.resume(&id, &prompt, ctx, who.as_deref()).await {
-                        Ok(info) => ToolResult::success(format!(
-                            "{id} resumed (execution {}): it continues its own conversation in \
-                             parallel. Use wait for its result.",
-                            rt.execution(&id).unwrap_or(1)
+                    if killed.is_empty() {
+                        ToolResult::success("No live sub-agent to kill.")
+                    } else {
+                        let patch_note = if saved.is_empty() {
+                            String::new()
+                        } else {
+                            format!(
+                                " Unapplied changes saved as patch for: {} (still diff/apply-able).",
+                                saved.join(", ")
+                            )
+                        };
+                        ToolResult::success(format!(
+                            "Killed {} sub-agent(s): {}. Background jobs stopped; worktrees removed; transcripts kept.{patch_note}",
+                            killed.len(),
+                            killed.join(", ")
                         ))
-                        .with_metadata(serde_json::to_value(&info).unwrap_or(Value::Null)),
-                        Err(e) => ToolResult::error(e.to_string()),
+                        .with_metadata(json!({ "killed": killed, "saved_patches": saved }))
                     }
                 }
-            },
-            "cancel" => match need_opt_agent(&i.agent_id) {
-                Err(e) => e,
-                Ok(id) => {
-                    rt.mark_stopped(&id);
-                    let n = rt.cancel(&id);
-                    ToolResult::success(format!(
-                        "cancellation requested for {id} and its descendants ({n} running)."
-                    ))
-                }
-            },
-            "inspect_changes" | "check_changes" | "rebase_changes" | "apply_changes"
-            | "discard_changes" => {
-                let cs_id = match (&i.changeset_id, &i.agent_id) {
-                    (Some(c), _) => c.clone(),
-                    (None, Some(a)) => match need_agent(a) {
-                        Err(e) => return e,
-                        Ok(a) => match rt.workspaces.changeset_of(&a) {
-                            Some(c) => c.id,
-                            None => return ToolResult::error(format!("{a} has no ChangeSet")),
-                        },
+                (Some(id), false) => match need_agent(id) {
+                    Err(e) => e,
+                    Ok(id) => match rt.kill(&id).await {
+                        KillResult::Killed { saved_patch, .. } => {
+                            let patch_note = if saved_patch {
+                                " Unapplied changes were saved as a patch (you can still run `diff` or `apply`)."
+                            } else {
+                                ""
+                            };
+                            ToolResult::success(format!(
+                                "`{id}` killed. Its background jobs were stopped, its worktree removed, and its transcript stays on disk.{patch_note}"
+                            ))
+                            .with_metadata(json!({ "killed": id, "saved_patch": saved_patch }))
+                        }
+                        KillResult::AlreadyKilled => {
+                            ToolResult::success(format!("`{id}` is already killed."))
+                        }
+                        KillResult::NotFound => {
+                            ToolResult::error(format!("no sub-agent `{id}` in your scope"))
+                        }
                     },
-                    (None, None) => return ToolResult::error("give `changeset_id` or `agent_id`"),
-                };
-                let Some(cs) = rt.workspaces.changeset(&cs_id) else {
-                    return ToolResult::error(format!("no ChangeSet `{cs_id}`"));
-                };
-                if !rt.visible_to(&cs.agent_id, who.as_deref()) {
-                    return ToolResult::error(format!("no ChangeSet `{cs_id}` in your scope"));
-                }
-                match i.action.as_str() {
-                    "inspect_changes" => {
-                        let files: Vec<String> = cs
+                },
+            },
+            "diff" => match need_opt_agent(&i.name) {
+                Err(e) => e,
+                Ok(id) => match rt.workspaces.diff(&id, 20_000).await {
+                    Ok(d) => {
+                        if d.files.is_empty() && d.patch.is_empty() {
+                            return ToolResult::success(format!(
+                                "`{id}` has no unapplied changes."
+                            ))
+                            .with_metadata(serde_json::to_value(&d).unwrap_or(Value::Null));
+                        }
+                        let files: Vec<String> = d
                             .files
                             .iter()
                             .map(|f| match (f.added, f.removed) {
@@ -752,123 +561,129 @@ impl Tool for ManagentTool {
                                 _ => format!("{} {} (binary)", f.status, f.path),
                             })
                             .collect();
-                        let (patch, cut) =
-                            rt.workspaces.patch_text(&cs_id, 20_000).unwrap_or_default();
+                        let source = if d.from_saved_patch {
+                            "saved patch (sub-agent killed)"
+                        } else {
+                            "living worktree"
+                        };
                         ToolResult::success(format!(
-                            "ChangeSet {} of {} · {:?} · branch {} · base {}\nFiles:\n{}\n\n{}{}",
-                            cs.id,
-                            cs.agent_id,
-                            cs.state,
-                            cs.branch,
-                            &cs.base_sha[..cs.base_sha.len().min(12)],
+                            "Diff for `{id}` ({source}, base {}):\nFiles:\n{}\n\n{}{}",
+                            d.base_ref,
                             files.join("\n"),
-                            patch,
-                            if cut {
-                                "\n[patch shortened; the full patch is in the ChangeSet file]"
+                            d.patch,
+                            if d.truncated {
+                                "\n[patch shortened]"
                             } else {
                                 ""
                             }
                         ))
+                        .with_metadata(serde_json::to_value(&d).unwrap_or(Value::Null))
                     }
-                    "check_changes" => match rt.workspaces.check(&cs_id, &ctx.working_dir).await {
-                        Ok(()) => ToolResult::success(format!(
-                            "ChangeSet {cs_id} applies cleanly to your working tree now; nothing was written. Review its diff before applying it."
-                        )),
+                    Err(e) => ToolResult::error(e.to_string()),
+                },
+            },
+            "apply" => match need_opt_agent(&i.name) {
+                Err(e) => e,
+                Ok(id) => {
+                    let dry_run = i.dry_run.unwrap_or(false);
+                    match rt
+                        .workspaces
+                        .apply(&id, &ctx.working_dir, i.verify_cmd.as_deref(), dry_run)
+                        .await
+                    {
+                        Ok(res) => {
+                            let files: Vec<&str> =
+                                res.files.iter().map(|f| f.path.as_str()).collect();
+                            let verify_note = res
+                                .verify_output
+                                .as_deref()
+                                .filter(|s| !s.is_empty())
+                                .map(|s| format!("\nverify_cmd output:\n{s}"))
+                                .unwrap_or_default();
+                            if res.dry_run {
+                                ToolResult::success(format!(
+                                    "Dry run for `{id}` succeeded ({} file(s)): {}. Nothing was written and the starting ref was not advanced.{verify_note}",
+                                    files.len(),
+                                    files.join(", ")
+                                ))
+                                .with_metadata(json!({
+                                    "agent_id": id,
+                                    "dry_run": true,
+                                    "applied": false,
+                                    "files": files,
+                                    "from_saved_patch": res.from_saved_patch,
+                                    "verify_output": res.verify_output,
+                                }))
+                            } else {
+                                rt.workspace_applied(&res);
+                                rt.emit_state(&id);
+                                let tail = if res.from_saved_patch {
+                                    "Applied from saved patch."
+                                } else {
+                                    "Worktree stays alive for further work; next `diff` shows only new changes."
+                                };
+                                ToolResult::success(format!(
+                                    "Applied changes of `{id}` to main's folder ({} file(s)): {}. Nothing was committed. {tail}{verify_note}",
+                                    files.len(),
+                                    files.join(", ")
+                                ))
+                                .with_metadata(json!({
+                                    "agent_id": id,
+                                    "dry_run": false,
+                                    "applied": true,
+                                    "files": files,
+                                    "from_saved_patch": res.from_saved_patch,
+                                    "verify_output": res.verify_output,
+                                }))
+                            }
+                        }
                         Err(WsError::Conflict { files, detail }) => ToolResult::error(format!(
-                            "ChangeSet {cs_id} would conflict in: {}. Nothing was written.\n{detail}",
-                            files.join(", ")
-                        )),
+                            "Apply conflicted for `{id}` in: {}. Nothing was written to main's folder.\n{detail}",
+                            if files.is_empty() {
+                                "(unknown files)".to_string()
+                            } else {
+                                files.join(", ")
+                            }
+                        ))
+                        .with_metadata(json!({
+                            "agent_id": id,
+                            "error": "conflict",
+                            "files": files,
+                            "detail": detail,
+                        })),
+                        Err(WsError::VerifyFailed { exit_code, output }) => {
+                            ToolResult::error(WsError::VerifyFailed { exit_code, output: output.clone() }.to_string())
+                                .with_metadata(json!({
+                                    "agent_id": id,
+                                    "error": "verify_failed",
+                                    "exit_code": exit_code,
+                                    "output": output,
+                                }))
+                        }
                         Err(e) => ToolResult::error(e.to_string()),
-                    },
-                    "rebase_changes" => {
-                        match rt.rebase_changeset(&cs_id, i.verify_cmd.as_deref()).await {
-                            Ok(outcome) => {
-                                let meta = serde_json::to_value(&outcome).unwrap_or(Value::Null);
-                                match outcome {
-                                RebaseOutcome::Rebased(new_cs) => {
-                                    let files: Vec<&str> =
-                                        new_cs.files.iter().map(|f| f.path.as_str()).collect();
-                                    ToolResult::success(format!(
-                                        "ChangeSet {} rebased cleanly (rebased_from {}) onto HEAD {} ({} file(s)): {}. Review with `inspect_changes` or apply with `apply_changes`.",
-                                        new_cs.id,
-                                        new_cs.rebased_from.as_deref().unwrap_or(&cs_id),
-                                        &new_cs.base_sha[..new_cs.base_sha.len().min(12)],
-                                        files.len(),
-                                        files.join(", "),
-                                    ))
-                                    .with_metadata(meta)
-                                }
-                                RebaseOutcome::Conflict { files, message } => {
-                                    ToolResult::error(format!(
-                                        "Rebase conflict for ChangeSet {cs_id} in: {}. Original ChangeSet kept as `conflict`.\n{message}",
-                                        if files.is_empty() {
-                                            "(unknown files)".to_string()
-                                        } else {
-                                            files.join(", ")
-                                        }
-                                    ))
-                                    .with_metadata(meta)
-                                }
-                                RebaseOutcome::VerifyFailed { exit_code, output } => {
-                                    ToolResult::error(format!(
-                                        "Rebase verification failed for ChangeSet {cs_id} (exit code {exit_code}). Nothing was registered.\n{output}"
-                                    ))
-                                    .with_metadata(meta)
-                                }
-                            }
-                            }
-                            Err(e) => ToolResult::error(e.to_string()),
+                    }
+                }
+            },
+            "discard" => match need_opt_agent(&i.name) {
+                Err(e) => e,
+                Ok(id) => match rt.workspaces.discard(&id).await {
+                    Ok(had_changes) => {
+                        rt.emit_state(&id);
+                        if had_changes {
+                            ToolResult::success(format!(
+                                "Discarded unapplied changes of `{id}`. Its worktree is reset to its starting point and the sub-agent stays alive."
+                            ))
+                        } else {
+                            ToolResult::success(format!(
+                                "`{id}` had no unapplied changes; its worktree remains at its starting point."
+                            ))
                         }
                     }
-                    "apply_changes" => match rt.workspaces.apply(&cs_id, &ctx.working_dir).await {
-                        Ok(done) => {
-                            rt.changeset_applied(&done);
-                            ToolResult::success(format!(
-                                "ChangeSet {cs_id} applied to your working tree ({} file(s)): {}. Nothing was committed.",
-                                done.files.len(),
-                                done.files
-                                    .iter()
-                                    .map(|f| f.path.as_str())
-                                    .collect::<Vec<_>>()
-                                    .join(", ")
-                            ))
-                        }
-                        Err(WsError::Conflict { files, detail }) => {
-                            rt.emit(crate::events::AgentEvent::SubAgent(
-                                super::spawn::SubAgentEvent::ChangesUpdated {
-                                    changeset_id: cs_id.clone(),
-                                    state: ChangeSetState::Conflict,
-                                    files: files.clone(),
-                                    detail: Some(detail.clone()),
-                                },
-                            ));
-                            ToolResult::error(
-                                WsError::Conflict { files, detail }.to_string()
-                                    + " Both versions are kept: your working tree, and the ChangeSet.",
-                            )
-                        }
-                        Err(e) => ToolResult::error(e.to_string()),
-                    },
-                    _ => match rt.workspaces.discard(&cs_id).await {
-                        Ok(_) => {
-                            rt.emit(crate::events::AgentEvent::SubAgent(
-                                super::spawn::SubAgentEvent::ChangesUpdated {
-                                    changeset_id: cs_id.clone(),
-                                    state: ChangeSetState::Discarded,
-                                    files: Vec::new(),
-                                    detail: None,
-                                },
-                            ));
-                            ToolResult::success(format!(
-                                "ChangeSet {cs_id} discarded: its worktree is removed; its patch stays with the session as a record."
-                            ))
-                        }
-                        Err(e) => ToolResult::error(e.to_string()),
-                    },
-                }
-            }
+                    Err(e) => ToolResult::error(e.to_string()),
+                },
+            },
             other => ToolResult::error(format!(
-                "unknown action `{other}`: list, status, result, wait, resume, cancel, inspect_changes, check_changes, rebase_changes, apply_changes, discard_changes"
+                "unknown action `{other}`: list, inspect, stop, kill, diff, apply, discard"
             )),
         }
     }
@@ -878,44 +693,114 @@ impl Tool for ManagentTool {
 mod input_tests {
     use super::*;
 
+    /// One form only: what the schema offers is what the code accepts.
     #[test]
-    fn one_mission_or_a_list_never_both() {
+    fn missions_are_always_a_list_and_nothing_else_is_accepted() {
+        let count = |input: Value| missions(input).map(|m| m.len());
+        assert_eq!(count(json!({"missions": [{"task": "a"}]})), Ok(1));
         assert_eq!(
-            missions(json!({"prompt": "Inspect the parser"}))
-                .unwrap()
-                .len(),
-            1
+            count(json!({"missions": [{"task": "a"}, {"task": "b"}]})),
+            Ok(2)
         );
-        assert_eq!(
-            missions(json!({"task": "Inspect the parser"}))
-                .unwrap()
-                .len(),
-            1
-        );
-        assert_eq!(
-            missions(json!({"missions": [{"prompt": "a"}, {"task": "b"}]}))
-                .unwrap()
-                .len(),
-            2
-        );
-        assert!(missions(json!({"missions": []})).is_err());
-        assert!(missions(json!({"missions": [{"prompt": "a"}], "prompt": "b"})).is_err());
-        assert!(missions(json!({"agents": [{"prompt": "a"}]})).is_err());
+        assert!(count(json!({"missions": []})).is_err());
+        for (field, value) in item_schema().as_object().unwrap() {
+            assert!(value["description"].is_string(), "{field}");
+            let mut mission = json!({"task": "a"});
+            mission[field] = json!("a");
+            assert_eq!(count(json!({"missions": [mission]})), Ok(1), "{field}");
+            // Next to the list, or without it, no field of a mission.
+            assert!(count(json!({"missions": [{"task": "a"}], field: "a"})).is_err());
+            assert!(count(json!({field: "a"})).is_err(), "{field}");
+        }
     }
 
     #[test]
-    fn missions_accepts_top_level_description_without_overriding_per_mission() {
-        let reqs = missions(json!({
-            "description": "Batch audit",
-            "missions": [
-                { "prompt": "Check alpha" },
-                { "prompt": "Check beta", "description": "Beta specific" }
-            ]
-        }))
-        .unwrap();
-        assert_eq!(reqs.len(), 2);
-        assert_eq!(reqs[0].description.as_deref(), Some("Batch audit"));
-        assert_eq!(reqs[1].description.as_deref(), Some("Beta specific"));
+    fn removed_agent_fields_are_refused() {
+        for field in [
+            "prompt",
+            "description",
+            "model",
+            "fork",
+            "context",
+            "background",
+            "isolation",
+            "fail_fast",
+        ] {
+            let mut mission = json!({ "task": "do it" });
+            mission[field] = json!("old");
+            assert!(
+                missions(json!({ "missions": [mission] })).is_err(),
+                "{field}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn removed_managent_actions_and_fields_are_refused() {
+        use crate::agents::{ProfileCatalog, ProfileSources};
+        use bricks_tools::{CostTracker, Extensions};
+
+        let dir = tempfile::tempdir().unwrap();
+        let profiles = Arc::new(ProfileCatalog::new(ProfileSources {
+            project_dir: Some(dir.path().join(".bricks/agents")),
+            user_dir: None,
+        }));
+        let catalog: Arc<dyn crate::control::ModelCatalog> =
+            crate::control::scripted::ScriptedCatalog::new(
+                &["test/a"],
+                crate::control::scripted::Script::new(vec![]),
+            );
+        let spawner = Arc::new(AgentSpawner::new(
+            catalog,
+            profiles,
+            Arc::new(Vec::new),
+            crate::BricksConfig::default(),
+        ));
+        let tool = ManagentTool::new(spawner);
+        let ctx = ToolContext {
+            working_dir: dir.path().to_path_buf(),
+            session_id: "main_1".into(),
+            permissions: Arc::new(bricks_tools::permissions::AllowAll),
+            cost_tracker: Arc::new(CostTracker::new()),
+            mcp_manager: None,
+            extensions: Extensions::default(),
+        };
+
+        for action in [
+            "status",
+            "result",
+            "wait",
+            "resume",
+            "cancel",
+            "inspect_changes",
+            "check_changes",
+            "rebase_changes",
+            "apply_changes",
+            "discard_changes",
+        ] {
+            let res = tool.execute(json!({ "action": action }), &ctx).await;
+            assert!(
+                res.is_error && res.content.contains("unknown action"),
+                "removed Managent action `{action}` must be refused, got: {res:?}"
+            );
+        }
+        for field in [
+            "agent_id",
+            "agent_ids",
+            "mode",
+            "timeout_secs",
+            "prompt",
+            "changeset_id",
+        ] {
+            let mut obj = json!({ "action": "inspect" });
+            obj.as_object_mut()
+                .unwrap()
+                .insert(field.into(), json!("x"));
+            assert!(
+                serde_json::from_value::<ControlInput>(obj).is_err(),
+                "removed Managent field `{field}` must be rejected"
+            );
+        }
     }
 
     #[test]
@@ -925,13 +810,13 @@ mod input_tests {
         assert_eq!(plain, "unknown field `foo`. Nothing was started.");
 
         let top = format_agent_input_error(
-            &json!({"prompt": "hi", "system_prompt": "x"}),
+            &json!({"missions": [{"task": "hi"}], "system_prompt": "x"}),
             "unknown field `system_prompt`",
         );
         assert!(top.contains("system_prompt` is not accepted"));
 
         let nested = format_agent_input_error(
-            &json!({"missions": [{"prompt": "hi", "system_prompt": "x"}]}),
+            &json!({"missions": [{"task": "hi", "system_prompt": "x"}]}),
             "unknown field `system_prompt`",
         );
         assert!(nested.contains("system_prompt` is not accepted"));

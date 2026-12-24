@@ -178,14 +178,23 @@ fn is_coalesceable_delta(event: &DesktopEvent) -> bool {
     let DesktopEvent::Engine { envelope, .. } = event else {
         return false;
     };
-    matches!(
-        envelope.get("type").and_then(|v| v.as_str()),
-        Some("text_delta" | "thinking_delta" | "agent_text_delta" | "agent_thinking_delta")
-    ) && envelope.get("text").and_then(|v| v.as_str()).is_some()
+    match envelope.get("type").and_then(|v| v.as_str()) {
+        Some("text_delta" | "thinking_delta") => {
+            envelope.get("text").and_then(|v| v.as_str()).is_some()
+        }
+        Some("agent_delta") => envelope.get("delta").is_some_and(|d| {
+            matches!(
+                d.get("kind").and_then(|v| v.as_str()),
+                Some("text" | "thinking")
+            ) && d.get("text").and_then(|v| v.as_str()).is_some()
+        }),
+        _ => false,
+    }
 }
 
 /// Merge `next` into `pending` when both are consecutive streaming deltas of the same kind,
-/// session, run, and agent (`None == None` for the main agent).
+/// session, run, and agent (`text_delta`/`thinking_delta` for main, `agent_delta` with matching
+/// `name` and `delta.kind` for sub-agents).
 fn try_coalesce(pending: &mut DesktopEvent, next: &DesktopEvent) -> bool {
     let (
         DesktopEvent::Engine {
@@ -206,42 +215,85 @@ fn try_coalesce(pending: &mut DesktopEvent, next: &DesktopEvent) -> bool {
     let Some(kind) = p_env.get("type").and_then(|v| v.as_str()) else {
         return false;
     };
-    if !matches!(
-        kind,
-        "text_delta" | "thinking_delta" | "agent_text_delta" | "agent_thinking_delta"
-    ) || n_env.get("type").and_then(|v| v.as_str()) != Some(kind)
-    {
+    if n_env.get("type").and_then(|v| v.as_str()) != Some(kind) {
         return false;
     }
     if p_env.get("session_id") != n_env.get("session_id")
         || p_env.get("run_id") != n_env.get("run_id")
-        || p_env.get("agent_id") != n_env.get("agent_id")
     {
         return false;
     }
-    let (Some(p_text), Some(n_text)) = (
-        p_env
-            .get("text")
-            .and_then(|v| v.as_str())
-            .map(str::to_owned),
-        n_env.get("text").and_then(|v| v.as_str()),
-    ) else {
-        return false;
-    };
-    if let Some(obj) = p_env.as_object_mut() {
-        obj.insert(
-            "text".into(),
-            serde_json::Value::String(format!("{p_text}{n_text}")),
-        );
-        if let Some(seq) = n_env.get("seq") {
-            obj.insert("seq".into(), seq.clone());
+    match kind {
+        "text_delta" | "thinking_delta" => {
+            let (Some(p_text), Some(n_text)) = (
+                p_env
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_owned),
+                n_env.get("text").and_then(|v| v.as_str()),
+            ) else {
+                return false;
+            };
+            if let Some(obj) = p_env.as_object_mut() {
+                obj.insert(
+                    "text".into(),
+                    serde_json::Value::String(format!("{p_text}{n_text}")),
+                );
+                if let Some(seq) = n_env.get("seq") {
+                    obj.insert("seq".into(), seq.clone());
+                }
+                if let Some(at) = n_env.get("at") {
+                    obj.insert("at".into(), at.clone());
+                }
+                return true;
+            }
+            false
         }
-        if let Some(at) = n_env.get("at") {
-            obj.insert("at".into(), at.clone());
+        "agent_delta" => {
+            if p_env.get("name") != n_env.get("name") {
+                return false;
+            }
+            let (Some(p_delta), Some(n_delta)) = (p_env.get("delta"), n_env.get("delta")) else {
+                return false;
+            };
+            let Some(dk) = p_delta.get("kind").and_then(|v| v.as_str()) else {
+                return false;
+            };
+            if !matches!(dk, "text" | "thinking")
+                || n_delta.get("kind").and_then(|v| v.as_str()) != Some(dk)
+            {
+                return false;
+            }
+            let (Some(p_text), Some(n_text)) = (
+                p_delta
+                    .get("text")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_owned),
+                n_delta.get("text").and_then(|v| v.as_str()),
+            ) else {
+                return false;
+            };
+            if let Some(obj) = p_env.as_object_mut() {
+                if let Some(d_obj) = obj.get_mut("delta").and_then(|v| v.as_object_mut()) {
+                    d_obj.insert(
+                        "text".into(),
+                        serde_json::Value::String(format!("{p_text}{n_text}")),
+                    );
+                } else {
+                    return false;
+                }
+                if let Some(seq) = n_env.get("seq") {
+                    obj.insert("seq".into(), seq.clone());
+                }
+                if let Some(at) = n_env.get("at") {
+                    obj.insert("at".into(), at.clone());
+                }
+                return true;
+            }
+            false
         }
-        return true;
+        _ => false,
     }
-    false
 }
 
 /// The session an event is about, when it has one.
@@ -461,27 +513,30 @@ mod tests {
         run_id: &str,
         seq: u64,
         at: i64,
-        kind: &str,
-        agent_id: &str,
+        delta_kind: &str,
+        name: &str,
         text: &str,
     ) -> DesktopEvent {
         DesktopEvent::Engine {
             project_id: Some("p1".into()),
             envelope: serde_json::json!({
-                "schema": 11,
+                "schema": 13,
                 "session_id": session_id,
                 "run_id": run_id,
                 "seq": seq,
                 "at": at,
-                "type": kind,
-                "agent_id": agent_id,
-                "text": text,
+                "type": "agent_delta",
+                "name": name,
+                "delta": {
+                    "kind": delta_kind,
+                    "text": text,
+                },
             }),
         }
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn coalesces_subagent_deltas_per_agent_id_without_mixing_interleaved_agents() {
+    async fn coalesces_subagent_deltas_per_agent_name_without_mixing_interleaved_agents() {
         let dir = tempfile::tempdir().unwrap();
         let hub = Hub::new(Arc::new(ChangeJournal::at(dir.path().to_path_buf())));
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<serde_json::Value>();
@@ -497,81 +552,49 @@ mod tests {
 
         // First sub-agent delta arrives immediately.
         hub.publish(subagent_delta_event(
-            "s1",
-            "r1",
-            1,
-            100,
-            "agent_thinking_delta",
-            "ag-1",
-            "t1 ",
+            "s1", "r1", 1, 100, "thinking", "ag-1", "t1 ",
         ));
         let first = tokio::time::timeout(Duration::from_millis(50), rx.recv())
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(first["envelope"]["agent_id"], "ag-1");
-        assert_eq!(first["envelope"]["text"], "t1 ");
+        assert_eq!(first["envelope"]["name"], "ag-1");
+        assert_eq!(first["envelope"]["delta"]["kind"], "thinking");
+        assert_eq!(first["envelope"]["delta"]["text"], "t1 ");
 
-        // Burst of same-agent deltas coalesces, interleaved agent_id flushes without mixing.
+        // Burst of same-agent deltas coalesces; interleaved name or delta.kind flushes without mixing.
         hub.publish(subagent_delta_event(
-            "s1",
-            "r1",
-            2,
-            101,
-            "agent_thinking_delta",
-            "ag-1",
-            "t2",
+            "s1", "r1", 2, 101, "thinking", "ag-1", "t2",
         ));
         hub.publish(subagent_delta_event(
-            "s1",
-            "r1",
-            3,
-            102,
-            "agent_thinking_delta",
-            "ag-1",
-            " t3",
+            "s1", "r1", 3, 102, "thinking", "ag-1", " t3",
         ));
         hub.publish(subagent_delta_event(
-            "s1",
-            "r1",
-            4,
-            103,
-            "agent_thinking_delta",
-            "ag-2",
-            "other ",
+            "s1", "r1", 4, 103, "thinking", "ag-2", "other ",
         ));
         hub.publish(subagent_delta_event(
-            "s1",
-            "r1",
-            5,
-            104,
-            "agent_thinking_delta",
-            "ag-2",
-            "thought",
+            "s1", "r1", 5, 104, "thinking", "ag-2", "thought",
         ));
         hub.publish(subagent_delta_event(
-            "s1",
-            "r1",
-            6,
-            105,
-            "agent_text_delta",
-            "ag-1",
-            "reply",
+            "s1", "r1", 6, 105, "text", "ag-1", "reply",
         ));
         let retry = DesktopEvent::Engine {
             project_id: Some("p1".into()),
             envelope: serde_json::json!({
-                "schema": 11,
+                "schema": 13,
                 "session_id": "s1",
                 "run_id": "r1",
                 "seq": 7,
                 "at": 106,
-                "type": "agent_stream_retry",
-                "agent_id": "ag-1",
-                "attempt": 1,
-                "max": 5,
-                "reason": "network",
-                "delay_ms": 200,
+                "type": "agent_delta",
+                "name": "ag-1",
+                "delta": {
+                    "kind": "stream_retry",
+                    "attempt": 1,
+                    "max": 5,
+                    "reason": "network",
+                    "delay_ms": 200,
+                },
             }),
         };
         hub.publish(retry.clone());
@@ -589,13 +612,7 @@ mod tests {
             received,
             vec![
                 serde_json::to_value(subagent_delta_event(
-                    "s1",
-                    "r1",
-                    3,
-                    102,
-                    "agent_thinking_delta",
-                    "ag-1",
-                    "t2 t3",
+                    "s1", "r1", 3, 102, "thinking", "ag-1", "t2 t3",
                 ))
                 .unwrap(),
                 serde_json::to_value(subagent_delta_event(
@@ -603,19 +620,13 @@ mod tests {
                     "r1",
                     5,
                     104,
-                    "agent_thinking_delta",
+                    "thinking",
                     "ag-2",
                     "other thought",
                 ))
                 .unwrap(),
                 serde_json::to_value(subagent_delta_event(
-                    "s1",
-                    "r1",
-                    6,
-                    105,
-                    "agent_text_delta",
-                    "ag-1",
-                    "reply",
+                    "s1", "r1", 6, 105, "text", "ag-1", "reply",
                 ))
                 .unwrap(),
                 serde_json::to_value(retry).unwrap(),
@@ -650,11 +661,7 @@ mod tests {
                     "r1",
                     seq,
                     1000 + seq as i64,
-                    if round % 2 == 0 {
-                        "agent_thinking_delta"
-                    } else {
-                        "agent_text_delta"
-                    },
+                    if round % 2 == 0 { "thinking" } else { "text" },
                     agent,
                     "x",
                 ));

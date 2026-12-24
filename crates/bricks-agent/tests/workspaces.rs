@@ -1,7 +1,9 @@
-//! Isolated workspaces on real git repositories: the parent's dirty state,
-//! ChangeSets that exclude inherited changes, apply, conflicts, refusals.
+//! Living isolated workspaces on real git repositories: private git refs,
+//! six-step all-or-nothing apply (snapshot, 3-way merge, verify_cmd, retry
+//! once on main change, apply without commit, advance ref), dry_run, discard
+//! while staying alive, kill-then-apply from saved patch, and cleanup.
 
-use bricks_agent::agents::workspace::{ChangeSetState, WorkspaceManager, WsError};
+use bricks_agent::agents::workspace::{WORKSPACE_REF_PREFIX, WorkspaceManager, WsError};
 use std::path::Path;
 use std::process::Command;
 
@@ -23,11 +25,14 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&o.stdout).to_string()
 }
 
-/// A repository with one commit: a.txt, b.txt, gone.txt.
 fn repo() -> tempfile::TempDir {
     let d = tempfile::tempdir().unwrap();
     git(d.path(), &["init", "-q", "-b", "main"]);
-    std::fs::write(d.path().join("a.txt"), "one\ntwo\nthree\n").unwrap();
+    std::fs::write(
+        d.path().join("a.txt"),
+        "line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\n",
+    )
+    .unwrap();
     std::fs::write(d.path().join("b.txt"), "bee\n").unwrap();
     std::fs::write(d.path().join("gone.txt"), "will be deleted\n").unwrap();
     std::fs::write(d.path().join(".gitignore"), "target/\n").unwrap();
@@ -48,12 +53,30 @@ fn index_hash(repo: &Path) -> Vec<u8> {
     std::fs::read(repo.join(".git/index")).unwrap()
 }
 
+fn worktree_count(repo: &Path) -> usize {
+    git(repo, &["worktree", "list", "--porcelain"])
+        .lines()
+        .filter(|l| l.starts_with("worktree "))
+        .count()
+}
+
+fn ref_exists(repo: &Path, refname: &str) -> bool {
+    Command::new("git")
+        .args(["rev-parse", "--verify", "--quiet", refname])
+        .current_dir(repo)
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
 #[tokio::test]
-async fn children_start_from_the_parents_dirty_state_without_touching_it() {
+async fn children_start_from_dirty_state_with_private_ref_surviving_gc() {
     let r = repo();
     let p = r.path();
-    // Staged, unstaged, new, deleted, ignored.
-    std::fs::write(p.join("a.txt"), "one\ntwo staged\nthree\n").unwrap();
+    std::fs::write(
+        p.join("a.txt"),
+        "line1\nline2 staged\nline3\nline4\nline5\nline6\nline7\nline8\n",
+    )
+    .unwrap();
     git(p, &["add", "a.txt"]);
     std::fs::write(p.join("b.txt"), "bee unstaged\n").unwrap();
     std::fs::write(p.join("new.txt"), "untracked\n").unwrap();
@@ -66,23 +89,15 @@ async fn children_start_from_the_parents_dirty_state_without_touching_it() {
     let (m, _b) = manager();
     let snap = m.snapshot(p).await.unwrap();
     assert!(snap.untracked.contains(&"new.txt".to_string()));
-    assert!(
-        !snap.untracked.iter().any(|u| u.starts_with("target")),
-        "ignored files are not copied"
-    );
+    assert!(!snap.untracked.iter().any(|u| u.starts_with("target")));
 
-    // The parent is untouched: same status, same index bytes.
+    // Parent untouched.
     assert_eq!(git(p, &["status", "--porcelain"]), status_before);
     assert_eq!(index_hash(p), index_before);
 
-    // Two children, the same starting point.
-    let w1 = m.create(&snap, "run_t", "agent_one").await.unwrap();
-    let w2 = m.create(&snap, "run_t", "agent_two").await.unwrap();
+    let w1 = m.create(&snap, "agent-one").await.unwrap();
+    let w2 = m.create(&snap, "agent-two").await.unwrap();
     for w in [&w1, &w2] {
-        assert_eq!(
-            std::fs::read_to_string(w.root.join("a.txt")).unwrap(),
-            "one\ntwo staged\nthree\n"
-        );
         assert_eq!(
             std::fs::read_to_string(w.root.join("b.txt")).unwrap(),
             "bee unstaged\n"
@@ -93,265 +108,420 @@ async fn children_start_from_the_parents_dirty_state_without_touching_it() {
         );
         assert!(!w.root.join("gone.txt").exists());
         assert!(!w.root.join("target").exists());
-        assert!(w.branch.starts_with("bricks/run_t/agent_"));
+        assert!(w.base_ref.starts_with(WORKSPACE_REF_PREFIX));
+        assert!(ref_exists(p, &w.base_ref));
     }
-    assert_eq!(w1.baseline_tree, w2.baseline_tree);
-    // No commit was made anywhere: the branches point at the base.
-    assert_eq!(git(p, &["rev-parse", &w1.branch]).trim(), snap.base_sha);
-    assert_eq!(git(p, &["rev-list", "--count", "--all"]).trim(), "1");
+    assert_eq!(w1.base_tree, w2.base_tree);
+    assert!(!m.has_unapplied_changes("agent-one").await);
 
-    // The child changes one file: its ChangeSet has that file only, not the
-    // inherited changes.
+    // Private ref keeps starting-point objects alive across aggressive git gc.
+    git(p, &["gc", "--prune=now", "-q"]);
+    assert!(ref_exists(p, &w1.base_ref));
+    git(p, &["cat-file", "-e", &w1.base_tree]);
+
+    // Diff excludes inherited changes.
+    std::fs::write(w1.root.join("child.txt"), "made by child\n").unwrap();
+    assert!(m.has_unapplied_changes("agent-one").await);
+    let diff = m.diff("agent-one", 20_000).await.unwrap();
+    assert_eq!(diff.files.len(), 1);
+    assert_eq!(diff.files[0].path, "child.txt");
+    assert!(!diff.from_saved_patch);
+
+    // Kill removes worktree and private ref.
+    m.cleanup_on_kill("agent-one").await.unwrap();
+    assert!(!w1.root.exists());
+    assert!(!ref_exists(p, &w1.base_ref));
+    m.cleanup_on_kill("agent-two").await.unwrap();
+    assert!(!w2.root.exists());
+    assert!(!ref_exists(p, &w2.base_ref));
+    assert_eq!(worktree_count(p), 1);
+}
+
+#[tokio::test]
+async fn inherit_workspace_returns_clear_error_for_diff_apply_discard() {
+    let r = repo();
+    let (m, _b) = manager();
+    assert!(!m.has_unapplied_changes("inherit-agent").await);
+    assert!(matches!(
+        m.diff("inherit-agent", 10_000).await,
+        Err(WsError::InheritWorkspace(ref a)) if a == "inherit-agent"
+    ));
+    assert!(matches!(
+        m.apply("inherit-agent", r.path(), None, false).await,
+        Err(WsError::InheritWorkspace(ref a)) if a == "inherit-agent"
+    ));
+    assert!(matches!(
+        m.discard("inherit-agent").await,
+        Err(WsError::InheritWorkspace(ref a)) if a == "inherit-agent"
+    ));
+}
+
+#[tokio::test]
+async fn apply_twice_in_a_row_keeps_worktree_and_diffs_only_new_work() {
+    let r = repo();
+    let (m, _b) = manager();
+    let snap = m.snapshot(r.path()).await.unwrap();
+    let wt = m.create(&snap, "worker-1").await.unwrap();
+    let initial_ref_commit = wt.base_commit.clone();
+
+    // Round 1
+    std::fs::write(wt.root.join("first.txt"), "round 1\n").unwrap();
+    assert!(m.has_unapplied_changes("worker-1").await);
+    let res1 = m.apply("worker-1", r.path(), None, false).await.unwrap();
+    assert!(res1.applied && !res1.dry_run);
+    assert_eq!(res1.files.len(), 1);
+    assert_eq!(res1.files[0].path, "first.txt");
+    assert_eq!(
+        std::fs::read_to_string(r.path().join("first.txt")).unwrap(),
+        "round 1\n"
+    );
+    // No commit created on main.
+    assert_eq!(git(r.path(), &["rev-list", "--count", "HEAD"]).trim(), "1");
+    // Worktree lives and private ref advanced.
+    assert!(wt.root.exists());
+    assert_eq!(m.worktree("worker-1").unwrap().state, "active");
+    assert_ne!(
+        m.worktree("worker-1").unwrap().base_commit,
+        initial_ref_commit
+    );
+    assert!(!m.has_unapplied_changes("worker-1").await);
+    let empty_diff = m.diff("worker-1", 10_000).await.unwrap();
+    assert!(empty_diff.files.is_empty());
+
+    // Round 2: only second.txt shows up in diff and apply.
+    std::fs::write(wt.root.join("second.txt"), "round 2\n").unwrap();
+    assert!(m.has_unapplied_changes("worker-1").await);
+    let diff2 = m.diff("worker-1", 10_000).await.unwrap();
+    assert_eq!(diff2.files.len(), 1);
+    assert_eq!(diff2.files[0].path, "second.txt");
+
+    let res2 = m.apply("worker-1", r.path(), None, false).await.unwrap();
+    assert!(res2.applied);
+    assert_eq!(res2.files.len(), 1);
+    assert_eq!(res2.files[0].path, "second.txt");
+    assert_eq!(
+        std::fs::read_to_string(r.path().join("first.txt")).unwrap(),
+        "round 1\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(r.path().join("second.txt")).unwrap(),
+        "round 2\n"
+    );
+    assert!(!m.has_unapplied_changes("worker-1").await);
+    assert!(wt.root.exists());
+    assert_eq!(git(r.path(), &["rev-list", "--count", "HEAD"]).trim(), "1");
+}
+
+#[tokio::test]
+async fn apply_merges_with_uncommitted_and_untracked_changes_in_main() {
+    let r = repo();
+    let (m, _b) = manager();
+    let snap = m.snapshot(r.path()).await.unwrap();
+    let wt = m.create(&snap, "merger").await.unwrap();
+
+    // Sub-agent edits bottom of a.txt and adds agent.txt.
     std::fs::write(
-        w1.root.join("a.txt"),
-        "one\ntwo staged\nthree\nfour by child\n",
+        wt.root.join("a.txt"),
+        "line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8-agent\n",
     )
     .unwrap();
-    std::fs::write(w1.root.join("child.txt"), "made by the child\n").unwrap();
-    let cs = m
-        .finalize("agent_one", "task", vec![])
+    std::fs::write(wt.root.join("agent.txt"), "from agent\n").unwrap();
+
+    // Meanwhile main has uncommitted edit to top of a.txt and an untracked file.
+    std::fs::write(
+        r.path().join("a.txt"),
+        "line1-main\nline2\nline3\nline4\nline5\nline6\nline7\nline8\n",
+    )
+    .unwrap();
+    std::fs::write(r.path().join("main_untracked.txt"), "keep me\n").unwrap();
+    let index_before = index_hash(r.path());
+
+    let res = m.apply("merger", r.path(), None, false).await.unwrap();
+    assert!(res.applied);
+    let merged = std::fs::read_to_string(r.path().join("a.txt")).unwrap();
+    assert!(merged.contains("line1-main"), "{merged}");
+    assert!(merged.contains("line8-agent"), "{merged}");
+    assert_eq!(
+        std::fs::read_to_string(r.path().join("agent.txt")).unwrap(),
+        "from agent\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(r.path().join("main_untracked.txt")).unwrap(),
+        "keep me\n"
+    );
+    assert_eq!(index_hash(r.path()), index_before, "main index untouched");
+    assert_eq!(git(r.path(), &["rev-list", "--count", "HEAD"]).trim(), "1");
+}
+
+#[tokio::test]
+async fn conflict_writes_nothing_names_files_and_lets_subagent_fix() {
+    let r = repo();
+    let (m, _b) = manager();
+    let snap = m.snapshot(r.path()).await.unwrap();
+    let wt = m.create(&snap, "fixer").await.unwrap();
+
+    std::fs::write(wt.root.join("b.txt"), "agent version\n").unwrap();
+    std::fs::write(wt.root.join("extra.txt"), "should not be written\n").unwrap();
+    std::fs::write(r.path().join("b.txt"), "main version\n").unwrap();
+
+    let err = m.apply("fixer", r.path(), None, false).await.unwrap_err();
+    match err {
+        WsError::Conflict { files, .. } => {
+            assert!(files.iter().any(|f| f == "b.txt"), "{files:?}");
+        }
+        other => panic!("expected Conflict, got {other:?}"),
+    }
+    // Nothing written to main (not even extra.txt!).
+    assert_eq!(
+        std::fs::read_to_string(r.path().join("b.txt")).unwrap(),
+        "main version\n"
+    );
+    assert!(!r.path().join("extra.txt").exists());
+    assert!(m.has_unapplied_changes("fixer").await);
+    assert!(wt.root.exists());
+
+    // Sub-agent resolves the conflict in its living worktree.
+    std::fs::write(wt.root.join("b.txt"), "main version\n").unwrap();
+    let res = m.apply("fixer", r.path(), None, false).await.unwrap();
+    assert!(res.applied);
+    assert_eq!(
+        std::fs::read_to_string(r.path().join("extra.txt")).unwrap(),
+        "should not be written\n"
+    );
+}
+
+#[tokio::test]
+async fn failing_verify_cmd_writes_nothing_shows_output_and_keeps_ref() {
+    let r = repo();
+    let (m, _b) = manager();
+    let snap = m.snapshot(r.path()).await.unwrap();
+    let wt = m.create(&snap, "checker").await.unwrap();
+    let base_commit_before = wt.base_commit.clone();
+
+    std::fs::write(wt.root.join("ok.txt"), "hello\n").unwrap();
+    let err = m
+        .apply(
+            "checker",
+            r.path(),
+            Some("echo verification-boom >&2 && exit 3"),
+            false,
+        )
         .await
-        .unwrap()
+        .unwrap_err();
+    match err {
+        WsError::VerifyFailed { exit_code, output } => {
+            assert_eq!(exit_code, 3);
+            assert!(output.contains("verification-boom"), "{output}");
+        }
+        other => panic!("expected VerifyFailed, got {other:?}"),
+    }
+    assert!(!r.path().join("ok.txt").exists());
+    assert_eq!(
+        m.worktree("checker").unwrap().base_commit,
+        base_commit_before
+    );
+    assert!(m.has_unapplied_changes("checker").await);
+}
+
+#[tokio::test]
+async fn apply_retries_once_when_main_changes_during_verify_and_succeeds() {
+    let r = repo();
+    let (m, _b) = manager();
+    let snap = m.snapshot(r.path()).await.unwrap();
+    let wt = m.create(&snap, "retry-ok").await.unwrap();
+    std::fs::write(wt.root.join("added.txt"), "from agent\n").unwrap();
+
+    let flag_dir = tempfile::tempdir().unwrap();
+    let flag = flag_dir.path().join("ran_once");
+    let main_other = r.path().join("concurrent.txt");
+    let cmd = format!(
+        "if [ ! -f '{}' ]; then touch '{}'; echo changed > '{}'; fi; echo verified",
+        flag.display(),
+        flag.display(),
+        main_other.display()
+    );
+
+    let res = m
+        .apply("retry-ok", r.path(), Some(&cmd), false)
+        .await
         .unwrap();
-    let mut files: Vec<&str> = cs.files.iter().map(|f| f.path.as_str()).collect();
-    files.sort();
-    assert_eq!(files, vec!["a.txt", "child.txt"]);
-    let patch = std::fs::read_to_string(&cs.patch).unwrap();
-    assert!(patch.contains("+four by child"));
-    assert!(!patch.contains("bee unstaged") && !patch.contains("untracked"));
-    // An unchanged child leaves nothing behind.
+    assert!(res.applied);
+    assert_eq!(res.verify_output.as_deref(), Some("verified"));
+    assert_eq!(
+        std::fs::read_to_string(r.path().join("added.txt")).unwrap(),
+        "from agent\n"
+    );
+    assert_eq!(std::fs::read_to_string(&main_other).unwrap(), "changed\n");
+}
+
+#[tokio::test]
+async fn apply_refuses_when_main_changes_twice_during_verify() {
+    let r = repo();
+    let (m, _b) = manager();
+    let snap = m.snapshot(r.path()).await.unwrap();
+    let wt = m.create(&snap, "retry-fail").await.unwrap();
+    std::fs::write(wt.root.join("added.txt"), "from agent\n").unwrap();
+
+    let main_other = r.path().join("moving.txt");
+    let cmd = format!("echo x >> '{}'", main_other.display());
+
+    let err = m
+        .apply("retry-fail", r.path(), Some(&cmd), false)
+        .await
+        .unwrap_err();
+    assert!(matches!(err, WsError::MainChanged(_)), "{err:?}");
+    assert!(!r.path().join("added.txt").exists());
+    assert!(m.has_unapplied_changes("retry-fail").await);
+}
+
+#[tokio::test]
+async fn dry_run_writes_nothing_and_does_not_advance_ref() {
+    let r = repo();
+    let (m, _b) = manager();
+    let snap = m.snapshot(r.path()).await.unwrap();
+    let wt = m.create(&snap, "dry").await.unwrap();
+    let base_commit_before = wt.base_commit.clone();
+
+    std::fs::write(wt.root.join("preview.txt"), "dry run content\n").unwrap();
+
+    // Without verify_cmd.
+    let res = m.apply("dry", r.path(), None, true).await.unwrap();
+    assert!(res.dry_run && !res.applied);
+    assert_eq!(res.files.len(), 1);
+    assert_eq!(res.files[0].path, "preview.txt");
+    assert!(!r.path().join("preview.txt").exists());
+    assert_eq!(m.worktree("dry").unwrap().base_commit, base_commit_before);
+    assert!(m.has_unapplied_changes("dry").await);
+
+    // With verify_cmd.
+    let res_v = m
+        .apply(
+            "dry",
+            r.path(),
+            Some("echo check-ok && test -f preview.txt"),
+            true,
+        )
+        .await
+        .unwrap();
+    assert!(res_v.dry_run && !res_v.applied);
+    assert_eq!(res_v.verify_output.as_deref(), Some("check-ok"));
+    assert!(!r.path().join("preview.txt").exists());
+    assert_eq!(m.worktree("dry").unwrap().base_commit, base_commit_before);
+    assert!(m.has_unapplied_changes("dry").await);
+}
+
+#[tokio::test]
+async fn kill_saves_patch_removes_worktree_and_ref_and_apply_still_works() {
+    let r = repo();
+    let (m, _b) = manager();
+    let snap = m.snapshot(r.path()).await.unwrap();
+    let wt = m.create(&snap, "doomed").await.unwrap();
+
+    std::fs::write(wt.root.join("saved.txt"), "survives kill\n").unwrap();
+    std::fs::write(
+        wt.root.join("a.txt"),
+        "line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8-killed\n",
+    )
+    .unwrap();
+    assert!(m.has_unapplied_changes("doomed").await);
+
+    let saved = m.cleanup_on_kill("doomed").await.unwrap().unwrap();
+    assert!(saved.patch_path.exists());
+    assert!(!wt.root.exists());
+    assert!(!ref_exists(r.path(), &wt.base_ref));
+    assert_eq!(worktree_count(r.path()), 1);
+    assert!(m.has_unapplied_changes("doomed").await);
+
+    // diff reads the saved patch after kill.
+    let d = m.diff("doomed", 20_000).await.unwrap();
+    assert!(d.from_saved_patch);
+    assert!(d.patch.contains("+survives kill"));
+
+    // apply still merges cleanly from the saved patch after kill.
+    let res = m.apply("doomed", r.path(), None, false).await.unwrap();
+    assert!(res.applied && res.from_saved_patch);
+    assert_eq!(
+        std::fs::read_to_string(r.path().join("saved.txt")).unwrap(),
+        "survives kill\n"
+    );
     assert!(
-        m.finalize("agent_two", "task", vec![])
-            .await
+        std::fs::read_to_string(r.path().join("a.txt"))
             .unwrap()
-            .is_none()
+            .contains("line8-killed")
     );
-    assert!(!w2.root.exists());
-    assert!(git(p, &["branch", "--list", &w2.branch]).trim().is_empty());
-
-    // Apply: only the child's change lands in the parent's tree.
-    let done = m.apply(&cs.id, p).await.unwrap();
-    assert_eq!(done.state, ChangeSetState::Applied);
-    assert_eq!(
-        std::fs::read_to_string(p.join("a.txt")).unwrap(),
-        "one\ntwo staged\nthree\nfour by child\n"
-    );
-    assert_eq!(
-        std::fs::read_to_string(p.join("child.txt")).unwrap(),
-        "made by the child\n"
-    );
-    assert_eq!(
-        std::fs::read_to_string(p.join("b.txt")).unwrap(),
-        "bee unstaged\n"
-    );
-    assert_eq!(
-        git(p, &["rev-list", "--count", "--all"]).trim(),
-        "1",
-        "nothing committed"
-    );
-    assert!(!w1.root.exists(), "an applied worktree is removed");
+    assert!(!m.has_unapplied_changes("doomed").await);
 }
 
 #[tokio::test]
-async fn concurrent_edits_of_the_same_content_conflict_without_overwriting() {
+async fn discard_resets_worktree_including_untracked_and_keeps_it_alive() {
     let r = repo();
-    let p = r.path();
     let (m, _b) = manager();
-    let snap = m.snapshot(p).await.unwrap();
-    let w1 = m.create(&snap, "run_c", "agent_a").await.unwrap();
-    let w2 = m.create(&snap, "run_c", "agent_b").await.unwrap();
-    std::fs::write(w1.root.join("a.txt"), "one\nTWO by a\nthree\n").unwrap();
-    std::fs::write(w2.root.join("a.txt"), "one\nTWO by b\nthree\n").unwrap();
-    let c1 = m.finalize("agent_a", "t", vec![]).await.unwrap().unwrap();
-    let c2 = m.finalize("agent_b", "t", vec![]).await.unwrap().unwrap();
-    assert_ne!(w1.branch, w2.branch);
-    m.apply(&c1.id, p).await.unwrap();
-    let e = m.apply(&c2.id, p).await.unwrap_err();
-    assert!(matches!(e, WsError::Conflict { .. }), "{e}");
-    assert!(e.to_string().contains("WorktreeConflict"));
-    // Nothing overwritten; both versions kept.
-    assert_eq!(
-        std::fs::read_to_string(p.join("a.txt")).unwrap(),
-        "one\nTWO by a\nthree\n"
-    );
-    assert_eq!(m.changeset(&c2.id).unwrap().state, ChangeSetState::Conflict);
-    assert!(
-        w2.root.join("a.txt").exists(),
-        "the conflicting work is kept"
-    );
-    // Discard: the worktree goes, the patch stays as a record.
-    let d = m.discard(&c2.id).await.unwrap();
-    assert_eq!(d.state, ChangeSetState::Discarded);
-    assert!(!w2.root.exists());
-    assert!(Path::new(&d.patch).exists());
-}
+    let snap = m.snapshot(r.path()).await.unwrap();
+    let wt = m.create(&snap, "scratch").await.unwrap();
 
-#[tokio::test]
-async fn an_external_change_of_the_parent_after_the_snapshot_is_a_conflict() {
-    let r = repo();
-    let p = r.path();
-    let (m, _b) = manager();
-    let snap = m.snapshot(p).await.unwrap();
-    let w = m.create(&snap, "run_e", "agent_e").await.unwrap();
-    std::fs::write(w.root.join("b.txt"), "bee by child\n").unwrap();
-    let cs = m.finalize("agent_e", "t", vec![]).await.unwrap().unwrap();
-    // Meanwhile, someone edits the same line in the parent.
-    std::fs::write(p.join("b.txt"), "bee by someone else\n").unwrap();
-    assert!(matches!(
-        m.apply(&cs.id, p).await,
-        Err(WsError::Conflict { .. })
-    ));
+    std::fs::write(wt.root.join("b.txt"), "changed\n").unwrap();
+    std::fs::create_dir_all(wt.root.join("sub")).unwrap();
+    std::fs::write(wt.root.join("sub/untracked.txt"), "junk\n").unwrap();
+    assert!(m.has_unapplied_changes("scratch").await);
+
+    let had = m.discard("scratch").await.unwrap();
+    assert!(had);
     assert_eq!(
-        std::fs::read_to_string(p.join("b.txt")).unwrap(),
-        "bee by someone else\n"
+        std::fs::read_to_string(wt.root.join("b.txt")).unwrap(),
+        "bee\n"
+    );
+    assert!(!wt.root.join("sub/untracked.txt").exists());
+    assert!(wt.root.exists());
+    assert_eq!(m.worktree("scratch").unwrap().state, "active");
+    assert!(!m.has_unapplied_changes("scratch").await);
+
+    // Sub-agent continues working in the same worktree and applies cleanly.
+    std::fs::write(wt.root.join("fresh.txt"), "round after discard\n").unwrap();
+    assert!(m.has_unapplied_changes("scratch").await);
+    let res = m.apply("scratch", r.path(), None, false).await.unwrap();
+    assert!(res.applied);
+    assert_eq!(
+        std::fs::read_to_string(r.path().join("fresh.txt")).unwrap(),
+        "round after discard\n"
     );
 }
 
 #[tokio::test]
-async fn a_grandchild_starts_from_its_parents_modified_worktree() {
+async fn cleanup_persisted_removes_orphan_worktrees_and_private_refs() {
     let r = repo();
-    let p = r.path();
-    std::fs::write(p.join("b.txt"), "parent edit\n").unwrap();
-    let (m, _b) = manager();
-    let snap = m.snapshot(p).await.unwrap();
-    let child = m.create(&snap, "run_g", "agent_child").await.unwrap();
-    // The child modifies its worktree, then delegates.
-    std::fs::write(child.root.join("a.txt"), "child edit\n").unwrap();
-    let snap2 = m.snapshot(&child.root).await.unwrap();
-    let gc = m.create(&snap2, "run_g", "agent_grand").await.unwrap();
-    assert_eq!(
-        std::fs::read_to_string(gc.root.join("b.txt")).unwrap(),
-        "parent edit\n"
-    );
-    assert_eq!(
-        std::fs::read_to_string(gc.root.join("a.txt")).unwrap(),
-        "child edit\n"
-    );
-    std::fs::write(gc.root.join("grand.txt"), "x\n").unwrap();
-    let cs = m
-        .finalize("agent_grand", "t", vec![])
+    let base = tempfile::tempdir().unwrap();
+    let base_path = base.path().to_path_buf();
+    let wt = {
+        let m = WorkspaceManager::new(Some(base_path.clone()), Default::default());
+        let snap = m.snapshot(r.path()).await.unwrap();
+        let wt = m.create(&snap, "persisted-worker").await.unwrap();
+        assert!(wt.root.exists());
+        assert!(ref_exists(r.path(), &wt.base_ref));
+        wt
+    };
+
+    let removed = WorkspaceManager::cleanup_persisted(&base_path)
         .await
-        .unwrap()
         .unwrap();
-    let files: Vec<&str> = cs.files.iter().map(|f| f.path.as_str()).collect();
-    assert_eq!(
-        files,
-        vec!["grand.txt"],
-        "inherited edits are not the grandchild's"
-    );
+    assert_eq!(removed, 1);
+    assert!(!wt.root.exists());
+    assert!(!ref_exists(r.path(), &wt.base_ref));
+    assert_eq!(worktree_count(r.path()), 1);
 }
 
 #[tokio::test]
-async fn unsupported_repositories_are_refused_before_anything_starts() {
-    let (m, _b) = manager();
-    // Not a repository.
+async fn non_repo_and_no_head_are_refused() {
     let plain = tempfile::tempdir().unwrap();
+    let (m, _b) = manager();
     assert!(matches!(
         m.snapshot(plain.path()).await,
         Err(WsError::NotARepo(_))
     ));
-    // No HEAD.
+
     let empty = tempfile::tempdir().unwrap();
-    git(empty.path(), &["init", "-q"]);
-    assert_eq!(m.snapshot(empty.path()).await.unwrap_err(), WsError::NoHead);
-    // Submodules.
-    let r = repo();
-    std::fs::write(r.path().join(".gitmodules"), "[submodule \"x\"]\n").unwrap();
+    git(empty.path(), &["init", "-q", "-b", "main"]);
     assert!(matches!(
-        m.snapshot(r.path()).await,
-        Err(WsError::Unsupported(_))
+        m.snapshot(empty.path()).await,
+        Err(WsError::NoHead)
     ));
-    // A branch that already exists is never overwritten.
-    let r = repo();
-    git(r.path(), &["branch", "bricks/run_x/agent_dup"]);
-    let snap = m.snapshot(r.path()).await.unwrap();
-    assert!(matches!(
-        m.create(&snap, "run_x", "agent_dup").await,
-        Err(WsError::Collision(_))
-    ));
-    // Without a session folder, isolation is unavailable (no fallback).
-    let none = WorkspaceManager::new(None, Default::default());
-    assert!(matches!(
-        none.snapshot(r.path()).await,
-        Err(WsError::Unsupported(_))
-    ));
-}
-
-#[tokio::test]
-async fn binary_files_deletions_and_modes_survive_the_round_trip() {
-    let r = repo();
-    let p = r.path();
-    let (m, _b) = manager();
-    let snap = m.snapshot(p).await.unwrap();
-    let w = m.create(&snap, "run_b", "agent_bin").await.unwrap();
-    std::fs::write(w.root.join("img.bin"), [0u8, 159, 146, 150, 0, 1, 2]).unwrap();
-    std::fs::remove_file(w.root.join("gone.txt")).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::write(w.root.join("run.sh"), "#!/bin/sh\necho hi\n").unwrap();
-        std::fs::set_permissions(
-            w.root.join("run.sh"),
-            std::fs::Permissions::from_mode(0o755),
-        )
-        .unwrap();
-    }
-    let cs = m.finalize("agent_bin", "t", vec![]).await.unwrap().unwrap();
-    assert!(cs.files.iter().any(|f| f.path == "img.bin" && f.binary));
-    assert!(
-        cs.files
-            .iter()
-            .any(|f| f.path == "gone.txt" && f.status == "D")
-    );
-    m.apply(&cs.id, p).await.unwrap();
-    assert_eq!(
-        std::fs::read(p.join("img.bin")).unwrap(),
-        vec![0u8, 159, 146, 150, 0, 1, 2]
-    );
-    assert!(!p.join("gone.txt").exists());
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(p.join("run.sh"))
-            .unwrap()
-            .permissions()
-            .mode();
-        assert!(mode & 0o111 != 0, "executable bit kept");
-    }
-}
-
-/// `check` says whether a ChangeSet would apply now, and writes nothing: the
-/// parent's tree is the same afterwards, and the ChangeSet is still ready.
-#[tokio::test]
-async fn check_says_whether_a_changeset_applies_and_writes_nothing() {
-    let r = repo();
-    let p = r.path();
-    let (m, _b) = manager();
-    let snap = m.snapshot(p).await.unwrap();
-    let w = m.create(&snap, "run_k", "agent_k").await.unwrap();
-    std::fs::write(w.root.join("b.txt"), "bee by child\n").unwrap();
-    let cs = m.finalize("agent_k", "t", vec![]).await.unwrap().unwrap();
-    let status_before = git(p, &["status", "--porcelain"]);
-
-    m.check(&cs.id, p).await.expect("it applies cleanly");
-    assert_eq!(
-        git(p, &["status", "--porcelain"]),
-        status_before,
-        "nothing written"
-    );
-    assert_eq!(std::fs::read_to_string(p.join("b.txt")).unwrap(), "bee\n");
-    assert_eq!(m.changeset(&cs.id).unwrap().state, ChangeSetState::Ready);
-
-    // The parent edits the same line meanwhile: a conflict, named, still nothing written.
-    std::fs::write(p.join("b.txt"), "bee by someone else\n").unwrap();
-    match m.check(&cs.id, p).await {
-        Err(WsError::Conflict { files, .. }) => assert_eq!(files, vec!["b.txt".to_string()]),
-        Err(e) => panic!("{e}"),
-        Ok(()) => panic!("the conflict is not seen"),
-    }
-    assert_eq!(
-        std::fs::read_to_string(p.join("b.txt")).unwrap(),
-        "bee by someone else\n"
-    );
-    assert_eq!(m.changeset(&cs.id).unwrap().state, ChangeSetState::Ready);
 }

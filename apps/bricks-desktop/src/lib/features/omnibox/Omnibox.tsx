@@ -373,7 +373,7 @@ export function Omnibox({ className }: OmniboxProps) {
                   className="flex min-w-0 items-center gap-1.5 rounded-full px-1.5 py-0.5 font-medium text-foreground outline-none transition-colors hover:bg-element-hover/60 focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <span className="min-w-0 truncate">{agentName(branch)}</span>
-                  {!branch.endedAt && (
+                  {branch.state === 'running' && (
                     <StatusDot status="running" label={t('common.running')} className="shrink-0" />
                   )}
                 </button>
@@ -487,7 +487,7 @@ export function Omnibox({ className }: OmniboxProps) {
                       <span className="min-w-0 flex-1 truncate">{agentName(agent)}</span>
                       <span className="ml-auto flex shrink-0 items-center gap-1.5 text-caption text-muted-foreground">
                         {agent.spawn.profile && <span className="max-w-28 truncate">{agent.spawn.profile}</span>}
-                        {!agent.endedAt && (
+                        {agent.state === 'running' && (
                           <StatusDot status="running" label={t('common.running')} className="shrink-0" />
                         )}
                       </span>

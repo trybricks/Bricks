@@ -57,7 +57,6 @@ async function answer(cmd: string, args: { request?: OpenSessionRequest } | unde
 			return openAnswer(args!.request!);
 		case 'sessions_list':
 		case 'session_agents':
-		case 'session_changesets':
 			return [];
 		default:
 			throw new Error(`commande IPC non prévue dans ce test : ${cmd}`);

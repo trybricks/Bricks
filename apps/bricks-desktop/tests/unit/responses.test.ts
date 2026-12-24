@@ -42,11 +42,33 @@ describe('responses: one copy per answer, from the live events', () => {
 		conv.apply(feed.next({ type: 'text_delta', text: 'Voici' }));
 		conv.apply(feed.next({ type: 'text_delta', text: ' la suite.' }));
 		// The engine announces a sub-agent with a notice too (it is a timeline item).
-		conv.apply(feed.next({ type: 'agent_spawned', agent: spawnInfo({ agent_id: 'ag-1', root_run_id: RUN_1 }) }));
+		conv.apply(
+			feed.next({
+				type: 'agent_spawned',
+				name: 'ag-1',
+				profile: 'explore',
+				model: 'test/a',
+				effort: 'low',
+				workspace: '/work',
+				task: 'Analyse',
+			}),
+		);
 		conv.apply(feed.next({ type: 'notice', message: 'sub-agent ag-1 started' }));
-		conv.apply(feed.next({ type: 'agent_tool_started', agent_id: 'ag-1', tool_call_id: 'tc-s', name: 'Read', input: {} }));
-		conv.apply(feed.next({ type: 'agent_tool_finished', agent_id: 'ag-1', tool_call_id: 'tc-s', name: 'Read', is_error: false, duration_ms: 2, executed: true, status: 'success', output: 'x', output_truncated: false }));
-		conv.apply(feed.next({ type: 'agent_finished', result: agentResult({ agent_id: 'ag-1' }) }));
+		conv.apply(
+			feed.next({
+				type: 'agent_delta',
+				name: 'ag-1',
+				delta: { kind: 'tool_started', tool_call_id: 'tc-s', name: 'Read', input: {} },
+			}),
+		);
+		conv.apply(
+			feed.next({
+				type: 'agent_delta',
+				name: 'ag-1',
+				delta: { kind: 'tool_finished', tool_call_id: 'tc-s', name: 'Read', is_error: false, duration_ms: 2, executed: true, status: 'success', output: 'x', output_truncated: false },
+			}),
+		);
+		conv.apply(feed.next({ type: 'agent_state', name: 'ag-1', state: 'idle', last_outcome: 'completed', has_unapplied_changes: false }));
 		conv.apply(feed.next({ type: 'notice', message: 'sub-agent ag-1 finished' }));
 		conv.apply(feed.next({ type: 'text_delta', text: 'Fin.' }));
 		finish(conv, feed, RUN_1);

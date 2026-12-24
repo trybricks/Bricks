@@ -3,7 +3,7 @@
 //! when not, gives its place back when cancelled, and a child that waits for
 //! its own children never keeps the slot it gave up.
 
-use bricks_agent::agents::runtime::{ActivityLease, AdmissionError, Limits, Scheduler};
+use bricks_agent::agents::runtime::{AdmissionError, Limits, Scheduler};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;
@@ -11,10 +11,8 @@ use tokio_util::sync::CancellationToken;
 fn limits(max_concurrent: usize, max_queued: usize, window: Duration) -> Limits {
     Limits {
         max_concurrent,
-        max_depth: 3,
         max_queued,
         admission_timeout: Some(window),
-        background_drain: Duration::from_secs(5),
     }
 }
 
@@ -83,89 +81,41 @@ async fn a_cancelled_queued_child_gives_its_place_back() {
     );
 }
 
-#[tokio::test]
-async fn a_child_waiting_for_its_own_children_hands_its_slot_over_and_takes_it_back() {
-    let s = Scheduler::new(limits(1, 4, Duration::from_millis(500)));
-    let never = CancellationToken::new();
-    let slot = s.acquire(&never, || {}).await.unwrap();
-    let lease = ActivityLease::new(Arc::clone(&s), slot, never.clone());
-    let s2 = Arc::clone(&s);
-    let got = lease
-        .waiting(async move {
-            // The grandchild admitted in the freed slot, then released.
-            let p = s2.acquire(&CancellationToken::new(), || {}).await.ok();
-            drop(p);
-            true
-        })
-        .await;
-    assert!(got);
-    assert_eq!(s.stats().active, 1, "the parent holds its slot again");
-    lease.release().await;
-    assert_eq!(s.stats().active, 0);
-}
-
-/// BUG: the second of two waits of one child can wait forever for the slot
-/// the first one takes back. Interleaving: the first wait's `fetch_sub`
-/// reaches 0 and it starts reacquiring; a second wait then sees 0 too, finds
-/// nothing to take (the slot is not set yet), and ends its own wait; its
-/// reacquire then needs a slot that the first one has just set on the lease,
-/// with `max_concurrent = 1`: nobody releases it. About 1 round in 800 with
-/// `yield_now` in the waits, on the machine where this was found.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn two_concurrent_waits_of_one_child_never_deadlock_on_its_own_slot() {
-    for round in 0..20_000 {
-        let s = Scheduler::new(limits(1, 4, Duration::from_secs(5)));
-        let never = CancellationToken::new();
-        let slot = s.acquire(&never, || {}).await.unwrap();
-        let lease = ActivityLease::new(Arc::clone(&s), slot, never.clone());
-        let mut a = {
-            let l = Arc::clone(&lease);
-            tokio::spawn(async move { l.waiting(async { tokio::task::yield_now().await }).await })
-        };
-        let mut b = {
-            let l = Arc::clone(&lease);
-            tokio::spawn(async move { l.waiting(async { tokio::task::yield_now().await }).await })
-        };
-        let both = tokio::time::timeout(Duration::from_millis(500), async {
-            (&mut a).await.unwrap();
-            (&mut b).await.unwrap();
-        })
-        .await;
-        if both.is_err() {
-            let active = s.stats().active;
-            never.cancel();
-            panic!(
-                "round {round}: a second wait is stuck, {active} slot(s) active (the child's own)"
-            );
-        }
-        lease.release().await;
-        assert_eq!(s.stats().active, 0, "round {round}: a slot leaked");
-    }
-}
-
-/// The windows and the drain as configured: 3600 s admission (1h loop-guard),
-/// 16 slots, a drain that waits for sub-agents still running (they now always
-/// run in parallel), and an explicit value read as given (plus legacy `*_ms`
-/// fallback). Shown with the config reader, not by waiting.
+/// The defaults as configured: 3600 s admission (1h loop-guard),
+/// 16 slots, 64 queued, 30 000 summary chars. Removed settings are rejected
+/// and reported as unknown keys.
 #[test]
-fn the_defaults_are_16_slots_3600_seconds_of_admission_and_a_waiting_drain() {
+fn the_defaults_are_16_slots_and_3600_seconds_of_admission() {
     let d = bricks_agent::BricksConfig::from_texts(None, &[]);
     assert_eq!(d.agents.admission_timeout_secs, 3600);
-    assert_eq!(d.agents.background_drain_secs, 600);
     assert_eq!(d.agents.max_concurrent, 16);
+    assert_eq!(d.agents.max_queued, 64);
     assert_eq!(d.agents.summary_chars, 30_000);
-    assert_eq!(d.agents.max_depth, 1);
     let explicit = bricks_agent::BricksConfig::from_texts(
-        Some(r#"{"agents":{"admission_timeout_secs":15,"background_drain_secs":600}}"#),
+        Some(r#"{"agents":{"admission_timeout_secs":15}}"#),
         &[],
+    );
+    assert!(
+        explicit.diagnostics.is_empty(),
+        "{:?}",
+        explicit.diagnostics
     );
     assert_eq!(explicit.agents.admission_timeout_secs, 15);
-    assert_eq!(explicit.agents.background_drain_secs, 600);
-    let legacy = bricks_agent::BricksConfig::from_texts(
-        Some(r#"{"agents":{"admission_timeout_ms":1500,"background_drain_ms":600000}}"#),
+    let removed = bricks_agent::BricksConfig::from_texts(
+        Some(
+            r#"{"agents":{"admission_timeout_ms":1500,"background_drain_ms":600000,"max_depth":2}}"#,
+        ),
         &[],
     );
-    assert!(legacy.diagnostics.is_empty(), "{:?}", legacy.diagnostics);
-    assert_eq!(legacy.agents.admission_timeout_secs, 2);
-    assert_eq!(legacy.agents.background_drain_secs, 600);
+    for key in [
+        "agents.admission_timeout_ms",
+        "agents.background_drain_ms",
+        "agents.max_depth",
+    ] {
+        assert!(
+            removed.diagnostics.iter().any(|d| d.contains(key)),
+            "expected diagnostic for {key}: {:?}",
+            removed.diagnostics
+        );
+    }
 }

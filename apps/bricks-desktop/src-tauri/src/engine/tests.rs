@@ -313,7 +313,6 @@ async fn an_applied_edit_is_journaled_once_with_the_patch_the_engine_wrote() {
             patch_truncated: false,
         }],
         agent_id: None,
-        changeset_id: None,
     };
     ingest(&state.hub, &entry, envelope(2, applied.clone()));
     // The same change reported again (a replayed event) is not a second entry.
@@ -2137,4 +2136,83 @@ async fn streaming_tool_input_events_reach_desktop_channel_and_recent_events() {
 
     assert!(state.hub.unsubscribe(&subscription));
     let _ = state.close_session(&id, false).await;
+}
+
+#[tokio::test]
+async fn delete_session_removes_live_and_persisted_worktrees_and_private_refs() {
+    let git_run = |dir: &Path, args: &[&str]| {
+        let o = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@t")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@t")
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "git {args:?}");
+        String::from_utf8_lossy(&o.stdout).to_string()
+    };
+    let ref_exists = |dir: &Path, r: &str| {
+        std::process::Command::new("git")
+            .args(["rev-parse", "--verify", "--quiet", r])
+            .current_dir(dir)
+            .output()
+            .is_ok_and(|o| o.status.success())
+    };
+    let wt_count = |dir: &Path| {
+        git_run(dir, &["worktree", "list", "--porcelain"])
+            .lines()
+            .filter(|l| l.starts_with("worktree "))
+            .count()
+    };
+
+    let home = tempfile::tempdir().unwrap();
+    let wd_dir = tempfile::tempdir().unwrap();
+    let wd = std::fs::canonicalize(wd_dir.path()).unwrap();
+    git_run(&wd, &["init", "-q", "-b", "main"]);
+    std::fs::write(wd.join("a.txt"), "init\n").unwrap();
+    git_run(&wd, &["add", "."]);
+    git_run(&wd, &["commit", "-q", "-m", "init"]);
+
+    let (state, project) = state_with_project(home.path(), &wd);
+
+    // Case 1: open session with an active living worktree.
+    let entry_live = open_scripted(&state, &project, &wd, Script::new(vec![])).await;
+    let id_live = entry_live.session_id.clone();
+    let rt_live = entry_live.controller.agent_runtime().expect("runtime");
+    let snap = rt_live.workspaces.snapshot(&wd).await.unwrap();
+    let wt_live = rt_live
+        .workspaces
+        .create(&snap, "live-worker")
+        .await
+        .unwrap();
+    assert!(wt_live.root.exists());
+    assert!(ref_exists(&wd, &wt_live.base_ref));
+    state.delete_session(&id_live).await.expect("delete live");
+    assert!(!wt_live.root.exists());
+    assert!(!ref_exists(&wd, &wt_live.base_ref));
+    assert_eq!(wt_count(&wd), 1);
+
+    // Case 2: closed session with a persisted orphan worktree.
+    let entry_closed = open_scripted(&state, &project, &wd, Script::new(vec![])).await;
+    let id_closed = entry_closed.session_id.clone();
+    let rt_closed = entry_closed.controller.agent_runtime().expect("runtime");
+    let snap2 = rt_closed.workspaces.snapshot(&wd).await.unwrap();
+    let wt_closed = rt_closed
+        .workspaces
+        .create(&snap2, "closed-worker")
+        .await
+        .unwrap();
+    assert!(wt_closed.root.exists());
+    assert!(ref_exists(&wd, &wt_closed.base_ref));
+    state.close_session(&id_closed, false).await.unwrap();
+    assert!(wt_closed.root.exists(), "close keeps worktree persisted");
+    state
+        .delete_session(&id_closed)
+        .await
+        .expect("delete closed");
+    assert!(!wt_closed.root.exists());
+    assert!(!ref_exists(&wd, &wt_closed.base_ref));
+    assert_eq!(wt_count(&wd), 1);
 }

@@ -311,43 +311,71 @@ describe('Conversation.apply: sub-agents', () => {
 		const feed = new EnvelopeFeed({ runId: RUN_1 });
 
 		startRun(conv, feed, 'Cherche');
-		conv.apply(feed.next({ type: 'agent_spawned', agent: spawnInfo({ agent_id: 'ag-1' }) }, { at: T0 + 100 }));
+		conv.apply(
+			feed.next(
+				{
+					type: 'agent_spawned',
+					name: 'ag-1',
+					profile: 'explore',
+					model: 'test/a',
+					effort: 'low',
+					workspace: '/work',
+					task: 'Cherche',
+				},
+				{ at: T0 + 100 },
+			),
+		);
 
-		expect(conv.agents.get('ag-1')).toMatchObject({ state: 'created', spawnedAt: T0 + 100 });
+		expect(conv.agents.get('ag-1')).toMatchObject({ state: 'running', spawnedAt: T0 + 100 });
 		expect(conv.agents.get('ag-1')?.spawn.profile).toBe('explore');
 
-		conv.apply(feed.next({ type: 'agent_state', agent_id: 'ag-1', state: 'queued' }));
-		expect(conv.agents.get('ag-1')?.state).toBe('queued');
+		conv.apply(feed.next({ type: 'agent_state', name: 'ag-1', state: 'idle', last_outcome: 'completed', has_unapplied_changes: false }, { at: T0 + 1_000 }));
+		expect(conv.agents.get('ag-1')?.state).toBe('idle');
+		expect(conv.agents.get('ag-1')?.lastOutcome).toBe('completed');
 
-		conv.apply(feed.next({ type: 'agent_state', agent_id: 'ag-1', state: 'running' }));
+		conv.apply(feed.next({ type: 'agent_state', name: 'ag-1', state: 'running', has_unapplied_changes: false }));
 		expect(conv.agents.get('ag-1')?.state).toBe('running');
-		expect(conv.agents.get('ag-1')?.endedAt).toBeUndefined();
 
-		conv.apply(feed.next({ type: 'agent_state', agent_id: 'ag-1', state: 'completed' }, { at: T0 + 2_000 }));
-		expect(conv.agents.get('ag-1')).toMatchObject({ state: 'completed', endedAt: T0 + 2_000 });
+		conv.apply(feed.next({ type: 'agent_state', name: 'ag-1', state: 'killed', has_unapplied_changes: true }, { at: T0 + 2_000 }));
+		expect(conv.agents.get('ag-1')).toMatchObject({ state: 'killed', hasUnappliedChanges: true });
 	});
 
-	it('tracks the agent tool calls and keeps the result without overwriting its end time', () => {
+	it('tracks the agent tool calls without overwriting its end time', () => {
 		const conv = openConversation();
 		const feed = new EnvelopeFeed({ runId: RUN_1 });
 
 		startRun(conv, feed, 'Cherche');
-		conv.apply(feed.next({ type: 'agent_spawned', agent: spawnInfo({ agent_id: 'ag-1' }) }));
-		conv.apply(feed.next({ type: 'agent_state', agent_id: 'ag-1', state: 'completed' }, { at: T0 + 2_000 }));
 		conv.apply(
-			feed.next({ type: 'agent_tool_started', agent_id: 'ag-1', tool_call_id: 'atc-1', name: 'CodeStats', input: { path: 'src' } })
+			feed.next({
+				type: 'agent_spawned',
+				name: 'ag-1',
+				profile: 'explore',
+				model: 'test/a',
+				effort: 'low',
+				workspace: '/work',
+				task: 'Cherche',
+			}),
+		);
+		conv.apply(feed.next({ type: 'agent_state', name: 'ag-1', state: 'killed', has_unapplied_changes: false }, { at: T0 + 2_000 }));
+		conv.apply(
+			feed.next({
+				type: 'agent_delta',
+				name: 'ag-1',
+				delta: { kind: 'tool_started', tool_call_id: 'atc-1', name: 'CodeStats', input: { path: 'src' } },
+			}),
 		);
 		conv.apply(
-			feed.next({ type: 'agent_tool_finished', agent_id: 'ag-1', tool_call_id: 'atc-1', name: 'CodeStats', is_error: false, duration_ms: 9 })
+			feed.next({
+				type: 'agent_delta',
+				name: 'ag-1',
+				delta: { kind: 'tool_finished', tool_call_id: 'atc-1', name: 'CodeStats', is_error: false, duration_ms: 9 },
+			}),
 		);
-		conv.apply(feed.next({ type: 'agent_finished', result: agentResult({ agent_id: 'ag-1' }) }, { at: T0 + 2_500 }));
 
 		const agent = conv.agents.get('ag-1');
 		expect(agent?.tools).toEqual([
 			{ toolCallId: 'atc-1', name: 'CodeStats', input: { path: 'src' }, status: 'ok', durationMs: 9 }
 		]);
-		expect(agent?.result?.summary).toBe('Trois occurrences trouvées.');
-		expect(agent?.endedAt).toBe(T0 + 2_000);
 	});
 
 	it('ignores state changes for an unknown agent', () => {
@@ -355,7 +383,7 @@ describe('Conversation.apply: sub-agents', () => {
 		const feed = new EnvelopeFeed({ runId: RUN_1 });
 
 		startRun(conv, feed, 'Cherche');
-		conv.apply(feed.next({ type: 'agent_state', agent_id: 'ag-404', state: 'running' }));
+		conv.apply(feed.next({ type: 'agent_state', name: 'ag-404', state: 'running', has_unapplied_changes: false }));
 
 		expect(conv.agents.size).toBe(0);
 	});

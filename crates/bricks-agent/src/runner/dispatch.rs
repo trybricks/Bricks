@@ -571,9 +571,7 @@ fn other_path(input: &serde_json::Value, ctx: &ToolContext) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agents::runtime::{
-        ActivityLease, AgentRuntime, LeaseHandle, Limits, RuntimeHandle, Scheduler,
-    };
+    use crate::agents::runtime::{AgentRuntime, Limits, RuntimeHandle, Scheduler};
     use crate::agents::spawn::{AgentIdentity, SpawnInfo};
     use crate::agents::workspace::WorkspaceManager;
     use async_trait::async_trait;
@@ -618,10 +616,8 @@ mod tests {
     fn limits() -> Limits {
         Limits {
             max_concurrent: 4,
-            max_depth: 3,
             max_queued: 4,
             admission_timeout: Some(Duration::from_secs(5)),
-            background_drain: Duration::from_secs(5),
         }
     }
 
@@ -645,19 +641,17 @@ mod tests {
         let ws = Arc::new(WorkspaceManager::new(None, Default::default()));
         let rt = AgentRuntime::new(limits(), ws, None);
         for (id, isolation, dir) in records {
-            rt.register(record(id, isolation, dir), false, CancellationToken::new());
+            rt.register(
+                record(id, isolation, dir),
+                CancellationToken::new(),
+                crate::agents::TurnOrigin::Main,
+            );
         }
         rt
     }
 
-    /// The context of a call by `who` (`None`: the session's agent), in
-    /// `dir`, with the lease of a shared-workspace child when given.
-    fn ctx(
-        rt: &Arc<AgentRuntime>,
-        dir: &Path,
-        who: Option<&str>,
-        lease: Option<Arc<ActivityLease>>,
-    ) -> ToolContext {
+    /// The context of a call by `who` (`None`: the session's agent), in `dir`.
+    fn ctx(rt: &Arc<AgentRuntime>, dir: &Path, who: Option<&str>) -> ToolContext {
         let extensions = Extensions::default();
         extensions.insert(RuntimeHandle(Arc::clone(rt)));
         if let Some(id) = who {
@@ -666,9 +660,6 @@ mod tests {
                 parent_id: Some("main_1".into()),
                 root_run_id: "run_1".into(),
             });
-        }
-        if let Some(l) = lease {
-            extensions.insert(LeaseHandle(l));
         }
         ToolContext {
             working_dir: dir.to_path_buf(),
@@ -684,12 +675,12 @@ mod tests {
         serde_json::json!({"file_path": path.display().to_string(), "content": "x"})
     }
 
-    /// A session's folders: the worktrees of `sub_0000` (the caller) and of
-    /// `sub_0001`, and a plain folder. Returns the base to keep alive.
+    /// A session's folders: the worktrees of `alpha-1` (the caller) and of
+    /// `beta-1`, and a plain folder. Returns the base to keep alive.
     fn layout() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
         let base = tempfile::tempdir().unwrap();
-        let me = base.path().join("wt_sub_0000");
-        let other = base.path().join("wt_sub_0001");
+        let me = base.path().join("wt_alpha-1");
+        let other = base.path().join("wt_beta-1");
         let plain = base.path().join("notes");
         for d in [&me, &other, &plain] {
             std::fs::create_dir_all(d).unwrap();
@@ -700,21 +691,18 @@ mod tests {
     #[tokio::test]
     async fn a_write_into_another_agents_worktree_is_refused_and_runs_nothing() {
         let (base, me, other, _) = layout();
-        let rt = runtime(&[
-            ("sub_0000", "worktree", &me),
-            ("sub_0001", "worktree", &other),
-        ]);
+        let rt = runtime(&[("alpha-1", "worktree", &me), ("beta-1", "worktree", &other)]);
         let (tool, calls) = fake();
         let r = execute_admitted(
             &tool,
             write_to(&other.join("src/lib.rs")),
-            &ctx(&rt, &me, Some("sub_0000"), None),
+            &ctx(&rt, &me, Some("alpha-1")),
             true,
         )
         .await;
         assert!(r.is_error, "{}", r.content);
         assert!(
-            r.content.contains("sub_0001's worktree") && r.content.contains("read-only for you"),
+            r.content.contains("beta-1's worktree") && r.content.contains("read-only for you"),
             "{}",
             r.content
         );
@@ -723,7 +711,7 @@ mod tests {
         let r = execute_admitted(
             &tool,
             write_to(&other.join("src/lib.rs")),
-            &ctx(&rt, base.path(), None, None),
+            &ctx(&rt, base.path(), None),
             true,
         )
         .await;
@@ -735,14 +723,14 @@ mod tests {
     async fn a_write_in_its_own_worktree_or_outside_every_worktree_passes() {
         let (base, me, _, plain) = layout();
         let rt = runtime(&[
-            ("sub_0000", "worktree", &me),
-            ("sub_0001", "worktree", &base.path().join("wt_sub_0001")),
+            ("alpha-1", "worktree", &me),
+            ("beta-1", "worktree", &base.path().join("wt_beta-1")),
         ]);
         let (tool, calls) = fake();
         let own = execute_admitted(
             &tool,
             write_to(&me.join("src/lib.rs")),
-            &ctx(&rt, &me, Some("sub_0000"), None),
+            &ctx(&rt, &me, Some("alpha-1")),
             true,
         )
         .await;
@@ -750,7 +738,7 @@ mod tests {
         let outside = execute_admitted(
             &tool,
             write_to(&plain.join("notes.md")),
-            &ctx(&rt, &me, Some("sub_0000"), None),
+            &ctx(&rt, &me, Some("alpha-1")),
             true,
         )
         .await;
@@ -762,15 +750,12 @@ mod tests {
     #[tokio::test]
     async fn reading_another_agents_worktree_is_allowed() {
         let (_base, me, other, _) = layout();
-        let rt = runtime(&[
-            ("sub_0000", "worktree", &me),
-            ("sub_0001", "worktree", &other),
-        ]);
+        let rt = runtime(&[("alpha-1", "worktree", &me), ("beta-1", "worktree", &other)]);
         let (tool, calls) = fake();
         let r = execute_admitted(
             &tool,
             write_to(&other.join("src/lib.rs")),
-            &ctx(&rt, &me, Some("sub_0000"), None),
+            &ctx(&rt, &me, Some("alpha-1")),
             false,
         )
         .await;
@@ -783,33 +768,29 @@ mod tests {
     #[tokio::test]
     async fn shared_workspace_agents_write_without_workspace_lock_blocking() {
         let (_base, me, _, _) = layout();
-        let rt = runtime(&[("sub_0000", "shared", &me), ("sub_0001", "shared", &me)]);
+        let rt = runtime(&[("alpha-1", "shared", &me), ("beta-1", "shared", &me)]);
         let scheduler = Scheduler::new(limits());
         let cancel = CancellationToken::new();
-        let s0 = scheduler.acquire(&cancel, || {}).await.unwrap();
-        let s1 = scheduler.acquire(&cancel, || {}).await.unwrap();
-        let l0 = ActivityLease::new(Arc::clone(&scheduler), s0, cancel.clone());
-        let l1 = ActivityLease::new(Arc::clone(&scheduler), s1, cancel.clone());
+        let _s0 = scheduler.acquire(&cancel, || {}).await.unwrap();
+        let _s1 = scheduler.acquire(&cancel, || {}).await.unwrap();
         let (write, calls) = fake();
         let r0 = execute_admitted(
             &write,
             write_to(&me.join("a.rs")),
-            &ctx(&rt, &me, Some("sub_0000"), Some(Arc::clone(&l0))),
+            &ctx(&rt, &me, Some("alpha-1")),
             true,
         )
         .await;
         let r1 = execute_admitted(
             &write,
             write_to(&me.join("b.rs")),
-            &ctx(&rt, &me, Some("sub_0001"), Some(Arc::clone(&l1))),
+            &ctx(&rt, &me, Some("beta-1")),
             true,
         )
         .await;
         assert!(!r0.is_error, "{}", r0.content);
         assert!(!r1.is_error, "{}", r1.content);
         assert_eq!(calls.load(Ordering::SeqCst), 2);
-        l0.release().await;
-        l1.release().await;
     }
 
     /// A `..` segment from the caller's own worktree into another one is
@@ -817,16 +798,13 @@ mod tests {
     #[tokio::test]
     async fn a_dotdot_path_into_another_worktree_is_refused_too() {
         let (_base, me, other, _) = layout();
-        let rt = runtime(&[
-            ("sub_0000", "worktree", &me),
-            ("sub_0001", "worktree", &other),
-        ]);
+        let rt = runtime(&[("alpha-1", "worktree", &me), ("beta-1", "worktree", &other)]);
         let (tool, calls) = fake();
-        let escaping = me.join("../wt_sub_0001/src/lib.rs");
+        let escaping = me.join("../wt_beta-1/src/lib.rs");
         let r = execute_admitted(
             &tool,
             write_to(&escaping),
-            &ctx(&rt, &me, Some("sub_0000"), None),
+            &ctx(&rt, &me, Some("alpha-1")),
             true,
         )
         .await;
@@ -856,7 +834,7 @@ mod tests {
             answer,
             asked: AtomicUsize::new(0),
         };
-        let tool_ctx = ctx(&runtime(&[]), dir.path(), None, None);
+        let tool_ctx = ctx(&runtime(&[]), dir.path(), None);
         let site = CallSite {
             tool_id: "e1",
             tool_ctx: &tool_ctx,
@@ -922,7 +900,7 @@ mod tests {
             answer: PermissionDecision::Allow,
             asked: AtomicUsize::new(0),
         };
-        let tool_ctx = ctx(&runtime(&[]), dir.path(), None, None);
+        let tool_ctx = ctx(&runtime(&[]), dir.path(), None);
         let site = CallSite {
             tool_id: "p1",
             tool_ctx: &tool_ctx,
@@ -979,7 +957,7 @@ mod tests {
         std::fs::write(&path, "v1\n").unwrap();
 
         let state_b = Arc::new(bricks_tools::ReadFileState::default());
-        let tool_ctx_b = ctx(&runtime(&[]), dir.path(), None, None);
+        let tool_ctx_b = ctx(&runtime(&[]), dir.path(), None);
         tool_ctx_b.extensions.insert(Arc::clone(&state_b));
 
         // Agent B reads v1.
@@ -1097,7 +1075,7 @@ mod tests {
             answer: PermissionDecision::Allow,
             asked: AtomicUsize::new(0),
         };
-        let tool_ctx = ctx(&runtime(&[]), dir.path(), None, None);
+        let tool_ctx = ctx(&runtime(&[]), dir.path(), None);
         let site = CallSite {
             tool_id: "c1",
             tool_ctx: &tool_ctx,

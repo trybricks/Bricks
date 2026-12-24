@@ -1,33 +1,36 @@
-//! Isolated workspaces: git worktrees that start from the parent's
-//! **effective** state, the work they produce (ChangeSets), and its
-//! controlled local integration.
+//! Living isolated workspaces: git worktrees that start from `main`'s
+//! **effective** state (including uncommitted and untracked files) and stay
+//! alive until the sub-agent is killed.
 //!
-//! * **Snapshot.** The parent's view is captured without touching it: the
-//!   base commit, the tracked changes against it (`git diff --binary HEAD`:
-//!   staged, unstaged, deletions, modes) and the untracked files git does
-//!   not ignore (copied, under a manifest, with size limits). Reads run
-//!   with `GIT_OPTIONAL_LOCKS=0`: the parent's index is never written; no
-//!   stash, reset, checkout or commit. The capture is retried when the
-//!   parent changes during it.
-//! * **Worktree.** `git worktree add -b bricks/<run>/<agent> <path> <base>`
-//!   (never `-B`), outside the project (in the session's files), user hooks
-//!   disabled; then the snapshot is applied to it. Every child of a batch
-//!   starts from the same snapshot.
-//! * **Baseline.** The tree of the worktree right after that (built with a
-//!   temporary index, never the worktree's or the parent's index, no
-//!   commit). The child's ChangeSet is the diff from this baseline: changes
-//!   inherited from the parent are never attributed to the child.
-//! * **Apply.** `git apply --check` then `git apply` on the destination's
-//!   working tree: all or nothing; a change that no longer applies (the
-//!   destination changed the same content meanwhile) is a conflict and
-//!   nothing is written. No commit, no PR.
-//! * **Cleanup.** Only what the manifest says the runtime created. An
-//!   unchanged worktree is removed at the end of its agent; a changed one is
-//!   kept for review until applied or discarded. A branch is deleted only if
-//!   it still points at its base commit (`update-ref -d <ref> <base>`).
-//!
-//! A worktree is not a sandbox: processes, network, ports, databases and
-//! the repository's shared metadata stay shared.
+//! * **Snapshot.** `main`'s folder is captured without touching it: `HEAD`,
+//!   tracked changes (`git diff --binary --full-index HEAD --`), and
+//!   non-ignored untracked files (copied with stamp verification). Reads run
+//!   with `GIT_OPTIONAL_LOCKS=0`: no stash, reset, checkout, index write, or
+//!   commit.
+//! * **Worktree.** Created outside the repository with `git worktree add
+//!   --detach <root> <head_sha>` and user hooks disabled; then the snapshot
+//!   is applied to it. A synthetic commit pointing at the starting tree is
+//!   stored under a private git reference
+//!   (`refs/bricks/workspaces/<scope>/<agent_id>`) until `kill`, so `git gc`
+//!   never removes objects the worktree depends on.
+//! * **Apply (6 steps, all or nothing).**
+//!   1. Snapshot `main`'s folder now (uncommitted and untracked included).
+//!   2. Apply the sub-agent's changes (diff from its private ref to current
+//!      worktree, or saved patch if killed) to a temporary copy of that
+//!      snapshot with a three-way merge (`git apply --3way`).
+//!   3. Run `verify_cmd` inside that temporary copy, if given.
+//!   4. If `main`'s folder changed in the meantime, retry once from step 1;
+//!      refuse with [`WsError::MainChanged`] if it changed again.
+//!   5. Write the merged delta to `main`'s folder without a commit
+//!      (`dry_run: true` stops before this step).
+//!   6. Advance the private git ref to the worktree tree captured before
+//!      step 1, so the next `diff` shows only new work (`dry_run: true`
+//!      does not advance the ref).
+//! * **Discard.** Resets an active worktree back to its private ref (removing
+//!   untracked files it added) while keeping the worktree and sub-agent alive.
+//! * **Kill.** Saves unapplied changes as a standalone unified patch on disk,
+//!   removes the git worktree, and deletes the private git ref. `diff` and
+//!   `apply` continue to work from the saved patch afterwards.
 
 use bricks_types::process::NoWindowExt;
 use parking_lot::Mutex;
@@ -35,6 +38,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+
+/// Prefix for private git references holding each workspace's starting point.
+pub const WORKSPACE_REF_PREFIX: &str = "refs/bricks/workspaces";
 
 /// Limits of a snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,7 +51,7 @@ pub struct SnapshotLimits {
     pub max_untracked_file_bytes: u64,
     /// Total bytes (tracked patch + untracked copies).
     pub max_total_bytes: u64,
-    /// Largest ChangeSet patch kept.
+    /// Largest saved patch kept on kill.
     pub max_patch_bytes: u64,
 }
 
@@ -72,10 +78,18 @@ pub enum WsError {
     Io(String),
     NotFound(String),
     NotOwned(String),
-    /// The change no longer applies: nothing was written.
+    InheritWorkspace(String),
+    NoChanges(String),
+    MainChanged(String),
+    /// The three-way merge conflicted: nothing was written to `main`.
     Conflict {
         files: Vec<String>,
         detail: String,
+    },
+    /// `verify_cmd` failed: nothing was written to `main`.
+    VerifyFailed {
+        exit_code: i32,
+        output: String,
     },
 }
 
@@ -95,20 +109,39 @@ impl std::fmt::Display for WsError {
             Self::Io(m) => write!(f, "{m}"),
             Self::NotFound(m) => write!(f, "not found: {m}"),
             Self::NotOwned(m) => write!(f, "not created by this runtime: {m}"),
+            Self::InheritWorkspace(agent) => write!(
+                f,
+                "`{agent}` uses the `inherit` workspace (its changes are already in main's folder)"
+            ),
+            Self::NoChanges(agent) => write!(f, "`{agent}` has no unapplied changes"),
+            Self::MainChanged(m) => write!(f, "{m}"),
             Self::Conflict { files, detail } => write!(
                 f,
-                "WorktreeConflict: the change no longer applies to {} (nothing was written): {detail}",
+                "WorktreeConflict: merge conflicted in {} (nothing was written to main's folder): {detail}",
                 if files.is_empty() {
                     "the destination".to_string()
                 } else {
                     files.join(", ")
                 }
             ),
+            Self::VerifyFailed { exit_code, output } => {
+                if output.trim().is_empty() {
+                    write!(
+                        f,
+                        "verify_cmd failed with exit code {exit_code} (nothing was written to main's folder)"
+                    )
+                } else {
+                    write!(
+                        f,
+                        "verify_cmd failed with exit code {exit_code} (nothing was written to main's folder):\n{output}"
+                    )
+                }
+            }
         }
     }
 }
 
-/// The parent's state, captured once for a batch.
+/// The parent's state, captured once for a batch (or for an `apply` step).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Snapshot {
     pub id: String,
@@ -127,22 +160,6 @@ pub struct Snapshot {
     pub fingerprint: String,
 }
 
-/// A worktree this runtime created.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ManagedWorktree {
-    pub agent_id: String,
-    pub root: PathBuf,
-    /// The agent's working directory inside it.
-    pub cwd: PathBuf,
-    pub branch: String,
-    pub base_sha: String,
-    pub snapshot_id: String,
-    pub baseline_tree: String,
-    pub repo_root: PathBuf,
-    /// `active`, `kept`, `removed`.
-    pub state: String,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangedFile {
     pub path: String,
@@ -156,65 +173,77 @@ pub struct ChangedFile {
     pub binary: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ChangeSetState {
-    Ready,
-    Applied,
-    Conflict,
-    Discarded,
+/// Unapplied changes saved as a standalone patch when a sub-agent is killed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedPatch {
+    pub patch_path: PathBuf,
+    pub files: Vec<ChangedFile>,
+    pub patch_bytes: u64,
+    pub base_tree: String,
+    pub head_sha: String,
 }
 
-/// The work of an isolated agent, recoverable without its transcript.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ChangeSet {
-    pub id: String,
+/// A living worktree this runtime created.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ManagedWorktree {
     pub agent_id: String,
-    pub task: String,
-    pub workspace: String,
-    pub branch: String,
-    pub base_sha: String,
+    pub root: PathBuf,
+    /// The agent's working directory inside it.
+    pub cwd: PathBuf,
+    pub repo_root: PathBuf,
     pub snapshot_id: String,
-    pub baseline_tree: String,
-    pub final_tree: String,
+    /// Private git ref (`refs/bricks/workspaces/<scope>/<agent_id>`).
+    pub base_ref: String,
+    /// Synthetic commit SHA that `base_ref` points to.
+    pub base_commit: String,
+    /// Tree SHA at the current starting point.
+    pub base_tree: String,
+    /// Original repository `HEAD` SHA when the worktree was created.
+    pub head_sha: String,
+    /// `active` or `removed`.
+    pub state: String,
+    /// Saved unified patch when killed with unapplied changes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_patch: Option<SavedPatch>,
+}
+
+/// Result of inspecting a sub-agent's unapplied changes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceDiff {
+    pub agent_id: String,
+    pub base_ref: String,
     pub files: Vec<ChangedFile>,
-    /// The patch (`git apply`-able), stored with the session.
     pub patch: String,
     pub patch_bytes: u64,
-    pub state: ChangeSetState,
-    /// Validations the agent actually ran (commands and outcomes).
-    #[serde(default)]
-    pub validations: Vec<super::spawn::CommandRun>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
-    /// Original ChangeSet id when this ChangeSet was produced by rebasing.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rebased_from: Option<String>,
+    pub from_saved_patch: bool,
+    pub truncated: bool,
 }
 
-/// Outcome of rebasing a [`ChangeSet`] onto current `HEAD`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "outcome", rename_all = "snake_case")]
-pub enum RebaseOutcome {
-    /// Boxed: a ChangeSet is far larger than the other outcomes.
-    Rebased(Box<ChangeSet>),
-    Conflict {
-        files: Vec<String>,
-        message: String,
-    },
-    VerifyFailed {
-        exit_code: i32,
-        output: String,
-    },
+/// Result of a successful `apply` (or `dry_run: true` check).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApplyResult {
+    pub agent_id: String,
+    pub files: Vec<ChangedFile>,
+    pub patch_bytes: u64,
+    pub dry_run: bool,
+    pub applied: bool,
+    pub from_saved_patch: bool,
+    pub verify_output: Option<String>,
+    /// Merged patch written to `main` (relative to `main`'s pre-apply snapshot).
+    pub delta_patch: String,
+    pub new_base_commit: Option<String>,
+    pub new_base_tree: Option<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Manifest {
+    #[serde(default)]
+    scope_id: String,
+    #[serde(default)]
     worktrees: Vec<ManagedWorktree>,
-    changesets: Vec<ChangeSet>,
 }
 
-/// The session's workspaces.
+/// The session's living workspaces.
 pub struct WorkspaceManager {
     base: Option<PathBuf>,
     pub limits: SnapshotLimits,
@@ -225,21 +254,20 @@ pub struct WorkspaceManager {
     admin: tokio::sync::Mutex<()>,
 }
 
-/// One read of the parent's state: the tracked changes, and the untracked
-/// paths with what each one looked like when it was read.
+/// One read of a repository's effective state: `HEAD`, tracked changes, and
+/// untracked paths with what each one looked like when read.
 #[derive(Debug, PartialEq, Eq)]
 struct State {
+    head_sha: String,
     patch: Vec<u8>,
-    /// Sorted by path. `None`: the path was gone when it was read.
+    /// Sorted by path. `None`: the path was gone when read.
     untracked: Vec<(String, Option<Stamp>)>,
-    /// Untracked paths beyond the listing bound (4 × the file limit): not
-    /// read, not copied, reported as one exclusion.
+    /// Untracked paths beyond the listing bound (4 × the file limit).
     omitted: usize,
 }
 
 /// What a path looked like at one read. Two reads with equal stamps show
-/// no change of content, kind, size, link target or metadata in between:
-/// a write changes `ctime` even when it restores `mtime` and `size`.
+/// no change of content, kind, size, link target, or metadata in between.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Stamp {
     kind: Kind,
@@ -254,13 +282,10 @@ struct Stamp {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Kind {
     File,
-    /// A symbolic link, with its target.
     Link(Vec<u8>),
     Other,
 }
 
-/// The stamp of `path` (not followed when it is a link). `None` when it
-/// cannot be read.
 fn stamp_of(path: &Path) -> Option<Stamp> {
     let m = std::fs::symlink_metadata(path).ok()?;
     let kind = if m.file_type().is_symlink() {
@@ -290,7 +315,6 @@ fn stamp_of(path: &Path) -> Option<Stamp> {
     }
     #[cfg(not(unix))]
     {
-        // Without ctime, inode or mode: size and modification time only.
         let mtime = m
             .modified()
             .ok()
@@ -309,22 +333,17 @@ fn stamp_of(path: &Path) -> Option<Stamp> {
     }
 }
 
-/// One untracked file copied into a snapshot.
 struct Copied {
     rel: String,
     len: u64,
-    /// SHA-256 of the bytes copied.
     sha: String,
 }
 
-/// What the copy phase kept.
 struct Captured {
     copied: Vec<Copied>,
     excluded: Vec<String>,
 }
 
-/// Copies the eligible untracked files into `files_dir`. `None` when a
-/// file changed, or vanished, while it was copied (the attempt is void).
 fn copy_untracked(
     root: &Path,
     files_dir: &Path,
@@ -336,8 +355,6 @@ fn copy_untracked(
     let mut copied: Vec<Copied> = Vec::new();
     let mut excluded = Vec::new();
     for (rel, stamp) in untracked {
-        // Unreadable in both reads (a path that vanished between the reads
-        // was already a changed state, and was retried): left out, as before.
         let Some(stamp) = stamp else {
             excluded.push(format!("{rel}: not readable"));
             continue;
@@ -382,7 +399,6 @@ fn copy_untracked(
                 });
             }
             Ok(None) => return Ok(None),
-            // Removed while it was copied: a changed state, not a failure.
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(WsError::Io(format!("{rel}: {e}"))),
         }
@@ -390,9 +406,6 @@ fn copy_untracked(
     Ok(Some(Captured { copied, excluded }))
 }
 
-/// Copies `src` to `dst`, hashing what it copies. `None` when `src` is not
-/// the file `before` describes once the copy is done (it changed, grew, or
-/// shrank while being read).
 fn copy_checked(src: &Path, dst: &Path, before: &Stamp) -> std::io::Result<Option<String>> {
     use std::io::{Read, Write};
     let mut input = std::fs::File::open(src)?;
@@ -417,10 +430,10 @@ fn copy_checked(src: &Path, dst: &Path, before: &Stamp) -> std::io::Result<Optio
     ))
 }
 
-/// Identifies a captured state: the tracked patch, the copied files (path,
-/// length, content hash) and the excluded ones.
-fn fingerprint(patch: &[u8], captured: &Captured) -> String {
+fn fingerprint(head_sha: &str, patch: &[u8], captured: &Captured) -> String {
     let mut h = Sha256::new();
+    h.update(head_sha.as_bytes());
+    h.update([0]);
     h.update((patch.len() as u64).to_le_bytes());
     h.update(patch);
     for c in &captured.copied {
@@ -453,10 +466,16 @@ async fn git_output(
     let mut cmd = tokio::process::Command::new("git");
     cmd.arg("-c")
         .arg("core.hooksPath=/dev/null")
+        .arg("-c")
+        .arg("commit.gpgsign=false")
         .args(args)
         .current_dir(dir)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_AUTHOR_NAME", "Bricks")
+        .env("GIT_AUTHOR_EMAIL", "bricks@local")
+        .env("GIT_COMMITTER_NAME", "Bricks")
+        .env("GIT_COMMITTER_EMAIL", "bricks@local")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -499,9 +518,24 @@ async fn tree_of_in(worktree: &Path, idx_dir: &Path, name: &str) -> Result<Strin
     r
 }
 
+async fn commit_tree(
+    repo_root: &Path,
+    tree: &str,
+    parent: &str,
+    message: &str,
+) -> Result<String, WsError> {
+    git(
+        repo_root,
+        &["commit-tree", tree, "-p", parent, "-m", message],
+        &[],
+    )
+    .await
+    .map(text)
+}
+
 async fn build_patch_and_files(
     wt_root: &Path,
-    base_ref: &str,
+    base_tree: &str,
     final_tree: &str,
 ) -> Result<(Vec<u8>, Vec<ChangedFile>), WsError> {
     let patch = git(
@@ -511,7 +545,7 @@ async fn build_patch_and_files(
             "--binary",
             "--full-index",
             "-M",
-            base_ref,
+            base_tree,
             final_tree,
         ],
         &[],
@@ -520,7 +554,7 @@ async fn build_patch_and_files(
     let numstat = text(
         git(
             wt_root,
-            &["diff", "--numstat", "-M", "-z", base_ref, final_tree],
+            &["diff", "--numstat", "-M", "-z", base_tree, final_tree],
             &[],
         )
         .await?,
@@ -528,12 +562,52 @@ async fn build_patch_and_files(
     let status = text(
         git(
             wt_root,
-            &["diff", "--name-status", "-M", base_ref, final_tree],
+            &["diff", "--name-status", "-M", base_tree, final_tree],
             &[],
         )
         .await?,
     );
     Ok((patch, parse_files(&status, &numstat)))
+}
+
+async fn run_verify_cmd(cwd: &Path, cmd: &str) -> Result<String, WsError> {
+    #[cfg(windows)]
+    let mut proc = {
+        let mut p = tokio::process::Command::new("cmd");
+        p.arg("/C").arg(cmd);
+        p
+    };
+    #[cfg(not(windows))]
+    let mut proc = {
+        let mut p = tokio::process::Command::new("sh");
+        p.arg("-c").arg(cmd);
+        p
+    };
+    proc.current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .no_window();
+    let out = proc
+        .output()
+        .await
+        .map_err(|e| WsError::Io(format!("cannot run verify_cmd: {e}")))?;
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    let combined = match (stdout.is_empty(), stderr.is_empty()) {
+        (false, false) => format!("{stdout}\n{stderr}"),
+        (false, true) => stdout,
+        (true, false) => stderr,
+        (true, true) => String::new(),
+    };
+    if out.status.success() {
+        Ok(combined)
+    } else {
+        Err(WsError::VerifyFailed {
+            exit_code: out.status.code().unwrap_or(-1),
+            output: combined,
+        })
+    }
 }
 
 fn text(b: Vec<u8>) -> String {
@@ -544,15 +618,61 @@ fn short_id() -> String {
     uuid::Uuid::new_v4().simple().to_string()[..12].to_string()
 }
 
+fn truncate_utf8(body: &[u8], max: usize) -> (String, bool) {
+    let truncated = body.len() > max;
+    let mut cut = body.len().min(max);
+    while cut > 0 && std::str::from_utf8(&body[..cut]).is_err() {
+        cut -= 1;
+    }
+    (String::from_utf8_lossy(&body[..cut]).to_string(), truncated)
+}
+
+fn sanitize_ref_component(s: &str) -> String {
+    let out: String = s
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let trimmed = out.trim_matches('-');
+    if trimmed.is_empty() {
+        "ws".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn derive_scope_id(base: Option<&Path>) -> String {
+    if let Some(p) = base {
+        let mut h = Sha256::new();
+        h.update(p.to_string_lossy().as_bytes());
+        let hex: String = h
+            .finalize()
+            .iter()
+            .take(6)
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        return hex;
+    }
+    short_id()
+}
+
 impl WorkspaceManager {
-    /// `base`: where worktrees, snapshots and ChangeSets live (the
-    /// session's files; `None`: isolation unavailable).
+    /// `base`: where worktrees, snapshots, patches, and `workspaces.json` live
+    /// (`None`: isolation unavailable).
     pub fn new(base: Option<PathBuf>, limits: SnapshotLimits) -> Self {
-        let manifest = base
+        let mut manifest: Manifest = base
             .as_ref()
             .and_then(|b| std::fs::read_to_string(b.join("workspaces.json")).ok())
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default();
+        if manifest.scope_id.is_empty() {
+            manifest.scope_id = derive_scope_id(base.as_deref());
+        }
         Self {
             base,
             limits,
@@ -568,6 +688,10 @@ impl WorkspaceManager {
             .ok_or_else(|| WsError::Unsupported("no session folder to keep worktrees in".into()))
     }
 
+    fn scope_id(&self) -> String {
+        self.manifest.lock().scope_id.clone()
+    }
+
     fn save(&self) {
         let Ok(base) = self.base() else { return };
         let _ = std::fs::create_dir_all(base);
@@ -579,8 +703,20 @@ impl WorkspaceManager {
         }
     }
 
-    /// The installed git's version (checked once; worktrees need ≥ 2.17
-    /// for `worktree remove`).
+    /// Clean up any persisted worktrees and private git refs stored under
+    /// `workspaces_dir` (used when deleting a closed conversation).
+    pub async fn cleanup_persisted(workspaces_dir: &Path) -> Result<usize, WsError> {
+        if !workspaces_dir.join("workspaces.json").exists() {
+            return Ok(0);
+        }
+        let mgr = Self::new(
+            Some(workspaces_dir.to_path_buf()),
+            SnapshotLimits::default(),
+        );
+        mgr.cleanup_all_worktrees().await
+    }
+
+    /// The installed git's version (checked once; worktrees need >= 2.17).
     pub async fn git_version(&self) -> Result<String, WsError> {
         if let Some(v) = self.git_version.lock().clone() {
             return Ok(v);
@@ -597,9 +733,15 @@ impl WorkspaceManager {
         Ok(v)
     }
 
-    /// The parent's tracked changes and untracked listing, with what each
-    /// listed path looked like when it was read.
     async fn read_state(&self, root: &Path, limits: &SnapshotLimits) -> Result<State, WsError> {
+        let head_sha = git(
+            root,
+            &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+            &[],
+        )
+        .await
+        .map(text)
+        .map_err(|_| WsError::NoHead)?;
         let patch = git(
             root,
             &["diff", "--binary", "--full-index", "HEAD", "--"],
@@ -625,19 +767,13 @@ impl WorkspaceManager {
         }
         untracked.sort_by(|a, b| a.0.cmp(&b.0));
         Ok(State {
+            head_sha,
             patch,
             untracked,
             omitted,
         })
     }
 
-    /// The capture proper: up to three attempts, without a delay between
-    /// them. One attempt reads the state, copies the untracked files
-    /// (hashing the bytes it writes, and checking each file's stamp before
-    /// and after its copy), then reads the state again. It is accepted only
-    /// when both reads agree and every copy was stable: the whole capture
-    /// then lies between two reads that describe the same tracked changes
-    /// and the same listing.
     async fn capture(
         &self,
         repo_root: &Path,
@@ -648,7 +784,6 @@ impl WorkspaceManager {
         let mut attempt = 0;
         loop {
             attempt += 1;
-            // A fresh folder per attempt: a void attempt leaves nothing.
             let _ = std::fs::remove_dir_all(dir);
             std::fs::create_dir_all(files_dir).map_err(|e| WsError::Io(e.to_string()))?;
             let first = self.read_state(repo_root, limits).await?;
@@ -679,10 +814,11 @@ impl WorkspaceManager {
         }
     }
 
-    /// Capture the parent's effective state (see the module docs).
-    pub async fn snapshot(&self, parent_dir: &Path) -> Result<Snapshot, WsError> {
-        self.git_version().await?;
-        let base = self.base()?.to_path_buf();
+    async fn snapshot_into(
+        &self,
+        parent_dir: &Path,
+        dir: &Path,
+    ) -> Result<(Snapshot, State), WsError> {
         let top = git(parent_dir, &["rev-parse", "--show-toplevel"], &[])
             .await
             .map_err(|e| WsError::NotARepo(e.to_string()))?;
@@ -705,24 +841,13 @@ impl WorkspaceManager {
             .unwrap_or(Path::new(""))
             .to_path_buf();
         let limits = self.limits.clone();
-
-        let id = format!("snap_{}", short_id());
-        let dir = base.join("snapshots").join(&id);
         let files_dir = dir.join("untracked");
-        let (state, captured) = match self.capture(&repo_root, &limits, &dir, &files_dir).await {
-            Ok(v) => v,
-            Err(e) => {
-                // A refused or failed capture leaves no folder behind.
-                let _ = std::fs::remove_dir_all(&dir);
-                return Err(e);
-            }
-        };
-
-        let fp = fingerprint(&state.patch, &captured);
+        let (state, captured) = self.capture(&repo_root, &limits, dir, &files_dir).await?;
+        let fp = fingerprint(&state.head_sha, &state.patch, &captured);
         let patch_path = dir.join("tracked.patch");
         std::fs::write(&patch_path, &state.patch).map_err(|e| WsError::Io(e.to_string()))?;
         let snap = Snapshot {
-            id,
+            id: format!("snap_{}", short_id()),
             repo_root,
             rel_cwd,
             base_sha,
@@ -733,11 +858,29 @@ impl WorkspaceManager {
             excluded: captured.excluded,
             fingerprint: fp,
         };
-        let _ = std::fs::write(
-            dir.join("manifest.json"),
-            serde_json::to_vec_pretty(&snap).unwrap_or_default(),
-        );
-        Ok(snap)
+        Ok((snap, state))
+    }
+
+    /// Capture the parent's effective state for creating one or more worktrees.
+    pub async fn snapshot(&self, parent_dir: &Path) -> Result<Snapshot, WsError> {
+        self.git_version().await?;
+        let base = self.base()?.to_path_buf();
+        let id = format!("snap_{}", short_id());
+        let dir = base.join("snapshots").join(&id);
+        match self.snapshot_into(parent_dir, &dir).await {
+            Ok((mut snap, _state)) => {
+                snap.id = id;
+                let _ = std::fs::write(
+                    dir.join("manifest.json"),
+                    serde_json::to_vec_pretty(&snap).unwrap_or_default(),
+                );
+                Ok(snap)
+            }
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&dir);
+                Err(e)
+            }
+        }
     }
 
     async fn tree_of(&self, worktree: &Path, name: &str) -> Result<String, WsError> {
@@ -745,11 +888,32 @@ impl WorkspaceManager {
         tree_of_in(worktree, &base.join("indexes"), name).await
     }
 
-    /// A worktree for `agent_id`, from `snap`.
+    async fn apply_snapshot_to_worktree(wt_root: &Path, snap: &Snapshot) -> Result<(), WsError> {
+        if snap.patch_bytes > 0 {
+            let p = snap.patch.display().to_string();
+            git(
+                wt_root,
+                &["apply", "--binary", "--whitespace=nowarn", &p],
+                &[],
+            )
+            .await?;
+        }
+        for rel in &snap.untracked {
+            let dst = wt_root.join(rel);
+            if let Some(p) = dst.parent() {
+                std::fs::create_dir_all(p).map_err(|e| WsError::Io(e.to_string()))?;
+            }
+            std::fs::copy(snap.untracked_dir.join(rel), &dst)
+                .map_err(|e| WsError::Io(format!("{rel}: {e}")))?;
+        }
+        Ok(())
+    }
+
+    /// Create a living git worktree for `agent_id` from `snap`, anchored by a
+    /// private git ref under `refs/bricks/workspaces/<scope>/<agent_id>`.
     pub async fn create(
         &self,
         snap: &Snapshot,
-        run_id: &str,
         agent_id: &str,
     ) -> Result<ManagedWorktree, WsError> {
         let base = self.base()?.to_path_buf();
@@ -757,73 +921,77 @@ impl WorkspaceManager {
         if root.exists() {
             return Err(WsError::Collision(root.display().to_string()));
         }
-        let branch = format!("bricks/{run_id}/{agent_id}");
-        let refname = format!("refs/heads/{branch}");
+        let scope = sanitize_ref_component(&self.scope_id());
+        let name = sanitize_ref_component(agent_id);
+        let base_ref = format!("{WORKSPACE_REF_PREFIX}/{scope}/{name}");
         if git(
             &snap.repo_root,
-            &["rev-parse", "--verify", "--quiet", &refname],
+            &["rev-parse", "--verify", "--quiet", &base_ref],
             &[],
         )
         .await
         .is_ok()
         {
-            return Err(WsError::Collision(format!("branch {branch}")));
+            return Err(WsError::Collision(format!("ref {base_ref}")));
         }
         std::fs::create_dir_all(root.parent().unwrap_or(&base))
             .map_err(|e| WsError::Io(e.to_string()))?;
         let root_s = root.display().to_string();
-        let admin = self.admin.lock().await;
-        git(
-            &snap.repo_root,
-            &["worktree", "add", "-b", &branch, &root_s, &snap.base_sha],
-            &[],
-        )
-        .await?;
-        drop(admin);
+        {
+            let _admin = self.admin.lock().await;
+            let _global = worktree_admin().lock().await;
+            git(
+                &snap.repo_root,
+                &["worktree", "add", "--detach", &root_s, &snap.base_sha],
+                &[],
+            )
+            .await?;
+        }
         let mut wt = ManagedWorktree {
             agent_id: agent_id.to_string(),
             cwd: root.join(&snap.rel_cwd),
             root: root.clone(),
-            branch,
-            base_sha: snap.base_sha.clone(),
-            snapshot_id: snap.id.clone(),
-            baseline_tree: String::new(),
             repo_root: snap.repo_root.clone(),
+            snapshot_id: snap.id.clone(),
+            base_ref: base_ref.clone(),
+            base_commit: String::new(),
+            base_tree: String::new(),
+            head_sha: snap.base_sha.clone(),
             state: "active".into(),
+            saved_patch: None,
         };
-        // From here on, the worktree is ours: recorded before anything can
-        // fail, so it can always be found and cleaned.
-        self.manifest.lock().worktrees.push(wt.clone());
+        // Recorded immediately so cleanup can always find and remove it.
+        {
+            let mut m = self.manifest.lock();
+            m.worktrees.retain(|w| w.agent_id != agent_id);
+            m.worktrees.push(wt.clone());
+        }
         self.save();
+
         let prepared = async {
-            if snap.patch_bytes > 0 {
-                let p = snap.patch.display().to_string();
-                git(
-                    &root,
-                    &["apply", "--binary", "--whitespace=nowarn", &p],
-                    &[],
-                )
-                .await?;
-            }
-            for rel in &snap.untracked {
-                let dst = root.join(rel);
-                if let Some(p) = dst.parent() {
-                    std::fs::create_dir_all(p).map_err(|e| WsError::Io(e.to_string()))?;
-                }
-                std::fs::copy(snap.untracked_dir.join(rel), &dst)
-                    .map_err(|e| WsError::Io(format!("{rel}: {e}")))?;
-            }
-            self.tree_of(&root, "baseline").await
+            Self::apply_snapshot_to_worktree(&root, snap).await?;
+            let tree = self.tree_of(&root, "baseline").await?;
+            let commit = commit_tree(
+                &snap.repo_root,
+                &tree,
+                &snap.base_sha,
+                &format!("bricks workspace base for {agent_id}"),
+            )
+            .await?;
+            git(&snap.repo_root, &["update-ref", &base_ref, &commit], &[]).await?;
+            Ok::<_, WsError>((tree, commit))
         }
         .await;
+
         match prepared {
-            Ok(tree) => {
-                wt.baseline_tree = tree;
+            Ok((tree, commit)) => {
+                wt.base_tree = tree;
+                wt.base_commit = commit;
                 self.update_worktree(&wt);
                 Ok(wt)
             }
             Err(e) => {
-                let _ = self.remove_worktree(agent_id, true).await;
+                let _ = self.remove_worktree_and_ref(agent_id).await;
                 Err(e)
             }
         }
@@ -848,292 +1016,565 @@ impl WorkspaceManager {
             .cloned()
     }
 
-    /// Whether `path` is inside a worktree this runtime manages.
+    pub fn worktrees(&self) -> Vec<ManagedWorktree> {
+        self.manifest.lock().worktrees.clone()
+    }
+
+    /// Whether `path` is inside an active worktree managed by this runtime.
     pub fn manages(&self, path: &Path) -> bool {
         let p = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-        self.manifest.lock().worktrees.iter().any(|w| {
-            let r = std::fs::canonicalize(&w.root).unwrap_or_else(|_| w.root.clone());
-            p.starts_with(&r)
+        self.manifest
+            .lock()
+            .worktrees
+            .iter()
+            .filter(|w| w.state == "active")
+            .any(|w| {
+                let r = std::fs::canonicalize(&w.root).unwrap_or_else(|_| w.root.clone());
+                p.starts_with(&r)
+            })
+    }
+
+    /// Whether `agent_id` currently has unapplied changes (active worktree
+    /// differs from its private ref, or killed with a saved patch).
+    pub async fn has_unapplied_changes(&self, agent_id: &str) -> bool {
+        let Some(wt) = self.worktree(agent_id) else {
+            return false;
+        };
+        if wt.state != "active" {
+            return wt
+                .saved_patch
+                .as_ref()
+                .is_some_and(|p| p.patch_path.exists());
+        }
+        if !wt.root.exists() || wt.base_tree.is_empty() {
+            return false;
+        }
+        match self.tree_of(&wt.root, "check").await {
+            Ok(tree) => tree != wt.base_tree,
+            Err(_) => false,
+        }
+    }
+
+    /// List of files changed since the last `apply` (or creation).
+    pub async fn changed_files(&self, agent_id: &str) -> Result<Vec<ChangedFile>, WsError> {
+        let wt = self
+            .worktree(agent_id)
+            .ok_or_else(|| WsError::InheritWorkspace(agent_id.into()))?;
+        if wt.state != "active" {
+            return Ok(wt.saved_patch.map(|s| s.files).unwrap_or_default());
+        }
+        let current = self.tree_of(&wt.root, "files").await?;
+        if current == wt.base_tree {
+            return Ok(Vec::new());
+        }
+        let (_, files) = build_patch_and_files(&wt.root, &wt.base_tree, &current).await?;
+        Ok(files)
+    }
+
+    /// Inspect unapplied changes for `agent_id` (diff from private ref to
+    /// current worktree, or from saved patch if killed).
+    pub async fn diff(&self, agent_id: &str, max_bytes: usize) -> Result<WorkspaceDiff, WsError> {
+        let wt = self
+            .worktree(agent_id)
+            .ok_or_else(|| WsError::InheritWorkspace(agent_id.into()))?;
+        if wt.state != "active" {
+            let Some(saved) = wt.saved_patch.filter(|p| p.patch_path.exists()) else {
+                return Ok(WorkspaceDiff {
+                    agent_id: agent_id.into(),
+                    base_ref: wt.base_ref,
+                    files: Vec::new(),
+                    patch: String::new(),
+                    patch_bytes: 0,
+                    from_saved_patch: false,
+                    truncated: false,
+                });
+            };
+            let bytes = std::fs::read(&saved.patch_path)
+                .map_err(|e| WsError::Io(format!("{}: {e}", saved.patch_path.display())))?;
+            let (patch, truncated) = truncate_utf8(&bytes, max_bytes);
+            return Ok(WorkspaceDiff {
+                agent_id: agent_id.into(),
+                base_ref: wt.base_ref,
+                files: saved.files,
+                patch,
+                patch_bytes: saved.patch_bytes,
+                from_saved_patch: true,
+                truncated,
+            });
+        }
+        let current = self.tree_of(&wt.root, "diff").await?;
+        if current == wt.base_tree {
+            return Ok(WorkspaceDiff {
+                agent_id: agent_id.into(),
+                base_ref: wt.base_ref,
+                files: Vec::new(),
+                patch: String::new(),
+                patch_bytes: 0,
+                from_saved_patch: false,
+                truncated: false,
+            });
+        }
+        let (patch_bytes_vec, files) =
+            build_patch_and_files(&wt.root, &wt.base_tree, &current).await?;
+        let patch_bytes = patch_bytes_vec.len() as u64;
+        let (patch, truncated) = truncate_utf8(&patch_bytes_vec, max_bytes);
+        Ok(WorkspaceDiff {
+            agent_id: agent_id.into(),
+            base_ref: wt.base_ref,
+            files,
+            patch,
+            patch_bytes,
+            from_saved_patch: false,
+            truncated,
         })
     }
 
-    /// The agent ended: its ChangeSet if it changed something (the worktree
-    /// is kept for review), else the worktree is removed.
-    pub async fn finalize(
+    /// Six-step all-or-nothing apply of `agent_id`'s changes to `main_dir`:
+    /// 1. Snapshot `main`'s folder now (uncommitted + untracked).
+    /// 2. Apply the sub-agent's patch to a temporary copy with `--3way`.
+    /// 3. Run `verify_cmd` there, if given.
+    /// 4. If `main`'s folder changed in the meantime, retry once; then refuse.
+    /// 5. Write merged delta to `main`'s folder without a commit (skipped if `dry_run`).
+    /// 6. Advance the private git ref to the applied worktree tree (skipped if `dry_run`).
+    pub async fn apply(
         &self,
         agent_id: &str,
-        task: &str,
-        validations: Vec<super::spawn::CommandRun>,
-    ) -> Result<Option<ChangeSet>, WsError> {
+        main_dir: &Path,
+        verify_cmd: Option<&str>,
+        dry_run: bool,
+    ) -> Result<ApplyResult, WsError> {
         let wt = self
             .worktree(agent_id)
-            .ok_or_else(|| WsError::NotFound(agent_id.into()))?;
-        let final_tree = self.tree_of(&wt.root, "final").await?;
-        if final_tree == wt.baseline_tree {
-            self.remove_worktree(agent_id, true).await?;
-            return Ok(None);
-        }
-        let base = self.base()?.to_path_buf();
-        let id = format!("cs_{}", short_id());
-        let dir = base.join("changesets");
-        std::fs::create_dir_all(&dir).map_err(|e| WsError::Io(e.to_string()))?;
-        let (patch, files) =
-            build_patch_and_files(&wt.root, &wt.baseline_tree, &final_tree).await?;
-        let patch_path = dir.join(format!("{id}.patch"));
-        let mut note = None;
-        if patch.len() as u64 > self.limits.max_patch_bytes {
-            note = Some(format!(
-                "patch of {} bytes exceeds the {}-byte limit: kept only in the worktree {}",
-                patch.len(),
-                self.limits.max_patch_bytes,
-                wt.root.display()
-            ));
-        } else {
-            std::fs::write(&patch_path, &patch).map_err(|e| WsError::Io(e.to_string()))?;
-        }
-        let cs = ChangeSet {
-            id,
-            agent_id: agent_id.into(),
-            task: task.chars().take(200).collect(),
-            workspace: wt.root.display().to_string(),
-            branch: wt.branch.clone(),
-            base_sha: wt.base_sha.clone(),
-            snapshot_id: wt.snapshot_id.clone(),
-            baseline_tree: wt.baseline_tree.clone(),
-            final_tree,
-            files,
-            patch: patch_path.display().to_string(),
-            patch_bytes: patch.len() as u64,
-            state: ChangeSetState::Ready,
-            validations,
-            note,
-            rebased_from: None,
-        };
-        {
-            let mut m = self.manifest.lock();
-            m.changesets.push(cs.clone());
-            if let Some(w) = m.worktrees.iter_mut().find(|w| w.agent_id == agent_id) {
-                w.state = "kept".into();
+            .ok_or_else(|| WsError::InheritWorkspace(agent_id.into()))?;
+
+        let verify_cmd = verify_cmd.map(str::trim).filter(|s| !s.is_empty());
+
+        // Capture the sub-agent's changes once before starting.
+        let (from_saved_patch, patch_bytes, files, applied_tree, temp_patch_guard) =
+            if wt.state == "active" {
+                let current_tree = self.tree_of(&wt.root, "apply-src").await?;
+                if current_tree == wt.base_tree {
+                    return Err(WsError::NoChanges(agent_id.into()));
+                }
+                let (bytes, files) =
+                    build_patch_and_files(&wt.root, &wt.base_tree, &current_tree).await?;
+                let td = tempfile::tempdir().map_err(|e| WsError::Io(e.to_string()))?;
+                let pp = td.path().join("sub.patch");
+                std::fs::write(&pp, &bytes).map_err(|e| WsError::Io(e.to_string()))?;
+                (false, bytes, files, Some(current_tree), Some((td, pp)))
+            } else {
+                let Some(saved) = wt.saved_patch.clone().filter(|s| s.patch_path.exists()) else {
+                    return Err(WsError::NoChanges(agent_id.into()));
+                };
+                let bytes = std::fs::read(&saved.patch_path)
+                    .map_err(|e| WsError::Io(format!("{}: {e}", saved.patch_path.display())))?;
+                if bytes.is_empty() {
+                    return Err(WsError::NoChanges(agent_id.into()));
+                }
+                let td = tempfile::tempdir().map_err(|e| WsError::Io(e.to_string()))?;
+                let pp = td.path().join("sub.patch");
+                std::fs::write(&pp, &bytes).map_err(|e| WsError::Io(e.to_string()))?;
+                (true, bytes, saved.files, None, Some((td, pp)))
+            };
+
+        let patch_path = temp_patch_guard.as_ref().expect("patch written").1.clone();
+        let patch_len = patch_bytes.len() as u64;
+
+        let main_top_raw = git(main_dir, &["rev-parse", "--show-toplevel"], &[])
+            .await
+            .map_err(|e| WsError::NotARepo(e.to_string()))?;
+        let main_top = PathBuf::from(text(main_top_raw));
+        let main_top = std::fs::canonicalize(&main_top).unwrap_or(main_top);
+
+        let mut attempt = 0;
+        let (delta_patch, delta_files, verify_output) = loop {
+            attempt += 1;
+            let step_dir = tempfile::tempdir().map_err(|e| WsError::Io(e.to_string()))?;
+            let snap_dir = step_dir.path().join("snap");
+            let temp_wt = step_dir.path().join("wt");
+            let temp_wt_s = temp_wt.display().to_string();
+
+            // Step 1: Snapshot main's folder as it is now.
+            let (snap, state_before) = self.snapshot_into(&main_top, &snap_dir).await?;
+
+            // Create disposable detached worktree at main's HEAD.
+            {
+                let _admin = self.admin.lock().await;
+                let _global = worktree_admin().lock().await;
+                git(
+                    &main_top,
+                    &["worktree", "add", "--detach", &temp_wt_s, &snap.base_sha],
+                    &[],
+                )
+                .await?;
             }
+
+            let step_res = async {
+                // Reconstruct main's full working tree (staged + unstaged + untracked).
+                Self::apply_snapshot_to_worktree(&temp_wt, &snap).await?;
+                git(&temp_wt, &["add", "-A", "--", "."], &[]).await?;
+                let main_snap_tree = text(git(&temp_wt, &["write-tree"], &[]).await?);
+
+                // Step 2: Three-way merge of the sub-agent's patch into the temp copy.
+                let patch_s = patch_path.display().to_string();
+                let merge_out = git_output(
+                    &temp_wt,
+                    &[
+                        "apply",
+                        "--3way",
+                        "--binary",
+                        "--whitespace=nowarn",
+                        &patch_s,
+                    ],
+                    &[],
+                )
+                .await?;
+
+                if !merge_out.status.success() {
+                    let stderr = String::from_utf8_lossy(&merge_out.stderr)
+                        .trim()
+                        .to_string();
+                    let stdout = String::from_utf8_lossy(&merge_out.stdout)
+                        .trim()
+                        .to_string();
+                    let detail = if !stderr.is_empty() { stderr } else { stdout };
+
+                    // If a killed sub-agent's saved patch referenced an uncommitted
+                    // base blob that GC later collected, fall back to plain check+apply
+                    // inside the temp copy (still all-or-nothing).
+                    let missing_blob = from_saved_patch
+                        && (detail.contains("lacks the necessary blob")
+                            || detail.contains("does not exist in index"));
+                    if missing_blob {
+                        let fallback = git_output(
+                            &temp_wt,
+                            &["apply", "--binary", "--whitespace=nowarn", &patch_s],
+                            &[],
+                        )
+                        .await?;
+                        if !fallback.status.success() {
+                            let fb_err =
+                                String::from_utf8_lossy(&fallback.stderr).trim().to_string();
+                            let fb_files = conflicting_files_from_output(&fb_err, &files);
+                            return Err(WsError::Conflict {
+                                files: fb_files,
+                                detail: fb_err,
+                            });
+                        }
+                    } else {
+                        let unmerged =
+                            git(&temp_wt, &["diff", "--name-only", "--diff-filter=U"], &[])
+                                .await
+                                .map(text)
+                                .unwrap_or_default();
+                        let mut conflict_files: Vec<String> = unmerged
+                            .lines()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                            .collect();
+                        if conflict_files.is_empty() {
+                            conflict_files = conflicting_files_from_output(&detail, &files);
+                        }
+                        return Err(WsError::Conflict {
+                            files: conflict_files,
+                            detail,
+                        });
+                    }
+                }
+
+                // Capture merged tree BEFORE running verify_cmd so stray build/log
+                // artifacts created by verify_cmd are never copied to main.
+                git(&temp_wt, &["add", "-A", "--", "."], &[]).await?;
+                let merged_tree = text(git(&temp_wt, &["write-tree"], &[]).await?);
+
+                // Step 3: Run verify_cmd in the temp worktree if requested.
+                let verify_out = if let Some(cmd) = verify_cmd {
+                    Some(run_verify_cmd(&temp_wt, cmd).await?)
+                } else {
+                    None
+                };
+
+                // Compute delta relative to main's snapshot.
+                let (delta, delta_files) =
+                    build_patch_and_files(&temp_wt, &main_snap_tree, &merged_tree).await?;
+
+                Ok::<_, WsError>((delta, delta_files, verify_out))
+            }
+            .await;
+
+            // Always remove the disposable temp worktree before continuing/returning.
+            {
+                let _admin = self.admin.lock().await;
+                let _global = worktree_admin().lock().await;
+                let _ = git(
+                    &main_top,
+                    &["worktree", "remove", "--force", &temp_wt_s],
+                    &[],
+                )
+                .await;
+                let _ = git(&main_top, &["worktree", "prune"], &[]).await;
+            }
+            drop(step_dir);
+
+            let (delta, delta_files, verify_out) = step_res?;
+
+            // Step 4: Check whether main's folder changed during merge/verification.
+            let state_after = self.read_state(&main_top, &self.limits).await?;
+            if state_after != state_before {
+                if attempt == 1 {
+                    continue;
+                }
+                return Err(WsError::MainChanged(
+                    "main's folder changed again while applying changes (after 1 retry); nothing was written".into(),
+                ));
+            }
+
+            break (delta, delta_files, verify_out);
+        };
+
+        drop(temp_patch_guard);
+
+        let delta_text = String::from_utf8_lossy(&delta_patch).to_string();
+
+        // Step 5: dry_run stops before writing anything or advancing the ref.
+        if dry_run {
+            return Ok(ApplyResult {
+                agent_id: agent_id.into(),
+                files: if delta_files.is_empty() {
+                    files
+                } else {
+                    delta_files
+                },
+                patch_bytes: patch_len,
+                dry_run: true,
+                applied: false,
+                from_saved_patch,
+                verify_output,
+                delta_patch: delta_text,
+                new_base_commit: None,
+                new_base_tree: None,
+            });
         }
-        self.save();
-        Ok(Some(cs))
-    }
 
-    pub fn changeset(&self, id: &str) -> Option<ChangeSet> {
-        self.manifest
-            .lock()
-            .changesets
-            .iter()
-            .find(|c| c.id == id)
-            .cloned()
-    }
-
-    pub fn changeset_of(&self, agent_id: &str) -> Option<ChangeSet> {
-        self.manifest
-            .lock()
-            .changesets
-            .iter()
-            .rev()
-            .find(|c| c.agent_id == agent_id)
-            .cloned()
-    }
-
-    pub fn changesets(&self) -> Vec<ChangeSet> {
-        self.manifest.lock().changesets.clone()
-    }
-
-    pub(crate) fn register_changeset(&self, cs: ChangeSet) {
-        self.manifest.lock().changesets.push(cs);
-        self.save();
-    }
-
-    pub(crate) fn set_changeset_state(
-        &self,
-        id: &str,
-        state: ChangeSetState,
-        note: Option<String>,
-    ) {
-        self.set_cs_state(id, state, note);
-    }
-
-    pub(crate) fn repo_root_for(&self, cs: &ChangeSet) -> Option<PathBuf> {
-        if let Some(wt) = self.worktree(&cs.agent_id) {
-            return Some(wt.repo_root);
+        if !delta_patch.is_empty() {
+            let td = tempfile::tempdir().map_err(|e| WsError::Io(e.to_string()))?;
+            let dp = td.path().join("delta.patch");
+            std::fs::write(&dp, &delta_patch).map_err(|e| WsError::Io(e.to_string()))?;
+            let dp_s = dp.display().to_string();
+            if let Err(WsError::Git(detail)) = git(
+                &main_top,
+                &["apply", "--check", "--binary", "--whitespace=nowarn", &dp_s],
+                &[],
+            )
+            .await
+            {
+                let cfiles = conflicting_files_from_output(&detail, &delta_files);
+                return Err(WsError::Conflict {
+                    files: cfiles,
+                    detail,
+                });
+            }
+            git(
+                &main_top,
+                &["apply", "--binary", "--whitespace=nowarn", &dp_s],
+                &[],
+            )
+            .await?;
         }
-        let ws = Path::new(&cs.workspace);
-        ws.exists().then(|| ws.to_path_buf())
-    }
 
-    fn set_cs_state(&self, id: &str, state: ChangeSetState, note: Option<String>) {
-        {
-            let mut m = self.manifest.lock();
-            if let Some(c) = m.changesets.iter_mut().find(|c| c.id == id) {
-                c.state = state;
-                if note.is_some() {
-                    c.note = note;
+        // Step 6: Advance the private git ref to the applied worktree tree
+        // (for live worktrees), or clear the applied saved patch (for killed ones).
+        let (new_base_commit, new_base_tree) = if let Some(new_tree) = applied_tree {
+            let new_commit = commit_tree(
+                &wt.repo_root,
+                &new_tree,
+                &wt.base_commit,
+                &format!("bricks workspace applied for {agent_id}"),
+            )
+            .await?;
+            git(
+                &wt.repo_root,
+                &["update-ref", &wt.base_ref, &new_commit],
+                &[],
+            )
+            .await?;
+            {
+                let mut m = self.manifest.lock();
+                if let Some(w) = m.worktrees.iter_mut().find(|w| w.agent_id == agent_id) {
+                    w.base_commit = new_commit.clone();
+                    w.base_tree = new_tree.clone();
                 }
             }
+            self.save();
+            (Some(new_commit), Some(new_tree))
+        } else {
+            // Killed sub-agent: saved patch is now applied.
+            if let Some(saved) = &wt.saved_patch {
+                let _ = std::fs::remove_file(&saved.patch_path);
+            }
+            {
+                let mut m = self.manifest.lock();
+                if let Some(w) = m.worktrees.iter_mut().find(|w| w.agent_id == agent_id) {
+                    w.saved_patch = None;
+                }
+            }
+            self.save();
+            (None, None)
+        };
+
+        Ok(ApplyResult {
+            agent_id: agent_id.into(),
+            files: delta_files,
+            patch_bytes: patch_len,
+            dry_run: false,
+            applied: true,
+            from_saved_patch,
+            verify_output,
+            delta_patch: delta_text,
+            new_base_commit,
+            new_base_tree,
+        })
+    }
+
+    /// Discard unapplied changes for `agent_id`.
+    /// Active worktrees are reset back to their private git ref (including
+    /// removing untracked files the sub-agent added) and stay alive.
+    /// Returns `true` if there were unapplied changes to drop.
+    pub async fn discard(&self, agent_id: &str) -> Result<bool, WsError> {
+        let wt = self
+            .worktree(agent_id)
+            .ok_or_else(|| WsError::InheritWorkspace(agent_id.into()))?;
+        if wt.state != "active" {
+            let Some(saved) = wt.saved_patch else {
+                return Err(WsError::NoChanges(agent_id.into()));
+            };
+            let _ = std::fs::remove_file(&saved.patch_path);
+            {
+                let mut m = self.manifest.lock();
+                if let Some(w) = m.worktrees.iter_mut().find(|w| w.agent_id == agent_id) {
+                    w.saved_patch = None;
+                }
+            }
+            self.save();
+            return Ok(true);
+        }
+        let had_changes = self.tree_of(&wt.root, "discard-check").await? != wt.base_tree;
+        // Reset HEAD, index, untracked files, and working tree to base_tree.
+        let _ = git(
+            &wt.root,
+            &["update-ref", "--no-deref", "HEAD", &wt.head_sha],
+            &[],
+        )
+        .await;
+        git(&wt.root, &["read-tree", "--reset", &wt.base_tree], &[]).await?;
+        git(&wt.root, &["clean", "-fd"], &[]).await?;
+        git(&wt.root, &["checkout-index", "-a", "-f"], &[]).await?;
+        Ok(had_changes)
+    }
+
+    /// Save any unapplied changes as a standalone patch on disk, remove the
+    /// git worktree, and delete the private git ref. Called on `kill`.
+    pub async fn cleanup_on_kill(&self, agent_id: &str) -> Result<Option<SavedPatch>, WsError> {
+        let Some(wt) = self.worktree(agent_id) else {
+            return Ok(None);
+        };
+        if wt.state == "removed" {
+            return Ok(wt.saved_patch);
+        }
+
+        let mut saved = None;
+        if wt.root.exists() && !wt.base_tree.is_empty() {
+            let current = self.tree_of(&wt.root, "kill-save").await?;
+            if current != wt.base_tree {
+                let (patch, files) =
+                    build_patch_and_files(&wt.root, &wt.base_tree, &current).await?;
+                if patch.len() as u64 > self.limits.max_patch_bytes {
+                    return Err(WsError::TooLarge(format!(
+                        "unapplied patch for `{agent_id}` is {} bytes, over the {}-byte limit; worktree kept at {}",
+                        patch.len(),
+                        self.limits.max_patch_bytes,
+                        wt.root.display()
+                    )));
+                }
+                let base = self.base()?.to_path_buf();
+                let patches_dir = base.join("patches");
+                std::fs::create_dir_all(&patches_dir).map_err(|e| WsError::Io(e.to_string()))?;
+                let patch_path = patches_dir.join(format!("{agent_id}.patch"));
+                let tmp = patches_dir.join(format!("{agent_id}.patch.tmp"));
+                std::fs::write(&tmp, &patch).map_err(|e| WsError::Io(e.to_string()))?;
+                std::fs::rename(&tmp, &patch_path).map_err(|e| WsError::Io(e.to_string()))?;
+                saved = Some(SavedPatch {
+                    patch_path,
+                    files,
+                    patch_bytes: patch.len() as u64,
+                    base_tree: wt.base_tree.clone(),
+                    head_sha: wt.head_sha.clone(),
+                });
+            }
+        }
+
+        {
+            let mut m = self.manifest.lock();
+            if let Some(w) = m.worktrees.iter_mut().find(|w| w.agent_id == agent_id) {
+                w.saved_patch = saved.clone();
+            }
         }
         self.save();
+
+        self.remove_worktree_and_ref(agent_id).await?;
+        Ok(saved)
     }
 
-    /// The patch text (bounded), for inspection.
-    pub fn patch_text(&self, id: &str, max: usize) -> Result<(String, bool), WsError> {
-        let cs = self
-            .changeset(id)
-            .ok_or_else(|| WsError::NotFound(id.into()))?;
-        let body =
-            std::fs::read(&cs.patch).map_err(|e| WsError::Io(format!("{}: {e}", cs.patch)))?;
-        let truncated = body.len() > max;
-        let mut cut = body.len().min(max);
-        while cut > 0 && std::str::from_utf8(&body[..cut]).is_err() {
-            cut -= 1;
+    /// Remove every worktree and private git ref tracked in the manifest
+    /// (used when deleting a conversation).
+    pub async fn cleanup_all_worktrees(&self) -> Result<usize, WsError> {
+        let targets: Vec<String> = self
+            .manifest
+            .lock()
+            .worktrees
+            .iter()
+            .filter(|w| w.state != "removed")
+            .map(|w| w.agent_id.clone())
+            .collect();
+        let mut count = 0;
+        for id in targets {
+            if self.remove_worktree_and_ref(&id).await.is_ok() {
+                count += 1;
+            }
         }
-        Ok((String::from_utf8_lossy(&body[..cut]).to_string(), truncated))
+        Ok(count)
     }
 
-    /// Whether a ChangeSet would apply to `dest_dir`'s working tree now,
-    /// without writing anything or changing its state: `Ok(())`, or the
-    /// files in conflict with git's detail.
-    pub async fn check(&self, id: &str, dest_dir: &Path) -> Result<(), WsError> {
-        let cs = self
-            .changeset(id)
-            .ok_or_else(|| WsError::NotFound(id.into()))?;
-        if !Path::new(&cs.patch).exists() {
-            return Err(WsError::NotFound(format!("patch of {id} ({})", cs.patch)));
-        }
-        let top = PathBuf::from(text(
-            git(dest_dir, &["rev-parse", "--show-toplevel"], &[])
-                .await
-                .map_err(|e| WsError::NotARepo(e.to_string()))?,
-        ));
-        match git(
-            &top,
-            &[
-                "apply",
-                "--check",
-                "--binary",
-                "--whitespace=nowarn",
-                &cs.patch,
-            ],
-            &[],
-        )
-        .await
-        {
-            Err(WsError::Git(detail)) => Err(WsError::Conflict {
-                files: conflicting_files(&detail, &cs),
-                detail,
-            }),
-            Err(e) => Err(e),
-            Ok(_) => Ok(()),
-        }
-    }
-
-    /// Apply a ChangeSet to the working tree of `dest_dir`'s repository:
-    /// all or nothing; a conflict writes nothing and keeps both versions.
-    pub async fn apply(&self, id: &str, dest_dir: &Path) -> Result<ChangeSet, WsError> {
-        let cs = self
-            .changeset(id)
-            .ok_or_else(|| WsError::NotFound(id.into()))?;
-        if cs.state != ChangeSetState::Ready && cs.state != ChangeSetState::Conflict {
-            return Err(WsError::Unsupported(
-                format!("ChangeSet {id} is {:?}", cs.state).to_lowercase(),
-            ));
-        }
-        if !Path::new(&cs.patch).exists() {
-            return Err(WsError::NotFound(format!("patch of {id} ({})", cs.patch)));
-        }
-        let top = PathBuf::from(text(
-            git(dest_dir, &["rev-parse", "--show-toplevel"], &[])
-                .await
-                .map_err(|e| WsError::NotARepo(e.to_string()))?,
-        ));
-        if let Err(WsError::Git(detail)) = git(
-            &top,
-            &[
-                "apply",
-                "--check",
-                "--binary",
-                "--whitespace=nowarn",
-                &cs.patch,
-            ],
-            &[],
-        )
-        .await
-        {
-            let files = conflicting_files(&detail, &cs);
-            self.set_cs_state(id, ChangeSetState::Conflict, Some(detail.clone()));
-            return Err(WsError::Conflict { files, detail });
-        }
-        git(
-            &top,
-            &["apply", "--binary", "--whitespace=nowarn", &cs.patch],
-            &[],
-        )
-        .await?;
-        self.set_cs_state(id, ChangeSetState::Applied, None);
-        // Integrated: the worktree has done its job.
-        let _ = self.remove_worktree(&cs.agent_id, true).await;
-        Ok(self.changeset(id).unwrap_or(cs))
-    }
-
-    /// Discard a ChangeSet: its worktree (owned) is removed; the patch stays
-    /// with the session as a record.
-    pub async fn discard(&self, id: &str) -> Result<ChangeSet, WsError> {
-        let cs = self
-            .changeset(id)
-            .ok_or_else(|| WsError::NotFound(id.into()))?;
-        if cs.state == ChangeSetState::Applied {
-            return Err(WsError::Unsupported(format!(
-                "ChangeSet {id} is already applied"
-            )));
-        }
-        self.remove_worktree(&cs.agent_id, false).await?;
-        self.set_cs_state(id, ChangeSetState::Discarded, None);
-        Ok(self.changeset(id).unwrap_or(cs))
-    }
-
-    /// Remove an owned worktree. `unchanged`: it has no change of its own
-    /// (only the inherited snapshot), or its patch is archived.
-    async fn remove_worktree(&self, agent_id: &str, unchanged: bool) -> Result<(), WsError> {
+    async fn remove_worktree_and_ref(&self, agent_id: &str) -> Result<(), WsError> {
         let wt = self
             .worktree(agent_id)
             .ok_or_else(|| WsError::NotOwned(agent_id.into()))?;
         if wt.state == "removed" {
             return Ok(());
         }
-        if !unchanged {
-            // Only with its work archived.
-            let archived = self
-                .changeset_of(agent_id)
-                .is_some_and(|c| Path::new(&c.patch).exists());
-            if !archived {
-                return Err(WsError::Unsupported(format!(
-                    "the worktree of {agent_id} has changes that are not archived; not removed"
-                )));
-            }
-        }
         if wt.root.exists() {
             let root = wt.root.display().to_string();
             let _admin = self.admin.lock().await;
-            // Targeted at a worktree this runtime created and recorded (its
-            // changes, if any, are archived): never a general cleanup.
-            git(
+            let _global = worktree_admin().lock().await;
+            let _ = git(
                 &wt.repo_root,
                 &["worktree", "remove", "--force", &root],
                 &[],
             )
-            .await?;
+            .await;
+            let _ = git(&wt.repo_root, &["worktree", "prune"], &[]).await;
+            if wt.root.exists() {
+                let _ = std::fs::remove_dir_all(&wt.root);
+            }
+        } else {
+            let _admin = self.admin.lock().await;
+            let _global = worktree_admin().lock().await;
+            let _ = git(&wt.repo_root, &["worktree", "prune"], &[]).await;
         }
-        let refname = format!("refs/heads/{}", wt.branch);
-        // Deleted only if it still points at its base (no commit on it).
-        let _ = git(
-            &wt.repo_root,
-            &["update-ref", "-d", &refname, &wt.base_sha],
-            &[],
-        )
-        .await;
+        if !wt.base_ref.is_empty() {
+            let _ = git(&wt.repo_root, &["update-ref", "-d", &wt.base_ref], &[]).await;
+        }
         {
             let mut m = self.manifest.lock();
             if let Some(w) = m.worktrees.iter_mut().find(|w| w.agent_id == agent_id) {
@@ -1145,171 +1586,7 @@ impl WorkspaceManager {
     }
 }
 
-/// Rebase a [`ChangeSet`] onto current `HEAD` inside a temporary detached
-/// worktree outside the repository, optionally running `verify_cmd` (`sh -c`).
-/// Always removes the temporary worktree before returning.
-pub async fn rebase_changeset(
-    changeset: &ChangeSet,
-    repo_root: &Path,
-    verify_cmd: Option<&str>,
-) -> Result<RebaseOutcome, WsError> {
-    let patch_path = Path::new(&changeset.patch);
-    if !patch_path.exists() {
-        return Err(WsError::NotFound(format!(
-            "patch of {} ({})",
-            changeset.id, changeset.patch
-        )));
-    }
-    let patch_abs = std::fs::canonicalize(patch_path).unwrap_or_else(|_| patch_path.to_path_buf());
-    let patch_bytes = std::fs::read(&patch_abs)
-        .map_err(|e| WsError::Io(format!("{}: {e}", patch_abs.display())))?;
-
-    let top_raw = git(repo_root, &["rev-parse", "--show-toplevel"], &[])
-        .await
-        .map_err(|e| WsError::NotARepo(e.to_string()))?;
-    let top = PathBuf::from(text(top_raw));
-    let top = std::fs::canonicalize(&top).unwrap_or(top);
-    let head_sha = git(
-        &top,
-        &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
-        &[],
-    )
-    .await
-    .map(text)
-    .map_err(|_| WsError::NoHead)?;
-    let head_tree = text(
-        git(
-            &top,
-            &["rev-parse", "--verify", "--quiet", "HEAD^{tree}"],
-            &[],
-        )
-        .await?,
-    );
-
-    let temp_dir = tempfile::tempdir().map_err(|e| WsError::Io(e.to_string()))?;
-    let wt_dir = temp_dir.path().join("wt");
-    let wt_str = wt_dir.display().to_string();
-
-    {
-        let _admin = worktree_admin().lock().await;
-        git(
-            &top,
-            &["worktree", "add", "--detach", &wt_str, &head_sha],
-            &[],
-        )
-        .await?;
-    }
-
-    let res = async {
-        if !patch_bytes.is_empty() {
-            let patch_str = patch_abs.display().to_string();
-            let out = git_output(
-                &wt_dir,
-                &[
-                    "apply",
-                    "--3way",
-                    "--binary",
-                    "--whitespace=nowarn",
-                    &patch_str,
-                ],
-                &[],
-            )
-            .await?;
-            if !out.status.success() {
-                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                let message = if !stderr.is_empty() { stderr } else { stdout };
-                let unmerged = git(&wt_dir, &["diff", "--name-only", "--diff-filter=U"], &[])
-                    .await
-                    .map(text)
-                    .unwrap_or_default();
-                let mut files: Vec<String> = unmerged
-                    .lines()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .collect();
-                if files.is_empty() {
-                    files = conflicting_files(&message, changeset);
-                }
-                return Ok(RebaseOutcome::Conflict { files, message });
-            }
-        }
-
-        if let Some(cmd) = verify_cmd.map(str::trim).filter(|s| !s.is_empty()) {
-            let mut proc = tokio::process::Command::new("sh");
-            proc.arg("-c")
-                .arg(cmd)
-                .current_dir(&wt_dir)
-                .stdin(Stdio::null())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .no_window();
-            let out = proc
-                .output()
-                .await
-                .map_err(|e| WsError::Io(format!("cannot run verify command: {e}")))?;
-            if !out.status.success() {
-                let exit_code = out.status.code().unwrap_or(-1);
-                let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
-                let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                let output = match (stdout.is_empty(), stderr.is_empty()) {
-                    (false, false) => format!("{stdout}\n{stderr}"),
-                    (false, true) => stdout,
-                    (true, false) => stderr,
-                    (true, true) => String::new(),
-                };
-                return Ok(RebaseOutcome::VerifyFailed { exit_code, output });
-            }
-        }
-
-        let idx_dir = temp_dir.path().join("indexes");
-        let final_tree = tree_of_in(&wt_dir, &idx_dir, "rebase").await?;
-        let (fresh_patch, files) = build_patch_and_files(&wt_dir, &head_sha, &final_tree).await?;
-
-        let new_id = format!("cs_{}", short_id());
-        let patch_dir = patch_abs
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| std::env::temp_dir().join("bricks-changesets"));
-        std::fs::create_dir_all(&patch_dir).map_err(|e| WsError::Io(e.to_string()))?;
-        let new_patch_path = patch_dir.join(format!("{new_id}.patch"));
-        std::fs::write(&new_patch_path, &fresh_patch).map_err(|e| WsError::Io(e.to_string()))?;
-
-        Ok(RebaseOutcome::Rebased(Box::new(ChangeSet {
-            id: new_id,
-            agent_id: changeset.agent_id.clone(),
-            task: changeset.task.clone(),
-            workspace: changeset.workspace.clone(),
-            branch: changeset.branch.clone(),
-            base_sha: head_sha,
-            snapshot_id: changeset.snapshot_id.clone(),
-            baseline_tree: head_tree,
-            final_tree,
-            files,
-            patch: new_patch_path.display().to_string(),
-            patch_bytes: fresh_patch.len() as u64,
-            state: ChangeSetState::Ready,
-            validations: changeset.validations.clone(),
-            note: None,
-            rebased_from: Some(changeset.id.clone()),
-        })))
-    }
-    .await;
-
-    {
-        let _admin = worktree_admin().lock().await;
-        let _ = git(&top, &["worktree", "remove", "--force", &wt_str], &[]).await;
-        let _ = git(&top, &["worktree", "prune"], &[]).await;
-    }
-    let _ = std::fs::remove_dir_all(temp_dir.path());
-
-    res
-}
-
 fn parse_files(status: &str, numstat: &str) -> Vec<ChangedFile> {
-    // numstat -z: "added\tremoved\tpath\0" or for renames "a\tr\t\0from\0to\0".
     let mut counts: Vec<(String, Option<u64>, Option<u64>)> = Vec::new();
     let mut parts = numstat.split('\0').peekable();
     while let Some(p) = parts.next() {
@@ -1358,13 +1635,24 @@ fn parse_files(status: &str, numstat: &str) -> Vec<ChangedFile> {
         .collect()
 }
 
-fn conflicting_files(detail: &str, cs: &ChangeSet) -> Vec<String> {
-    let mut v: Vec<String> = cs
-        .files
+fn conflicting_files_from_output(detail: &str, files: &[ChangedFile]) -> Vec<String> {
+    let mut v: Vec<String> = files
         .iter()
         .filter(|f| detail.contains(&f.path))
         .map(|f| f.path.clone())
         .collect();
+    if v.is_empty() {
+        for line in detail.lines() {
+            let line = line.trim();
+            if let Some(rest) = line.strip_prefix("error: ")
+                && let Some((path, _)) = rest.split_once(':')
+                && !path.starts_with("patch ")
+                && !path.contains(' ')
+            {
+                v.push(path.to_string());
+            }
+        }
+    }
     v.dedup();
     v
 }
@@ -1394,8 +1682,6 @@ mod snapshot_tests {
         d
     }
 
-    /// Rewrites `path` with content of the same length, and sets its
-    /// modification time back to what it was: only the change time shows it.
     fn same_size_same_mtime_rewrite(path: &Path, new: &[u8]) {
         let before = std::fs::metadata(path).unwrap().modified().unwrap();
         let f = std::fs::OpenOptions::new().write(true).open(path).unwrap();
@@ -1494,14 +1780,12 @@ mod snapshot_tests {
         let d = tempfile::tempdir().unwrap();
         let files = d.path().join("files");
         std::fs::create_dir_all(&files).unwrap();
-        // Unreadable in both reads: left out, as before.
         let listing = vec![("odd.txt".to_string(), None)];
         let got = copy_untracked(d.path(), &files, &listing, &SnapshotLimits::default(), 0)
             .unwrap()
             .unwrap();
         assert!(got.copied.is_empty());
         assert_eq!(got.excluded, vec!["odd.txt: not readable".to_string()]);
-        // Stamped, then removed before its copy: the attempt is void.
         let f = d.path().join("gone.txt");
         std::fs::write(&f, "x").unwrap();
         let listing = vec![("gone.txt".to_string(), stamp_of(&f))];
@@ -1509,205 +1793,5 @@ mod snapshot_tests {
         let got =
             copy_untracked(d.path(), &files, &listing, &SnapshotLimits::default(), 0).unwrap();
         assert!(got.is_none());
-    }
-}
-
-#[cfg(test)]
-mod rebase_tests {
-    use super::*;
-
-    fn git_sync(dir: &Path, args: &[&str]) -> String {
-        let o = std::process::Command::new("git")
-            .args(args)
-            .current_dir(dir)
-            .env("GIT_AUTHOR_NAME", "t")
-            .env("GIT_AUTHOR_EMAIL", "t@t")
-            .env("GIT_COMMITTER_NAME", "t")
-            .env("GIT_COMMITTER_EMAIL", "t@t")
-            .output()
-            .unwrap();
-        assert!(
-            o.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&o.stderr)
-        );
-        String::from_utf8_lossy(&o.stdout).to_string()
-    }
-
-    fn init_repo() -> tempfile::TempDir {
-        let d = tempfile::tempdir().unwrap();
-        git_sync(d.path(), &["init", "-q", "-b", "main"]);
-        std::fs::write(
-            d.path().join("a.txt"),
-            "line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8\n",
-        )
-        .unwrap();
-        std::fs::write(d.path().join("b.txt"), "b1\nb2\n").unwrap();
-        git_sync(d.path(), &["add", "."]);
-        git_sync(d.path(), &["commit", "-q", "-m", "init"]);
-        d
-    }
-
-    fn worktree_count(repo: &Path) -> usize {
-        git_sync(repo, &["worktree", "list", "--porcelain"])
-            .lines()
-            .filter(|l| l.starts_with("worktree "))
-            .count()
-    }
-
-    #[tokio::test]
-    async fn clean_three_way_rebase_when_head_moved_on_another_region_and_file() {
-        let repo = init_repo();
-        let base = tempfile::tempdir().unwrap();
-        let mgr = WorkspaceManager::new(Some(base.path().to_path_buf()), Default::default());
-
-        let snap = mgr.snapshot(repo.path()).await.unwrap();
-        let wt = mgr.create(&snap, "run_1", "sub_0000").await.unwrap();
-        // Agent edits bottom of a.txt and adds a brand-new untracked file.
-        std::fs::write(
-            wt.root.join("a.txt"),
-            "line1\nline2\nline3\nline4\nline5\nline6\nline7\nline8-agent\n",
-        )
-        .unwrap();
-        std::fs::write(wt.root.join("new_by_agent.txt"), "hello\n").unwrap();
-        let cs = mgr
-            .finalize("sub_0000", "agent edit", vec![])
-            .await
-            .unwrap()
-            .unwrap();
-        // Remove agent's worktree so only the main worktree remains before rebase.
-        mgr.remove_worktree("sub_0000", false).await.unwrap();
-        assert_eq!(worktree_count(repo.path()), 1);
-
-        // Move HEAD forward on top of a.txt and b.txt.
-        std::fs::write(
-            repo.path().join("a.txt"),
-            "line1-head\nline2\nline3\nline4\nline5\nline6\nline7\nline8\n",
-        )
-        .unwrap();
-        std::fs::write(repo.path().join("b.txt"), "b1-head\nb2\n").unwrap();
-        git_sync(repo.path(), &["add", "."]);
-        git_sync(repo.path(), &["commit", "-q", "-m", "head moved"]);
-        let new_head = git_sync(repo.path(), &["rev-parse", "HEAD"])
-            .trim()
-            .to_string();
-
-        let outcome = rebase_changeset(&cs, repo.path(), None).await.unwrap();
-        assert_eq!(
-            worktree_count(repo.path()),
-            1,
-            "temp worktree must be cleaned up"
-        );
-        let RebaseOutcome::Rebased(rebased) = outcome else {
-            panic!("expected Rebased, got {outcome:?}");
-        };
-        assert_ne!(rebased.id, cs.id);
-        assert_eq!(rebased.rebased_from.as_deref(), Some(cs.id.as_str()));
-        assert_eq!(rebased.state, ChangeSetState::Ready);
-        assert_eq!(rebased.base_sha, new_head);
-        let patch = std::fs::read_to_string(&rebased.patch).unwrap();
-        assert!(patch.contains("line8-agent"), "{patch}");
-        assert!(patch.contains("new_by_agent.txt"), "{patch}");
-        assert!(!patch.contains("b1-head"), "{patch}");
-
-        // Rebased ChangeSet applies cleanly to the moved HEAD!
-        mgr.register_changeset((*rebased).clone());
-        let applied = mgr.apply(&rebased.id, repo.path()).await.unwrap();
-        assert_eq!(applied.state, ChangeSetState::Applied);
-        assert_eq!(
-            std::fs::read_to_string(repo.path().join("a.txt")).unwrap(),
-            "line1-head\nline2\nline3\nline4\nline5\nline6\nline7\nline8-agent\n"
-        );
-        assert_eq!(
-            std::fs::read_to_string(repo.path().join("new_by_agent.txt")).unwrap(),
-            "hello\n"
-        );
-    }
-
-    #[tokio::test]
-    async fn conflict_returns_files_and_cleans_up_temp_worktree() {
-        let repo = init_repo();
-        let base = tempfile::tempdir().unwrap();
-        let mgr = WorkspaceManager::new(Some(base.path().to_path_buf()), Default::default());
-
-        let snap = mgr.snapshot(repo.path()).await.unwrap();
-        let wt = mgr.create(&snap, "run_1", "sub_0000").await.unwrap();
-        std::fs::write(
-            wt.root.join("a.txt"),
-            "line1-agent\nline2\nline3\nline4\nline5\nline6\nline7\nline8\n",
-        )
-        .unwrap();
-        let cs = mgr
-            .finalize("sub_0000", "conflict edit", vec![])
-            .await
-            .unwrap()
-            .unwrap();
-        mgr.remove_worktree("sub_0000", false).await.unwrap();
-
-        // HEAD modifies the exact same line in a.txt.
-        std::fs::write(
-            repo.path().join("a.txt"),
-            "line1-head\nline2\nline3\nline4\nline5\nline6\nline7\nline8\n",
-        )
-        .unwrap();
-        git_sync(repo.path(), &["add", "."]);
-        git_sync(repo.path(), &["commit", "-q", "-m", "head conflict"]);
-
-        let outcome = rebase_changeset(&cs, repo.path(), None).await.unwrap();
-        assert_eq!(
-            worktree_count(repo.path()),
-            1,
-            "temp worktree must be cleaned up on conflict"
-        );
-        match outcome {
-            RebaseOutcome::Conflict { files, message } => {
-                assert!(files.contains(&"a.txt".to_string()), "files={files:?}");
-                assert!(!message.is_empty());
-            }
-            other => panic!("expected Conflict, got {other:?}"),
-        }
-    }
-
-    #[tokio::test]
-    async fn verify_cmd_passing_vs_failing_and_cleanup() {
-        let repo = init_repo();
-        let base = tempfile::tempdir().unwrap();
-        let mgr = WorkspaceManager::new(Some(base.path().to_path_buf()), Default::default());
-
-        let snap = mgr.snapshot(repo.path()).await.unwrap();
-        let wt = mgr.create(&snap, "run_1", "sub_0000").await.unwrap();
-        std::fs::write(wt.root.join("b.txt"), "b1-agent\nb2\n").unwrap();
-        let cs = mgr
-            .finalize("sub_0000", "verify edit", vec![])
-            .await
-            .unwrap()
-            .unwrap();
-        mgr.remove_worktree("sub_0000", false).await.unwrap();
-
-        let failed = rebase_changeset(&cs, repo.path(), Some("echo boom >&2; false"))
-            .await
-            .unwrap();
-        assert_eq!(
-            worktree_count(repo.path()),
-            1,
-            "temp worktree must be cleaned up when verify_cmd fails"
-        );
-        match failed {
-            RebaseOutcome::VerifyFailed { exit_code, output } => {
-                assert_ne!(exit_code, 0);
-                assert!(output.contains("boom"), "{output}");
-            }
-            other => panic!("expected VerifyFailed, got {other:?}"),
-        }
-
-        let passed = rebase_changeset(&cs, repo.path(), Some("grep -q b1-agent b.txt"))
-            .await
-            .unwrap();
-        assert_eq!(
-            worktree_count(repo.path()),
-            1,
-            "temp worktree must be cleaned up when verify_cmd passes"
-        );
-        assert!(matches!(passed, RebaseOutcome::Rebased(_)), "{passed:?}");
     }
 }

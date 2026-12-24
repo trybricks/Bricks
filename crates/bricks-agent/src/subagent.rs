@@ -19,19 +19,14 @@ use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
 /// Tool names that start a sub-agent, control one, or message the team.
-/// Stripped from `(self.tools)()` and selectively re-attached by the spawner
-/// only when `child_depth < max_depth` and `profile.allows_tool(...)`.
+/// Stripped from `(self.tools)()` so sub-agents cannot start other sub-agents.
+/// `Messagent` is selectively re-attached by the spawner when `profile.allows_tool("Messagent")`.
 pub const DELEGATION_TOOLS: &[&str] = &["Agent", "Managent", "Messagent"];
 
 /// The current run's cancellation, put in the tool context by the runner
 /// at the start of each run: children are cancelled with it.
 #[derive(Clone)]
 pub struct RunCancellation(pub CancellationToken);
-
-/// Delegation depth of an agent (the top-level agent is 0), in its tool
-/// context. Children are built at depth + 1.
-#[derive(Clone, Copy, Debug)]
-pub struct DelegationDepth(pub u32);
 
 /// True when `s` has no visible character: empty, Unicode white space, or
 /// only invisible format characters (zero-width space and joiners, word
@@ -46,11 +41,6 @@ pub fn is_blank(s: &str) -> bool {
     })
 }
 
-/// The depth of the agent whose tool context this is.
-pub fn depth_of(ext: &Extensions) -> u32 {
-    ext.get::<DelegationDepth>().map(|d| d.0).unwrap_or(0)
-}
-
 /// The cancellation of the run whose tool context this is, if the runner
 /// put one there.
 pub fn run_token(ext: &Extensions) -> Option<CancellationToken> {
@@ -58,11 +48,9 @@ pub fn run_token(ext: &Extensions) -> Option<CancellationToken> {
 }
 
 /// The extensions a child starts with: its own map (a child never writes
-/// into its parent's), its depth.
-pub fn child_extensions(parent_depth: u32) -> Extensions {
-    let ext = Extensions::default();
-    ext.insert(DelegationDepth(parent_depth + 1));
-    ext
+/// into its parent's).
+pub fn child_extensions() -> Extensions {
+    Extensions::default()
 }
 
 /// Remove the delegation tools and the `blocked` names from a child's tools.

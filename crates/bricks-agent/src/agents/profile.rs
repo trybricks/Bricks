@@ -4,14 +4,13 @@
 //! ---
 //! name: explore
 //! description: Read-only exploration and planning sub-agent.
-//! model: inherit          # inherit | provider/model
 //! effort: inherit         # optional reasoning effort (low | medium | high | inherit | ...)
 //! permissions: inherit    # inherit | read_only | ask | run
 //! tools:                  # inherit | { allow: [...] } | { deny: [...] }
 //!   deny:
 //!     - Write
 //!     - Edit
-//! isolation: shared       # shared (default) | worktree
+//! workspace: inherit      # inherit (default) | share
 //! memory: read_only       # off | read_only | read_write
 //! skills: []
 //! ---
@@ -39,7 +38,7 @@ pub const MAX_TOOLS_ENTRIES: usize = 256;
 pub const MAX_SKILLS: usize = 32;
 
 const ALLOWED_FRONTMATTER_FIELDS: &str =
-    "name, description, tools, permissions, model, effort, isolation, memory, skills";
+    "name, description, tools, permissions, effort, workspace, memory, skills";
 
 /// Where a profile comes from, by decreasing priority.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -72,44 +71,31 @@ pub struct ProfileSource {
     pub revision: String,
 }
 
-/// The model a profile asks for: `inherit` or `provider_id/model_id`.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", tag = "kind", content = "value")]
-pub enum ModelPref {
+/// Workspace mode for a sub-agent profile (`inherit` or `share`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceMode {
     #[default]
     Inherit,
-    /// `provider_id/model_id`.
-    Explicit(String),
+    Share,
 }
 
-impl ModelPref {
+impl WorkspaceMode {
     pub fn parse(s: &str) -> Result<Self, String> {
-        let s = s.trim();
-        match s {
+        match s.trim().to_ascii_lowercase().as_str() {
             "inherit" => Ok(Self::Inherit),
-            _ if is_selection(s) => Ok(Self::Explicit(s.to_string())),
-            _ => Err(format!(
-                "model `{s}`: expected `inherit` or `provider_id/model_id`"
+            "share" => Ok(Self::Share),
+            other => Err(format!(
+                "workspace `{other}`: expected `inherit` or `share`"
             )),
         }
     }
 
-    pub fn label(&self) -> String {
+    pub fn as_str(self) -> &'static str {
         match self {
-            Self::Inherit => "inherit".into(),
-            Self::Explicit(s) => s.clone(),
+            Self::Inherit => "inherit",
+            Self::Share => "share",
         }
-    }
-}
-
-fn is_selection(s: &str) -> bool {
-    match s.split_once('/') {
-        Some((p, m)) => {
-            !p.is_empty()
-                && !m.is_empty()
-                && !s.chars().any(|c| c.is_whitespace() || c.is_control())
-        }
-        None => false,
     }
 }
 
@@ -210,34 +196,6 @@ impl ProfilePermissions {
     }
 }
 
-/// Workspace isolation mode for a sub-agent profile.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Isolation {
-    #[default]
-    Shared,
-    Worktree,
-}
-
-impl Isolation {
-    pub fn parse(s: &str) -> Result<Self, String> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "shared" => Ok(Self::Shared),
-            "worktree" => Ok(Self::Worktree),
-            other => Err(format!(
-                "isolation `{other}`: expected `shared` or `worktree`"
-            )),
-        }
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Shared => "shared",
-            Self::Worktree => "worktree",
-        }
-    }
-}
-
 /// Memory access level requested by a sub-agent profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -292,10 +250,9 @@ pub struct AgentProfile {
     pub description: String,
     pub tools: ToolPolicy,
     pub permissions: ProfilePermissions,
-    pub model: ModelPref,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
-    pub isolation: Isolation,
+    pub workspace: WorkspaceMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<MemoryAccess>,
     pub skills: Vec<String>,
@@ -328,11 +285,9 @@ struct Frontmatter {
     #[serde(default)]
     permissions: Option<String>,
     #[serde(default)]
-    model: Option<String>,
-    #[serde(default)]
     effort: Option<String>,
     #[serde(default)]
-    isolation: Option<String>,
+    workspace: Option<String>,
     #[serde(default)]
     memory: Option<String>,
     #[serde(default)]
@@ -466,9 +421,6 @@ pub fn parse_profile(text: &str, source: ProfileSource) -> Result<AgentProfile, 
         None => ProfilePermissions::Inherit,
     };
 
-    let model = ModelPref::parse(f.model.as_deref().unwrap_or("inherit"))
-        .map_err(|e| format!("{file}: {e}"))?;
-
     let effort = f
         .effort
         .as_deref()
@@ -476,7 +428,7 @@ pub fn parse_profile(text: &str, source: ProfileSource) -> Result<AgentProfile, 
         .transpose()
         .map_err(|e| format!("{file}: {e}"))?;
 
-    let isolation = Isolation::parse(f.isolation.as_deref().unwrap_or("shared"))
+    let workspace = WorkspaceMode::parse(f.workspace.as_deref().unwrap_or("inherit"))
         .map_err(|e| format!("{file}: {e}"))?;
 
     let memory = f
@@ -508,9 +460,8 @@ pub fn parse_profile(text: &str, source: ProfileSource) -> Result<AgentProfile, 
         description,
         tools,
         permissions,
-        model,
         effort,
-        isolation,
+        workspace,
         memory,
         skills,
         instructions: body.to_string(),
@@ -547,14 +498,13 @@ mod tests {
         }
     }
 
-    const GOOD: &str = "---\nname: researcher\ndescription: >\n  Finds things.\nmodel: inherit\neffort: high\npermissions: read_only\ntools:\n  allow:\n    - Read\n    - CodeStats\n    - Bash\nisolation: worktree\nmemory: read_only\nskills: []\n---\n\n# Researcher\n\nBody with --- inside a line.\n";
+    const GOOD: &str = "---\nname: researcher\ndescription: >\n  Finds things.\neffort: high\npermissions: read_only\ntools:\n  allow:\n    - Read\n    - CodeStats\n    - Bash\nworkspace: share\nmemory: read_only\nskills: []\n---\n\n# Researcher\n\nBody with --- inside a line.\n";
 
     #[test]
     fn parses_a_complete_profile_and_keeps_the_body() {
         let p = parse_profile(GOOD, src()).unwrap();
         assert_eq!(p.name, "researcher");
         assert_eq!(p.description, "Finds things.");
-        assert_eq!(p.model, ModelPref::Inherit);
         assert_eq!(p.effort.as_deref(), Some("high"));
         assert_eq!(p.requested_effort(), Some("high"));
         assert_eq!(p.permissions, ProfilePermissions::ReadOnly);
@@ -565,7 +515,7 @@ mod tests {
         assert!(p.allows_tool("Bash"));
         assert!(p.allows_tool("Read"));
         assert!(!p.allows_tool("Write"));
-        assert_eq!(p.isolation, Isolation::Worktree);
+        assert_eq!(p.workspace, WorkspaceMode::Share);
         assert_eq!(p.memory, Some(MemoryAccess::ReadOnly));
         assert!(p.skills.is_empty());
         assert_eq!(
@@ -588,10 +538,9 @@ mod tests {
         assert!(p.allows_tool("Write"));
         assert!(p.allows_tool("Bash"));
         assert_eq!(p.permissions, ProfilePermissions::Inherit);
-        assert_eq!(p.model, ModelPref::Inherit);
         assert_eq!(p.effort, None);
         assert_eq!(p.requested_effort(), None);
-        assert_eq!(p.isolation, Isolation::Shared);
+        assert_eq!(p.workspace, WorkspaceMode::Inherit);
         assert_eq!(p.memory, None);
         assert!(p.skills.is_empty());
     }
@@ -666,6 +615,10 @@ mod tests {
             ("permission: ask\n", "permission"),
             ("reasoning: high\n", "reasoning"),
             ("background: true\n", "background"),
+            ("model: inherit\n", "model"),
+            ("model: anthropic/claude-sonnet-4\n", "model"),
+            ("isolation: shared\n", "isolation"),
+            ("isolation: worktree\n", "isolation"),
         ] {
             let err = parse_profile(&with(extra), src()).unwrap_err();
             assert!(
@@ -684,12 +637,12 @@ mod tests {
             ("tools: [Read]\n", "frontmatter"),
             ("tools:\n  allow: [Read]\n  deny: [Write]\n", "frontmatter"),
             ("tools:\n  allow: [\"\"]\n", "invalid tool name"),
-            ("model: gpt\n", "provider_id/model_id"),
-            ("model: auto\n", "provider_id/model_id"),
             ("effort: \"very high\"\n", "effort"),
             ("effort: \"\"\n", "effort"),
-            ("isolation: auto\n", "shared"),
-            ("isolation: vm\n", "shared"),
+            ("workspace: auto\n", "inherit"),
+            ("workspace: vm\n", "inherit"),
+            ("workspace: shared\n", "inherit"),
+            ("workspace: worktree\n", "inherit"),
             ("name: b\n", "duplicate"),
             ("skills: [\" \"]\n", "empty"),
             ("memory: admin\n", "memory"),
@@ -714,7 +667,7 @@ mod tests {
     }
 
     #[test]
-    fn permission_and_model_and_effort_variants() {
+    fn permission_and_effort_variants() {
         for (raw, expected) in [
             ("inherit", ProfilePermissions::Inherit),
             ("read_only", ProfilePermissions::ReadOnly),
@@ -730,14 +683,10 @@ mod tests {
         }
 
         let explicit = parse_profile(
-            "---\nname: a\ndescription: d\nmodel: anthropic/claude-sonnet-4\neffort: inherit\n---\n",
+            "---\nname: a\ndescription: d\neffort: inherit\n---\n",
             src(),
         )
         .unwrap();
-        assert_eq!(
-            explicit.model,
-            ModelPref::Explicit("anthropic/claude-sonnet-4".into())
-        );
         assert_eq!(explicit.effort.as_deref(), Some("inherit"));
         assert_eq!(explicit.requested_effort(), None);
     }

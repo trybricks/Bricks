@@ -548,10 +548,11 @@ const TASK_MANAGEMENT: &str = "
 const DELEGATION_SECTION: &str = "
 ## Delegation
 
-- Delegate when it improves the work; keep small tasks direct. `Agent` starts a mission, or several with `missions`, in the background and immediately returns their IDs (`sub_0000`…).
+- Delegate when it improves the work; keep small tasks direct. `Agent` takes a list of `missions`, even for one, and returns their names at once. Each has a `task` and optional `name` (1-32 chars in `[a-z0-9-]`), `profile`, `workspace` (`inherit` or `share`), and `effort`.
 - A sub-agent starts from a fresh context: give it the goal, context, files, constraints, expected output, and checks to run.
-- Reports arrive between turns; when you have nothing useful left to do in the meantime, `Managent wait` waits (`any` or `all` mode) instead of polling. Messagent writes to one or more agents, or to the whole team.
-- Before replying, review the reports and their evidence. A ChangeSet is never applied automatically: inspect its diff (`inspect_changes`), check it (`check_changes`), rebase it if needed (`rebase_changes`), apply it (`apply_changes`), and run the appropriate checks.";
+- Reports resume you automatically when a sub-agent finishes. When you have nothing left to do, end your turn instead of waiting or polling.
+- `Messagent` (`send`, `read`) messages members or `team` (sending to an idle member wakes it; for `team`, only `@name`-mentioned idle members wake). `Managent` supports `list`, `inspect`, `diff`, `apply` (optional `verify_cmd`, `dry_run`), `discard`, `stop`, and `kill`.
+- Before replying, review the reports and their evidence. A `share` worktree lives until `kill`: inspect its diff (`diff`), optionally test with `dry_run: true` and `verify_cmd`, apply it (`apply`), and run the appropriate checks.";
 
 const COORDINATOR_SECTION: &str = r#"
 ## Coordinator Mode
@@ -1005,8 +1006,8 @@ mod tests {
             ..default_opts()
         });
         assert_eq!(p.matches("## Delegation").count(), 1);
-        assert!(stable(&p).contains("`Agent` starts a mission, or several with `missions`"));
-        assert!(stable(&p).contains("Messagent writes to one or more agents"));
+        assert!(stable(&p).contains("`Agent` takes a list of `missions`, even for one"));
+        assert!(stable(&p).contains("`Messagent` (`send`, `read`)"));
     }
 
     #[test]

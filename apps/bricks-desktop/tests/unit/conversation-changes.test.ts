@@ -27,7 +27,6 @@ function record(id: string, toolCallId: string, files: ChangeRecord['files'], ag
 		session_id: 's',
 		run_id: 'run-1',
 		agent_id: agentId,
-		changeset_id: null,
 		tool: 'Write',
 		tool_call_id: toolCallId,
 		at: 10,

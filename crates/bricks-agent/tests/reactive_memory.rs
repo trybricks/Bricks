@@ -419,24 +419,19 @@ async fn subagent_memory_access_controls_write_edit_and_apply_patch_to_memory_di
             (
                 "c_ro",
                 "Agent",
-                json!({ "prompt": "try writes", "profile": "general" }),
+                json!({ "missions": [{ "task": "try writes", "profile": "general" }] }),
             ),
             (
                 "c_off",
                 "Agent",
-                json!({ "prompt": "try write off", "profile": "mem_off" }),
+                json!({ "missions": [{ "task": "try write off", "profile": "mem_off" }] }),
             ),
             (
                 "c_rw",
                 "Agent",
-                json!({ "prompt": "write rw", "profile": "mem_rw" }),
+                json!({ "missions": [{ "task": "write rw", "profile": "mem_rw" }] }),
             ),
         ]),
-        Reply::tool(
-            "wait_all",
-            "Managent",
-            json!({ "action": "wait", "mode": "all", "timeout_secs": 15 }),
-        ),
         Reply::text("parent done"),
     ]);
     let ro_child_script = Script::new(vec![
@@ -524,25 +519,42 @@ async fn subagent_memory_access_controls_write_edit_and_apply_patch_to_memory_di
     .unwrap();
 
     let mut finished_tools = Vec::new();
+    let mut finished_agents = 0usize;
+    let mut run_done = false;
     loop {
         let ev = tokio::time::timeout(Duration::from_secs(20), events.next())
             .await
             .expect("event")
             .expect("open");
-        if let Event::AgentToolFinished {
-            tool_call_id,
-            is_error,
-            output,
-            ..
-        } = &ev.event
-        {
-            finished_tools.push((
-                tool_call_id.clone(),
-                *is_error,
-                output.clone().unwrap_or_default(),
-            ));
+        match &ev.event {
+            Event::AgentDelta {
+                delta:
+                    bricks_agent::control::AgentDeltaStep::ToolFinished {
+                        tool_call_id,
+                        is_error,
+                        output,
+                        ..
+                    },
+                ..
+            } => {
+                finished_tools.push((
+                    tool_call_id.clone(),
+                    *is_error,
+                    output.clone().unwrap_or_default(),
+                ));
+            }
+            Event::AgentState {
+                state: bricks_agent::agents::InstanceState::Idle,
+                ..
+            } => {
+                finished_agents += 1;
+            }
+            Event::RunFinished { .. } => {
+                run_done = true;
+            }
+            _ => {}
         }
-        if matches!(ev.event, Event::RunFinished { .. }) {
+        if run_done && finished_agents >= 3 {
             break;
         }
     }

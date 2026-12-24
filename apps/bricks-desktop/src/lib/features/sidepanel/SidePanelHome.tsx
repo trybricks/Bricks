@@ -3,27 +3,53 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import {
   CheckCircle2Icon,
+  CircleAlertIcon,
+  CirclePauseIcon,
   FileDiffIcon,
   FileTextIcon,
   GlobeIcon,
   Loader2Icon,
   MessageSquarePlusIcon,
+  MoreHorizontalIcon,
+  PlayIcon,
   SearchIcon,
+  SkullIcon,
+  SquareIcon,
   SquareTerminalIcon,
   Trash2Icon,
   XCircleIcon,
 } from 'lucide-react'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '$lib/components/ui/alert-dialog'
 import { Badge } from '$lib/components/ui/badge'
 import { Button } from '$lib/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '$lib/components/ui/dropdown-menu'
 import { Input } from '$lib/components/ui/input'
 import { ScrollArea } from '$lib/components/ui/scroll-area'
-import { isLive } from '$lib/features/agents/agentView'
+import { restLabel } from '$lib/features/agents/agentView'
+import { controlSlot, useEngineRequest, type ControlAnswer } from '$lib/features/catalog/request'
 import FileIcon from '$lib/features/file-icons/FileIcon'
 import { t, useLanguage } from '$lib/i18n/i18n'
 import { projectFiles, type ProjectFileEntry } from '$lib/ipc/client'
+import type { Command } from '$lib/ipc/engine'
 import { app, useApp } from '$lib/state/app'
 import { useConversation, type AgentInfo } from '$lib/state/conversation'
 import { reader } from '$lib/state/reader'
+import { ui } from '$lib/state/ui'
 import { terminals } from '$lib/features/terminal/terminals'
 
 const URL_PATTERNS = [
@@ -39,8 +65,8 @@ function looksLikeUrl(value: string): boolean {
 }
 
 function agentDisplayName(agent: AgentInfo): string {
-  const description = agent.spawn.description?.trim()
-  if (description) return description
+  const name = agent.spawn.agent_id?.trim()
+  if (name) return name
   const profile = agent.spawn.profile?.trim()
   if (profile) return profile
   const task = agent.spawn.task?.trim()
@@ -49,13 +75,24 @@ function agentDisplayName(agent: AgentInfo): string {
 }
 
 function AgentStatusIcon({ agent }: { agent: AgentInfo }) {
-  if (agent.state === 'completed') {
-    return <CheckCircle2Icon className="size-4 shrink-0 text-emerald-500" aria-hidden="true" />
+  if (agent.state === 'running') {
+    return (
+      <Loader2Icon
+        className="size-4 shrink-0 animate-spin text-muted-foreground"
+        aria-label={t('common.running')}
+      />
+    )
   }
-  if (isLive(agent.state)) {
-    return <Loader2Icon className="size-4 shrink-0 animate-spin text-muted-foreground" aria-hidden="true" />
+  if (agent.state === 'killed') {
+    return <XCircleIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
   }
-  return <XCircleIcon className="size-4 shrink-0 text-destructive" aria-hidden="true" />
+  if (agent.lastOutcome === 'failed') {
+    return <CircleAlertIcon className="size-4 shrink-0 text-destructive" aria-hidden="true" />
+  }
+  if (agent.lastOutcome === 'incomplete' || agent.lastOutcome === 'interrupted') {
+    return <CirclePauseIcon className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+  }
+  return <CheckCircle2Icon className="size-4 shrink-0 text-emerald-500" aria-hidden="true" />
 }
 
 export function SidePanelHome() {
@@ -69,7 +106,25 @@ export function SidePanelHome() {
   const [query, setQuery] = useState('')
   const [matches, setMatches] = useState<ProjectFileEntry[]>([])
   const [showAllSubagents, setShowAllSubagents] = useState(false)
+  const [killTarget, setKillTarget] = useState<AgentInfo | null>(null)
   const searchSeqRef = useRef(0)
+
+  const control = useEngineRequest()
+  const controlAnswer = control.answered<ControlAnswer>()
+  const controlError =
+    control.refusal ?? (controlAnswer && !controlAnswer.ok ? controlAnswer.text : null)
+
+  function sendAgentCmd(command: Extract<Command, { type: 'stop_agent' | 'kill_agent' }>) {
+    void control.send(command, controlSlot, command.type)
+  }
+
+  function handleKillClick(agent: AgentInfo) {
+    if (agent.hasUnappliedChanges) {
+      setKillTarget(agent)
+      return
+    }
+    sendAgentCmd({ type: 'kill_agent', name: agent.id })
+  }
 
   const trimmed = query.trim()
   const isUrl = trimmed !== '' && looksLikeUrl(trimmed)
@@ -260,22 +315,89 @@ export function SidePanelHome() {
                 {agents.length}
               </Badge>
             </div>
+            {controlError && (
+              <p role="alert" className="px-2.5 text-xs text-destructive">
+                {controlError}
+              </p>
+            )}
             {agents.length === 0 ? (
               <p className="px-2.5 py-1 text-xs text-muted-foreground">{t('sidePanel.noSubagents')}</p>
             ) : (
               <div className="flex flex-col gap-0.5">
-                {visibleAgents.map((agent) => (
-                  <Button
-                    key={agent.id}
-                    type="button"
-                    variant="ghost"
-                    className="h-9 w-full justify-start gap-3 rounded-lg px-2.5 text-ui font-normal"
-                    onClick={() => app.openSubagentPanel(agent.id)}
-                  >
-                    <AgentStatusIcon agent={agent} />
-                    <span className="min-w-0 flex-1 truncate text-left">{agentDisplayName(agent)}</span>
-                  </Button>
-                ))}
+                {visibleAgents.map((agent) => {
+                  const name = agentDisplayName(agent)
+                  const rest = restLabel(agent)
+                  const running = agent.state === 'running'
+                  const killed = agent.state === 'killed'
+                  return (
+                    <div
+                      key={agent.id}
+                      className="group flex h-9 items-center gap-1 rounded-lg px-1.5 transition-colors hover:bg-accent"
+                    >
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        className="h-full min-w-0 flex-1 justify-start gap-2.5 px-1 text-ui font-normal hover:bg-transparent dark:hover:bg-transparent"
+                        onClick={() => app.openSubagentPanel(agent.id)}
+                      >
+                        <AgentStatusIcon agent={agent} />
+                        <span className="min-w-0 flex-1 truncate text-left">{name}</span>
+                        {agent.hasUnappliedChanges && (
+                          <span
+                            className="size-2 shrink-0 rounded-full bg-amber-500"
+                            title={t('agents.unappliedChanges')}
+                            aria-label={t('agents.unappliedChanges')}
+                          />
+                        )}
+                        {rest && <span className="shrink-0 text-[11px] text-muted-foreground">{rest}</span>}
+                      </Button>
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-xs"
+                            aria-label={name}
+                            className="shrink-0 opacity-60 transition-opacity hover:opacity-100"
+                          >
+                            <MoreHorizontalIcon className="size-3.5" aria-hidden="true" />
+                          </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end">
+                          <DropdownMenuItem
+                            onSelect={() => ui.open('agent_diff', { agentName: agent.id })}
+                          >
+                            <FileDiffIcon className="size-4" aria-hidden="true" />
+                            {t('common.diff')}
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            disabled={!agent.hasUnappliedChanges}
+                            onSelect={() => ui.open('agent_diff', { agentName: agent.id, action: 'apply' })}
+                          >
+                            <PlayIcon className="size-4" aria-hidden="true" />
+                            {t('catalog.apply')}
+                          </DropdownMenuItem>
+                          <DropdownMenuSeparator />
+                          <DropdownMenuItem
+                            disabled={!running}
+                            onSelect={() => sendAgentCmd({ type: 'stop_agent', name: agent.id })}
+                          >
+                            <SquareIcon className="size-4" aria-hidden="true" />
+                            {t('agents.stop')}
+                          </DropdownMenuItem>
+                          <DropdownMenuItem
+                            variant="destructive"
+                            disabled={killed}
+                            onSelect={() => handleKillClick(agent)}
+                          >
+                            <SkullIcon className="size-4" aria-hidden="true" />
+                            {t('agents.kill')}
+                          </DropdownMenuItem>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    </div>
+                  )
+                })}
                 {agents.length > SUBAGENTS_COLLAPSED_LIMIT && (
                   <Button
                     type="button"
@@ -343,6 +465,38 @@ export function SidePanelHome() {
           </div>
         </div>
       </ScrollArea>
+
+      <AlertDialog
+        open={killTarget !== null}
+        onOpenChange={(open) => {
+          if (!open) setKillTarget(null)
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {killTarget ? t('agents.killConfirmTitle', { name: agentDisplayName(killTarget) }) : ''}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {killTarget
+                ? t('agents.killConfirmDescription', { name: agentDisplayName(killTarget) })
+                : ''}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              onClick={() => {
+                if (killTarget) sendAgentCmd({ type: 'kill_agent', name: killTarget.id })
+                setKillTarget(null)
+              }}
+            >
+              {t('agents.kill')}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </section>
   )
 }

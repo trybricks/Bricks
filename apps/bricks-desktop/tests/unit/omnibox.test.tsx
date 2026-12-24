@@ -262,7 +262,6 @@ describe('Omnibox', () => {
 				profile: 'explore',
 				profile_source: 'builtin',
 				profile_revision: '1',
-				description: 'Audit auth middleware',
 				task: 'Inspect auth middleware',
 				workspace: '/work/alpha',
 				isolation: 'shared',
@@ -270,9 +269,9 @@ describe('Omnibox', () => {
 				reasoning: { requested: 'auto', applied: 'auto' },
 				created_at: new Date(T0).toISOString(),
 				background: false,
-				depth: 1,
 			},
 			state: 'running',
+			hasUnappliedChanges: false,
 			spawnedAt: T0,
 			tools: [],
 			execution: 1,
@@ -280,13 +279,13 @@ describe('Omnibox', () => {
 		};
 		const doneAgent: AgentInfo = {
 			id: 'agent-worker-2',
+			hasUnappliedChanges: false,
 			spawn: {
 				agent_id: 'agent-worker-2',
 				root_run_id: 'run-1',
 				profile: 'worker',
 				profile_source: 'builtin',
 				profile_revision: '1',
-				description: 'Write unit tests',
 				task: 'Add unit tests',
 				workspace: '/work/alpha',
 				isolation: 'shared',
@@ -294,11 +293,9 @@ describe('Omnibox', () => {
 				reasoning: { requested: 'auto', applied: 'auto' },
 				created_at: new Date(T0).toISOString(),
 				background: false,
-				depth: 1,
 			},
-			state: 'completed',
+			state: 'idle',
 			spawnedAt: T0,
-			endedAt: T0 + 1000,
 			tools: [],
 			execution: 1,
 			log: [],
@@ -316,7 +313,7 @@ describe('Omnibox', () => {
 		// Project / Conversation / Sub-agent segments with no nested buttons.
 		expect(target.textContent).toContain('Alpha Repo');
 		expect(target.textContent).toContain('Refactor auth flow');
-		expect(target.textContent).toContain('Audit auth middleware');
+		expect(target.textContent).toContain('agent-explorer-1');
 		expect(target.querySelector('button button')).toBeNull();
 
 		// Open Cmd+L and verify popover width ceiling and sub-agents group.
@@ -327,9 +324,13 @@ describe('Omnibox', () => {
 		expect(popover?.className).toContain('max-w-[min(92vw,720px)]');
 
 		const items = Array.from(document.body.querySelectorAll<HTMLElement>('[cmdk-item]'));
-		expect(items.some((el) => el.textContent?.includes('Audit auth middleware'))).toBe(true);
-		const workerItem = items.find((el) => el.textContent?.includes('Write unit tests'));
+		expect(items.some((el) => el.textContent?.includes('agent-explorer-1'))).toBe(true);
+		const workerItem = items.find((el) => el.textContent?.includes('agent-worker-2'));
 		expect(workerItem).toBeDefined();
+		// Only the one at work is marked.
+		const explorerItem = items.find((el) => el.textContent?.includes('agent-explorer-1'));
+		expect(explorerItem!.querySelector('[data-status="running"]')).not.toBeNull();
+		expect(workerItem!.querySelector('[data-status="running"]')).toBeNull();
 
 		// Clicking the conversation breadcrumb segment closes the sub-agent branch.
 		const closeSpy = vi.spyOn(ui, 'closeAgent');

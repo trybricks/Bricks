@@ -67,7 +67,6 @@ async function answer(cmd: string, args?: Record<string, unknown>): Promise<unkn
 		case 'sessions_list':
 			return [];
 		case 'session_agents':
-		case 'session_changesets':
 			return [];
 		case 'prefs_get':
 			return prefs;

@@ -8,8 +8,8 @@
 //! there is no second agentic loop.
 
 use super::profile::{
-    AgentProfile, Isolation, ModelPref, ProfilePermissions, ProfileScope, ProfileSource,
-    ToolPolicy, parse_effort,
+    AgentProfile, ProfilePermissions, ProfileScope, ProfileSource, ToolPolicy, WorkspaceMode,
+    parse_effort,
 };
 use super::registry::ProfileCatalog;
 use crate::control::{ModelCatalog, ModelChoice};
@@ -22,7 +22,6 @@ use bricks_tools::permissions::{
 use bricks_tools::{Tool, ToolContext};
 use bricks_types::Usage;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -30,41 +29,24 @@ use tokio_util::sync::CancellationToken;
 
 // ─── Settings ────────────────────────────────────────────────────────────────
 
-/// Default drain timeout for background sub-agents in headless runs (10 minutes).
-pub const DEFAULT_BACKGROUND_DRAIN_SECS: u64 = 600;
-
 /// `[agents]` in `bricks.toml`: the runtime's own limits (never a
 /// profile's business rule).
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct DelegationSettings {
     /// Register the `Agent` tool in the agents of the CLI and controller.
     pub enabled: bool,
-    /// The model `model: auto` means. Without it, `auto` inherits.
-    pub auto_model: Option<String>,
-    /// A profile's reasoning preference → an id of the model's catalogue
-    /// (`high = "deep"`), used only when the model has no profile with the
-    /// preferred id itself.
-    pub reasoning_aliases: BTreeMap<String, String>,
-    /// Largest explicit `context` a request may pass, in characters.
-    pub max_context_chars: usize,
     /// Characters of the child's answer returned to the parent (the full
     /// transcript stays on disk).
     pub summary_chars: usize,
     /// Descendants active at once in the session (slots).
     pub max_concurrent: usize,
-    /// Deepest generation: the session's agent is 0, its children 1.
-    pub max_depth: u32,
     /// Children waiting for a slot at most.
     pub max_queued: usize,
     /// How long a child may wait for a slot, in seconds (`0` = wait until
     /// cancelled; default 3600 = 1 hour loop-guard). Expired, the child is
     /// refused with `AgentAdmissionTimeout` and nothing is left reserved.
     pub admission_timeout_secs: u64,
-    /// Headless: how long sub-agents still running may go on after the
-    /// main run finished, in seconds (counted from that end, and concurrent
-    /// with the memory maintenance); the run waits for them. What is still
-    /// running then is cancelled and reported. `0`: cancelled at once.
-    pub background_drain_secs: u64,
     /// Bytes of profile skills preloaded into a child, in total. A profile
     /// whose skills exceed it is refused (nothing is cut).
     pub skills_max_bytes: usize,
@@ -77,89 +59,13 @@ impl Default for DelegationSettings {
     fn default() -> Self {
         Self {
             enabled: true,
-            auto_model: None,
-            reasoning_aliases: BTreeMap::new(),
-            max_context_chars: 16_000,
             summary_chars: 30_000,
             max_concurrent: 16,
-            max_depth: 1,
             max_queued: 64,
             admission_timeout_secs: super::runtime::DEFAULT_ADMISSION_TIMEOUT_SECS,
-            background_drain_secs: DEFAULT_BACKGROUND_DRAIN_SECS,
             skills_max_bytes: 24_000,
             subagent_memory_write: false,
         }
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct RawDelegationSettings {
-    enabled: bool,
-    auto_model: Option<String>,
-    reasoning_aliases: BTreeMap<String, String>,
-    max_context_chars: usize,
-    summary_chars: usize,
-    max_concurrent: usize,
-    max_depth: u32,
-    max_queued: usize,
-    admission_timeout_secs: Option<u64>,
-    background_drain_secs: Option<u64>,
-    admission_timeout_ms: Option<u64>,
-    background_drain_ms: Option<u64>,
-    skills_max_bytes: usize,
-    subagent_memory_write: bool,
-}
-
-impl Default for RawDelegationSettings {
-    fn default() -> Self {
-        let d = DelegationSettings::default();
-        Self {
-            enabled: d.enabled,
-            auto_model: d.auto_model,
-            reasoning_aliases: d.reasoning_aliases,
-            max_context_chars: d.max_context_chars,
-            summary_chars: d.summary_chars,
-            max_concurrent: d.max_concurrent,
-            max_depth: d.max_depth,
-            max_queued: d.max_queued,
-            admission_timeout_secs: None,
-            background_drain_secs: None,
-            admission_timeout_ms: None,
-            background_drain_ms: None,
-            skills_max_bytes: d.skills_max_bytes,
-            subagent_memory_write: d.subagent_memory_write,
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for DelegationSettings {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let raw = RawDelegationSettings::deserialize(deserializer)?;
-        let admission_timeout_secs = raw.admission_timeout_secs.unwrap_or_else(|| {
-            raw.admission_timeout_ms
-                .map(|ms| ms.div_ceil(1000))
-                .unwrap_or(super::runtime::DEFAULT_ADMISSION_TIMEOUT_SECS)
-        });
-        let background_drain_secs = raw.background_drain_secs.unwrap_or_else(|| {
-            raw.background_drain_ms
-                .map(|ms| ms.div_ceil(1000))
-                .unwrap_or(DEFAULT_BACKGROUND_DRAIN_SECS)
-        });
-        Ok(Self {
-            enabled: raw.enabled,
-            auto_model: raw.auto_model,
-            reasoning_aliases: raw.reasoning_aliases,
-            max_context_chars: raw.max_context_chars,
-            summary_chars: raw.summary_chars,
-            max_concurrent: raw.max_concurrent,
-            max_depth: raw.max_depth,
-            max_queued: raw.max_queued,
-            admission_timeout_secs,
-            background_drain_secs,
-            skills_max_bytes: raw.skills_max_bytes,
-            subagent_memory_write: raw.subagent_memory_write,
-        })
     }
 }
 
@@ -181,52 +87,38 @@ pub struct AgentIdentity {
 #[derive(Debug, Clone)]
 pub struct ConversationId(pub String);
 
+/// Marker extension inserted on the session agent by [`crate::control::Controller`].
+/// When present, `main` ends its turn immediately and is resumed by the
+/// controller when sub-agent reports arrive. When absent (SDK `Agent::run`),
+/// `main` stays open while sub-agents run and consumes their reports directly.
+#[derive(Debug, Clone, Copy)]
+pub struct ControllerManaged;
+
+/// Who opened (or joined) a sub-agent turn.
+///
+/// * `Main` / `Peer`: when the turn ends, a short report is sent to `main`
+///   (never automatically back to a peer).
+/// * `User`: when a turn opened only by `User` ends (Step 6), no report goes
+///   to `main`. If `Main` or `Peer` joins the same turn, the report is sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnOrigin {
+    Main,
+    Peer,
+    User,
+}
+
+impl TurnOrigin {
+    pub fn reports_to_main(self) -> bool {
+        matches!(self, Self::Main | Self::Peer)
+    }
+}
+
 /// The parent's model and reasoning profile, as of the current run.
 #[derive(Debug, Clone)]
 pub struct ParentModel {
     pub selection: String,
     pub reasoning: Option<String>,
-}
-
-/// Snapshot of the parent agent's active conversation history, used when
-/// `fork: true` to seed a child agent's history cleanly.
-#[derive(Clone)]
-pub struct ParentHistory(pub Arc<dyn Fn() -> Vec<bricks_types::Message> + Send + Sync>);
-
-/// Truncates `history` cleanly BEFORE the assistant turn containing
-/// `in_flight_tool_call_id` (and any trailing assistant turn with unanswered
-/// `ToolUse` blocks) so a forked child never inherits an unanswered `ToolUse`
-/// that would trigger an HTTP 400.
-pub fn truncate_fork_history(
-    mut history: Vec<bricks_types::Message>,
-    in_flight_tool_call_id: Option<&str>,
-) -> Vec<bricks_types::Message> {
-    if let Some(call_id) = in_flight_tool_call_id
-        && let Some(idx) = history.iter().rposition(|m| {
-            m.role == bricks_types::Role::Assistant
-                && m.content_blocks().iter().any(|b| {
-                    matches!(b, bricks_types::ContentBlock::ToolUse { id, .. } if id == call_id)
-                })
-        })
-    {
-        history.truncate(idx);
-    }
-    loop {
-        let unanswered = crate::compact::find_unanswered_tool_uses(&history);
-        if unanswered.is_empty() {
-            break;
-        }
-        let Some(idx) = history.iter().rposition(|m| {
-            m.role == bricks_types::Role::Assistant
-                && m.content_blocks().iter().any(|b| {
-                    matches!(b, bricks_types::ContentBlock::ToolUse { id, .. } if unanswered.contains(id))
-                })
-        }) else {
-            break;
-        };
-        history.truncate(idx);
-    }
-    history
 }
 
 /// Where a parent's run reports its children's lifecycle.
@@ -235,78 +127,96 @@ pub struct SubAgentSink(pub Arc<dyn Fn(AgentEvent) + Send + Sync>);
 
 // ─── Requests, instances, results ────────────────────────────────────────────
 
-/// A delegation. Only `prompt` (or alias `task`) is required.
+/// Reserved names that a sub-agent cannot take.
+const RESERVED_AGENT_NAMES: &[&str] = &["main", "team", "user"];
+
+/// Validate a sub-agent name: 1..=32 ASCII lowercase letters, digits, or `-`,
+/// and not one of `main`, `team`, or `user`.
+pub fn validate_agent_name(raw: &str) -> Result<String, String> {
+    let valid_chars = raw
+        .bytes()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    if raw.is_empty() || raw.len() > 32 || !valid_chars {
+        return Err(format!(
+            "`name` `{raw}` is invalid: expected 1 to 32 characters in [a-z0-9-]."
+        ));
+    }
+    if RESERVED_AGENT_NAMES.contains(&raw) {
+        return Err(format!(
+            "`name` `{raw}` is reserved (cannot be `main`, `team`, or `user`)."
+        ));
+    }
+    Ok(raw.to_string())
+}
+
+/// A delegation. Only `task` is required.
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentSpawnRequest {
-    /// The complete, self-contained mission prompt (`task` accepted as alias).
-    #[serde(alias = "task")]
-    pub prompt: String,
-    /// A short label (3–5 words) for UI & `Managent list/status`.
+    /// The complete, self-contained mission instructions.
+    pub task: String,
+    /// Optional sub-agent name (1..=32 `[a-z0-9-]`, not `main`, `team`, or `user`).
     #[serde(default)]
-    pub description: Option<String>,
+    pub name: Option<String>,
     #[serde(default)]
     pub profile: Option<String>,
-    /// `inherit` (default) or `provider_id/model_id`.
+    /// `inherit` (default) or `share` (isolated git worktree).
     #[serde(default)]
-    pub model: Option<String>,
-    /// `inherit` (default) or a reasoning effort/profile id (`reasoning` accepted as alias).
-    #[serde(default, alias = "reasoning")]
+    pub workspace: Option<String>,
+    /// Optional reasoning effort/profile id. Inherits `main`'s effort when omitted.
+    #[serde(default)]
     pub effort: Option<String>,
-    /// Clone parent's active history (truncated before the current assistant turn).
-    #[serde(default)]
-    pub fork: Option<bool>,
-    /// Extra context passed explicitly (bounded).
-    #[serde(default)]
-    pub context: Option<String>,
-    /// Run in the background (a handle is returned at once).
-    #[serde(default)]
-    pub background: Option<bool>,
-    /// `shared` (default) or `worktree`.
-    #[serde(default)]
-    pub isolation: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InstanceState {
-    Created,
-    /// Waiting for a free slot.
-    Queued,
-    /// Waiting for the shared workspace's writer lease.
-    WaitingAdmission,
-    Starting,
+    /// Working, or waiting for a free execution slot.
     Running,
-    Cancelling,
-    Completed,
-    /// Stopped at a limit before a final answer: not completed.
-    Incomplete,
-    Failed,
-    Cancelled,
-    /// The process that ran it ended first (found in the manifest).
-    Interrupted,
+    /// Paused. Holds no execution slot. A message wakes it with its whole context.
+    Idle,
+    /// Ended for good. Background jobs stopped, transcript kept. Messages refused.
+    Killed,
 }
 
 impl InstanceState {
-    pub fn is_terminal(self) -> bool {
-        matches!(
-            self,
-            Self::Completed | Self::Incomplete | Self::Failed | Self::Cancelled | Self::Interrupted
-        )
+    pub fn is_live(self) -> bool {
+        self == Self::Running
+    }
+
+    pub fn is_idle(self) -> bool {
+        self == Self::Idle
+    }
+
+    pub fn is_killed(self) -> bool {
+        self == Self::Killed
     }
 
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Created => "created",
-            Self::Queued => "queued",
-            Self::WaitingAdmission => "waiting_admission",
-            Self::Starting => "starting",
             Self::Running => "running",
-            Self::Cancelling => "cancelling",
+            Self::Idle => "idle",
+            Self::Killed => "killed",
+        }
+    }
+}
+
+/// How an `idle` sub-agent's last turn ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LastOutcome {
+    Completed,
+    Incomplete,
+    Failed,
+    Interrupted,
+}
+
+impl LastOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
             Self::Completed => "completed",
             Self::Incomplete => "incomplete",
             Self::Failed => "failed",
-            Self::Cancelled => "cancelled",
             Self::Interrupted => "interrupted",
         }
     }
@@ -340,8 +250,6 @@ pub struct SpawnInfo {
     pub isolation: String,
     /// The task, shortened for displays.
     pub task: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
     /// UTC time of creation (RFC 3339), for records only.
     pub created_at: String,
     /// Position among the missions of one `Agent` call.
@@ -349,9 +257,6 @@ pub struct SpawnInfo {
     pub batch_index: Option<usize>,
     #[serde(default)]
     pub background: bool,
-    /// 1 for a child of the session's agent.
-    #[serde(default)]
-    pub depth: u32,
     /// Its worktree's branch (isolated children).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
@@ -400,9 +305,6 @@ pub struct AgentResult {
     /// The child's full conversation (JSON), when stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcript: Option<String>,
-    /// Its ChangeSet (isolated children that changed files).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub changeset: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
     /// The profile's skills as loaded (known once the child is built).
@@ -417,33 +319,21 @@ pub(crate) fn first_execution() -> u32 {
     1
 }
 
-/// What a launch really used, kept with the instance so a resume runs with
-/// the same profile, model, reasoning, tools, skills and workspace. Names,
-/// revisions and paths only: never a secret value.
+/// What a launch asked for, kept with the instance from its start: whatever
+/// happens to its first turn, a message can wake it with the same profile,
+/// reasoning, tools and workspace. Never a secret value.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LaunchRecord {
-    /// The profile's name, source and revision (a resume refuses a profile
-    /// changed since).
+    /// The whole mission, given again when no turn of it was ever stored.
+    pub task: String,
     pub profile: String,
-    pub profile_source: String,
     pub profile_revision: String,
-    /// The model selection and reasoning profile applied.
-    pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<String>,
     /// The tools the child had, by name.
     pub tools: Vec<String>,
-    /// Skills loaded with the profile: name and revision.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub skills: Vec<SkillLoad>,
-    /// `shared` or `worktree`, and where it worked.
+    /// `shared` or `worktree`.
     pub isolation: String,
-    pub workspace: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub branch: Option<String>,
-    /// Its permissions: the parent's policy, scoped to this agent (asked
-    /// again at each call; never widened by a resume).
-    pub permissions: String,
 }
 
 impl AgentResult {
@@ -468,7 +358,6 @@ impl AgentResult {
             reasoning: None,
             workspace: info.workspace.clone(),
             transcript: None,
-            changeset: None,
             branch: info.branch.clone(),
             skills: info.skills.clone(),
             execution: 1,
@@ -484,6 +373,8 @@ pub enum SubAgentEvent {
     State {
         agent_id: String,
         state: InstanceState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        last_outcome: Option<LastOutcome>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
         /// The execution this state belongs to (1 at launch, more after
@@ -503,6 +394,13 @@ pub enum SubAgentEvent {
     },
     /// A child's streaming response failed mid-stream before any tool ran and
     /// is being retried from the start.
+    /// `main` or another sub-agent wrote to it, and it reads the message now.
+    /// Those of the person are told when they are sent.
+    Message {
+        agent_id: String,
+        sender: String,
+        text: String,
+    },
     StreamRetry {
         agent_id: String,
         attempt: u32,
@@ -550,25 +448,12 @@ pub enum SubAgentEvent {
         reason: String,
     },
     /// A change was applied to the session's workspace by a child working
-    /// in it (`changeset_id: None`), or by applying a ChangeSet.
+    /// in it, or by applying a living workspace.
     EditApplied {
         agent_id: String,
         tool_call_id: String,
         tool: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        changeset_id: Option<String>,
         files: Vec<crate::control::WrittenFile>,
-    },
-    /// An isolated child's work is ready for review.
-    ChangesReady(Box<super::workspace::ChangeSet>),
-    /// A ChangeSet was applied, discarded, or hit a conflict.
-    ChangesUpdated {
-        changeset_id: String,
-        state: super::workspace::ChangeSetState,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        files: Vec<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        detail: Option<String>,
     },
     /// Usage of a root run: the session agent's own, its descendants', and
     /// the total; `final_total` once every descendant ended.
@@ -580,23 +465,6 @@ pub enum SubAgentEvent {
         pending_agents: usize,
         final_total: bool,
     },
-}
-
-/// The children of the current run, so that a cancelled run can wait
-/// for their cleanup (put in the tool context by the runner).
-#[derive(Clone, Default)]
-pub struct LiveChildren(pub Arc<parking_lot::Mutex<Vec<tokio::task::JoinHandle<()>>>>);
-
-/// Wait (at most `timeout`) for the children of a run to finish.
-pub async fn settle_children(ext: &bricks_tools::Extensions, timeout: std::time::Duration) {
-    let Some(live) = ext.get::<LiveChildren>() else {
-        return;
-    };
-    let handles: Vec<_> = std::mem::take(&mut *live.0.lock());
-    if handles.is_empty() {
-        return;
-    }
-    let _ = tokio::time::timeout(timeout, futures::future::join_all(handles)).await;
 }
 
 /// Why nothing was started.
@@ -631,9 +499,8 @@ pub fn neutral_profile() -> Arc<AgentProfile> {
                 .into(),
         tools: ToolPolicy::Inherit,
         permissions: ProfilePermissions::Inherit,
-        model: ModelPref::Inherit,
         effort: None,
-        isolation: Isolation::Shared,
+        workspace: WorkspaceMode::Inherit,
         memory: None,
         skills: Vec::new(),
         instructions: String::new(),
@@ -654,79 +521,20 @@ pub struct Resolved {
     pub warnings: Vec<String>,
 }
 
-fn known_models(models: &[ModelChoice]) -> String {
-    let v: Vec<&str> = models
-        .iter()
-        .map(|m| m.selection.as_str())
-        .take(20)
-        .collect();
-    if v.is_empty() {
-        "(none configured)".into()
-    } else {
-        v.join(", ")
-    }
-}
-
-/// Precedence: request > profile > parent > model default. An explicit
-/// request that does not fit is refused; a profile preference that does
-/// not fit falls back, with a warning. Reasoning ids are the model's own
-/// (free identifiers): no closed list, no "closest level".
+/// A sub-agent always uses `main`'s model at launch and keeps it. Effort
+/// precedence: request > profile > parent > model default. An explicit
+/// effort the model does not support is refused with the list of efforts it
+/// does support.
 pub fn resolve(
     req: &AgentSpawnRequest,
     profile: &AgentProfile,
     parent: &ParentModel,
     models: &[ModelChoice],
-    settings: &DelegationSettings,
 ) -> Result<Resolved, String> {
     let mut warnings = Vec::new();
     let find = |sel: &str| models.iter().find(|m| m.selection == sel);
 
-    // Model.
-    let (model_requested, model, model_reason) = match req.model.as_deref().map(str::trim) {
-        Some(m) if !m.is_empty() => match ModelPref::parse(m) {
-            Ok(ModelPref::Inherit) => (
-                m.to_string(),
-                parent.selection.clone(),
-                Some("inherited".into()),
-            ),
-            Ok(ModelPref::Explicit(sel)) => {
-                if find(&sel).is_none() {
-                    return Err(format!(
-                        "model `{sel}` is not configured; configured models: {}.",
-                        known_models(models)
-                    ));
-                }
-                (m.to_string(), sel, Some("requested".into()))
-            }
-            Err(e) => return Err(format!("{e}.")),
-        },
-        _ => match &profile.model {
-            ModelPref::Inherit => (
-                "inherit".into(),
-                parent.selection.clone(),
-                Some("inherited".into()),
-            ),
-            ModelPref::Explicit(sel) => {
-                if find(sel).is_some() {
-                    (
-                        sel.clone(),
-                        sel.clone(),
-                        Some(format!("profile `{}`", profile.name)),
-                    )
-                } else {
-                    warnings.push(format!(
-                        "profile `{}` asks for model `{sel}`, which is not configured: the parent's model is used",
-                        profile.name
-                    ));
-                    (
-                        sel.clone(),
-                        parent.selection.clone(),
-                        Some("profile model unavailable, inherited".into()),
-                    )
-                }
-            }
-        },
-    };
+    let model = parent.selection.clone();
     let model_info = find(&model);
     let ids: Vec<String> = model_info
         .map(|m| m.profiles.iter().map(|p| p.id.clone()).collect())
@@ -744,7 +552,7 @@ pub fn resolve(
         }
     };
 
-    // Reasoning / effort.
+    // Effort.
     let (reasoning_requested, reasoning, reasoning_reason) = match req
         .effort
         .as_deref()
@@ -758,7 +566,7 @@ pub fn resolve(
             Ok(id) => {
                 if model_info.is_some() && !has(&id) {
                     return Err(format!(
-                        "model `{model}` has no reasoning profile `{id}`; its profiles: {}.",
+                        "model `{model}` does not support effort `{id}`; supported efforts: {}.",
                         if ids.is_empty() {
                             "(none)".to_string()
                         } else {
@@ -780,34 +588,27 @@ pub fn resolve(
                 Some(id.to_string()),
                 format!("profile `{}`", profile.name),
             ),
-            Some(id) => match settings.reasoning_aliases.get(id) {
-                Some(alias) if has(alias) => (
-                    id.to_string(),
-                    Some(alias.clone()),
-                    format!("alias `{id}` → `{alias}` ([agents.reasoning_aliases])"),
-                ),
-                _ => {
-                    let (a, why) = inherited();
-                    warnings.push(format!(
-                            "profile `{}` prefers effort `{id}`, which `{model}` does not have ({}); {why}",
-                            profile.name,
-                            if ids.is_empty() {
-                                "no profiles".to_string()
-                            } else {
-                                ids.join(", ")
-                            }
-                        ));
-                    (id.to_string(), a, format!("`{id}` unavailable: {why}"))
-                }
-            },
+            Some(id) => {
+                let (a, why) = inherited();
+                warnings.push(format!(
+                        "profile `{}` prefers effort `{id}`, which `{model}` does not support ({}); {why}",
+                        profile.name,
+                        if ids.is_empty() {
+                            "no efforts".to_string()
+                        } else {
+                            ids.join(", ")
+                        }
+                    ));
+                (id.to_string(), a, format!("`{id}` unavailable: {why}"))
+            }
         },
     };
 
     Ok(Resolved {
         model: Choice {
-            requested: model_requested,
+            requested: "inherit".into(),
             applied: model,
-            reason: model_reason,
+            reason: Some("inherited".into()),
         },
         reasoning: Choice {
             requested: reasoning_requested,
@@ -873,38 +674,18 @@ impl PermissionPolicy for ChildPolicy {
 /// Builds the tools of a child (the parent's real factory).
 pub type ChildTools = Arc<dyn Fn() -> Vec<Box<dyn Tool>> + Send + Sync>;
 
-/// How a batch runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct BatchOptions {
-    pub background: bool,
-    pub fail_fast: bool,
-    /// Several missions in one call (children carry their position).
-    pub batch: bool,
-}
-
-/// What a call gets back.
-#[derive(Debug, Clone)]
-pub enum Spawned {
-    /// Foreground: every result, in the order asked.
-    Results(Vec<AgentResult>),
-    /// Background: the admitted handles (the work goes on).
-    Handles(Vec<SpawnInfo>),
-}
-
 /// A request validated and resolved, nothing built yet.
 struct Prepared {
     req: AgentSpawnRequest,
     profile: Arc<AgentProfile>,
     resolved: Resolved,
-    background: bool,
-    isolation: Isolation,
-    fork: bool,
+    workspace: WorkspaceMode,
     /// The profile's skills, read and checked before anything starts.
     skills: Vec<bricks_skills::Activation>,
 }
 
 /// What a child takes from the context of the agent that starts it.
-fn parent_ctx(ctx: &ToolContext, depth: u32) -> ParentCtx {
+fn parent_ctx(ctx: &ToolContext) -> ParentCtx {
     ParentCtx {
         skills: ctx
             .extensions
@@ -917,7 +698,6 @@ fn parent_ctx(ctx: &ToolContext, depth: u32) -> ParentCtx {
             .extensions
             .get::<bricks_tools::web_runtime::WebRuntime>()
             .map(|w| (*w).clone()),
-        depth,
         sink: ctx.extensions.get::<SubAgentSink>().map(|s| (*s).clone()),
         jobs: ctx
             .extensions
@@ -934,13 +714,15 @@ fn parent_ctx(ctx: &ToolContext, depth: u32) -> ParentCtx {
     }
 }
 
-/// How an execution starts: a launch (execution 1), or a resume that
-/// continues the stored conversation, in its worktree when it still exists.
+/// How an execution starts: a launch (execution 1), or a wake that continues
+/// the stored conversation with coalesced `<agent_message>` notes, in its
+/// worktree when it still exists.
 #[derive(Clone)]
 struct ChildStart {
     execution: u32,
     history: Option<Vec<bricks_types::Message>>,
     worktree: Option<(PathBuf, Option<String>)>,
+    initial_messages: Vec<super::messagent::AgentMessage>,
 }
 
 /// What a child task takes from its parent's context.
@@ -950,7 +732,6 @@ struct ParentCtx {
     permissions: Arc<dyn PermissionPolicy>,
     mcp_manager: Option<Arc<bricks_mcp::McpManager>>,
     web: Option<bricks_tools::web_runtime::WebRuntime>,
-    depth: u32,
     sink: Option<SubAgentSink>,
     jobs: Option<bricks_tools::jobs::JobsHandle>,
     /// The shell settings of the parent (`[bash]`).
@@ -970,12 +751,11 @@ pub struct SpawnerHandle(pub Arc<AgentSpawner>);
 /// Wraps a host [`crate::ToolLender`] under a sub-agent profile's [`ToolPolicy`].
 ///
 /// Direct `Browser` control is exposed only to profiles that explicitly allow it
-/// (`ToolPolicy::Allow`), keeping `browser_use` as the delegation tool for general
-/// agents without needing `LoadTools`.
+/// (`ToolPolicy::Allow`). `browser_use` is always withheld from sub-agents since
+/// sub-agents never start other sub-agents.
 struct ProfileFilteredLender {
     inner: Arc<dyn crate::ToolLender>,
     policy: ToolPolicy,
-    allow_browser_delegation: bool,
 }
 
 impl crate::ToolLender for ProfileFilteredLender {
@@ -984,7 +764,7 @@ impl crate::ToolLender for ProfileFilteredLender {
         let mut seen = std::collections::HashSet::new();
         let mut out = Vec::new();
         for t in self.inner.tools() {
-            if t.name() == "browser_use" && !self.allow_browser_delegation {
+            if t.name() == "browser_use" {
                 continue;
             }
             if t.name() == "Browser" && !explicit_allow {
@@ -1014,6 +794,35 @@ pub struct AgentSpawner {
     artifacts_dir: Option<PathBuf>,
     session_id: String,
     runtime: Arc<super::runtime::AgentRuntime>,
+    /// Live session context captured from `main` (or installed by `Controller`)
+    /// so waking an `idle` sub-agent (including by a peer or after restart)
+    /// always gets the live `PolicyCell`, `JobsHandle`, MCP manager, etc.
+    session_ctx: parking_lot::Mutex<Option<ParentCtx>>,
+    /// One writer of transcripts at a time.
+    transcripts: Arc<parking_lot::Mutex<()>>,
+}
+
+struct WeakWaker(std::sync::Weak<AgentSpawner>);
+
+#[async_trait::async_trait]
+impl super::runtime::AgentWaker for WeakWaker {
+    async fn wake(
+        &self,
+        name: &str,
+        msg: super::messagent::AgentMessage,
+        origin: TurnOrigin,
+    ) -> Result<(), String> {
+        let Some(sp) = self.0.upgrade() else {
+            return Err("the session spawner is no longer available.".into());
+        };
+        sp.wake_with_message(name, msg, origin).await
+    }
+
+    async fn wake_from_inbox(&self, name: &str) {
+        if let Some(sp) = self.0.upgrade() {
+            sp.wake_from_inbox_inner(name).await;
+        }
+    }
 }
 
 fn now_rfc3339() -> String {
@@ -1035,11 +844,9 @@ fn shorten(s: &str, max: usize) -> (String, bool) {
 fn limits_of(s: &DelegationSettings) -> super::runtime::Limits {
     super::runtime::Limits {
         max_concurrent: s.max_concurrent.max(1),
-        max_depth: s.max_depth,
         max_queued: s.max_queued,
         admission_timeout: (s.admission_timeout_secs > 0)
             .then(|| std::time::Duration::from_secs(s.admission_timeout_secs)),
-        background_drain: std::time::Duration::from_secs(s.background_drain_secs),
     }
 }
 
@@ -1069,7 +876,47 @@ impl AgentSpawner {
             artifacts_dir: None,
             session_id: String::new(),
             runtime,
+            session_ctx: parking_lot::Mutex::new(None),
+            transcripts: Arc::default(),
         }
+    }
+
+    /// Ensure the runtime's wake hook points at this spawner (weakly, so no
+    /// reference cycle is formed).
+    pub fn ensure_waker(self: &Arc<Self>) {
+        self.runtime
+            .set_waker(Arc::new(WeakWaker(Arc::downgrade(self))));
+    }
+
+    /// Store the live session context from `main` so peer-triggered or
+    /// post-restart wakes inherit the current permissions, jobs, and services.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_session_context(
+        &self,
+        working_dir: PathBuf,
+        permissions: Arc<dyn PermissionPolicy>,
+        mcp_manager: Option<Arc<bricks_mcp::McpManager>>,
+        web: Option<bricks_tools::web_runtime::WebRuntime>,
+        sink: Option<SubAgentSink>,
+        jobs: Option<bricks_tools::jobs::JobsHandle>,
+        shell: Option<bricks_tools::shell::ShellConfig>,
+        skills: Option<bricks_skills::SkillAccess>,
+        long_term_memory: Option<Arc<dyn bricks_memory::LongTermMemory>>,
+    ) {
+        if let Some(j) = &jobs {
+            self.runtime.set_jobs(j.clone());
+        }
+        *self.session_ctx.lock() = Some(ParentCtx {
+            working_dir,
+            permissions,
+            mcp_manager,
+            web,
+            sink,
+            jobs,
+            shell,
+            skills,
+            long_term_memory,
+        });
     }
 
     /// Store children's transcripts, the instance manifest, worktrees,
@@ -1133,51 +980,27 @@ impl AgentSpawner {
         }
     }
 
-    fn set_state(
-        &self,
-        sink: &Option<SubAgentSink>,
-        id: &str,
-        state: InstanceState,
-        reason: Option<String>,
-    ) {
-        if self.runtime.set_state(id, state, reason.clone()) {
-            self.emit(
-                sink,
-                SubAgentEvent::State {
-                    agent_id: id.to_string(),
-                    state,
-                    reason,
-                    execution: self.runtime.execution(id).unwrap_or(1),
-                },
-            );
-        }
-    }
-
-    /// Everything about one request that can be refused without building
-    /// anything (kept for embedders: the 10.1 entry point).
-    pub fn check(
-        &self,
-        req: &AgentSpawnRequest,
-        ext: &bricks_tools::Extensions,
-    ) -> Result<(Arc<AgentProfile>, Resolved), SpawnError> {
-        let p = self.prepare(req, ext, None)?;
-        Ok((p.profile, p.resolved))
-    }
-
     fn prepare(
         &self,
         req: &AgentSpawnRequest,
         ext: &bricks_tools::Extensions,
-        batch_background: Option<bool>,
     ) -> Result<Prepared, SpawnError> {
-        if subagent::is_blank(&req.prompt) {
+        if subagent::is_blank(&req.task) {
             return Err(SpawnError::Invalid(
-                "`prompt` is empty: give the sub-agent a precise, self-contained prompt.".into(),
+                "`task` is empty: give the sub-agent a precise, self-contained task.".into(),
             ));
         }
-        let req_isolation = match req.isolation.as_deref().map(str::trim) {
+        if let Some(raw_name) = req.name.as_deref() {
+            let name = validate_agent_name(raw_name).map_err(SpawnError::Invalid)?;
+            if self.runtime.is_name_used(&name) {
+                return Err(SpawnError::Invalid(format!(
+                    "`name` `{name}` is already used in this session (names are never reused, even after kill)."
+                )));
+            }
+        }
+        let req_workspace = match req.workspace.as_deref().map(str::trim) {
             None | Some("") => None,
-            Some(s) => Some(Isolation::parse(s).map_err(SpawnError::Invalid)?),
+            Some(s) => Some(WorkspaceMode::parse(s).map_err(SpawnError::Invalid)?),
         };
         let snapshot = self.profiles.snapshot();
         let profile = match req.profile.as_deref().map(str::trim) {
@@ -1190,40 +1013,21 @@ impl AgentSpawner {
                 .get(name)
                 .map_err(|e| SpawnError::Invalid(format!("{e}.")))?,
         };
-        if let Some(c) = &req.context {
-            let n = c.chars().count();
-            if n > self.settings.max_context_chars {
-                return Err(SpawnError::Invalid(format!(
-                    "`context` has {n} characters; the limit is {} ([agents] max_context_chars).",
-                    self.settings.max_context_chars
-                )));
-            }
-        }
         if subagent::run_token(ext).is_some_and(|t| t.is_cancelled()) {
             return Err(SpawnError::Refused("the run was cancelled.".into()));
         }
         let parent = ext.get::<ParentModel>().ok_or_else(|| {
             SpawnError::Refused("the parent's model is unknown (not started by a run).".into())
         })?;
-        let resolved = resolve(
-            req,
-            &profile,
-            &parent,
-            &self.catalog.models(),
-            &self.settings,
-        )
-        .map_err(SpawnError::Invalid)?;
-        let background = batch_background.or(req.background).unwrap_or(false);
-        let isolation = req_isolation.unwrap_or(profile.isolation);
-        let fork = req.fork.unwrap_or(false);
+        let resolved =
+            resolve(req, &profile, &parent, &self.catalog.models()).map_err(SpawnError::Invalid)?;
+        let workspace = req_workspace.unwrap_or(profile.workspace);
         let skills = self.profile_skills(&profile, ext)?;
         Ok(Prepared {
             req: req.clone(),
             profile,
             resolved,
-            background,
-            isolation,
-            fork,
+            workspace,
             skills,
         })
     }
@@ -1267,58 +1071,72 @@ impl AgentSpawner {
         Ok(out)
     }
 
-    /// Shared or worktree, resolved from request or profile.
-    fn decide(&self, p: &Prepared, _batch_len: usize) -> Isolation {
-        p.isolation
-    }
-
-    /// Run one foreground child to its end (the 10.1 entry point).
-    pub async fn spawn(
+    /// Launch one sub-agent asynchronously and return its handle at once.
+    pub async fn launch(
         self: &Arc<Self>,
         req: AgentSpawnRequest,
         ctx: &ToolContext,
-        _tool_call_id: Option<String>,
-    ) -> Result<AgentResult, SpawnError> {
-        let mut req = req;
-        req.background = Some(false);
-        match self
-            .spawn_batch(vec![req], BatchOptions::default(), ctx)
-            .await?
-        {
-            Spawned::Results(mut r) => r
-                .pop()
-                .ok_or_else(|| SpawnError::Refused("no result".into())),
-            Spawned::Handles(_) => Err(SpawnError::Refused("unexpected background start".into())),
-        }
+    ) -> Result<SpawnInfo, SpawnError> {
+        let mut handles = self.spawn_batch(vec![req], ctx).await?;
+        handles
+            .pop()
+            .ok_or_else(|| SpawnError::Refused("no handle".into()))
     }
 
-    /// Validate the whole batch, reserve it, start every child in its own
-    /// supervised task, and wait for the results (foreground) or return the
-    /// handles (background).
+    /// Everything about one request that can be refused without building
+    /// anything.
+    pub fn check(
+        &self,
+        req: &AgentSpawnRequest,
+        ext: &bricks_tools::Extensions,
+    ) -> Result<(Arc<AgentProfile>, Resolved), SpawnError> {
+        let p = self.prepare(req, ext)?;
+        Ok((p.profile, p.resolved))
+    }
+
+    /// Validate the whole batch, start every child asynchronously in its own
+    /// supervised task, and return their handles at once.
     pub async fn spawn_batch(
         self: &Arc<Self>,
         reqs: Vec<AgentSpawnRequest>,
-        opts: BatchOptions,
         ctx: &ToolContext,
-    ) -> Result<Spawned, SpawnError> {
+    ) -> Result<Vec<SpawnInfo>, SpawnError> {
         if reqs.is_empty() {
-            return Err(SpawnError::Invalid("`agents` is empty.".into()));
+            return Err(SpawnError::Invalid("`missions` is empty.".into()));
         }
-        // A parallel launch (every launch from the tools) is a background
-        // child whatever the request or the profile says: its own worktree
-        // under `auto`, the session's cancellation, awaited by a headless run.
-        let batch_bg = if opts.background {
-            Some(true)
-        } else {
-            opts.batch.then_some(opts.background)
-        };
+        let is_batch = reqs.len() > 1;
+        if ctx
+            .extensions
+            .get::<AgentIdentity>()
+            .is_some_and(|i| i.parent_id.is_some())
+        {
+            return Err(SpawnError::Refused(
+                "sub-agents cannot start other sub-agents.".into(),
+            ));
+        }
+        self.ensure_waker();
+        let mut seen_names = std::collections::HashSet::new();
         let mut prepared = Vec::with_capacity(reqs.len());
         for (i, r) in reqs.iter().enumerate() {
-            match self.prepare(r, &ctx.extensions, batch_bg) {
-                Ok(p) => prepared.push(p),
-                Err(e) if opts.batch => {
+            match self.prepare(r, &ctx.extensions) {
+                Ok(p) => {
+                    if let Some(name) = p.req.name.as_deref()
+                        && !seen_names.insert(name.to_string())
+                    {
+                        let msg = format!("duplicate `name` `{name}` in batch.");
+                        return Err(if is_batch {
+                            SpawnError::Invalid(format!("missions[{i}]: {msg}"))
+                        } else {
+                            SpawnError::Invalid(msg)
+                        });
+                    }
+                    prepared.push(p);
+                }
+                Err(e) if is_batch => {
                     return Err(match e {
-                        SpawnError::Invalid(m) => SpawnError::Invalid(format!("agents[{i}]: {m}")),
+                        SpawnError::Invalid(m) => {
+                            SpawnError::Invalid(format!("missions[{i}]: {m}"))
+                        }
                         other => other,
                     });
                 }
@@ -1330,19 +1148,10 @@ impl AgentSpawner {
             .as_ref()
             .map(|p| p.root_run_id.clone())
             .unwrap_or_else(|| "detached".into());
-        let depth = subagent::depth_of(&ctx.extensions);
-        let n = prepared.len() as u32;
-        self.runtime
-            .scheduler
-            .reserve(&root, depth, n)
-            .map_err(|e| SpawnError::Refused(format!("{e}.")))?;
 
-        let isolations: Vec<Isolation> = prepared
-            .iter()
-            .map(|p| self.decide(p, prepared.len()))
-            .collect();
+        let workspaces: Vec<WorkspaceMode> = prepared.iter().map(|p| p.workspace).collect();
         // One capture of the parent's state for every isolated child.
-        let snapshot = if isolations.contains(&Isolation::Worktree) {
+        let snapshot = if workspaces.contains(&WorkspaceMode::Share) {
             Some(
                 self.runtime
                     .workspaces
@@ -1353,36 +1162,38 @@ impl AgentSpawner {
         } else {
             None
         };
-        // Parallel writers need their own worktrees: outside a git
-        // repository that is refused here, before anything starts, rather
-        // than several agents silently writing in the same folder.
         if let Some(Err(e)) = &snapshot {
             return Err(SpawnError::Refused(format!(
-                "{e}. Sub-agents run in parallel, each in its own git worktree; here, pass \
-                 `isolation: \"shared\"` to let them work in this folder (one writer at a \
-                 time). Nothing was started."
+                "{e}. Sub-agents with `workspace: \"share\"` run in their own git worktree; \
+                 here, pass `workspace: \"inherit\"` to let them work in this folder."
             )));
         }
 
-        let pctx = parent_ctx(ctx, depth);
+        let pctx = parent_ctx(ctx);
+        if let Some(j) = &pctx.jobs {
+            self.runtime.set_jobs(j.clone());
+        }
+        *self.session_ctx.lock() = Some(pctx.clone());
         let sink = pctx.sink.clone();
-        let run_token = subagent::run_token(&ctx.extensions).unwrap_or_default();
         let call_id = ctx
             .extensions
             .get::<bricks_tools::CurrentToolCall>()
             .map(|c| c.0.clone());
 
-        let mut receivers = Vec::new();
         let mut handles_info = Vec::new();
         let mut ids: Vec<String> = Vec::new();
-        for (i, (p, iso)) in prepared.into_iter().zip(isolations).enumerate() {
-            let agent_id = match self.runtime.allocate_id() {
+        for (i, (p, ws)) in prepared.into_iter().zip(workspaces).enumerate() {
+            let agent_id = match self
+                .runtime
+                .allocate_name(&p.profile.name, p.req.name.as_deref())
+            {
                 Ok(id) => id,
                 Err(e) => {
                     for id in &ids {
-                        self.runtime.cancel(id);
+                        self.runtime
+                            .stop(id, Some("batch allocation failed".into()));
                     }
-                    return Err(SpawnError::Refused(format!("{e}.")));
+                    return Err(SpawnError::Invalid(e));
                 }
             };
             let reasoning = (p.resolved.reasoning.applied != "(none)")
@@ -1398,321 +1209,279 @@ impl AgentSpawner {
                 model: p.resolved.model.clone(),
                 reasoning: p.resolved.reasoning.clone(),
                 workspace: ctx.working_dir.display().to_string(),
-                isolation: match iso {
-                    Isolation::Worktree => "worktree".into(),
-                    _ => "shared".into(),
+                isolation: match ws {
+                    WorkspaceMode::Share => "worktree".into(),
+                    WorkspaceMode::Inherit => "shared".into(),
                 },
-                task: shorten(p.req.prompt.trim(), 4_000).0,
-                description: p.req.description.clone().filter(|d| !subagent::is_blank(d)),
+                task: shorten(p.req.task.trim(), 4_000).0,
                 created_at: now_rfc3339(),
-                batch_index: opts.batch.then_some(i),
-                background: p.background,
-                depth: depth + 1,
+                batch_index: is_batch.then_some(i),
+                background: true,
                 branch: None,
                 skills: Vec::new(),
             };
-            let forked_history = if p.fork {
-                let raw = ctx
-                    .extensions
-                    .get::<ParentHistory>()
-                    .map(|h| (h.0)())
-                    .unwrap_or_default();
-                Some(truncate_fork_history(raw, call_id.as_deref()))
-            } else {
-                None
-            };
-            // A background child outlives its parent's turn (not its
-            // session); a foreground one is cancelled with the parent's run.
-            let cancel = if p.background {
-                self.runtime.session_token.child_token()
-            } else {
-                run_token.child_token()
-            };
+            let cancel = self.runtime.session_token.child_token();
             self.runtime
-                .register(info.clone(), p.background, cancel.clone());
+                .register(info.clone(), cancel.clone(), TurnOrigin::Main);
+            self.runtime.update_launch(
+                &info,
+                Some(LaunchRecord {
+                    task: p.req.task.trim().to_string(),
+                    profile: p.profile.name.clone(),
+                    profile_revision: p.profile.source.revision.clone(),
+                    reasoning: reasoning.clone(),
+                    tools: self
+                        .build_child_tools(&p.profile)
+                        .iter()
+                        .map(|t| t.name().to_string())
+                        .collect(),
+                    isolation: info.isolation.clone(),
+                }),
+            );
             self.emit(&sink, SubAgentEvent::Spawned(Box::new(info.clone())));
-            let (tx, rx) = tokio::sync::oneshot::channel();
             let this = Arc::clone(self);
             let snap = snapshot.clone();
             let pc = pctx.clone();
             let child_info = info.clone();
             let handle = tokio::spawn(async move {
-                let r = this
+                let _ = this
                     .run_one(
                         p,
                         child_info,
-                        iso,
+                        ws,
                         reasoning,
                         snap,
                         pc,
                         cancel,
                         ChildStart {
                             execution: 1,
-                            history: forked_history,
+                            history: None,
                             worktree: None,
+                            initial_messages: Vec::new(),
                         },
                     )
                     .await;
-                let _ = tx.send(r);
             });
-            if info.background {
-                self.runtime.attach_task(&agent_id, handle);
-            } else {
-                match ctx.extensions.get::<LiveChildren>() {
-                    Some(live) => {
-                        live.0.lock().push(handle);
-                    }
-                    _ => {
-                        self.runtime.attach_task(&agent_id, handle);
-                    }
-                }
-            }
+            self.runtime.attach_task(&agent_id, handle);
             ids.push(agent_id);
-            receivers.push(rx);
             handles_info.push(info);
         }
 
-        if opts.background || handles_info.iter().all(|i| i.background) {
-            // `fail_fast` in parallel: the first child that does not complete
-            // cancels the others of its batch.
-            if opts.fail_fast && ids.len() > 1 {
-                let runtime = Arc::clone(&self.runtime);
-                tokio::spawn(async move {
-                    use futures::stream::{FuturesUnordered, StreamExt};
-                    let mut pending: FuturesUnordered<_> = receivers
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, rx)| async move { (i, rx.await) })
-                        .collect();
-                    while let Some((i, r)) = pending.next().await {
-                        if r.as_ref().is_ok_and(|r| r.status == "completed") {
-                            continue;
-                        }
-                        for (j, id) in ids.iter().enumerate() {
-                            if j != i {
-                                runtime.cancel(id);
-                            }
-                        }
-                        break;
-                    }
-                });
-            }
-            return Ok(Spawned::Handles(handles_info));
-        }
-
-        // Foreground: wait without holding this agent's slot or writer lease.
-        let runtime = Arc::clone(&self.runtime);
-        let fail_fast = opts.fail_fast;
-        let results = super::runtime::while_waiting(&ctx.extensions, async move {
-            use futures::stream::{FuturesUnordered, StreamExt};
-            let mut pending: FuturesUnordered<_> = receivers
-                .into_iter()
-                .enumerate()
-                .map(|(i, rx)| async move { (i, rx.await) })
-                .collect();
-            let mut out: Vec<Option<AgentResult>> = vec![None; ids.len()];
-            let mut cancelled_rest = false;
-            while let Some((i, r)) = pending.next().await {
-                let r = r.ok();
-                if fail_fast
-                    && !cancelled_rest
-                    && r.as_ref().is_none_or(|r| r.status != "completed")
-                {
-                    cancelled_rest = true;
-                    for (j, id) in ids.iter().enumerate() {
-                        if j != i {
-                            runtime.cancel(id);
-                        }
-                    }
-                }
-                out[i] = r;
-            }
-            out
-        })
-        .await;
-        let mut final_results = Vec::with_capacity(results.len());
-        for (i, r) in results.into_iter().enumerate() {
-            final_results.push(r.unwrap_or_else(|| {
-                let info = &handles_info[i];
-                AgentResult::lost(info)
-            }));
-        }
-        Ok(Spawned::Results(final_results))
+        Ok(handles_info)
     }
 
-    /// A new execution of an ended sub-agent, under the same identity: its
-    /// stored conversation continues with `prompt`, with the profile, model,
-    /// reasoning, tools, skills and workspace of its launch, through the same
-    /// admission as a launch. Refused, before anything starts, when any of
-    /// these is no longer the same or available. Returns at once, like a
-    /// launch; `Managent wait` waits for it.
-    pub async fn resume(
+    /// Validate that an `idle` sub-agent can be woken with its launch profile,
+    /// required tools, skills, transcript, and worktree. Returns a clear error
+    /// to the sender if anything required is missing.
+    async fn prepare_wake(
         self: &Arc<Self>,
         id: &str,
-        prompt: &str,
-        ctx: &ToolContext,
-        viewer: Option<&str>,
-    ) -> Result<SpawnInfo, SpawnError> {
-        if subagent::is_blank(prompt) {
-            return Err(SpawnError::Invalid(
-                "`prompt` is empty: say what the sub-agent should do now.".into(),
-            ));
-        }
-        let rec = self
-            .runtime
-            .record(id)
-            .filter(|_| self.runtime.visible_to(id, viewer))
-            .ok_or_else(|| SpawnError::Refused(format!("no sub-agent `{id}` in your scope.")))?;
-        if !rec.state.is_terminal() {
-            return Err(SpawnError::Refused(format!(
-                "`{id}` is still {}: send it a message instead.",
-                rec.state.as_str()
-            )));
-        }
+        rec: &super::runtime::InstanceRecord,
+        pc: &ParentCtx,
+    ) -> Result<
+        (
+            Prepared,
+            WorkspaceMode,
+            Option<(PathBuf, Option<String>)>,
+            Option<Result<Arc<super::workspace::Snapshot>, super::workspace::WsError>>,
+            Option<Vec<bricks_types::Message>>,
+            Option<String>,
+        ),
+        String,
+    > {
         let Some(launch) = rec.launch.clone() else {
-            return Err(SpawnError::Refused(format!(
-                "`{id}` was started before resumes were recorded: its result can be read, but \
-                 it cannot be resumed faithfully."
-            )));
+            return Err(format!(
+                "`{id}` has no recorded launch configuration and cannot be woken."
+            ));
         };
-        // The same profile, not a newer one under the same name.
         let profile = if launch.profile == neutral_profile().name
             && launch.profile_revision == neutral_profile().source.revision
         {
             neutral_profile()
         } else {
-            let p = self
-                .profiles
+            self.profiles
                 .snapshot()
                 .get(&launch.profile)
-                .map_err(|e| SpawnError::Refused(format!("`{id}` cannot be resumed: {e}.")))?;
-            if p.source.revision != launch.profile_revision {
-                return Err(SpawnError::Refused(format!(
-                    "`{id}` cannot be resumed: profile `{}` changed since its launch.",
-                    launch.profile
-                )));
-            }
-            p
+                .map_err(|e| format!("`{id}` cannot be woken: {e}."))?
         };
-        // The same tools: a tool gone since launch is a refusal, never a
-        // silent change of what the agent can do.
-        let child_tools = self.build_child_tools(&profile, rec.info.depth);
+        // Every tool from launch must still exist (never change silently).
+        let child_tools = self.build_child_tools(&profile);
         let available: Vec<String> = child_tools.iter().map(|t| t.name().to_string()).collect();
         if let Some(missing) = launch.tools.iter().find(|t| !available.contains(t)) {
-            return Err(SpawnError::Refused(format!(
-                "`{id}` cannot be resumed: its tool `{missing}` is no longer available."
-            )));
+            return Err(format!(
+                "`{id}` cannot be woken: required tool `{missing}` is no longer available."
+            ));
         }
-        let skills = self.profile_skills(&profile, &ctx.extensions)?;
-        for was in &launch.skills {
-            let same = skills
-                .iter()
-                .any(|a| a.name == was.name && Some(&a.revision) == was.revision.as_ref());
-            if !same {
-                return Err(SpawnError::Refused(format!(
-                    "`{id}` cannot be resumed: its skill `{}` changed or is no longer available.",
-                    was.name
-                )));
+        // Validate skills using live skill session when profile requires them.
+        let skills = if profile.skills.is_empty() {
+            Vec::new()
+        } else {
+            let Some(access) = &pc.skills else {
+                return Err(format!(
+                    "`{id}` cannot be woken: profile `{}` requires skills ({}), which are not available.",
+                    profile.name,
+                    profile.skills.join(", ")
+                ));
+            };
+            let mut out: Vec<bricks_skills::Activation> = Vec::new();
+            for name in &profile.skills {
+                let a = access.activate(name).map_err(|e| {
+                    format!("`{id}` cannot be woken: profile `{}`: {e}.", profile.name)
+                })?;
+                if !out.iter().any(|o| o.same_revision(&a.source, &a.revision)) {
+                    out.push(a);
+                }
             }
-        }
+            let total: usize = out.iter().map(|a| a.body.len()).sum();
+            if total > self.settings.skills_max_bytes {
+                return Err(format!(
+                    "`{id}` cannot be woken: profile `{}` skills total {total} bytes, over limit ({}).",
+                    profile.name, self.settings.skills_max_bytes
+                ));
+            }
+            out
+        };
+        // Stopped, failed or lost before its first turn was stored: it starts
+        // its mission, with the message that wakes it.
+        let ran = rec.result.as_ref().is_some_and(|r| r.transcript.is_some());
         let history = self
             .stored_history(id)
-            .map_err(|e| SpawnError::Refused(format!("`{id}` cannot be resumed: {e}.")))?;
-        // Its worktree, when it still exists; a new one only when it never
-        // produced changes (nothing to lose). Changes applied or discarded
-        // are never brought back.
-        let iso = if launch.isolation == "worktree" {
-            Isolation::Worktree
+            .and_then(|h| match h {
+                None if ran => Err(format!("the transcript of `{id}` is missing")),
+                h => Ok(h),
+            })
+            .map_err(|e| format!("`{id}` cannot be woken: {e}."))?;
+        let ws = if launch.isolation == "worktree" {
+            WorkspaceMode::Share
         } else {
-            Isolation::Shared
+            WorkspaceMode::Inherit
         };
-        let worktree = match (iso, self.runtime.workspaces.worktree(id)) {
-            (Isolation::Worktree, Some(w)) if w.state != "removed" && w.cwd.is_dir() => {
-                Some((w.cwd.clone(), Some(w.branch.clone())))
-            }
-            (Isolation::Worktree, _)
-                if rec.result.as_ref().is_some_and(|r| r.changeset.is_some()) =>
-            {
-                return Err(SpawnError::Refused(format!(
-                    "`{id}` cannot be resumed: its changes were applied or discarded and its \
-                     worktree is gone."
-                )));
+        let worktree = match (ws, self.runtime.workspaces.worktree(id)) {
+            (WorkspaceMode::Share, Some(w)) if w.state == "active" && w.cwd.is_dir() => {
+                Some((w.cwd.clone(), Some(w.base_ref.clone())))
             }
             _ => None,
         };
-        let snapshot = if iso == Isolation::Worktree && worktree.is_none() {
+        let snapshot = if ws == WorkspaceMode::Share && worktree.is_none() {
             Some(
                 self.runtime
                     .workspaces
-                    .snapshot(&ctx.working_dir)
+                    .snapshot(&pc.working_dir)
                     .await
                     .map(Arc::new),
             )
         } else {
             None
         };
-
-        let (execution, cancel) = self.runtime.begin_resume(id, viewer).map_err(|e| {
-            SpawnError::Refused(match e {
-                super::runtime::ResumeRefusal::Busy => {
-                    format!("`{id}` is already being resumed.")
-                }
-                super::runtime::ResumeRefusal::NotEnded(s) => {
-                    format!("`{id}` is still {}: send it a message instead.", s.as_str())
-                }
-                _ => format!("no sub-agent `{id}` in your scope."),
-            })
-        })?;
-        // The new execution belongs to the run that resumed it (its usage,
-        // its cancellation with that run's session).
-        let mut info = rec.info.clone();
-        if let Some(parent) = ctx.extensions.get::<AgentIdentity>() {
-            info.root_run_id = parent.root_run_id.clone();
-        }
-        info.tool_call_id = ctx
-            .extensions
-            .get::<bricks_tools::CurrentToolCall>()
-            .map(|c| c.0.clone());
-        self.runtime.update_launch(&info, None);
-        let pc = parent_ctx(ctx, info.depth.saturating_sub(1));
-        self.set_state(
-            &pc.sink,
-            id,
-            InstanceState::Queued,
-            Some("resumed: waiting for a free slot".into()),
-        );
         let resolved = Resolved {
             model: rec.info.model.clone(),
             reasoning: rec.info.reasoning.clone(),
             warnings: Vec::new(),
         };
-        let p = Prepared {
+        let prepared = Prepared {
             req: AgentSpawnRequest {
-                prompt: prompt.to_string(),
+                task: if history.is_some() {
+                    String::new()
+                } else {
+                    launch.task
+                },
                 ..Default::default()
             },
             profile,
             resolved,
-            background: true,
-            isolation: iso,
-            fork: false,
+            workspace: ws,
             skills,
         };
-        let this = Arc::clone(self);
-        let reasoning = launch.reasoning.clone();
-        let start = ChildStart {
-            execution,
-            history: Some(history),
-            worktree,
+        Ok((prepared, ws, worktree, snapshot, history, launch.reasoning))
+    }
+
+    /// Wake an `idle` sub-agent (or coalesce into an in-flight wake / running
+    /// turn) with `msg` and `origin`. Returns a clear error if `id` is killed
+    /// or its launch profile/tools/transcript are unavailable.
+    pub async fn wake_with_message(
+        self: &Arc<Self>,
+        id: &str,
+        msg: super::messagent::AgentMessage,
+        origin: TurnOrigin,
+    ) -> Result<(), String> {
+        let claim = self
+            .runtime
+            .claim_wake(id, msg, origin)
+            .map_err(|e| e.describe(id))?;
+        let Some(claim) = claim else {
+            // Delivered to running turn or coalesced into an in-flight wake!
+            return Ok(());
         };
-        let child_info = info.clone();
+        self.execute_wake_claim(claim).await
+    }
+
+    /// Drain messages left in `agent_inbox[id]` (e.g. arrived right during
+    /// teardown) and start a follow-up turn.
+    async fn wake_from_inbox_inner(self: &Arc<Self>, id: &str) {
+        if let Some(claim) = self.runtime.claim_wake_from_inbox(id) {
+            let _ = self.execute_wake_claim(claim).await;
+        }
+    }
+
+    async fn execute_wake_claim(
+        self: &Arc<Self>,
+        mut claim: super::runtime::WakeClaim,
+    ) -> Result<(), String> {
+        let id = claim.id.clone();
+        let Some(rec) = self.runtime.record(&id) else {
+            self.runtime.abort_wake(&mut claim);
+            return Err(format!("no sub-agent `{id}` in this team"));
+        };
+        if rec.state == InstanceState::Killed {
+            self.runtime.abort_wake(&mut claim);
+            return Err(format!("`{id}` is killed and cannot receive messages"));
+        }
+        let Some(pc) = self.session_ctx.lock().clone() else {
+            self.runtime.abort_wake(&mut claim);
+            return Err(format!(
+                "`{id}` cannot be woken: no live session context is available."
+            ));
+        };
+        let (prepared, ws, worktree, snapshot, history, reasoning) =
+            match self.prepare_wake(&id, &rec, &pc).await {
+                Ok(ok) => ok,
+                Err(e) => {
+                    self.runtime.abort_wake(&mut claim);
+                    return Err(e);
+                }
+            };
+        let start = match self.runtime.commit_wake(&mut claim) {
+            Ok(s) => s,
+            Err(e) => {
+                self.runtime.abort_wake(&mut claim);
+                return Err(e.describe(&id));
+            }
+        };
+        let info = rec.info;
+        let this = Arc::clone(self);
+        let child_start = ChildStart {
+            execution: start.execution,
+            history,
+            worktree,
+            initial_messages: start.messages,
+        };
+        let cancel = start.cancel;
         let handle = tokio::spawn(async move {
             let _ = this
-                .run_one(p, child_info, iso, reasoning, snapshot, pc, cancel, start)
+                .run_one(
+                    prepared,
+                    info,
+                    ws,
+                    reasoning,
+                    snapshot,
+                    pc,
+                    cancel,
+                    child_start,
+                )
                 .await;
         });
-        self.runtime.attach_task(id, handle);
-        Ok(info)
+        self.runtime.attach_task(&id, handle);
+        Ok(())
     }
 
     /// One child, from its workspace to its terminal state.
@@ -1721,7 +1490,7 @@ impl AgentSpawner {
         self: Arc<Self>,
         p: Prepared,
         mut info: SpawnInfo,
-        iso: Isolation,
+        ws: WorkspaceMode,
         reasoning: Option<String>,
         snapshot: Option<Result<Arc<super::workspace::Snapshot>, super::workspace::WsError>>,
         pc: ParentCtx,
@@ -1732,51 +1501,52 @@ impl AgentSpawner {
         let id = info.agent_id.clone();
         let sink = pc.sink.clone();
         let execution = start.execution;
-        let fail = |this: &Self, info: &SpawnInfo, status: &str, err: String| -> AgentResult {
-            let mut r = this.finish_without_run(info, &p.resolved, status, Some(err), started);
+        let fail = |this: &Arc<Self>,
+                    info: &SpawnInfo,
+                    outcome: LastOutcome,
+                    err: String|
+         -> AgentResult {
+            let mut r = this.finish_without_run(
+                info,
+                &p.resolved,
+                outcome.as_str(),
+                Some(err.clone()),
+                started,
+            );
             r.execution = execution;
-            let state = if status == "cancelled" {
-                InstanceState::Cancelled
-            } else {
-                InstanceState::Failed
-            };
-            this.set_state(&sink, &info.agent_id, state, r.error.clone());
-            // The result first, then the totals it completes.
-            this.emit(&sink, SubAgentEvent::Finished(Box::new(r.clone())));
-            this.runtime.finish(&info.agent_id, r.clone());
+            let more = this
+                .runtime
+                .finish_turn(&info.agent_id, r.clone(), outcome, Some(err));
+            if more && let Some(waker) = this.runtime.waker() {
+                let wake_id = info.agent_id.clone();
+                tokio::spawn(async move {
+                    waker.wake_from_inbox(&wake_id).await;
+                });
+            }
             r
         };
 
-        // Workspace: a resumed child keeps its worktree when it still exists.
+        // Workspace: a woken child keeps its worktree when it still exists.
         let mut cwd = pc.working_dir.clone();
         if let Some((dir, branch)) = &start.worktree {
             cwd = dir.clone();
             info.branch = branch.clone();
             info.workspace = dir.display().to_string();
-        } else if iso == Isolation::Worktree {
-            self.set_state(
-                &sink,
-                &id,
-                InstanceState::Created,
-                Some("preparing its worktree".into()),
-            );
+        } else if ws == WorkspaceMode::Share {
+            self.runtime
+                .set_running_reason(&id, Some("preparing its worktree".into()));
             let snap = match snapshot {
                 Some(Ok(s)) => s,
-                Some(Err(e)) => return fail(&self, &info, "failed", e.to_string()),
-                None => return fail(&self, &info, "failed", "no snapshot".into()),
+                Some(Err(e)) => return fail(&self, &info, LastOutcome::Failed, e.to_string()),
+                None => return fail(&self, &info, LastOutcome::Failed, "no snapshot".into()),
             };
-            match self
-                .runtime
-                .workspaces
-                .create(&snap, &info.root_run_id, &id)
-                .await
-            {
+            match self.runtime.workspaces.create(&snap, &id).await {
                 Ok(wt) => {
                     cwd = wt.cwd.clone();
-                    info.branch = Some(wt.branch.clone());
+                    info.branch = Some(wt.base_ref.clone());
                     info.workspace = wt.cwd.display().to_string();
                 }
-                Err(e) => return fail(&self, &info, "failed", e.to_string()),
+                Err(e) => return fail(&self, &info, LastOutcome::Failed, e.to_string()),
             }
         }
         if cancel.is_cancelled() {
@@ -1785,10 +1555,10 @@ impl AgentSpawner {
                     fail(
                         &self,
                         &info,
-                        "cancelled",
+                        LastOutcome::Interrupted,
                         "cancelled before starting".into(),
                     ),
-                    iso,
+                    ws,
                 )
                 .await;
         }
@@ -1801,23 +1571,21 @@ impl AgentSpawner {
             Ok(pr) => pr,
             Err(e) => {
                 return self
-                    .close_isolated(fail(&self, &info, "failed", e), iso)
+                    .close_isolated(fail(&self, &info, LastOutcome::Failed, e), ws)
                     .await;
             }
         };
 
-        // A slot (queued when none is free).
-        let s2 = sink.clone();
+        // A slot (waiting while `running` when none is free). Held only for
+        // the duration of this turn; dropped BEFORE transitioning to `idle`.
         let id2 = id.clone();
-        let this2 = Arc::clone(&self);
+        let rt2 = Arc::clone(&self.runtime);
         let permit = match self
             .runtime
             .scheduler
             .acquire(&cancel, move || {
-                this2.set_state(
-                    &s2,
+                rt2.set_running_reason(
                     &id2,
-                    InstanceState::Queued,
                     Some("waiting for a free slot ([agents] max_concurrent)".into()),
                 );
             })
@@ -1827,27 +1595,26 @@ impl AgentSpawner {
             Err(super::runtime::AdmissionError::Cancelled) => {
                 return self
                     .close_isolated(
-                        fail(&self, &info, "cancelled", "cancelled while queued".into()),
-                        iso,
+                        fail(
+                            &self,
+                            &info,
+                            LastOutcome::Interrupted,
+                            "cancelled while waiting for a slot".into(),
+                        ),
+                        ws,
                     )
                     .await;
             }
             Err(e) => {
                 return self
-                    .close_isolated(fail(&self, &info, "failed", e.to_string()), iso)
+                    .close_isolated(fail(&self, &info, LastOutcome::Failed, e.to_string()), ws)
                     .await;
             }
         };
 
-        let lease = super::runtime::ActivityLease::new(
-            Arc::clone(&self.runtime.scheduler),
-            permit,
-            cancel.clone(),
-        );
-        self.set_state(&sink, &id, InstanceState::Starting, None);
+        self.runtime.set_running_reason(&id, None);
 
-        let applied_reasoning = reasoning.clone();
-        let (child, skills, tool_names) = match self
+        let (child, skills) = match self
             .build_child(
                 &info,
                 &p.profile,
@@ -1857,18 +1624,16 @@ impl AgentSpawner {
                 provider,
                 &pc,
                 &cwd,
-                iso,
                 &cancel,
-                Arc::clone(&lease),
                 start.history.clone(),
             )
             .await
         {
             Ok(c) => c,
             Err(e) => {
-                lease.release().await;
+                drop(permit);
                 return self
-                    .close_isolated(fail(&self, &info, "failed", e), iso)
+                    .close_isolated(fail(&self, &info, LastOutcome::Failed, e), ws)
                     .await;
             }
         };
@@ -1885,91 +1650,59 @@ impl AgentSpawner {
             );
         }
         info.skills = skills;
-        // What `status` and a later resume read: the real workspace, branch,
-        // skills, and the launch as it ran (kept from the first execution).
-        let launch = (execution == 1).then(|| LaunchRecord {
-            profile: p.profile.name.clone(),
-            profile_source: p.profile.source.label.clone(),
-            profile_revision: p.profile.source.revision.clone(),
-            model: p.resolved.model.applied.clone(),
-            reasoning: applied_reasoning,
-            tools: tool_names,
-            skills: info.skills.clone(),
-            isolation: info.isolation.clone(),
-            workspace: info.workspace.clone(),
-            branch: info.branch.clone(),
-            permissions: format!(
-                "parent policy, scoped to {} ({})",
-                p.profile.name,
-                p.profile.permissions.as_str()
-            ),
-        });
-        self.runtime.update_launch(&info, launch);
+        // What `list` and `inspect` read: the real workspace, branch, skills.
+        self.runtime.update_launch(&info, None);
 
-        let prompt = match p.req.context.as_deref().filter(|c| !subagent::is_blank(c)) {
-            Some(c) => format!(
-                "{}\n\n## Context given by the parent agent\n\n{}",
-                p.req.prompt.trim(),
-                c.trim()
-            ),
-            None => p.req.prompt.trim().to_string(),
-        };
+        let prompt = p.req.task.trim().to_string();
         let mut r = self
             .run_child(
                 child,
                 prompt,
+                &start.initial_messages,
                 &info,
                 &p.resolved,
                 sink.clone(),
-                cancel.clone(),
                 started,
                 execution,
             )
             .await;
         r.skills = info.skills.clone();
         r.execution = execution;
-        lease.release().await;
+        // Release execution slot BEFORE transitioning to `idle`.
+        drop(permit);
 
-        // The work of an isolated child: a ChangeSet (or nothing).
-        if iso == Isolation::Worktree {
-            match self
-                .runtime
-                .workspaces
-                .finalize(&id, &p.req.prompt, r.commands.clone())
-                .await
-            {
-                Ok(Some(cs)) => {
-                    r.changeset = Some(cs.id.clone());
-                    r.files_changed = cs.files.iter().map(|f| f.path.clone()).collect();
-                    self.emit(&sink, SubAgentEvent::ChangesReady(Box::new(cs)));
+        // Living worktree: stays alive until `kill`; report changed files
+        // since the current starting point ref.
+        if ws == WorkspaceMode::Share {
+            match self.runtime.workspaces.changed_files(&id).await {
+                Ok(files) => {
+                    r.files_changed = files.into_iter().map(|f| f.path).collect();
                 }
-                Ok(None) => {}
                 Err(e) => r
                     .warnings
-                    .push(format!("changes of {id} not collected: {e}")),
+                    .push(format!("changes of {id} could not be listed: {e}")),
             }
         }
-        let state = match r.status.as_str() {
-            "completed" => InstanceState::Completed,
-            "incomplete" => InstanceState::Incomplete,
-            "cancelled" => InstanceState::Cancelled,
-            _ => InstanceState::Failed,
+        let outcome = match r.status.as_str() {
+            "completed" => LastOutcome::Completed,
+            "incomplete" => LastOutcome::Incomplete,
+            "cancelled" | "interrupted" => LastOutcome::Interrupted,
+            _ => LastOutcome::Failed,
         };
-        self.set_state(&sink, &id, state, r.error.clone());
-        self.emit(&sink, SubAgentEvent::Finished(Box::new(r.clone())));
-        self.runtime.finish(&id, r.clone());
+        let more_inbox = self
+            .runtime
+            .finish_turn(&id, r.clone(), outcome, r.error.clone());
+        if more_inbox && let Some(waker) = self.runtime.waker() {
+            let wake_id = id.clone();
+            tokio::spawn(async move {
+                waker.wake_from_inbox(&wake_id).await;
+            });
+        }
         r
     }
 
-    /// After a failure, an isolated child's untouched worktree goes away.
-    async fn close_isolated(&self, r: AgentResult, iso: Isolation) -> AgentResult {
-        if iso == Isolation::Worktree && self.runtime.workspaces.worktree(&r.agent_id).is_some() {
-            let _ = self
-                .runtime
-                .workspaces
-                .finalize(&r.agent_id, "", Vec::new())
-                .await;
-        }
+    /// Living worktrees stay alive until `kill`.
+    async fn close_isolated(&self, r: AgentResult, _ws: WorkspaceMode) -> AgentResult {
         r
     }
 
@@ -1978,15 +1711,14 @@ impl AgentSpawner {
         &self,
         child: Arc<Agent>,
         prompt: String,
+        initial_messages: &[super::messagent::AgentMessage],
         info: &SpawnInfo,
         resolved: &Resolved,
         sink: Option<SubAgentSink>,
-        cancel: CancellationToken,
         started: Instant,
         execution: u32,
     ) -> AgentResult {
         let agent_id = info.agent_id.clone();
-        self.set_state(&sink, &agent_id, InstanceState::Running, None);
         let (tx, rx) = tokio::sync::mpsc::channel::<AgentEvent>(256);
         // Writes of a child in the session's workspace are changes of that
         // workspace; a worktree's count only once applied (its ChangeSet).
@@ -1997,45 +1729,23 @@ impl AgentSpawner {
             shared,
             Arc::clone(&self.runtime),
             sink.clone(),
+            self.turn_saver(&agent_id, &child),
         ));
-        let cancel_watch = {
-            let token = cancel.clone();
-            let rt = Arc::clone(&self.runtime);
-            let s = sink.clone();
-            let id = agent_id.clone();
-            tokio::spawn(async move {
-                token.cancelled().await;
-                if rt.set_state(
-                    &id,
-                    InstanceState::Cancelling,
-                    Some("cancellation requested".into()),
-                ) {
-                    let ev = SubAgentEvent::State {
-                        agent_id: id.clone(),
-                        state: InstanceState::Cancelling,
-                        reason: Some("cancellation requested".into()),
-                        execution: rt.execution(&id).unwrap_or(1),
-                    };
-                    if rt.has_session_sink() {
-                        rt.emit(AgentEvent::SubAgent(ev));
-                    } else if let Some(s) = &s {
-                        (s.0)(AgentEvent::SubAgent(ev));
-                    }
-                }
-            })
-        };
-        let input = crate::UserInput::text(prompt);
-        // Its message queue, reachable by its identity while it runs:
-        // Messagent delivers there, at the next
-        // model request (never between a tool call and its result).
+        let input = (!prompt.is_empty()).then(|| crate::UserInput::text(prompt));
+        // Its message queue, reachable by its name while it runs:
+        // Messagent delivers there, at the next model request (never between
+        // a tool call and its result).
         let run_cancel = child.begin_run();
         let controls = Arc::new(crate::events::StreamControls::new(run_cancel.clone()));
+        for msg in initial_messages {
+            let _ = controls.try_inject_agent_message(msg.clone(), false);
+        }
         self.runtime
             .set_controls(&agent_id, execution, Some(Arc::clone(&controls)));
         let policy = Arc::clone(&child.permission_policy);
         let result = crate::runner::run_prepared_controlled(
             &child,
-            Some(&input),
+            input.as_ref(),
             tx,
             run_cancel,
             Some(Arc::clone(&controls)),
@@ -2044,17 +1754,15 @@ impl AgentSpawner {
         .await;
         controls.finish();
         self.runtime.set_controls(&agent_id, execution, None);
-        cancel_watch.abort();
         let partial = subagent::partial_text(&child);
         // What it spent, also when it failed or was cancelled.
         let spent = child.usage();
-        let transcript = self.store_transcript(&agent_id, &child);
-        // Its jobs end with it (the session agent's live with the session).
-        if let Some(j) = child.extensions.get::<bricks_tools::jobs::JobsHandle>() {
-            j.0.stop_owned_by(&agent_id).await;
-        }
-        // Close the child's shell and jobs, then let go of it: its event
-        // stream ends with it.
+        let transcript = self
+            .artifacts_dir
+            .as_deref()
+            .and_then(|dir| store_transcript(dir, &self.transcripts, &agent_id, &child));
+        // NOTE: Do NOT stop background jobs here! `stop` leaves background jobs
+        // running; only `AgentRuntime::kill` stops jobs owned by this sub-agent.
         child.close().await;
         drop(child);
         let files = forward.await.unwrap_or_default();
@@ -2080,14 +1788,11 @@ impl AgentSpawner {
         provider: Box<dyn bricks_provider::Provider>,
         pc: &ParentCtx,
         cwd: &Path,
-        _iso: Isolation,
         cancel: &CancellationToken,
-        lease: Arc<super::runtime::ActivityLease>,
         history: Option<Vec<bricks_types::Message>>,
-    ) -> Result<(Arc<Agent>, Vec<SkillLoad>, Vec<String>), String> {
+    ) -> Result<(Arc<Agent>, Vec<SkillLoad>), String> {
         // The parent's tools (rebuilt) and delegation tools of this runtime.
-        let child_depth = info.depth;
-        let tools = self.build_child_tools(profile, child_depth);
+        let tools = self.build_child_tools(profile);
         let (memory_access, child_memory) =
             self.resolve_child_memory(profile, pc.long_term_memory.as_ref());
         let parent_memory_paths = pc
@@ -2095,8 +1800,7 @@ impl AgentSpawner {
             .as_ref()
             .map(|m| m.paths())
             .unwrap_or_default();
-        let names: Vec<String> = tools.iter().map(|t| t.name().to_string()).collect();
-        let ext = subagent::child_extensions(pc.depth);
+        let ext = subagent::child_extensions();
         // Services: the web context. The shell is the child's.
         if let Some(w) = &pc.web {
             ext.insert(w.clone());
@@ -2112,14 +1816,10 @@ impl AgentSpawner {
             parent_id: info.parent_id.clone(),
             root_run_id: info.root_run_id.clone(),
         });
-        ext.insert(super::runtime::LeaseHandle(lease));
         if let Some(j) = &pc.jobs {
             ext.insert(j.clone());
         }
         ext.insert(super::runtime::RuntimeHandle(Arc::clone(&self.runtime)));
-        if child_depth < self.settings.max_depth {
-            ext.insert(SpawnerHandle(Arc::clone(self)));
-        }
         // The profile's skills, as validated before the launch: whole, in
         // the system prompt (where compaction never removes them).
         // Assembled for each of its requests, from its own tools, model,
@@ -2185,57 +1885,49 @@ impl AgentSpawner {
             b = b.tool_lender(Arc::new(ProfileFilteredLender {
                 inner: Arc::clone(lender),
                 policy: profile.tools.clone(),
-                allow_browser_delegation: child_depth < self.settings.max_depth,
             }));
         }
         let agent = Arc::new(
             b.build()
                 .map_err(|e| format!("cannot build the sub-agent: {e}"))?,
         );
-        let weak = Arc::downgrade(&agent);
-        agent.extensions.insert(ParentHistory(Arc::new(move || {
-            weak.upgrade().map(|a| a.messages()).unwrap_or_default()
-        })));
         if let Some(m) = &pc.mcp_manager {
             agent.adopt_mcp(Arc::clone(m)).await;
         }
-        Ok((agent, skills, names))
+        Ok((agent, skills))
     }
 
-    /// The child's conversation as it continues (`<id>.json`, the active
-    /// history a resume starts from) and complete (`<id>.history.json`, the
-    /// raw history, never shortened). Written atomically.
-    fn store_transcript(&self, id: &str, child: &Agent) -> Option<String> {
-        let dir = self.artifacts_dir.as_ref()?;
-        std::fs::create_dir_all(dir).ok()?;
-        let write = |name: String, body: Vec<u8>| -> Option<()> {
-            let path = dir.join(&name);
-            let tmp = dir.join(format!("{name}.tmp"));
-            std::fs::write(&tmp, body).ok()?;
-            std::fs::rename(&tmp, &path).ok()
-        };
-        write(
-            format!("{id}.history.json"),
-            serde_json::to_vec_pretty(&child.raw_history()).ok()?,
-        );
-        write(
-            format!("{id}.json"),
-            serde_json::to_vec_pretty(&child.messages()).ok()?,
-        )?;
-        Some(dir.join(format!("{id}.json")).display().to_string())
+    /// Stores the child's conversation after each of its responses, so a crash
+    /// of Bricks loses the current step at most.
+    fn turn_saver(&self, id: &str, child: &Arc<Agent>) -> impl Fn() + Send + 'static {
+        let (dir, lock) = (self.artifacts_dir.clone(), Arc::clone(&self.transcripts));
+        let (id, child) = (id.to_string(), Arc::downgrade(child));
+        move || {
+            if let (Some(dir), Some(child)) = (&dir, child.upgrade()) {
+                store_transcript(dir, &lock, &id, &child);
+            }
+        }
     }
 
-    /// The active history a resume continues, as stored at the end of the
-    /// last execution.
-    fn stored_history(&self, id: &str) -> Result<Vec<bricks_types::Message>, String> {
+    /// The history a wake continues; `None` when no turn was stored. Tool calls
+    /// a crash left without a result are answered as interrupted.
+    fn stored_history(&self, id: &str) -> Result<Option<Vec<bricks_types::Message>>, String> {
         let dir = self
             .artifacts_dir
             .as_ref()
             .ok_or("this session keeps no sub-agent transcripts")?;
-        let text = std::fs::read(dir.join(format!("{id}.json")))
-            .map_err(|_| format!("the transcript of `{id}` is missing"))?;
-        serde_json::from_slice(&text)
-            .map_err(|e| format!("the transcript of `{id}` is unreadable: {e}"))
+        let text = match std::fs::read(dir.join(format!("{id}.json"))) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("the transcript of `{id}` cannot be read: {e}")),
+        };
+        let mut history: Vec<bricks_types::Message> = serde_json::from_slice(&text)
+            .map_err(|e| format!("the transcript of `{id}` is unreadable: {e}"))?;
+        history.extend(crate::runner::interrupted_results(
+            &history,
+            "interrupted by the end of Bricks",
+        ));
+        Ok(Some(history))
     }
 
     fn finish_without_run(
@@ -2303,7 +1995,6 @@ impl AgentSpawner {
                 .then(|| resolved.reasoning.applied.clone()),
             workspace: info.workspace.clone(),
             transcript,
-            changeset: None,
             branch: info.branch.clone(),
             skills: info.skills.clone(),
             execution: 1,
@@ -2437,12 +2128,6 @@ pub fn render_result(r: &AgentResult) -> String {
     for w in &r.warnings {
         out.push_str(&format!("\nWarning: {w}"));
     }
-    if let Some(cs) = &r.changeset {
-        out.push_str(&format!(
-            "\nChangeSet {cs}: not applied. Review it (inspect_changes, check_changes), then \
-             apply_changes."
-        ));
-    }
     if let Some(t) = &r.transcript {
         out.push_str(&format!("\nTranscript: {t}"));
     }
@@ -2477,34 +2162,53 @@ impl AgentSpawner {
     fn build_child_tools(
         self: &Arc<Self>,
         profile: &AgentProfile,
-        child_depth: u32,
     ) -> Vec<Box<dyn bricks_tools::Tool>> {
         let mut tools = subagent::child_tools((self.tools)(), &[]);
-        if child_depth < self.settings.max_depth {
-            if profile.allows_tool("Agent") {
-                tools.push(Box::new(super::tool::NativeAgentTool::new(Arc::clone(
-                    self,
-                ))));
-            }
-            if profile.allows_tool("Managent") {
-                tools.push(Box::new(super::tool::ManagentTool::new(Arc::clone(self))));
-            }
-            if profile.allows_tool("Messagent") && !tools.iter().any(|t| t.name() == "Messagent") {
-                tools.push(Box::new(super::messagent::MessagentTool));
-            }
+        if profile.allows_tool("Messagent") && !tools.iter().any(|t| t.name() == "Messagent") {
+            tools.push(Box::new(super::messagent::MessagentTool));
         }
         tools.retain(|t| profile.allows_tool(t.name()));
         tools
     }
 }
 
+/// The child's conversation as it continues (`<id>.json`, the active history a
+/// wake starts from) and complete (`<id>.history.json`, the raw history, never
+/// shortened). Each file is written atomically, one writer at a time.
+fn store_transcript(
+    dir: &Path,
+    lock: &parking_lot::Mutex<()>,
+    id: &str,
+    child: &Agent,
+) -> Option<String> {
+    let _one_writer = lock.lock();
+    std::fs::create_dir_all(dir).ok()?;
+    let write = |name: String, body: Vec<u8>| -> Option<()> {
+        let path = dir.join(&name);
+        let tmp = dir.join(format!("{name}.tmp"));
+        std::fs::write(&tmp, body).ok()?;
+        std::fs::rename(&tmp, &path).ok()
+    };
+    write(
+        format!("{id}.history.json"),
+        serde_json::to_vec_pretty(&child.raw_history()).ok()?,
+    );
+    write(
+        format!("{id}.json"),
+        serde_json::to_vec_pretty(&child.messages()).ok()?,
+    )?;
+    Some(dir.join(format!("{id}.json")).display().to_string())
+}
+
 /// Forward a child agent's stream events as `SubAgentEvent`s immediately.
+/// `turn_done` is called after each response of the model.
 async fn forward_child_events(
     mut rx: tokio::sync::mpsc::Receiver<AgentEvent>,
     agent_id: String,
     shared: bool,
     rt: Arc<super::runtime::AgentRuntime>,
     sink: Option<SubAgentSink>,
+    turn_done: impl Fn(),
 ) -> Vec<String> {
     let mut files: Vec<String> = Vec::new();
     let send = |e: SubAgentEvent| {
@@ -2516,6 +2220,17 @@ async fn forward_child_events(
     };
     while let Some(ev) = rx.recv().await {
         let out = match ev {
+            AgentEvent::TurnComplete { .. } => {
+                turn_done();
+                None
+            }
+            AgentEvent::AgentMessage { sender, text, .. } if sender != "user" => {
+                Some(SubAgentEvent::Message {
+                    agent_id: agent_id.clone(),
+                    sender,
+                    text,
+                })
+            }
             AgentEvent::TextDelta(text) => Some(SubAgentEvent::TextDelta {
                 agent_id: agent_id.clone(),
                 text,
@@ -2603,7 +2318,6 @@ async fn forward_child_events(
                     agent_id: agent_id.clone(),
                     tool_call_id,
                     tool,
-                    changeset_id: None,
                     files: f
                         .iter()
                         .map(crate::control::WrittenFile::from_change)
@@ -2655,143 +2369,124 @@ mod tests {
         }
     }
 
-    fn prof(model: ModelPref, effort: Option<&str>) -> AgentProfile {
+    fn prof(effort: Option<&str>) -> AgentProfile {
         let mut p = (*neutral_profile()).clone();
         p.name = "x".into();
-        p.model = model;
         p.effort = effort.map(String::from);
         p
     }
 
     #[test]
-    fn precedence_request_profile_parent() {
-        let s = DelegationSettings::default();
-        let p = prof(ModelPref::Explicit("p/custom".into()), Some("high"));
+    fn model_always_inherits_parent_and_effort_follows_request_profile_parent() {
+        let p = prof(Some("high"));
         let r = resolve(
             &AgentSpawnRequest::default(),
             &p,
             &parent(Some("deep")),
             &models(),
-            &s,
         )
         .unwrap();
-        assert_eq!(r.model.applied, "p/custom");
-        assert_eq!(r.reasoning.applied, "high");
-        let req = AgentSpawnRequest {
-            model: Some("inherit".into()),
-            ..Default::default()
-        };
-        let r = resolve(&req, &p, &parent(Some("deep")), &models(), &s).unwrap();
         assert_eq!(r.model.applied, "p/fast");
         // The profile's `high` is not a profile of p/fast: inherited `deep`.
         assert_eq!(r.reasoning.applied, "deep");
-        assert!(r.warnings[0].contains("does not have"));
-    }
+        assert!(r.warnings[0].contains("does not support"));
 
-    #[test]
-    fn custom_reasoning_ids_and_aliases() {
-        let mut s = DelegationSettings::default();
-        let p = prof(ModelPref::Inherit, Some("high"));
-        // No alias: the parent's compatible profile.
-        let r = resolve(
-            &AgentSpawnRequest::default(),
-            &p,
-            &parent(Some("quick")),
-            &models(),
-            &s,
-        )
-        .unwrap();
-        assert_eq!(r.reasoning.applied, "quick");
-        // With an explicit alias.
-        s.reasoning_aliases.insert("high".into(), "deep".into());
-        let r = resolve(
-            &AgentSpawnRequest::default(),
-            &p,
-            &parent(Some("quick")),
-            &models(),
-            &s,
-        )
-        .unwrap();
-        assert_eq!(r.reasoning.applied, "deep");
-        assert!(r.reasoning.reason.as_deref().unwrap().contains("alias"));
-        // A custom, non-English id is accepted as is.
         let req = AgentSpawnRequest {
-            model: Some("p/custom".into()),
             effort: Some("réfléchi".into()),
             ..Default::default()
         };
-        let r = resolve(&req, &p, &parent(None), &models(), &s).unwrap();
+        let custom_parent = ParentModel {
+            selection: "p/custom".into(),
+            reasoning: None,
+        };
+        let r = resolve(&req, &p, &custom_parent, &models()).unwrap();
+        assert_eq!(r.model.applied, "p/custom");
         assert_eq!(r.reasoning.applied, "réfléchi");
     }
 
     #[test]
-    fn inconsistent_explicit_overrides_are_refused() {
-        let s = DelegationSettings::default();
-        let p = prof(ModelPref::Inherit, None);
-        let bad_model = AgentSpawnRequest {
-            model: Some("q/unknown".into()),
-            ..Default::default()
-        };
-        let e = resolve(&bad_model, &p, &parent(None), &models(), &s).unwrap_err();
-        assert!(e.contains("not configured") && e.contains("p/fast"), "{e}");
+    fn unsupported_explicit_effort_is_refused_with_supported_list() {
+        let p = prof(None);
         let bad_reasoning = AgentSpawnRequest {
             effort: Some("high".into()),
             ..Default::default()
         };
-        let e = resolve(&bad_reasoning, &p, &parent(None), &models(), &s).unwrap_err();
-        assert!(e.contains("quick, deep"), "{e}");
+        let e = resolve(&bad_reasoning, &p, &parent(None), &models()).unwrap_err();
+        assert!(
+            e.contains("does not support effort `high`") && e.contains("quick, deep"),
+            "{e}"
+        );
         let invalid_effort = AgentSpawnRequest {
             effort: Some("very high".into()),
             ..Default::default()
         };
-        let e = resolve(&invalid_effort, &p, &parent(None), &models(), &s).unwrap_err();
+        let e = resolve(&invalid_effort, &p, &parent(None), &models()).unwrap_err();
         assert!(e.contains("effort"), "{e}");
     }
 
     #[test]
-    fn truncate_fork_history_removes_in_flight_and_unanswered_tool_uses() {
-        use bricks_types::{ContentBlock, Message};
+    fn validate_agent_name_enforces_format_and_reserved_names() {
+        for ok in ["a", "auth-tests", "worker-1", &"x".repeat(32)] {
+            assert_eq!(validate_agent_name(ok).unwrap(), ok);
+        }
+        for bad in [
+            "",
+            "Auth",
+            "has_underscore",
+            "has space",
+            "main",
+            "team",
+            "user",
+            &"x".repeat(33),
+        ] {
+            assert!(
+                validate_agent_name(bad).is_err(),
+                "expected err for `{bad}`"
+            );
+        }
+    }
 
-        let hist = vec![
-            Message::user("start"),
-            Message::assistant_blocks(vec![
-                ContentBlock::Text {
-                    text: "reading".into(),
-                },
-                ContentBlock::ToolUse {
-                    id: "t1".into(),
-                    name: "Read".into(),
-                    input: serde_json::json!({}),
-                },
-            ]),
-            Message::user_blocks(vec![ContentBlock::ToolResult {
-                tool_use_id: "t1".into(),
-                content: bricks_types::ToolResultContent::Text("ok".into()),
-                is_error: Some(false),
-            }]),
-            Message::assistant_blocks(vec![
-                ContentBlock::Text {
-                    text: "delegating".into(),
-                },
-                ContentBlock::ToolUse {
-                    id: "call_agent".into(),
-                    name: "Agent".into(),
-                    input: serde_json::json!({}),
-                },
-                ContentBlock::ToolUse {
-                    id: "call_other".into(),
-                    name: "Read".into(),
-                    input: serde_json::json!({}),
-                },
-            ]),
-        ];
-        let trimmed = truncate_fork_history(hist.clone(), Some("call_agent"));
-        assert_eq!(trimmed.len(), 3);
-        assert!(crate::compact::find_unanswered_tool_uses(&trimmed).is_empty());
+    #[test]
+    fn removed_spawn_request_fields_are_refused() {
+        for (field, val) in [
+            ("prompt", serde_json::json!("hi")),
+            ("description", serde_json::json!("lbl")),
+            ("model", serde_json::json!("p/fast")),
+            ("fork", serde_json::json!(true)),
+            ("context", serde_json::json!("extra")),
+            ("background", serde_json::json!(true)),
+            ("isolation", serde_json::json!("shared")),
+            ("reasoning", serde_json::json!("high")),
+        ] {
+            let mut obj = serde_json::json!({ "task": "do it" });
+            obj.as_object_mut().unwrap().insert(field.into(), val);
+            let err = serde_json::from_value::<AgentSpawnRequest>(obj).unwrap_err();
+            assert!(
+                err.to_string().contains("unknown field") && err.to_string().contains(field),
+                "{field}: {err}"
+            );
+        }
+    }
 
-        let trimmed_no_id = truncate_fork_history(hist, None);
-        assert_eq!(trimmed_no_id.len(), 3);
-        assert!(crate::compact::find_unanswered_tool_uses(&trimmed_no_id).is_empty());
+    #[test]
+    fn removed_delegation_settings_fields_are_refused() {
+        for (field, val) in [
+            ("auto_model", serde_json::json!("p/fast")),
+            ("reasoning_aliases", serde_json::json!({ "high": "deep" })),
+            ("max_context_chars", serde_json::json!(16000)),
+            ("max_depth", serde_json::json!(2)),
+            ("background_drain_secs", serde_json::json!(600)),
+            ("background_drain_ms", serde_json::json!(600000)),
+            ("admission_timeout_ms", serde_json::json!(60000)),
+        ] {
+            let mut obj = serde_json::json!({});
+            obj.as_object_mut().unwrap().insert(field.into(), val);
+            let err = serde_json::from_value::<DelegationSettings>(obj).unwrap_err();
+            assert!(
+                err.to_string().contains("unknown field") && err.to_string().contains(field),
+                "{field}: {err}"
+            );
+        }
     }
 
     /// A sub-agent's calls go through its parent's engine, read at each
@@ -2816,7 +2511,7 @@ mod tests {
             ));
             let child: Arc<dyn PermissionPolicy> = Arc::new(ChildPolicy {
                 inner: parent,
-                agent_id: "sub_0000".into(),
+                agent_id: "general-1".into(),
                 profile_name: "general".into(),
                 permissions: ProfilePermissions::Inherit,
             });
@@ -2895,7 +2590,7 @@ mod tests {
         // ReadOnly: allows Read, denies Write and Bash without asking.
         let ro = ChildPolicy {
             inner: Arc::clone(&engine),
-            agent_id: "sub_0000".into(),
+            agent_id: "ro-1".into(),
             profile_name: "ro".into(),
             permissions: ProfilePermissions::ReadOnly,
         };
@@ -2917,7 +2612,7 @@ mod tests {
         // Ask: local Read does not ask; Write asks the approver.
         let ask = ChildPolicy {
             inner: Arc::clone(&engine),
-            agent_id: "sub_0001".into(),
+            agent_id: "ask-1".into(),
             profile_name: "ask_prof".into(),
             permissions: ProfilePermissions::Ask,
         };
@@ -2950,8 +2645,8 @@ mod tests {
     #[test]
     fn resolve_child_memory_respects_profile_and_setting() {
         use super::super::profile::{
-            AgentProfile, Isolation, MemoryAccess, ModelPref, ProfilePermissions, ProfileScope,
-            ProfileSource, ToolPolicy,
+            AgentProfile, MemoryAccess, ProfilePermissions, ProfileScope, ProfileSource,
+            ToolPolicy, WorkspaceMode,
         };
         use bricks_memory::{LongTermMemory, MemoryPaths, RecalledContext};
 
@@ -2975,9 +2670,8 @@ mod tests {
             description: "d".into(),
             tools: ToolPolicy::Inherit,
             permissions: ProfilePermissions::Inherit,
-            model: ModelPref::Inherit,
             effort: None,
-            isolation: Isolation::Shared,
+            workspace: WorkspaceMode::Inherit,
             memory,
             skills: Vec::new(),
             instructions: String::new(),
@@ -3042,10 +2736,8 @@ mod tests {
         let rt = super::super::runtime::AgentRuntime::new(
             super::super::runtime::Limits {
                 max_concurrent: 2,
-                max_depth: 2,
                 max_queued: 10,
                 admission_timeout: Some(std::time::Duration::from_secs(1)),
-                background_drain: std::time::Duration::from_secs(1),
             },
             ws,
             None,
@@ -3065,6 +2757,7 @@ mod tests {
             false,
             rt,
             Some(sink),
+            || {},
         ));
 
         tx.send(AgentEvent::ThinkingDelta("plan ".into()))
@@ -3189,11 +2882,10 @@ mod tests {
             tools.into_iter().map(|t| t.name().to_string()).collect()
         };
 
-        // Allow: exposes explicitly allowed tools including `Browser`.
+        // Allow: exposes explicitly allowed tools including `Browser`, never `browser_use`.
         let allow_lender = ProfileFilteredLender {
             inner: Arc::clone(&inner),
             policy: ToolPolicy::Allow(vec!["Browser".into(), "Read".into(), "mcp__*".into()]),
-            allow_browser_delegation: true,
         };
         assert_eq!(
             names_of(allow_lender.tools()),
@@ -3204,43 +2896,27 @@ mod tests {
             vec![("demo".into(), "Use demo carefully.".into())]
         );
 
-        // Deny: filters out denied tools and hides direct `Browser`.
+        // Deny: filters out denied tools, hides direct `Browser`, and always withholds `browser_use`.
         let deny_lender = ProfileFilteredLender {
             inner: Arc::clone(&inner),
             policy: ToolPolicy::Deny(vec!["ExtraActive".into()]),
-            allow_browser_delegation: true,
         };
-        assert_eq!(
-            names_of(deny_lender.tools()),
-            vec!["browser_use", "mcp__demo__ping"]
-        );
+        assert_eq!(names_of(deny_lender.tools()), vec!["mcp__demo__ping"]);
 
-        // Inherit: passes through active tools except direct `Browser`.
+        // Inherit: passes through active tools except direct `Browser` and `browser_use`.
         let inherit_lender = ProfileFilteredLender {
             inner: Arc::clone(&inner),
             policy: ToolPolicy::Inherit,
-            allow_browser_delegation: true,
         };
         assert_eq!(
             names_of(inherit_lender.tools()),
-            vec!["browser_use", "mcp__demo__ping", "ExtraActive"]
-        );
-
-        // At max delegation depth, `browser_use` is withheld.
-        let max_depth_lender = ProfileFilteredLender {
-            inner: Arc::clone(&inner),
-            policy: ToolPolicy::Inherit,
-            allow_browser_delegation: false,
-        };
-        assert_eq!(
-            names_of(max_depth_lender.tools()),
             vec!["mcp__demo__ping", "ExtraActive"]
         );
     }
 
     #[tokio::test]
-    async fn spawner_with_tool_lender_exposes_browser_for_browser_profile_and_browser_use_for_general()
-     {
+    async fn spawner_with_tool_lender_exposes_browser_for_browser_profile_and_no_delegation_tools()
+    {
         let stub_tool = |name: &'static str| -> Arc<dyn Tool> { Arc::new(StubLendedTool { name }) };
         let lender: Arc<dyn crate::ToolLender> = Arc::new(StubToolLender {
             active: vec![stub_tool("browser_use"), stub_tool("Browser")],
@@ -3252,8 +2928,7 @@ mod tests {
             crate::control::scripted::Script::new(vec![]),
         );
         let profiles = Arc::new(ProfileCatalog::new(super::super::ProfileSources::default()));
-        let mut bricks = BricksConfig::default();
-        bricks.agents.max_depth = 2;
+        let bricks = BricksConfig::default();
         let spawner = Arc::new(
             AgentSpawner::new(
                 Arc::clone(&catalog),
@@ -3264,11 +2939,11 @@ mod tests {
             .with_tool_lender(lender),
         );
 
-        let build_child_for = |profile_name: &str, child_depth: u32| {
+        let build_child_for = |profile_name: &str| {
             let spawner = Arc::clone(&spawner);
             let catalog = Arc::clone(&catalog);
             let profile = profiles.get(profile_name).unwrap();
-            let agent_id = format!("sub_{profile_name}");
+            let agent_id = profile_name.to_string();
             async move {
                 let dir = tempfile::tempdir().unwrap();
                 let info = SpawnInfo {
@@ -3292,11 +2967,9 @@ mod tests {
                     workspace: dir.path().display().to_string(),
                     isolation: "shared".into(),
                     task: "browse".into(),
-                    description: None,
                     created_at: "now".into(),
                     batch_index: None,
-                    background: false,
-                    depth: child_depth,
+                    background: true,
                     branch: None,
                     skills: Vec::new(),
                 };
@@ -3310,7 +2983,6 @@ mod tests {
                     permissions: Arc::new(bricks_tools::permissions::AllowAll),
                     mcp_manager: None,
                     web: None,
-                    depth: child_depth.saturating_sub(1),
                     sink: None,
                     jobs: None,
                     shell: None,
@@ -3318,19 +2990,14 @@ mod tests {
                     long_term_memory: None,
                 };
                 let cancel = CancellationToken::new();
-                let permit = spawner
+                let _permit = spawner
                     .runtime
                     .scheduler
                     .acquire(&cancel, || {})
                     .await
                     .unwrap();
-                let lease = super::super::runtime::ActivityLease::new(
-                    Arc::clone(&spawner.runtime.scheduler),
-                    permit,
-                    cancel.clone(),
-                );
                 let provider = catalog.build("test/a", None).unwrap();
-                let (agent, _, _) = spawner
+                let (agent, _) = spawner
                     .build_child(
                         &info,
                         &profile,
@@ -3340,21 +3007,18 @@ mod tests {
                         provider,
                         &pc,
                         dir.path(),
-                        Isolation::Shared,
                         &cancel,
-                        Arc::clone(&lease),
                         None,
                     )
                     .await
                     .unwrap();
-                lease.release().await;
                 agent.refresh_lent_tools();
                 agent
             }
         };
 
-        // `browser` profile at depth 1 (< max_depth 2): Browser promoted upfront, no browser_use, no LoadTools.
-        let browser_agent = build_child_for("browser", 1).await;
+        // `browser` profile: Browser promoted upfront, no browser_use, no SpawnerHandle.
+        let browser_agent = build_child_for("browser").await;
         let browser_tools: Vec<String> = browser_agent
             .tool_list()
             .iter()
@@ -3368,24 +3032,10 @@ mod tests {
             !browser_tools.contains(&"browser_use".to_string()),
             "browser profile must not expose browser_use: {browser_tools:?}"
         );
-        assert!(browser_agent.extensions.get::<SpawnerHandle>().is_some());
+        assert!(browser_agent.extensions.get::<SpawnerHandle>().is_none());
 
-        // `general` profile at depth 1 (< max_depth 2): browser_use active, Browser hidden, SpawnerHandle present.
-        let general_depth1 = build_child_for("general", 1).await;
-        let general_depth1_tools: Vec<String> = general_depth1
-            .tool_list()
-            .iter()
-            .map(|t| t.name().to_string())
-            .collect();
-        assert!(
-            general_depth1_tools.contains(&"browser_use".to_string()),
-            "general profile below max_depth must expose browser_use upfront: {general_depth1_tools:?}"
-        );
-        assert!(!general_depth1_tools.contains(&"Browser".to_string()));
-        assert!(general_depth1.extensions.get::<SpawnerHandle>().is_some());
-
-        // `general` profile at depth 2 (== max_depth 2): browser_use withheld, Browser hidden, no SpawnerHandle.
-        let general_agent = build_child_for("general", 2).await;
+        // `general` profile: neither browser_use nor Browser, no SpawnerHandle, has Messagent.
+        let general_agent = build_child_for("general").await;
         let general_tools: Vec<String> = general_agent
             .tool_list()
             .iter()
@@ -3393,9 +3043,11 @@ mod tests {
             .collect();
         assert!(
             !general_tools.contains(&"browser_use".to_string()),
-            "general profile at max_depth must not expose undelegatable browser_use: {general_tools:?}"
+            "general sub-agent must not expose browser_use: {general_tools:?}"
         );
         assert!(!general_tools.contains(&"Browser".to_string()));
+        assert!(!general_tools.contains(&"Agent".to_string()));
+        assert!(general_tools.contains(&"Messagent".to_string()));
         assert!(general_agent.extensions.get::<SpawnerHandle>().is_none());
     }
 }

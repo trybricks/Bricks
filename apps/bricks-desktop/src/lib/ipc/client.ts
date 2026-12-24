@@ -452,9 +452,9 @@ export const skillsRemove = (name: string) => call<SkillChange>('skills_remove',
 /** Sub-agent instance records of an open session (engine `InstanceRecord[]`). */
 export const sessionAgents = (sessionId: string) =>
   call<import('./engine').InstanceRecord[]>('session_agents', { sessionId })
-/** Isolated ChangeSets of an open session (engine `ChangeSet[]`). */
-export const sessionChangesets = (sessionId: string) =>
-  call<import('./engine').ChangeSet[]>('session_changesets', { sessionId })
+/** Structured diff of a sub-agent's living workspace (or saved patch after kill). */
+export const agentDiff = (sessionId: string, name: string) =>
+  call<import('./engine').WorkspaceDiff>('agent_diff', { sessionId, name })
 
 export type * from './bindings/RunLabel'
 export type * from './bindings/RunRecord'

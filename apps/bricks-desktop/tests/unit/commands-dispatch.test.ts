@@ -251,33 +251,32 @@ describe('commands that open a view, then send', () => {
 	});
 });
 
-describe('agent_control', () => {
-	it('/changes <id> apply opens the confirmation view and sends nothing', async () => {
+describe('agent commands', () => {
+	it('/changes <name> apply opens the sub-agent diff view with apply confirmation and sends nothing', async () => {
 		const r = await run({
 			session: 'sess-1',
-			action: engine({ type: 'agent_control', action: 'apply_changes', changeset_id: 'cs-1' })
+			action: engine({ type: 'apply_agent', name: 'worker-1', verify_cmd: null, dry_run: false })
 		});
-		expect(r.calls.at(-1)).toEqual({ name: 'open', args: ['changeset', { changesetId: 'cs-1', action: 'apply' }] });
+		expect(r.calls.at(-1)).toEqual({ name: 'open', args: ['agent_diff', { agentName: 'worker-1', action: 'apply' }] });
 		expect(r.names()).not.toContain('send');
 		expect(r.outcome).toEqual({ kind: 'done' });
 	});
 
 	it('/changes without an open conversation is refused before opening anything', async () => {
 		const r = await run({
-			action: engine({ type: 'agent_control', action: 'inspect_changes', changeset_id: 'cs-1' })
+			action: engine({ type: 'diff_agent', name: 'worker-1' })
 		});
 		expect(r.outcome.kind).toBe('refused');
 		expect(r.names()).toEqual(['parse']);
 	});
 
-	it('/agents status opens the sub-agent branch, then sends the status command', async () => {
+	it('/agents stop sends stop_agent directly', async () => {
 		const r = await run({
 			session: 'sess-1',
-			action: engine({ type: 'agent_control', action: 'status', agent_id: 'ag-1' })
+			action: engine({ type: 'stop_agent', name: 'ag-1' })
 		});
-		expect(r.names()).toEqual(['parse', 'openAgent', 'mark', 'send']);
-		expect(r.calls[1]).toEqual({ name: 'openAgent', args: ['ag-1'] });
-		expect(r.calls.some((c) => c.name === 'open')).toBe(false);
+		expect(r.outcome.kind).toBe('sent');
+		expect(r.calls.at(-1)?.args[1]).toEqual({ type: 'stop_agent', name: 'ag-1' });
 	});
 
 	it('/jobs stop opens the jobs view, then sends the stop', async () => {

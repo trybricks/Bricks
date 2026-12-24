@@ -1,9 +1,9 @@
 // Engine protocol types, mirroring `bricks_agent::control::protocol`
-// (schema 12, see docs/cli.md). These are the JSON shapes the engine
+// (schema 13, see docs/cli.md). These are the JSON shapes the engine
 // serializes; the desktop bridge forwards them unchanged.
 // Owner: orchestrator. Keep in sync with protocol.rs.
 
-export const SCHEMA_VERSION = 12
+export const SCHEMA_VERSION = 13
 
 export type PlanStatus = 'pending' | 'in_progress' | 'completed' | 'skipped' | 'failed'
 
@@ -47,27 +47,8 @@ export interface SessionPolicy {
 }
 export type ChangeKind = 'create' | 'modify' | 'delete'
 export type Provenance = 'measured' | 'counted' | 'mixed' | 'estimated'
-export type InstanceState =
-  | 'created'
-  | 'queued'
-  | 'waiting_admission'
-  | 'starting'
-  | 'running'
-  | 'cancelling'
-  | 'completed'
-  | 'incomplete'
-  | 'failed'
-  | 'cancelled'
-  | 'interrupted'
-export type ChangeSetState = 'ready' | 'applied' | 'conflict' | 'discarded'
-
-export const TERMINAL_AGENT_STATES: readonly InstanceState[] = [
-  'completed',
-  'incomplete',
-  'failed',
-  'cancelled',
-  'interrupted',
-]
+export type InstanceState = 'running' | 'idle' | 'killed'
+export type LastOutcome = 'completed' | 'incomplete' | 'failed' | 'interrupted'
 
 /** A stored end of an earlier version (any kind this version does not know) is read as interrupted. */
 export type Termination =
@@ -252,7 +233,7 @@ export interface WrittenFile {
   added: number
   removed: number
   binary?: boolean
-  /** The file written, absolute (absent for a ChangeSet, or an older event). */
+  /** The file written, absolute (absent for an older event). */
   absolute?: string
   /** Unified diff of the entry approved and written; absent for a binary file. */
   patch?: string
@@ -279,11 +260,9 @@ export interface SpawnInfo {
   workspace: string
   isolation: string
   task: string
-  description?: string
   created_at: string
   batch_index?: number
   background: boolean
-  depth: number
   branch?: string
   skills?: { name: string; state: string; source?: string; [k: string]: unknown }[]
 }
@@ -292,9 +271,12 @@ export interface SpawnInfo {
 export interface InstanceRecord {
   info: SpawnInfo
   state: InstanceState
+  last_outcome?: LastOutcome | null
   reason?: string
+  has_unapplied_changes?: boolean
+  messages?: { sender: string; text: string }[]
   result?: AgentResult
-  background: boolean
+  background?: boolean
   updated_at_ms: number
   /** The current execution (1 at launch, one more for each resume). */
   execution?: number
@@ -337,24 +319,46 @@ export interface ChangedFile {
   binary: boolean
 }
 
-export interface ChangeSet {
-  id: string
+/** Living workspace diff of a sub-agent (or its saved patch after kill). */
+export interface WorkspaceDiff {
   agent_id: string
-  task: string
-  workspace: string
-  branch: string
-  base_sha: string
-  snapshot_id: string
-  baseline_tree: string
-  final_tree: string
+  base_ref: string
   files: ChangedFile[]
   patch: string
   patch_bytes: number
-  state: ChangeSetState
-  validations: CommandRun[]
-  note?: string
-  rebased_from?: string
+  from_saved_patch: boolean
+  truncated: boolean
 }
+
+/** One streamed step inside `Event` `{ type: 'agent_delta' }`. */
+export type AgentDeltaStep =
+  | { kind: 'text'; text: string }
+  | { kind: 'thinking'; text: string }
+  | {
+      kind: 'tool_started'
+      tool_call_id: string
+      name: string
+      input: unknown
+    }
+  | {
+      kind: 'tool_finished'
+      tool_call_id: string
+      name: string
+      is_error: boolean
+      duration_ms: number
+      executed?: boolean
+      status?: string
+      output?: string
+      output_truncated?: boolean
+    }
+  | { kind: 'message'; sender: string; text: string }
+  | {
+      kind: 'stream_retry'
+      attempt: number
+      max: number
+      reason: string
+      delay_ms: number
+    }
 
 export interface SkillListing {
   name: string
@@ -459,7 +463,6 @@ export type Event =
       tool: string
       files: WrittenFile[]
       agent_id?: string
-      changeset_id?: string
     }
   | { type: 'memory_recalled'; items: number; tokens: number; omitted: number; budget: number }
   | { type: 'context'; status: ContextStatus }
@@ -494,6 +497,8 @@ export type Event =
   | { type: 'message_injected'; id: string; text: string }
   /** The results of finished background jobs (or their check-ins), as the model reads them. */
   | { type: 'background_job_update'; text: string }
+  /** A sub-agent report or Messagent message delivered to the model (or waiting after Stop). */
+  | { type: 'agent_message'; sender: string; recipients: string[]; text: string; report: boolean }
   /** A job failed after a cancelled or failed run: the model gets it with the next message. */
   | { type: 'background_job_failed'; job_id: string; label: string; output: string }
   | { type: 'notice'; message: string }
@@ -523,57 +528,24 @@ export type Event =
       notes?: string[]
       elapsed_ms: number
     }
-  | { type: 'agent_spawned'; agent: SpawnInfo }
+  | {
+      type: 'agent_spawned'
+      name: string
+      profile: string
+      model: string
+      effort?: string | null
+      workspace: string
+      task: string
+    }
   | {
       type: 'agent_state'
-      agent_id: string
+      name: string
       state: InstanceState
-      reason?: string
-      /** The execution this state belongs to (absent: 1). */
-      execution?: number
+      last_outcome?: LastOutcome | null
+      reason?: string | null
+      has_unapplied_changes: boolean
     }
-  /** A text delta streamed by a sub-agent. */
-  | { type: 'agent_text_delta'; agent_id: string; text: string }
-  /** A reasoning delta streamed by a sub-agent. */
-  | { type: 'agent_thinking_delta'; agent_id: string; text: string }
-  /** A sub-agent's streaming response failed mid-stream and is being retried. */
-  | {
-      type: 'agent_stream_retry'
-      agent_id: string
-      attempt: number
-      max: number
-      reason: string
-      delay_ms: number
-    }
-  | {
-      type: 'agent_tool_started'
-      agent_id: string
-      tool_call_id: string
-      name: string
-      input: unknown
-    }
-  | {
-      type: 'agent_tool_finished'
-      agent_id: string
-      tool_call_id: string
-      name: string
-      is_error: boolean
-      duration_ms: number
-      executed?: boolean
-      status?: string
-      /** The output, cut to 96 KiB (`output_truncated`). Absent for older events. */
-      output?: string
-      output_truncated?: boolean
-    }
-  | { type: 'agent_finished'; result: AgentResult }
-  | { type: 'changes_ready'; changeset: ChangeSet }
-  | {
-      type: 'changes_updated'
-      changeset_id: string
-      state: ChangeSetState
-      files?: string[]
-      detail?: string
-    }
+  | { type: 'agent_delta'; name: string; delta: AgentDeltaStep }
   | {
       type: 'run_usage'
       root_run_id: string
@@ -669,10 +641,14 @@ export type Command =
   | {
       type: 'agent_control'
       action: string
-      agent_id?: string
-      changeset_id?: string
       job_id?: string
     }
+  | { type: 'send_to_agent'; name: string; text: string }
+  | { type: 'stop_agent'; name: string }
+  | { type: 'kill_agent'; name: string }
+  | { type: 'diff_agent'; name: string }
+  | { type: 'apply_agent'; name: string; verify_cmd?: string | null; dry_run?: boolean }
+  | { type: 'discard_agent'; name: string }
   | { type: 'list_skills'; query?: string; page?: number }
   | { type: 'reload_skills' }
   | { type: 'trust_project_skills'; allow: boolean }

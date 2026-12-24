@@ -11,7 +11,7 @@ export function SessionActivity({ session }: { session: SessionItem }) {
   useLanguage()
   const conversation = useApp((s) => s.conversations.get(session.id)) ?? null
   const working = useConversation(conversation, (c) => c.running) ?? false
-  const jobs = useConversation(conversation, (c) => c.runningJobs) ?? 0
+  const jobs = useConversation(conversation, (c) => c.runningTasks) ?? 0
   if (session.running || working) {
     const label = t('sessions.runningInBackground')
     return <StatusDot status="running" label={label} title={label} className="shrink-0" />

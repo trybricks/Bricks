@@ -9,10 +9,11 @@
 //!   and workspace); only that agent sees it through `Job` (an id guessed
 //!   from another agent or session gives nothing). Frontends see the
 //!   session's jobs.
-//! * Each job starts in a fresh, isolated bash process. Ephemeral jobs
-//!   (`persistent: false`, auto-backgrounded) are awaited/checked-in during
-//!   the run and stopped when cancelled. Persistent jobs (`persistent: true`,
-//!   started with `background: true`) live until stopped or the session closes.
+//! * Each job starts in a fresh, isolated bash process. Auto-backgrounded
+//!   jobs (`persistent: false`) are awaited/checked-in during the run; if the
+//!   run is cancelled, they keep running and their result is delivered like a
+//!   `background: true` job. Persistent jobs (`persistent: true`, started with
+//!   `background: true`) live until stopped or the session closes.
 //!   A sub-agent's jobs are stopped when it ends; no job outlives Bricks.
 //! * Quota: a place is reserved before anything starts ([`JobRegistry::reserve`],
 //!   atomic), and kept by the job until it ends; beyond `max_jobs` the start
@@ -602,22 +603,6 @@ impl JobRegistry {
                     }
                 } => {}
             }
-        }
-    }
-
-    /// Stop every ephemeral (non-persistent) job owned by `agent_id`.
-    pub async fn stop_ephemeral_owned_by(&self, agent_id: &str) {
-        let tasks: Vec<Arc<Task>> = self
-            .table
-            .lock()
-            .entries
-            .iter()
-            .filter(|e| e.owner.agent_id == agent_id && !e.persistent)
-            .map(|e| Arc::clone(&e.task))
-            .collect();
-        for t in tasks {
-            t.stop(Duration::from_millis(self.settings.stop_grace_ms))
-                .await;
         }
     }
 
@@ -2053,7 +2038,7 @@ mod tests {
         );
         assert!(reg.take_due_check_ins("agent_a").is_empty());
 
-        reg.stop_ephemeral_owned_by("agent_a").await;
+        reg.stop_owned_by("agent_a").await;
         assert!(!reg.has_pending_run_jobs("agent_a"));
     }
 

@@ -624,14 +624,14 @@ async fn sub_agent_profile_does_not_preload_a_store_skill_removed_before_it_star
             Reply::tool(
                 "c1",
                 "Agent",
-                json!({"task": "use the skill", "profile": "skilled", "isolation": "shared"}),
+                json!({ "missions": [{"task": "use the skill", "profile": "skilled", "workspace": "inherit"}] }),
             ),
             Reply::text("child one"),
             Reply::text("parent one"),
             Reply::tool(
                 "c2",
                 "Agent",
-                json!({"task": "use the skill again", "profile": "skilled", "isolation": "shared"}),
+                json!({ "missions": [{"task": "use the skill again", "profile": "skilled", "workspace": "inherit"}] }),
             ),
             Reply::text("child two"),
             Reply::text("parent two"),

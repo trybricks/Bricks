@@ -210,7 +210,7 @@ pub fn run() {
             commands::skills::skills_remove,
             // Read adapters over engine agent state
             commands::adk::session_agents,
-            commands::adk::session_changesets,
+            commands::adk::agent_diff,
             // Embedded Chromium browser
             commands::browser::browser_tabs_state,
             commands::browser::browser_tab_create,

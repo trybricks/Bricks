@@ -170,11 +170,6 @@ pub(super) async fn run_turn_attempt<'a>(
                     "cancelled by the user",
                 )
                 .await;
-                crate::agents::spawn::settle_children(
-                    &agent.extensions,
-                    std::time::Duration::from_secs(10),
-                )
-                .await;
                 return Err(BricksError::Cancelled);
             }
             Received::Failed(e) => {

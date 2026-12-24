@@ -275,7 +275,6 @@ mod tests {
             session_id: session.into(),
             run_id: Some("run_1".into()),
             agent_id: agent.map(String::from),
-            changeset_id: None,
             tool: "Write".into(),
             tool_call_id: call.into(),
             at,

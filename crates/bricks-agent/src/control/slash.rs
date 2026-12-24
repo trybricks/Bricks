@@ -194,24 +194,14 @@ pub const COMMANDS: &[SlashCommand] = &[
             if arg == "reload" {
                 return Ok(Action::Engine(Command::ReloadAgentProfiles));
             }
-            // Instances: `/agents running`, `/agents status|result|cancel <id>`.
+            // Instances: `/agents stop|kill <name>`.
             let mut words = arg.split_whitespace();
             match (words.next(), words.next()) {
-                (Some("running"), None) => {
-                    return Ok(Action::Engine(Command::AgentControl {
-                        action: "list".into(),
-                        agent_id: None,
-                        changeset_id: None,
-                        job_id: None,
-                    }));
+                (Some("stop"), Some(name)) => {
+                    return Ok(Action::Engine(Command::StopAgent { name: name.into() }));
                 }
-                (Some(a @ ("status" | "result" | "cancel")), Some(id)) => {
-                    return Ok(Action::Engine(Command::AgentControl {
-                        action: a.into(),
-                        agent_id: Some(id.into()),
-                        changeset_id: None,
-                        job_id: None,
-                    }));
+                (Some("kill" | "cancel"), Some(name)) => {
+                    return Ok(Action::Engine(Command::KillAgent { name: name.into() }));
                 }
                 _ => {}
             }
@@ -304,34 +294,33 @@ pub const COMMANDS: &[SlashCommand] = &[
     SlashCommand {
         name: "changes",
         aliases: &[],
-        args: "<changeset id> inspect | apply | discard",
-        description: "a sub-agent's isolated changes: show the patch, apply it to your tree (a conflict writes nothing), or discard it",
-        description_fr: "les modifications isolées d'un sous-agent : afficher le correctif, l'appliquer à votre arborescence (un conflit n'écrit rien) ou l'écarter",
+        args: "<agent name> diff | apply | discard",
+        description: "a sub-agent's living workspace: show its diff, apply it to main's folder (all or nothing), or discard it",
+        description_fr: "l'espace de travail d'un sous-agent : afficher son diff, l'appliquer au dossier principal (tout ou rien) ou l'écarter",
         build: |arg| {
             let mut w = arg.split_whitespace();
-            let (Some(id), action) = (w.next(), w.next().unwrap_or("inspect")) else {
+            let (Some(id), action) = (w.next(), w.next().unwrap_or("diff")) else {
                 return Err(SlashError::new(
-                    "give a ChangeSet id (from `changes ready`)",
-                    "donnez l'identifiant d'un ChangeSet (voir `changes ready`)",
+                    "give a sub-agent name (from `/agents running`)",
+                    "donnez le nom d'un sous-agent (voir `/agents running`)",
                 ));
             };
-            let action = match action {
-                "inspect" => "inspect_changes",
-                "apply" => "apply_changes",
-                "discard" => "discard_changes",
+            let cmd = match action {
+                "diff" => Command::DiffAgent { name: id.into() },
+                "apply" => Command::ApplyAgent {
+                    name: id.into(),
+                    verify_cmd: None,
+                    dry_run: false,
+                },
+                "discard" => Command::DiscardAgent { name: id.into() },
                 other => {
                     return Err(SlashError::new(
-                        format!("unknown action `{other}`: inspect, apply, discard"),
-                        format!("action inconnue `{other}` : inspect, apply, discard"),
+                        format!("unknown action `{other}`: diff, apply, discard"),
+                        format!("action inconnue `{other}` : diff, apply, discard"),
                     ));
                 }
             };
-            Ok(Action::Engine(Command::AgentControl {
-                action: action.into(),
-                agent_id: None,
-                changeset_id: Some(id.into()),
-                job_id: None,
-            }))
+            Ok(Action::Engine(cmd))
         },
     },
     SlashCommand {
@@ -345,14 +334,10 @@ pub const COMMANDS: &[SlashCommand] = &[
             match (w.next(), w.next()) {
                 (None, _) => Ok(Action::Engine(Command::AgentControl {
                     action: "jobs".into(),
-                    agent_id: None,
-                    changeset_id: None,
                     job_id: None,
                 })),
                 (Some("stop"), Some(id)) => Ok(Action::Engine(Command::AgentControl {
                     action: "stop_job".into(),
-                    agent_id: None,
-                    changeset_id: None,
                     job_id: Some(id.into()),
                 })),
                 _ => Err(SlashError::new(
@@ -830,40 +815,33 @@ mod tests {
     }
 
     #[test]
-    fn changes_act_on_a_changeset() {
+    fn changes_act_on_a_living_workspace() {
         assert_eq!(
-            parse("/changes cs-1 apply").unwrap(),
-            Action::Engine(Command::AgentControl {
-                action: "apply_changes".into(),
-                agent_id: None,
-                changeset_id: Some("cs-1".into()),
-                job_id: None,
+            parse("/changes worker-1 apply").unwrap(),
+            Action::Engine(Command::ApplyAgent {
+                name: "worker-1".into(),
+                verify_cmd: None,
+                dry_run: false,
             })
         );
         assert_eq!(
-            parse("/changes cs-1").unwrap(),
-            Action::Engine(Command::AgentControl {
-                action: "inspect_changes".into(),
-                agent_id: None,
-                changeset_id: Some("cs-1".into()),
-                job_id: None,
+            parse("/changes worker-1").unwrap(),
+            Action::Engine(Command::DiffAgent {
+                name: "worker-1".into(),
             })
         );
         assert_eq!(
-            parse("/changes cs-1 discard").unwrap(),
-            Action::Engine(Command::AgentControl {
-                action: "discard_changes".into(),
-                agent_id: None,
-                changeset_id: Some("cs-1".into()),
-                job_id: None,
+            parse("/changes worker-1 discard").unwrap(),
+            Action::Engine(Command::DiscardAgent {
+                name: "worker-1".into(),
             })
         );
         assert!(parse("/changes").is_err());
         assert!(
-            parse("/changes cs-1 merge")
+            parse("/changes worker-1 merge")
                 .unwrap_err()
                 .message()
-                .contains("inspect, apply, discard")
+                .contains("diff, apply, discard")
         );
     }
 
@@ -873,8 +851,6 @@ mod tests {
             parse("/jobs").unwrap(),
             Action::Engine(Command::AgentControl {
                 action: "jobs".into(),
-                agent_id: None,
-                changeset_id: None,
                 job_id: None,
             })
         );
@@ -882,8 +858,6 @@ mod tests {
             parse("/jobs stop job-7").unwrap(),
             Action::Engine(Command::AgentControl {
                 action: "stop_job".into(),
-                agent_id: None,
-                changeset_id: None,
                 job_id: Some("job-7".into()),
             })
         );
@@ -933,7 +907,7 @@ mod tests {
             ),
             (
                 "/changes",
-                "donnez l'identifiant d'un ChangeSet (voir `changes ready`)",
+                "donnez le nom d'un sous-agent (voir `/agents running`)",
             ),
             (
                 "/jobs kill x",

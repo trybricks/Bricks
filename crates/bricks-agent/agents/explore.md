@@ -1,7 +1,6 @@
 ---
 name: explore
 description: Read-only exploration and planning sub-agent for inspecting codebases, running read-only commands, and mapping changes.
-model: inherit
 effort: inherit
 permissions: inherit
 tools:
@@ -12,8 +11,7 @@ tools:
     - DocBuild
     - Agent
     - Managent
-    - Messagent
-isolation: shared
+workspace: inherit
 memory: read_only
 ---
 

@@ -2,37 +2,23 @@
 // Pure helpers, no component state.
 
 import { t, numberFormat, dateTimeFormat } from '$lib/i18n/i18n';
-import type { ChangeSetState, InstanceState, Termination } from '$lib/ipc/engine';
-import { TERMINAL_AGENT_STATES } from '$lib/ipc/engine';
-import type { StatusState } from '$lib/layout/types';
-import type { BadgeVariant } from '$lib/components/ui/badge';
+import type { Termination } from '$lib/ipc/engine';
+import type { AgentInfo } from '$lib/state/conversation';
 
-export interface AgentStateView {
-	dot: StatusState;
-	label: string;
-}
-
-const STATE_VIEW: Record<InstanceState, AgentStateView> = {
-	created: { dot: 'waiting', get label() { return t('common.created') } },
-	queued: { dot: 'waiting', get label() { return t('agents.queued') } },
-	waiting_admission: { dot: 'waiting', get label() { return t('agents.waitingForAdmission') } },
-	starting: { dot: 'running', get label() { return t('agents.starting') } },
-	running: { dot: 'running', get label() { return t('common.running') } },
-	cancelling: { dot: 'running', get label() { return t('agents.cancelling') } },
-	completed: { dot: 'success', get label() { return t('common.finished') } },
-	incomplete: { dot: 'waiting', get label() { return t('common.incomplete') } },
-	failed: { dot: 'error', get label() { return t('common.failed') } },
-	interrupted: { dot: 'error', get label() { return t('common.interrupted') } },
-	cancelled: { dot: 'cancelled', get label() { return t('common.cancelled') } }
-};
-
-export function agentStateView(state: InstanceState): AgentStateView {
-	return STATE_VIEW[state];
-}
-
-/** Not yet finished: the engine may still change this agent. */
-export function isLive(state: InstanceState): boolean {
-	return !TERMINAL_AGENT_STATES.includes(state);
+/** What a sub-agent at rest is, in a word: paused, or how its last turn went wrong. Nothing while it works. */
+export function restLabel(agent: Pick<AgentInfo, 'state' | 'lastOutcome'>): string | null {
+	if (agent.state === 'running') return null;
+	if (agent.state === 'killed') return t('agents.killed');
+	switch (agent.lastOutcome) {
+		case 'failed':
+			return t('common.failed');
+		case 'incomplete':
+			return t('agents.incomplete');
+		case 'interrupted':
+			return t('agents.interrupted');
+		default:
+			return t('agents.paused');
+	}
 }
 
 export { formatDuration } from '../conversation/format';
@@ -92,31 +78,5 @@ export function changeStatusLabel(code: string): string {
 			return t('common.copied');
 		default:
 			return code;
-	}
-}
-
-export function changesetLabel(state: ChangeSetState): string {
-	switch (state) {
-		case 'ready':
-			return t('agents.readyToApply');
-		case 'applied':
-			return t('agents.applied');
-		case 'conflict':
-			return t('common.conflict');
-		case 'discarded':
-			return t('agents.discarded');
-	}
-}
-
-export function changesetVariant(state: ChangeSetState): BadgeVariant {
-	switch (state) {
-		case 'ready':
-			return 'default';
-		case 'applied':
-			return 'secondary';
-		case 'conflict':
-			return 'destructive';
-		case 'discarded':
-			return 'outline';
 	}
 }

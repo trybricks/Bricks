@@ -224,7 +224,13 @@ const ENGINE: { type: string; registry: boolean; command: Command }[] = [
 	{ type: 'search', registry: true, command: { type: 'search', text: 'x', regex: false } },
 	{ type: 'list_agent_profiles', registry: true, command: { type: 'list_agent_profiles', query: 'rust', page: 0 } },
 	{ type: 'reload_agent_profiles', registry: true, command: { type: 'reload_agent_profiles' } },
-	{ type: 'agent_control', registry: true, command: { type: 'agent_control', action: 'list' } },
+	{ type: 'agent_control', registry: true, command: { type: 'agent_control', action: 'jobs' } },
+	{ type: 'send_to_agent', registry: false, command: { type: 'send_to_agent', name: 'ag-1', text: 'hi' } },
+	{ type: 'stop_agent', registry: true, command: { type: 'stop_agent', name: 'ag-1' } },
+	{ type: 'kill_agent', registry: true, command: { type: 'kill_agent', name: 'ag-1' } },
+	{ type: 'diff_agent', registry: true, command: { type: 'diff_agent', name: 'ag-1' } },
+	{ type: 'apply_agent', registry: true, command: { type: 'apply_agent', name: 'ag-1', verify_cmd: null, dry_run: false } },
+	{ type: 'discard_agent', registry: true, command: { type: 'discard_agent', name: 'ag-1' } },
 	{ type: 'list_skills', registry: true, command: { type: 'list_skills', query: 'pdf', page: 0 } },
 	{ type: 'reload_skills', registry: true, command: { type: 'reload_skills' } },
 	{ type: 'trust_project_skills', registry: true, command: { type: 'trust_project_skills', allow: true } },
@@ -248,8 +254,12 @@ const ENGINE: { type: string; registry: boolean; command: Command }[] = [
 /** Engine types a `/` line can produce (crates/bricks-agent/src/control/slash.rs). */
 const REGISTRY_ENGINE_TYPES = [
 	'agent_control',
+	'apply_agent',
 	'clear_context',
 	'compact',
+	'diff_agent',
+	'discard_agent',
+	'kill_agent',
 	'list_agent_profiles',
 	'list_skills',
 	'reload_agent_profiles',
@@ -258,6 +268,7 @@ const REGISTRY_ENGINE_TYPES = [
 	'search',
 	'set_model',
 	'set_reasoning',
+	'stop_agent',
 	'submit',
 	'trust_project_skills'
 ];
@@ -368,14 +379,14 @@ describe('engine Command: desktop effect of each type', () => {
 		expect(sendsOfType(reload.calls, 'reload_agent_profiles')).toBe(1);
 	});
 
-	it('/agents running sends the list to the open session only, opening no view', async () => {
-		const fake = fakeHost(engine({ type: 'agent_control', action: 'list' }));
-		await runSlashLine('/agents running', fake.host);
+	it('/agents stop sends stop_agent to the open session only, opening no view', async () => {
+		const fake = fakeHost(engine({ type: 'stop_agent', name: 'ag-1' }));
+		await runSlashLine('/agents stop ag-1', fake.host);
 		expect(fake.calls.some((c) => c.name === 'open' || c.name === 'openAgent')).toBe(false);
-		expect(sendsOfType(fake.calls, 'agent_control')).toBe(1);
+		expect(sendsOfType(fake.calls, 'stop_agent')).toBe(1);
 
-		const closed = fakeHost(engine({ type: 'agent_control', action: 'list' }), { session: null });
-		expect(await runSlashLine('/agents running', closed.host)).toEqual({
+		const closed = fakeHost(engine({ type: 'stop_agent', name: 'ag-1' }), { session: null });
+		expect(await runSlashLine('/agents stop ag-1', closed.host)).toEqual({
 			kind: 'refused',
 			message: 'Ouvrez une conversation pour utiliser cette commande.'
 		});
@@ -383,25 +394,28 @@ describe('engine Command: desktop effect of each type', () => {
 	});
 
 	it.each([
-		['inspect_changes', 'inspect'],
-		['apply_changes', 'apply'],
-		['discard_changes', 'discard']
-	])('%s opens the confirmation view and sends nothing', async (action, view) => {
+		['diff_agent', 'diff'],
+		['apply_agent', 'apply'],
+	] as const)('%s opens the sub-agent diff view and sends nothing', async (type, view) => {
 		const fake = fakeHost(
-			engine({ type: 'agent_control', action, changeset_id: 'cs-1' })
+			engine(
+				type === 'diff_agent'
+					? { type: 'diff_agent', name: 'worker-1' }
+					: { type: 'apply_agent', name: 'worker-1', verify_cmd: null, dry_run: false }
+			)
 		);
-		expect(await runSlashLine(`/changes cs-1 ${view}`, fake.host)).toEqual({ kind: 'done' });
+		expect(await runSlashLine(`/changes worker-1 ${view}`, fake.host)).toEqual({ kind: 'done' });
 		expect(effects(fake.calls)).toEqual([
-			{ name: 'open', args: ['changeset', { changesetId: 'cs-1', action: view }] }
+			{ name: 'open', args: ['agent_diff', { agentName: 'worker-1', action: view }] }
 		]);
 	});
 
 	it('/changes without an open session is refused before opening anything', async () => {
 		const fake = fakeHost(
-			engine({ type: 'agent_control', action: 'apply_changes', changeset_id: 'cs-1' }),
+			engine({ type: 'apply_agent', name: 'worker-1', verify_cmd: null, dry_run: false }),
 			{ session: null }
 		);
-		expect(await runSlashLine('/changes cs-1 apply', fake.host)).toEqual({
+		expect(await runSlashLine('/changes worker-1 apply', fake.host)).toEqual({
 			kind: 'refused',
 			message: 'Ouvrez une conversation pour voir ses modifications isolées.'
 		});

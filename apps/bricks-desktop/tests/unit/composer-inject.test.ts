@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-// Mid-run user steering (`Command::Inject`, `Event::MessageInjected`, `SCHEMA_VERSION = 11`):
+// Mid-run user steering (`Command::Inject`, `Event::MessageInjected`, `SCHEMA_VERSION = 13`):
 // protocol contract, `Conversation.inject`, `apply` / `replay` / `userIndexOf` / `timelineBlocks`,
 // `composerSendState`, and mounted `Composer` UI behaviour while a run is active.
 import { act, createElement } from 'react';
@@ -84,8 +84,8 @@ function mountComposer(conv: Conversation | null) {
 }
 
 describe('protocol schema for mid-run steering', () => {
-	it('uses SCHEMA_VERSION 12 and supports inject command and message_injected event', () => {
-		expect(SCHEMA_VERSION).toBe(12);
+	it('uses SCHEMA_VERSION 13 and supports inject command and message_injected event', () => {
+		expect(SCHEMA_VERSION).toBe(13);
 		const cmd: Command = { type: 'inject', text: 'Focus on unit tests' };
 		const event: EngineEvent = { type: 'message_injected', id: 'inj-1', text: 'Focus on unit tests' };
 		expect(cmd).toEqual({ type: 'inject', text: 'Focus on unit tests' });

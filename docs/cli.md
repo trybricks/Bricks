@@ -68,24 +68,24 @@ If a provider's `Retry-After` is longer than `[agent] retry_after_max_wait_ms` (
 
 **Sub-agents** (the tools `Agent`, `Managent`, and `Messagent`, active unless `[agents] enabled = false`; see `docs/agents.md`):
 
-* `Agent` takes one mission (`prompt`), or a `missions` list (up to 16). Each sub-agent runs in the background, and `Agent` returns the ids at once.
+* `Agent` takes a list of 1 to 16 `missions`. Each has a `task` and optional `name`, `profile`, `workspace` (`inherit` or `share`), and `effort`. Each sub-agent runs in the background, and `Agent` returns their names at once.
 * Starting sub-agents follows the session's policy like any other call: Ask asks first, Run starts them, and Choose applies the rule of `Agent`, or else the one of the execute group. A launched sub-agent asks for nothing (unless its profile says `permissions: ask`), and refusals still hold.
-* Sub-agents get their parent's permissions and at most its tools. When `child_depth >= max_depth` or a profile denies delegation tools, they do not get the sub-agent tools themselves.
-* `Managent` (`list`, `status`, `wait`, `result`, `resume`, `cancel`, and ChangeSet actions) follows them. `Messagent` sends messages between agents.
-* They are cancelled with the parent's run. In non-interactive controller runs, sub-agents still running after the answer are waited for, at most `[agents] background_drain_ms` (`600000` by default), then cancelled.
-* Each ends as `completed`, `incomplete`, `cancelled` or `failed`, with its partial answer.
+* Sub-agents always start from a fresh context, use `main`'s model at launch, and never start other sub-agents.
+* `Managent` (`list`, `inspect`, `stop`, `kill`, `diff`, `apply`, `discard`) manages them and their living `share` worktrees. `Messagent` (`send`, `read`) handles team messaging and wakes idle recipients.
+* Stop on `main` never stops sub-agents or background jobs. Each sub-agent is in one of three states: `running`, `idle` (with `last_outcome`: `completed`, `incomplete`, `failed`, or `interrupted`, plus optional `reason`), or `killed`.
+* In SDK runs without a `Controller` (`Agent::run`), the run stays open while sub-agents are running and receives their reports before finishing.
 
-## The JSONL schema (version 12)
+## The JSONL schema (version 13)
 
 Every line is one envelope:
 
 ```json
-{"schema":12,"session_id":"20261006-141502-a1b2c3","run_id":"run_5f...","seq":7,"at":1791300902123,"type":"tool_started","tool_call_id":"call_1","name":"Read","input":{"file_path":"README.md"}}
+{"schema":13,"session_id":"20261006-141502-a1b2c3","run_id":"run_5f...","seq":7,"at":1791300902123,"type":"tool_started","tool_call_id":"call_1","name":"Read","input":{"file_path":"README.md"}}
 ```
 
 | field | |
 |---|---|
-| `schema` | `12`. It goes up on any change a consumer could notice (a removed or renamed field or event, or a changed meaning). New event types, new optional fields and new commands keep the version. Consumers ignore unknown types and fields. Version 12 replaces `level` with `is_read_only` in `approval_requested` and gives the permission policy its `mode` and `rules`. Version 11 made `message_injected.id` mandatory and aligned `usage` events with the v7 `input_token_details` and `output_token_details` fields |
+| `schema` | `13`. It goes up on any change a consumer could notice (a removed or renamed field or event, or a changed meaning). New event types, new optional fields and new commands keep the version. Consumers ignore unknown types and fields. Version 13 introduces Concord's four sub-agent events (`agent_spawned`, `agent_state`, `agent_delta`, `agent_message`) and six agent commands (`send_to_agent`, `stop_agent`, `kill_agent`, `diff_agent`, `apply_agent`, `discard_agent`), restricting `agent_control` to background jobs. Version 12 replaced `level` with `is_read_only` in `approval_requested` and gave the permission policy its `mode` and `rules`. Version 11 made `message_injected.id` mandatory and aligned `usage` events with the v7 `input_token_details` and `output_token_details` fields |
 | `session_id` | the session |
 | `run_id` | the run (absent for session-level events) |
 | `seq` | 1, 2, 3, ... with no gap |
@@ -97,7 +97,7 @@ Events (`type`):
 | type | fields | |
 |---|---|---|
 | `session_opened` | `working_dir, model, reasoning?, effective_reasoning?, resumed, message_count, warnings` | first event; `reasoning`: the requested profile (absent: the model's default); `effective_reasoning`: the one that applies (absent when the model declares none) |
-| `run_started` | `prompt, attachments[{kind,path,bytes,sha256?,note?}], model, reasoning?, woken?` | `woken: true` when no message started the run: a background job ended after the last one and the model is resumed with its result; `prompt` is then empty |
+| `run_started` | `prompt, attachments[{kind,path,bytes,sha256?,note?}], model, reasoning?, woken?` | `woken: true` when no message started the run: a background job ended or an agent message arrived after the last one and the model is resumed with it; `prompt` is then empty |
 | `text_delta` | `text` | the answer, streamed |
 | `thinking_delta` | `text` | only reasoning the provider exposed; never reconstructed |
 | `stream_retry` | `attempt, max, reason, delay_ms` | a streaming response failed mid-stream before any tool ran and is being retried from the start |
@@ -109,7 +109,7 @@ Events (`type`):
 | `question_asked` | `question{question_id, tool_call_id, question, options[], recommended?, timeout_seconds?, deadline_at?}` | the model used `Ask` and waits for an answer |
 | `question_resolved` | `question_id, tool_call_id, outcome` | answered, or skipped (`user`, `timeout`, `cancelled`, `non_interactive`) |
 | `permission_policy_changed` | `policy{mode, rules, chosen}, revision` | the session's policy was changed by a person; calls decided from now on follow `revision`. See [Permissions](#permissions) |
-| `edit_applied` | `tool_call_id, tool, files[{path, kind, added, removed, binary?, absolute?, patch?, patch_truncated?}], agent_id?, changeset_id?` | a change was applied to the session's workspace: a successful `Write`, `Edit` or `apply_patch` of the session agent, or of a sub-agent working in that workspace (`agent_id`), or a ChangeSet applied (`changeset_id`); never for a denial, a refusal or a failure. Counts are those of the complete diff; one event per change |
+| `edit_applied` | `tool_call_id, tool, files[{path, kind, added, removed, binary?, absolute?, patch?, patch_truncated?}], agent_id?` | a change was applied to the session's workspace: a successful `Write`, `Edit` or `apply_patch` of the session agent, or of a sub-agent working in that workspace (`agent_id`), or a living workspace applied; never for a denial, a refusal or a failure. Counts are those of the complete diff; one event per change |
 | `memory_recalled` | `items, tokens, omitted, budget` | what went into the system prompt |
 | `context` | `status{context_used{tokens, provenance, …}, context_window, input_limit, totals, …}` | `provenance`: `measured`, `counted`, `mixed`, `estimated` |
 | `usage` | `turn{…}, total{…}` | observed token usage with v7 `input_token_details` (`no_cache_tokens`, `cache_read_tokens`, `cache_write_tokens`, `cache_write_by_variant`) and `output_token_details` (`text_tokens`, `reasoning_tokens`); `cost_usd` absent = unknown, not zero; `billing` (optional) is what a gateway such as OpenCode charged, and then `cost_usd` is that amount |
@@ -125,24 +125,19 @@ Events (`type`):
 | `title_changed` | `title` | the model named the session from its first prompt (the first title is that prompt, shortened); only when the frontend enables generated titles, and never over a rename |
 | `plan_updated` | `plan{version, revision, todos[{content, status}], updated_at}` | the conversation's plan (TodoWrite) was saved: the complete state, whose `revision` orders it against the session state and other updates; `status`: `pending`, `in_progress`, `completed`, `skipped`, `failed`; the envelope's `run_id` is the run whose tool call made the update, and the event comes before that call's `tool_finished`; never sent for a refused update |
 | `background_job_update` | `text` | the results of finished background jobs, or check-ins of running ones, as delivered to the model |
+| `agent_message` | `sender, recipients, text, report` | a sub-agent report or `Messagent` message delivered to the model (or waiting after a cancelled/failed run) |
 | `background_job_failed` | `job_id`, `label`, `output` | a background job failed after a cancelled or failed run: the model is not resumed and gets the result with the next message |
 | `notice` | `message` | retries, configuration diagnostics, continuations after a cut answer, no-progress warnings |
 | `run_finished` | `outcome, failure?, error?, termination?, text, turns, approvals_unsatisfied?` | **exactly one per run**; `outcome`: `succeeded`, `incomplete`, `failed`, `cancelled`; `failure`: `approval_required`, `error`; `termination.kind`: `completed`, `output_truncated` (`continuations`), `no_progress` (`repeats`), `content_filtered`, `empty_response`; a kind stored by an earlier version (`max_turns`, before 0.4.8) is kept as stored and is a historical end, never `completed`; `turns`: generation turns that got a response |
 | `memory_maintenance_started` | | after `run_finished` |
 | `memory_maintenance_finished` | `outcome, report?, error?` | `outcome`: `completed`, `cancelled`, `failed` |
 | `search_results` | `query, status, hits[{path, line, column, text}], omitted, notes?, elapsed_ms` | answer to `search`; `line`/`column` 1-based, column in characters; `status`: `complete`, `partial` (a limit was reached: absence proves nothing), `cancelled`, `error` |
-| `agent_spawned` | `agent{agent_id, parent_id?, root_run_id, tool_call_id?, batch_index?, background, depth, profile, profile_source, profile_revision, model{requested, applied, reason?}, reasoning{…}, workspace, isolation, branch?, task, created_at}` | a sub-agent was created (see `docs/agents.md`); `tool_call_id` is the parent's call |
-| `agent_state` | `agent_id, state, reason?, execution` | `queued`, `waiting_admission`, `starting`, `running`, `cancelling`, then one of `completed`, `incomplete`, `failed`, `cancelled`, `interrupted` (found unfinished when the session reopened) |
-| `agent_text_delta` | `agent_id, text` | a text delta streamed by a sub-agent |
-| `agent_thinking_delta` | `agent_id, text` | a reasoning delta streamed by a sub-agent |
-| `agent_stream_retry` | `agent_id, attempt, max, reason, delay_ms` | a sub-agent's streaming response failed mid-stream and is being retried |
-| `agent_tool_started` / `agent_tool_finished` | `agent_id, tool_call_id, name, input` / `…, is_error, duration_ms, executed?, status?, output?, output_truncated?` | the sub-agent's tool calls ; `output` is cut to 96 KiB |
-| `agent_finished` | `result{agent_id, execution, profile, status, termination?, error?, summary, files_changed, commands, warnings, turns, usage, duration_ms, model, reasoning?, workspace, transcript?, changeset?, branch?, skills?}` | the compact result; its usage is not in the run's `usage` events (see `run_usage`) |
+| `agent_spawned` | `name, profile, model, effort?, workspace, task` | a sub-agent was created (see `docs/agents.md`) |
+| `agent_state` | `name, state, last_outcome?, reason?, has_unapplied_changes` | `state` is `running`, `idle`, or `killed`; `last_outcome` is `completed`, `incomplete`, `failed`, or `interrupted` |
+| `agent_delta` | `name, delta` | one streamed step inside `delta`: `message` (`sender`, `text`: what `main` or another sub-agent wrote to it), `text`, `thinking`, `tool_started`, `tool_finished` (`output` cut to 96 KiB), or `stream_retry` |
 | `agent_profiles` | `profiles[{name, description, scope, source, valid, error?, shadows}], total, page, diagnostics?` | answer to `list_agent_profiles` / `reload_agent_profiles` |
-| `changes_ready` | `changeset{id, agent_id, task, workspace, branch, base_sha, snapshot_id, baseline_tree, final_tree, files[{path, status, from?, added?, removed?, binary}], patch, patch_bytes, state, validations, note?}` | an isolated sub-agent ended with changes; nothing applied |
-| `changes_updated` | `changeset_id, state, files, detail?` | `applied`, `conflict` (nothing written), `discarded` |
-| `run_usage` | `root_run_id, own, descendants, total, final_total, pending_agents` | after a run, then once more when its last background descendant ends (`final_total: true`); each agent counted once; the usage objects may carry `billing`, as in `usage` |
-| `agent_control_result` | `action, ok, text` | answer to `agent_control` |
+| `run_usage` | `root_run_id, own, descendants, total, final_total, pending_agents` | after a run, then once more when its last running descendant ends (`final_total: true`); each agent counted once; the usage objects may carry `billing`, as in `usage` |
+| `agent_control_result` | `action, ok, text` | answer to `agent_control` (and the dedicated agent commands) |
 | `job_started` / `job_output` / `job_finished` | `job_id, agent_id, root_run_id, command, cwd, pid` / `job_id, stdout_bytes, stderr_bytes` / `job_id, state, code?, signal?, duration_ms, logs` | background commands; `job_output` carries counts, never the output |
 | `skill_activated` | `agent_id?, name, source, revision, origin` | a skill's instructions are in an agent's context; `origin`: `user`, `model`, `profile`, `restored`; `agent_id` absent for the session agent |
 | `skill_activation_failed` | `agent_id?, name, reason` | not activated (refused, too large, invalid…), or withdrawn because its skill was removed, reinstalled or changed |
@@ -154,12 +149,12 @@ Events (`type`):
 A short run:
 
 ```text
-{"schema":12,"session_id":"…","seq":1,"at":…,"type":"session_opened","working_dir":"/p","model":"demo/scripted","resumed":false,"message_count":0,"warnings":[]}
-{"schema":12,"session_id":"…","run_id":"run_…","seq":2,"at":…,"type":"run_started","prompt":"Find the README","attachments":[],"model":"demo/scripted"}
-{"schema":12,…,"seq":3,"type":"tool_started","tool_call_id":"call_0","name":"Read","input":{"file_path":"README.md"}}
-{"schema":12,…,"seq":4,"type":"tool_finished","tool_call_id":"call_0","name":"Read","is_error":false,"duration_ms":3,"output":"1\t# Bricks\n...","executed":true,"status":"success"}
-{"schema":12,…,"seq":9,"type":"text_delta","text":"I listed the Markdown files. …"}
-{"schema":12,…,"seq":14,"type":"run_finished","outcome":"succeeded","termination":{"kind":"completed"},"text":"…","turns":3}
+{"schema":13,"session_id":"…","seq":1,"at":…,"type":"session_opened","working_dir":"/p","model":"demo/scripted","resumed":false,"message_count":0,"warnings":[]}
+{"schema":13,"session_id":"…","run_id":"run_…","seq":2,"at":…,"type":"run_started","prompt":"Find the README","attachments":[],"model":"demo/scripted"}
+{"schema":13,…,"seq":3,"type":"tool_started","tool_call_id":"call_0","name":"Read","input":{"file_path":"README.md"}}
+{"schema":13,…,"seq":4,"type":"tool_finished","tool_call_id":"call_0","name":"Read","is_error":false,"duration_ms":3,"output":"1\t# Bricks\n...","executed":true,"status":"success"}
+{"schema":13,…,"seq":9,"type":"text_delta","text":"I listed the Markdown files. …"}
+{"schema":13,…,"seq":14,"type":"run_finished","outcome":"succeeded","termination":{"kind":"completed"},"text":"…","turns":3}
 ```
 
 No API key, authentication header or secret appears in any event.
@@ -194,14 +189,20 @@ The state a frontend reads on demand (`Controller::snapshot`) has a `plan` field
 {"type":"list_skills","query":"pdf","page":0}
 {"type":"reload_skills"}
 {"type":"trust_project_skills","allow":true}
-{"type":"agent_control","action":"apply_changes","changeset_id":"cs_…"}
+{"type":"send_to_agent","name":"auth-tests","text":"Also cover expired refresh tokens."}
+{"type":"stop_agent","name":"auth-tests"}
+{"type":"kill_agent","name":"auth-tests"}
+{"type":"diff_agent","name":"auth-tests"}
+{"type":"apply_agent","name":"auth-tests","verify_cmd":"cargo nextest run -p auth","dry_run":false}
+{"type":"discard_agent","name":"auth-tests"}
+{"type":"agent_control","action":"jobs"}
 {"type":"agent_control","action":"stop_job","job_id":"job_…"}
 ```
 
-`agent_control.action`: `list`, `status`, `result`, `cancel` (`agent_id`),
-`inspect_changes`, `apply_changes`, `discard_changes` (`changeset_id`),
-`jobs`, `stop_job` (`job_id`). Frontends see every instance and job of the
-session.
+`agent_control.action`: `jobs` or `stop_job` (`job_id`). Sub-agents use the six
+dedicated commands above (`send_to_agent`, `stop_agent`, `kill_agent`,
+`diff_agent`, `apply_agent`, `discard_agent`). Frontends see every sub-agent
+and job of the session.
 
 Rules during a run:
 
@@ -229,9 +230,10 @@ Rules during a run:
   that message is not in the active history with that text (the history
   changed, or the message was compacted or cleared away, or it is a tool
   result); and for the reasons of `submit`.
-* `list_agent_profiles`, `reload_agent_profiles` and `agent_control` are
-  accepted at any time; a reload does not change a running sub-agent.
-  `cancel` while idle cancels the sub-agents still running.
+* `list_agent_profiles`, `reload_agent_profiles`, `agent_control`, and the six
+  agent commands are accepted at any time; a reload does not change a running
+  sub-agent. `cancel` stops `main` only and never stops sub-agents or
+  background jobs.
 * `list_skills`, `reload_skills` and `trust_project_skills` are accepted at
   any time; a reload does not change instructions already active. A
   `submit` whose `prompt.skills` cannot all be used is refused.
@@ -239,7 +241,7 @@ Rules during a run:
   `permission_policy_changed`. It is stored with the session first. A
   request already waiting for a person is not answered by it; calls decided
   afterwards follow the new revision. When launching sub-agents becomes
-  stricter, the running ones stop.
+  stricter, running sub-agents pause (`idle`, `interrupted`).
 * `search` is read-only and accepted at any time; it uses the workspace's
   shared code engine (the one the agents' `CodeScout` uses) and never
   starts a language server (see `docs/semantic.md`).
@@ -315,7 +317,7 @@ included, and no rule turns this off:
 
 `sudo` is not refused, but the command it runs is checked, like the ones given
 to `su -c`, `bash -c`, `eval`, `trap` or `pwsh -Command`. The guard also checks
-the `verify_cmd` of `Managent` `rebase_changes`. It reads the text of the command. It is a safety net, not a sandbox.
+the `verify_cmd` of `Managent` `apply` and `apply_agent`. It reads the text of the command. It is a safety net, not a sandbox.
 
 ### Choosing a policy
 

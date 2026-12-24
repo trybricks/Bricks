@@ -279,18 +279,7 @@ impl PolicyCell {
     /// The verdict on a call under the policy in force now.
     pub fn verdict(&self, call: &CallFacts<'_>) -> PermissionVerdict {
         let (policy, policy_revision) = &*self.0.read();
-        let (mut effect, mut reason) = policy.effect(call);
-        // Resuming an ended sub-agent starts it again: the rule of the tool
-        // that launches them holds too.
-        if call.tool_name == "Managent" && call.tool_input["action"].as_str() == Some("resume") {
-            let launch = policy.effect(&CallFacts {
-                tool_name: DELEGATION_TOOL,
-                ..*call
-            });
-            if launch.0 > effect {
-                (effect, reason) = launch;
-            }
-        }
+        let (effect, reason) = policy.effect(call);
         PermissionVerdict {
             effect,
             reason,
@@ -608,9 +597,9 @@ mod tests {
     }
 
     #[test]
-    fn resuming_a_sub_agent_follows_the_stricter_of_its_two_rules() {
-        let resume = serde_json::json!({"action": "resume"});
-        let status = serde_json::json!({"action": "status"});
+    fn managent_actions_follow_managent_rules_directly() {
+        let kill = serde_json::json!({"action": "kill", "name": "explore-1"});
+        let inspect = serde_json::json!({"action": "inspect", "name": "explore-1"});
         let verdict = |p: SessionPolicy, input: &serde_json::Value, read_only: bool| {
             PolicyCell::new(p, 0)
                 .verdict(&CallFacts {
@@ -625,12 +614,12 @@ mod tests {
                 r.tools.insert("managent".into(), managent);
             })
         };
-        assert_eq!(verdict(rules(Cannot, Can), &resume, false), Cannot);
-        assert_eq!(verdict(rules(Can, Cannot), &resume, false), Cannot);
-        assert_eq!(verdict(rules(Can, Can), &resume, false), Can);
-        assert_eq!(verdict(rules(Cannot, Can), &status, true), Can);
+        assert_eq!(verdict(rules(Cannot, Can), &kill, false), Can);
+        assert_eq!(verdict(rules(Can, Cannot), &kill, false), Cannot);
+        assert_eq!(verdict(rules(Can, Can), &kill, false), Can);
+        assert_eq!(verdict(rules(Cannot, Can), &inspect, true), Can);
         let ask = SessionPolicy::chosen(PermissionMode::Ask);
-        assert_eq!(verdict(ask, &resume, false), Request);
+        assert_eq!(verdict(ask, &kill, false), Request);
     }
 
     #[test]
@@ -725,7 +714,7 @@ mod tests {
             });
             let cell = PolicyCell::new(SessionPolicy::chosen(PermissionMode::Ask), 1);
             let engine = PermissionEngine::new(cell.clone(), asked.clone());
-            let child = request(Some("sub_0000"));
+            let child = request(Some("explore-1"));
 
             // Ask: the sub-agent's Write runs, and nobody is asked.
             let d = engine.check(&child).await;

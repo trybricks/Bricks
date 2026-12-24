@@ -132,8 +132,8 @@ mod tests {
         );
         assert_eq!(engine("/compact"), json!({"type": "compact"}));
         assert_eq!(
-            engine("/changes cs-1 apply"),
-            json!({"type": "agent_control", "action": "apply_changes", "changeset_id": "cs-1"})
+            engine("/changes worker-1 apply"),
+            json!({"type": "apply_agent", "name": "worker-1", "dry_run": false})
         );
         assert_eq!(
             engine("/jobs stop job-7"),

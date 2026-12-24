@@ -16,8 +16,7 @@
 use bricks_agent::control::scripted::{Reply, Script, ScriptedProvider};
 use bricks_provider::{CompletionRequest, CompletionStream, ModelInfo, Provider};
 use bricks_types::{ContentBlock, MessageContent, ToolResultContent};
-use serde_json::json;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -25,8 +24,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[derive(Default)]
 pub struct Waited(parking_lot::Mutex<HashMap<String, u32>>);
 
-/// The ids announced by the tool results of `req` (the handles of `Agent`:
-/// lines `- sub_0000 (…)`), in the order they appear.
+/// The names announced by the tool results of `req` (the handles of `Agent`:
+/// lines `- <name> (…)`), in the order they appear.
 pub fn started_ids(req: &CompletionRequest) -> Vec<String> {
     let mut ids = Vec::new();
     for m in &req.messages {
@@ -47,7 +46,7 @@ pub fn started_ids(req: &CompletionRequest) -> Vec<String> {
                 if let Some(id) = line
                     .strip_prefix("- ")
                     .and_then(|rest| rest.split(' ').next())
-                    .filter(|id| id.starts_with("sub_"))
+                    .filter(|id| !id.is_empty())
                 {
                     ids.push(id.to_string());
                 }
@@ -57,60 +56,10 @@ pub fn started_ids(req: &CompletionRequest) -> Vec<String> {
     ids
 }
 
-/// The sub-agent whose end a `wait` result of `req` reported, if any (the
-/// wait's answer: `<id> has ended; Managent result <id> gives its report.`).
-fn ended_in(text: &str) -> Option<String> {
-    let at = text.find(" has ended; Managent result ")?;
-    let id = text[..at].rsplit(char::is_whitespace).next()?;
-    id.starts_with("sub_").then(|| id.to_string())
-}
-
-/// The ids whose end is reported by a wait result of `req`.
-fn ended_ids(req: &CompletionRequest) -> HashSet<String> {
-    let mut ids = HashSet::new();
-    for m in &req.messages {
-        let MessageContent::Blocks(blocks) = &m.content else {
-            continue;
-        };
-        for b in blocks {
-            if let ContentBlock::ToolResult {
-                tool_use_id,
-                content: ToolResultContent::Text(text),
-                ..
-            } = b
-                && tool_use_id.starts_with("wait_")
-                && let Some(id) = ended_in(text)
-            {
-                ids.insert(id);
-            }
-        }
-    }
-    ids
-}
-
-/// The next `Managent wait` for `req`, if a started sub-agent has not
-/// reported its end yet. The first wait for a sub-agent is `wait_<id>`; a
-/// later one, `wait_<id>_<n>`.
-pub fn next_wait(req: &CompletionRequest, waited: &Waited) -> Option<Reply> {
-    let ended = ended_ids(req);
-    let id = started_ids(req)
-        .into_iter()
-        .find(|id| !ended.contains(id))?;
-    let mut counts = waited.0.lock();
-    let n = counts
-        .entry(id.clone())
-        .and_modify(|n| *n += 1)
-        .or_insert(1);
-    let call = if *n == 1 {
-        format!("wait_{id}")
-    } else {
-        format!("wait_{id}_{n}")
-    };
-    Some(Reply::tool(
-        &call,
-        "Managent",
-        json!({ "action": "wait", "agent_id": id }),
-    ))
+/// `Managent wait` was removed in Step 4: reports now resume `main`
+/// automatically instead of polling/waiting inside a turn.
+pub fn next_wait(_req: &CompletionRequest, _waited: &Waited) -> Option<Reply> {
+    None
 }
 
 /// A provider that waits for started sub-agents while `enabled`, and

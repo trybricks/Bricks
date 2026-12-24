@@ -35,7 +35,6 @@ impl ProjectLoader for Project {
         let mut bricks = BricksConfig::default();
         bricks.agent.model = Some("test/a".into());
         bricks.agents.enabled = self.agents;
-        bricks.agents.max_depth = 2;
         Ok(ProjectContext {
             working_dir: wd.to_path_buf(),
             bricks,
@@ -794,7 +793,7 @@ fn agent_call(id: &str) -> Reply {
     Reply::tool(
         id,
         "Agent",
-        json!({"task": "Look.", "profile": "marker", "isolation": "shared"}),
+        json!({ "missions": [{"task": "Look.", "profile": "marker", "workspace": "inherit"}] }),
     )
 }
 

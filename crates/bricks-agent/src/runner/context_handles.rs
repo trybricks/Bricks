@@ -5,7 +5,6 @@
 //! `for_call` 100% compatible for all existing tools and callers.
 
 use super::RootRunHint;
-use crate::agents::spawn::LiveChildren;
 use crate::agents::{AgentIdentity, ParentModel};
 use crate::memory_files::RunLongTermMemory;
 use crate::subagent::RunCancellation;
@@ -21,7 +20,6 @@ pub(crate) struct RuntimeContext {
     pub(crate) job_owner: Option<JobOwner>,
     pub(crate) agent_identity: Option<AgentIdentity>,
     pub(crate) parent_model: Option<ParentModel>,
-    pub(crate) live_children: Option<LiveChildren>,
     pub(crate) long_term_memory: Option<RunLongTermMemory>,
     pub(crate) root_run_hint: Option<String>,
 }
@@ -41,9 +39,6 @@ impl RuntimeContext {
         }
         if let Some(parent_model) = &self.parent_model {
             extensions.insert(parent_model.clone());
-        }
-        if let Some(live_children) = &self.live_children {
-            extensions.insert(live_children.clone());
         }
         if let Some(long_term_memory) = &self.long_term_memory {
             extensions.insert(long_term_memory.clone());
@@ -85,7 +80,6 @@ mod tests {
             job_owner: None,
             agent_identity: None,
             parent_model: None,
-            live_children: None,
             long_term_memory: None,
             root_run_hint: Some("run_abc123".into()),
         };
@@ -107,7 +101,6 @@ mod tests {
             job_owner: None,
             agent_identity: None,
             parent_model: None,
-            live_children: None,
             long_term_memory: None,
             root_run_hint: None,
         };

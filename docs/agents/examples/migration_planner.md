@@ -3,11 +3,10 @@ name: migration_planner
 description: >
   Plans a dependency or API migration: impacted call sites, ordered steps,
   risks and how to verify each step.
-model: inherit
 effort: high
 permissions: inherit
 tools: inherit
-isolation: shared
+workspace: inherit
 skills: []
 ---
 

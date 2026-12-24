@@ -12,7 +12,7 @@
   `items` (timeline: `user`, `assistant` {text, thinking, streaming}, `tool`, `approval`, `edit`,
   `notice`, `run_end`), `runs` (RunInfo: startedAt/finishedAt from engine timestamps, outcome,
   finalText, `files` = summed edit operations per path, `commands` = shell evidence), `agents`
-  (spawn info with requested/applied model & reasoning, state, tools, result), `changesets`,
+  (spawn info with requested/applied model & reasoning, state, lastOutcome, hasUnappliedChanges, tools, result),
   `approvals` (pending), `skillsTrust`, `running`/`runningRunId`, `model`/`reasoning`/
   `effectiveReasoning`, `context` + `contextStale`, `draft` (composer text and
   attachments, kept per conversation), `lastRejection`.

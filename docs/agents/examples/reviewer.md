@@ -3,11 +3,10 @@ name: reviewer
 description: >
   Reviews a change for correctness, regressions and missing tests, and
   reports findings with their location and evidence.
-model: inherit
 effort: inherit
 permissions: inherit
 tools: inherit
-isolation: shared
+workspace: inherit
 ---
 
 # Reviewer

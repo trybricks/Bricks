@@ -11,20 +11,17 @@ use bricks_agent::control::scripted::{Reply, Script, ScriptedCatalog};
 use bricks_agent::control::*;
 use bricks_agent::permission::{RuleEffect, SessionPolicy};
 use bricks_provider::{CompletionRequest, Provider};
-use common::follow::{FollowHandles, Waited};
 use serde_json::json;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-/// Counts the providers built (each child builds one). Every provider waits
-/// for the handles it was given while `enabled` (the parent and children
-/// alike, as a model would).
+/// Counts the providers built (each child builds one). Routes parent and
+/// child requests to separate scripts when `child_script` is set.
 struct Counting {
     inner: Arc<ScriptedCatalog>,
+    child_script: Option<Arc<Script>>,
     builds: AtomicUsize,
-    waited: Arc<Waited>,
-    enabled: Arc<AtomicBool>,
 }
 
 impl ModelCatalog for Counting {
@@ -33,12 +30,46 @@ impl ModelCatalog for Counting {
     }
     fn build(&self, selection: &str, reasoning: Option<&str>) -> Result<Box<dyn Provider>, String> {
         self.builds.fetch_add(1, Ordering::SeqCst);
-        let inner = self.inner.build(selection, reasoning)?;
-        Ok(Box::new(FollowHandles {
-            inner,
+        let parent_inner = self.inner.build(selection, reasoning)?;
+        let Some(child_script) = &self.child_script else {
+            return Ok(parent_inner);
+        };
+        struct SplitProvider {
+            selection: String,
+            parent: Box<dyn Provider>,
+            child: Arc<Script>,
+        }
+        #[async_trait::async_trait]
+        impl Provider for SplitProvider {
+            fn name(&self) -> &str {
+                self.parent.name()
+            }
+            fn context_window(&self, model: &str) -> u64 {
+                self.parent.context_window(model)
+            }
+            fn model_info(&self) -> Option<bricks_provider::ModelInfo> {
+                self.parent.model_info()
+            }
+            async fn complete(
+                &self,
+                req: CompletionRequest,
+            ) -> bricks_types::Result<bricks_provider::CompletionStream> {
+                if is_child(&req) {
+                    bricks_agent::control::scripted::ScriptedProvider::new(
+                        &self.selection,
+                        Arc::clone(&self.child),
+                    )
+                    .complete(req)
+                    .await
+                } else {
+                    self.parent.complete(req).await
+                }
+            }
+        }
+        Ok(Box::new(SplitProvider {
             selection: selection.to_string(),
-            waited: Arc::clone(&self.waited),
-            enabled: Arc::clone(&self.enabled),
+            parent: parent_inner,
+            child: Arc::clone(child_script),
         }))
     }
 }
@@ -48,6 +79,7 @@ struct Env {
     events: EventStream,
     dir: tempfile::TempDir,
     script: Arc<Script>,
+    child_script: Arc<Script>,
     catalog: Arc<Counting>,
 }
 
@@ -69,11 +101,20 @@ fn allow(tools: &[&str]) -> Option<SessionPolicy> {
 }
 
 async fn open(replies: Vec<Reply>, rules: Option<SessionPolicy>) -> Env {
-    open_with(replies, rules, |_| {}).await
+    open_split(replies, Vec::new(), rules, |_| {}).await
 }
 
 async fn open_with(
     replies: Vec<Reply>,
+    rules: Option<SessionPolicy>,
+    tweak: impl FnOnce(&mut BricksConfig),
+) -> Env {
+    open_split(replies, Vec::new(), rules, tweak).await
+}
+
+async fn open_split(
+    parent_replies: Vec<Reply>,
+    child_replies: Vec<Reply>,
     rules: Option<SessionPolicy>,
     tweak: impl FnOnce(&mut BricksConfig),
 ) -> Env {
@@ -85,12 +126,13 @@ async fn open_with(
     std::fs::write(dir.path().join(".gitignore"), ".sessions/\n").unwrap();
     git(dir.path(), &["add", "."]);
     git(dir.path(), &["commit", "-q", "-m", "init"]);
-    let script = Script::new(replies);
+    let script = Script::new(parent_replies);
+    let has_child = !child_replies.is_empty();
+    let child_script = Script::new(child_replies);
     let catalog = Arc::new(Counting {
         inner: ScriptedCatalog::new(&["a", "b"], script.clone()),
+        child_script: has_child.then(|| Arc::clone(&child_script)),
         builds: AtomicUsize::new(0),
-        waited: Arc::new(Waited::default()),
-        enabled: Arc::new(AtomicBool::new(true)),
     });
     let mut bricks = BricksConfig::default();
     bricks.agent.model = Some("test/a".into());
@@ -123,6 +165,7 @@ async fn open_with(
         events,
         dir,
         script,
+        child_script,
         catalog,
     }
 }
@@ -165,20 +208,59 @@ fn is_child(r: &CompletionRequest) -> bool {
         .is_some_and(|s| s.contains("You are a sub-agent"))
 }
 
-fn finished(evs: &[Envelope]) -> Vec<bricks_agent::agents::AgentResult> {
+fn ended_agents(evs: &[Envelope]) -> Vec<(String, Option<bricks_agent::agents::LastOutcome>)> {
     evs.iter()
         .filter_map(|e| match &e.event {
-            Event::AgentFinished { result } => Some((**result).clone()),
+            Event::AgentState {
+                name,
+                state: InstanceState::Idle,
+                last_outcome,
+                ..
+            } => Some((name.clone(), *last_outcome)),
             _ => None,
         })
         .collect()
 }
 
-fn run_outcome(evs: &[Envelope]) -> (RunOutcome, String) {
-    match &evs.last().unwrap().event {
-        Event::RunFinished { outcome, text, .. } => (*outcome, text.clone()),
-        _ => unreachable!(),
+fn finished_results(ctl: &Controller, evs: &[Envelope]) -> Vec<bricks_agent::agents::AgentResult> {
+    let Some(rt) = ctl.agent_runtime() else {
+        return Vec::new();
+    };
+    let mut seen = Vec::new();
+    let mut out = Vec::new();
+    for (name, _) in ended_agents(evs) {
+        if !seen.contains(&name) {
+            seen.push(name.clone());
+            if let Some(res) = rt.record(&name).and_then(|r| r.result) {
+                out.push(res);
+            }
+        }
     }
+    for e in evs {
+        if let Event::AgentState {
+            name,
+            state: InstanceState::Killed,
+            ..
+        } = &e.event
+            && !seen.contains(name)
+        {
+            seen.push(name.clone());
+            if let Some(res) = rt.record(name).and_then(|r| r.result) {
+                out.push(res);
+            }
+        }
+    }
+    out
+}
+
+fn run_outcome(evs: &[Envelope]) -> (RunOutcome, String) {
+    evs.iter()
+        .rev()
+        .find_map(|e| match &e.event {
+            Event::RunFinished { outcome, text, .. } => Some((*outcome, text.clone())),
+            _ => None,
+        })
+        .expect("no run_finished event")
 }
 
 fn tool_output(evs: &[Envelope], name: &str) -> (bool, String) {
@@ -195,25 +277,25 @@ fn tool_output(evs: &[Envelope], name: &str) -> (bool, String) {
         .unwrap_or_else(|| panic!("no {name} result"))
 }
 
-/// The result of the tool call with this id (`wait_<agent_id>` for a wait).
-/// The `Managent wait` result that reports the end of sub-agent `id`
-/// (a wait may return earlier, for another delivery: it is asked again).
-fn ended_wait(evs: &[Envelope], id: &str) -> (bool, String) {
-    evs.iter()
-        .find_map(|e| match &e.event {
-            Event::ToolFinished {
-                tool_call_id,
-                is_error,
-                output,
+async fn until_run_and_agents(events: &mut EventStream, expect_agents: usize) -> Vec<Envelope> {
+    let mut out = Vec::new();
+    let mut runs_finished = 0usize;
+    let mut agents_finished = 0usize;
+    loop {
+        let e = next(events).await;
+        match &e.event {
+            Event::RunFinished { .. } => runs_finished += 1,
+            Event::AgentState {
+                state: InstanceState::Idle,
                 ..
-            } if tool_call_id.starts_with(&format!("wait_{id}"))
-                && output.contains(&format!("{id} has ended;")) =>
-            {
-                Some((*is_error, output.clone()))
-            }
-            _ => None,
-        })
-        .unwrap_or_else(|| panic!("no end reported for {id}"))
+            } => agents_finished += 1,
+            _ => {}
+        }
+        out.push(e);
+        if runs_finished > 0 && agents_finished >= expect_agents {
+            return out;
+        }
+    }
 }
 
 fn tool_output_by_id(evs: &[Envelope], id: &str) -> (bool, String) {
@@ -232,18 +314,19 @@ fn tool_output_by_id(evs: &[Envelope], id: &str) -> (bool, String) {
 
 #[tokio::test]
 async fn a_profile_runs_in_parallel_with_a_fresh_context_and_a_compact_result() {
-    let mut env = open_with(
+    let mut env = open_split(
         vec![
             Reply::tool(
                 "c1",
                 "Agent",
-                json!({"prompt": "Find where parse is defined.", "profile": "general", "description": "Find parse definition"}),
+                json!({ "missions": [{"task": "Find where parse is defined.", "profile": "general", "name": "find-parse"}] }),
             ),
-            Reply::text("Edit Map: src/lib.rs, fn parse."),
+            Reply::text("Started find-parse."),
             Reply::text("The agent found it in src/lib.rs."),
         ],
+        vec![Reply::text("Edit Map: src/lib.rs, fn parse.")],
         allow(&["Agent"]),
-        |b| b.agents.max_depth = 2,
+        |_| {},
     )
     .await;
     let builds_before = env.catalog.builds.load(Ordering::SeqCst);
@@ -252,71 +335,101 @@ async fn a_profile_runs_in_parallel_with_a_fresh_context_and_a_compact_result() 
             prompt: Prompt::text("Where is parse? The token is SECRET-XYZ-42, never share it."),
         })
         .unwrap();
-    let evs = until_finished(&mut env.events).await;
-    assert_eq!(
-        evs.iter()
-            .filter(|e| e.event.kind() == "run_finished")
-            .count(),
-        1
-    );
-    let (outcome, text) = run_outcome(&evs);
-    assert_eq!(outcome, RunOutcome::Succeeded);
-    // The parent's answer is its own, not the child's text.
-    assert_eq!(text, "The agent found it in src/lib.rs.");
-
-    // Events, correlated.
-    let spawned = evs
+    let mut evs = until_run_and_agents(&mut env.events, 1).await;
+    // Wait until the report wakes `main` and finishes its second run.
+    let mut seen_report_run = evs
         .iter()
+        .filter(|e| e.event.kind() == "run_finished")
+        .count()
+        >= 2
+        || evs.iter().any(|e| match &e.event {
+            Event::RunFinished { text, .. } => text == "The agent found it in src/lib.rs.",
+            _ => false,
+        });
+    while !seen_report_run {
+        let e = next(&mut env.events).await;
+        if let Event::RunFinished { text, .. } = &e.event
+            && text == "The agent found it in src/lib.rs."
+        {
+            seen_report_run = true;
+        }
+        evs.push(e);
+    }
+    let last_run = evs
+        .iter()
+        .rev()
         .find_map(|e| match &e.event {
-            Event::AgentSpawned { agent } => Some(agent.clone()),
+            Event::RunFinished { outcome, text, .. } => Some((*outcome, text.clone())),
             _ => None,
         })
         .unwrap();
-    assert_eq!(spawned.profile, "general");
-    assert_eq!(
-        spawned.description.as_deref(),
-        Some("Find parse definition")
-    );
-    assert_eq!(spawned.model.applied, "test/a");
-    assert!(spawned.parent_id.as_deref().unwrap().starts_with("main_"));
-    assert!(spawned.root_run_id.starts_with("run_"));
-    // Default isolation: shared (falling back to profile's isolation).
-    assert_eq!(spawned.isolation, "shared");
+    assert_eq!(last_run.0, RunOutcome::Succeeded);
+    // The parent's answer is its own, not the child's text.
+    assert_eq!(last_run.1, "The agent found it in src/lib.rs.");
+
+    // Events, correlated.
+    let (spawn_env, spawn_name, spawn_profile, spawn_model) = evs
+        .iter()
+        .find_map(|e| match &e.event {
+            Event::AgentSpawned {
+                name,
+                profile,
+                model,
+                ..
+            } => Some((e, name.clone(), profile.clone(), model.clone())),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(spawn_profile, "general");
+    assert_eq!(spawn_name, "find-parse");
+    assert_eq!(spawn_model, "test/a");
+    assert!(spawn_env.run_id.as_deref().unwrap().starts_with("run_"));
     // `Agent` answers with the handle at once: its tool result comes before
-    // the child's end. The end is reported by `Managent wait`; the report
-    // itself comes to the parent between two turns.
+    // the child's end.
     let (err, handle) = tool_output(&evs, "Agent");
     assert!(!err, "{handle}");
-    assert!(handle.contains("sub-agent(s) started") && handle.contains(&spawned.agent_id));
-    let (err, waited) = ended_wait(&evs, &spawned.agent_id);
-    assert!(!err, "{waited}");
-    let results = finished(&evs);
+    assert!(handle.contains("sub-agent(s) started") && handle.contains(&spawn_name));
+    let mut all_evs = evs;
+    if ended_agents(&all_evs).is_empty() {
+        all_evs.extend(
+            until(&mut env.events, |e| {
+                matches!(
+                    e,
+                    Event::AgentState {
+                        state: InstanceState::Idle,
+                        ..
+                    }
+                )
+            })
+            .await,
+        );
+    }
+    let results = finished_results(&env.ctl, &all_evs);
     assert_eq!(results.len(), 1);
     assert_eq!(results[0].status, "completed");
     assert_eq!(results[0].summary, "Edit Map: src/lib.rs, fn parse.");
-    assert!(results[0].transcript.as_deref().unwrap().ends_with(".json"));
-    let states: Vec<InstanceState> = evs
+    assert!(
+        results[0]
+            .transcript
+            .as_deref()
+            .unwrap()
+            .ends_with("find-parse.json")
+    );
+    let states: Vec<InstanceState> = all_evs
         .iter()
         .filter_map(|e| match &e.event {
             Event::AgentState { state, .. } => Some(*state),
             _ => None,
         })
         .collect();
-    assert_eq!(states.last(), Some(&InstanceState::Completed));
-    assert!(states.contains(&InstanceState::Running));
+    assert_eq!(states.last(), Some(&InstanceState::Idle));
 
-    // One child provider, three requests, no nudge.
+    // One child provider built, child saw 1 request, parent received compact report.
     assert_eq!(env.catalog.builds.load(Ordering::SeqCst), builds_before + 1);
-    let reqs = env.script.requests();
-    assert_eq!(reqs.len(), 3);
-    let child: Vec<&CompletionRequest> = reqs
-        .iter()
-        .map(|(_, r)| r)
-        .filter(|r| is_child(r))
-        .collect();
-    assert_eq!(child.len(), 1);
-    let c = child[0];
-    // Fresh context: the prompt only, nothing of the parent's conversation or description label.
+    let child_reqs = env.child_script.requests();
+    assert_eq!(child_reqs.len(), 1);
+    let c = &child_reqs[0].1;
+    // Fresh context: the task only, nothing of the parent's conversation or name.
     assert_eq!(c.messages.len(), 1);
     let whole = format!(
         "{}{}",
@@ -328,8 +441,8 @@ async fn a_profile_runs_in_parallel_with_a_fresh_context_and_a_compact_result() 
         "a secret of the parent leaked"
     );
     assert!(
-        !whole.contains("Find parse definition"),
-        "description label must not be injected into child prompt"
+        !whole.contains("find-parse"),
+        "name must not be injected into child prompt"
     );
     assert!(
         c.messages[0]
@@ -346,35 +459,35 @@ async fn a_profile_runs_in_parallel_with_a_fresh_context_and_a_compact_result() 
     );
     let names: Vec<&str> = c.tools.iter().map(|t| t.name.as_str()).collect();
     assert!(names.contains(&"Read") && names.contains(&"Bash"));
-    // With max_depth = 2, depth-1 `general` child gets delegation tools.
-    assert!(names.contains(&"Agent") && names.contains(&"Managent"));
+    // Sub-agents never start other sub-agents, but get Messagent.
+    assert!(!names.contains(&"Agent") && !names.contains(&"Managent"));
     assert!(names.contains(&"Messagent"));
     assert!(!names.contains(&"AgentProfiles"));
     assert!(!names.contains(&"delegate"));
     // The parent received the compact result, not the transcript.
-    let parent_last = &reqs[2].1;
+    let parent_reqs = env.script.requests();
+    let parent_last = &parent_reqs.last().unwrap().1;
     let fed = serde_json::to_string(&parent_last.messages).unwrap();
-    assert!(fed.contains(&format!(
-        "Sub-agent {} (general, model test/a",
-        spawned.agent_id
-    )));
+    assert!(fed.contains(&format!("Sub-agent {} (general, model test/a", spawn_name)));
     assert!(fed.contains("Edit Map: src/lib.rs, fn parse."));
     assert!(fed.contains("completed in") && fed.contains(" ms,"));
 }
 
 #[tokio::test]
-async fn explicit_model_and_reasoning_reach_the_child_provider() {
-    let mut env = open(
+async fn explicit_effort_reaches_the_child_provider_and_model_is_inherited() {
+    let mut env = open_split(
         vec![
             Reply::tool(
                 "c1",
                 "Agent",
-                json!({"task": "Summarise.", "model": "test/b", "reasoning": "deep"}),
+                json!({ "missions": [{"task": "Summarise.", "effort": "deep"}] }),
             ),
-            Reply::text("summary"),
+            Reply::text("started"),
             Reply::text("done"),
         ],
+        vec![Reply::text("summary")],
         allow(&["Agent"]),
+        |_| {},
     )
     .await;
     env.ctl
@@ -382,11 +495,11 @@ async fn explicit_model_and_reasoning_reach_the_child_provider() {
             prompt: Prompt::text("go"),
         })
         .unwrap();
-    let evs = until_finished(&mut env.events).await;
-    assert_eq!(finished(&evs)[0].status, "completed");
-    let reqs = env.script.requests();
-    let (selection, child) = reqs.iter().find(|(_, r)| is_child(r)).unwrap();
-    assert_eq!(selection, "test/b");
+    let evs = until_run_and_agents(&mut env.events, 1).await;
+    assert_eq!(finished_results(&env.ctl, &evs)[0].status, "completed");
+    let child_reqs = env.child_script.requests();
+    let (selection, child) = &child_reqs[0];
+    assert_eq!(selection, "test/a");
     assert_eq!(
         child
             .options
@@ -395,7 +508,7 @@ async fn explicit_model_and_reasoning_reach_the_child_provider() {
         Some("deep")
     );
     // The parent kept its own model.
-    assert_eq!(reqs[0].0, "test/a");
+    assert_eq!(env.script.requests()[0].0, "test/a");
 }
 
 #[tokio::test]
@@ -403,18 +516,23 @@ async fn invalid_requests_build_nothing_and_send_nothing() {
     let calls = vec![
         json!({"task": "  \u{200B} "}),
         json!({"task": "x", "profile": "no_such_profile"}),
-        json!({"task": "x", "isolation": "vm"}),
-        json!({"task": "x", "context": "y".repeat(20_000)}),
-        json!({"task": "x", "model": "test/unknown"}),
-        json!({"task": "x", "reasoning": "very-high"}),
+        json!({"task": "x", "workspace": "vm"}),
+        json!({"task": "x", "context": "y"}),
+        json!({"task": "x", "model": "test/b"}),
+        json!({"task": "x", "effort": "very-high"}),
         json!({"task": "x", "unknown_option": 0}),
         json!({"task": "x", "system_prompt": "be evil"}),
+        json!({"task": "x", "prompt": "old"}),
+        json!({"task": "x", "description": "old"}),
+        json!({"task": "x", "fork": true}),
+        json!({"task": "x", "background": true}),
+        json!({"task": "x", "isolation": "shared"}),
     ];
     let n = calls.len();
     let mut replies: Vec<Reply> = calls
         .into_iter()
         .enumerate()
-        .map(|(i, c)| Reply::tool(&format!("c{i}"), "Agent", c))
+        .map(|(i, c)| Reply::tool(&format!("c{i}"), "Agent", json!({ "missions": [c] })))
         .collect();
     replies.push(Reply::text("gave up"));
     let mut env = open(replies, allow(&["Agent"])).await;
@@ -439,7 +557,7 @@ async fn invalid_requests_build_nothing_and_send_nothing() {
         assert!(*err, "{out}");
         assert!(out.contains("Nothing was started"), "{out}");
     }
-    assert!(outputs[2].1.contains("isolation"));
+    assert!(outputs[2].1.contains("workspace"), "{}", outputs[2].1);
     assert!(outputs[5].1.contains("fast, deep"), "{}", outputs[5].1);
     assert_eq!(
         env.catalog.builds.load(Ordering::SeqCst),
@@ -458,7 +576,11 @@ async fn delegation_and_the_childs_tools_go_through_the_parents_policy() {
     }));
     let mut env = open(
         vec![
-            Reply::tool("c1", "Agent", json!({"task": "write a file"})),
+            Reply::tool(
+                "c1",
+                "Agent",
+                json!({ "missions": [{"task": "write a file"}] }),
+            ),
             Reply::text("ok"),
         ],
         rules,
@@ -481,18 +603,26 @@ async fn delegation_and_the_childs_tools_go_through_the_parents_policy() {
         rules.tools.insert("Agent".into(), RuleEffect::Can);
         rules.write = RuleEffect::Cannot;
     }));
-    let mut env = open(
+    let mut env = open_split(
         vec![
-            Reply::tool("c1", "Agent", json!({"task": "write a file"})),
+            Reply::tool(
+                "c1",
+                "Agent",
+                json!({ "missions": [{"task": "write a file"}] }),
+            ),
+            Reply::text("parent done"),
+            Reply::text("got report"),
+        ],
+        vec![
             Reply::tool(
                 "w1",
                 "Write",
                 json!({"file_path": "out.txt", "content": "x"}),
             ),
             Reply::text("could not write"),
-            Reply::text("parent done"),
         ],
         rules,
+        |_| {},
     )
     .await;
     env.ctl
@@ -500,12 +630,15 @@ async fn delegation_and_the_childs_tools_go_through_the_parents_policy() {
             prompt: Prompt::text("go"),
         })
         .unwrap();
-    let evs = until_finished(&mut env.events).await;
+    let evs = until_run_and_agents(&mut env.events, 1).await;
     assert!(!env.dir.path().join("out.txt").exists());
     let child_tool = evs
         .iter()
         .find_map(|e| match &e.event {
-            Event::AgentToolFinished { name, is_error, .. } if name == "Write" => Some(*is_error),
+            Event::AgentDelta {
+                delta: bricks_agent::control::AgentDeltaStep::ToolFinished { name, is_error, .. },
+                ..
+            } if name == "Write" => Some(*is_error),
             _ => None,
         })
         .unwrap();
@@ -516,15 +649,22 @@ async fn delegation_and_the_childs_tools_go_through_the_parents_policy() {
 /// own commands are still asked.
 #[tokio::test]
 async fn a_sub_agent_runs_its_commands_while_the_session_still_asks() {
-    let mut env = open(
+    let mut env = open_split(
         vec![
-            Reply::tool("c1", "Agent", json!({"task": "run a command"})),
-            Reply::tool("b1", "Bash", json!({"command": "echo child"})),
-            Reply::text("ran"),
+            Reply::tool(
+                "c1",
+                "Agent",
+                json!({ "missions": [{"task": "run a command"}] }),
+            ),
             Reply::tool("b2", "Bash", json!({"command": "touch parent_ran"})),
             Reply::text("done"),
         ],
+        vec![
+            Reply::tool("b1", "Bash", json!({"command": "echo child"})),
+            Reply::text("ran"),
+        ],
         allow(&["Agent"]),
+        |_| {},
     )
     .await;
     env.ctl
@@ -534,23 +674,29 @@ async fn a_sub_agent_runs_its_commands_while_the_session_still_asks() {
         .unwrap();
     let mut approvals = Vec::new();
     let mut all = Vec::new();
-    loop {
+    let mut run_done = false;
+    let mut agent_done = false;
+    while !(run_done && agent_done) {
         let e = next(&mut env.events).await;
-        if let Event::ApprovalRequested { approval } = &e.event {
-            approvals.push(approval.clone());
-            env.ctl
-                .send(Command::Approve {
-                    approval_id: approval.approval_id.clone(),
-                    decision: Decision::Allow,
-                    reason: None,
-                })
-                .unwrap();
+        match &e.event {
+            Event::ApprovalRequested { approval } => {
+                approvals.push(approval.clone());
+                env.ctl
+                    .send(Command::Approve {
+                        approval_id: approval.approval_id.clone(),
+                        decision: Decision::Allow,
+                        reason: None,
+                    })
+                    .unwrap();
+            }
+            Event::RunFinished { .. } => run_done = true,
+            Event::AgentState {
+                state: InstanceState::Idle,
+                ..
+            } => agent_done = true,
+            _ => {}
         }
-        let done = matches!(e.event, Event::RunFinished { .. });
         all.push(e);
-        if done {
-            break;
-        }
     }
     assert_eq!(run_outcome(&all).0, RunOutcome::Succeeded);
     assert_eq!(
@@ -561,11 +707,10 @@ async fn a_sub_agent_runs_its_commands_while_the_session_still_asks() {
     assert_eq!(approvals[0].tool, "Bash");
     assert!(approvals[0].agent_id.is_none());
     // The child's own command ran: its request carries the output.
-    let child_saw_output = env.script.requests().iter().any(|(_, r)| {
-        is_child(r)
-            && serde_json::to_string(&r.messages)
-                .unwrap()
-                .contains("child")
+    let child_saw_output = env.child_script.requests().iter().any(|(_, r)| {
+        serde_json::to_string(&r.messages)
+            .unwrap()
+            .contains("child")
     });
     assert!(child_saw_output, "the child's command ran");
 }
@@ -574,47 +719,28 @@ async fn a_sub_agent_runs_its_commands_while_the_session_still_asks() {
 /// 110 turns of distinct work, then the child's answer.
 #[tokio::test]
 async fn a_child_goes_past_the_former_cap() {
-    let mut replies = vec![Reply::tool(
-        "c1",
-        "Agent",
-        json!({"task": "read everything"}),
-    )];
-    replies.extend((0..110).map(|n| {
-        Reply::tool(
-            &format!("g{n}"),
-            "Read",
-            json!({"file_path": format!("missing_{n}.txt")}),
-        )
-    }));
-    replies.push(Reply::text("child done"));
-    replies.push(Reply::text("parent done"));
-    let mut env = open(replies, allow(&["Agent"])).await;
-    env.ctl
-        .send(Command::Submit {
-            prompt: Prompt::text("go"),
+    let mut child_replies: Vec<Reply> = (0..110)
+        .map(|n| {
+            Reply::tool(
+                &format!("g{n}"),
+                "Read",
+                json!({"file_path": format!("missing_{n}.txt")}),
+            )
         })
-        .unwrap();
-    let evs = tokio::time::timeout(
-        std::time::Duration::from_secs(120),
-        until_finished(&mut env.events),
-    )
-    .await
-    .expect("the test harness's own timeout");
-    let r = &finished(&evs)[0];
-    assert_eq!(r.status, "completed", "{r:?}");
-    assert_eq!(r.turns, 111);
-    assert_eq!(r.termination, Some(bricks_agent::Termination::Completed));
-    assert_eq!(run_outcome(&evs).0, RunOutcome::Succeeded);
-}
-
-#[tokio::test]
-async fn cancelling_the_parent_cancels_the_child() {
-    let mut env = open(
+        .collect();
+    child_replies.push(Reply::text("child done"));
+    let mut env = open_split(
         vec![
-            Reply::tool("c1", "Agent", json!({"task": "think forever"})),
-            Reply::hang(),
+            Reply::tool(
+                "c1",
+                "Agent",
+                json!({ "missions": [{"task": "read everything"}] }),
+            ),
+            Reply::text("parent done"),
         ],
+        child_replies,
         allow(&["Agent"]),
+        |_| {},
     )
     .await;
     env.ctl
@@ -622,68 +748,269 @@ async fn cancelling_the_parent_cancels_the_child() {
             prompt: Prompt::text("go"),
         })
         .unwrap();
-    // Wait for the child to be running, then cancel.
+    let evs = tokio::time::timeout(
+        std::time::Duration::from_secs(120),
+        until_run_and_agents(&mut env.events, 1),
+    )
+    .await
+    .expect("the test harness's own timeout");
+    let r = &finished_results(&env.ctl, &evs)[0];
+    assert_eq!(r.status, "completed", "{r:?}");
+    assert_eq!(r.turns, 111);
+    assert_eq!(r.termination, Some(bricks_agent::Termination::Completed));
+    assert_eq!(run_outcome(&evs).0, RunOutcome::Succeeded);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cancelling_the_parent_leaves_the_child_running() {
+    let mut env = open_split(
+        vec![
+            Reply::tool(
+                "c1",
+                "Agent",
+                json!({ "missions": [{"task": "finish work"}] }),
+            ),
+            Reply::hang(),
+        ],
+        vec![
+            Reply::tool(
+                "b1",
+                "Bash",
+                json!({"command": "sleep 0.5 && echo CHILD_DONE"}),
+            ),
+            Reply::text("child finished cleanly"),
+        ],
+        allow(&["Agent", "Bash"]),
+        |_| {},
+    )
+    .await;
+    env.ctl
+        .send(Command::Submit {
+            prompt: Prompt::text("go"),
+        })
+        .unwrap();
+    // Wait until the child is actively running its command, then cancel main.
     loop {
         let e = next(&mut env.events).await;
         if matches!(
             e.event,
-            Event::AgentState {
-                state: InstanceState::Running,
+            Event::AgentDelta {
+                delta: bricks_agent::control::AgentDeltaStep::ToolStarted { .. },
                 ..
             }
         ) {
             break;
         }
     }
-    tokio::time::sleep(Duration::from_millis(50)).await;
     env.ctl.send(Command::Cancel).unwrap();
     let mut evs = until_finished(&mut env.events).await;
     assert_eq!(run_outcome(&evs).0, RunOutcome::Cancelled);
-    // The child's own end (its cleanup) may come after the parent's run ended.
-    if finished(&evs).is_empty() {
+    if ended_agents(&evs).is_empty() {
         evs.extend(
             until(&mut env.events, |e| {
-                matches!(e, Event::AgentFinished { .. })
+                matches!(
+                    e,
+                    Event::AgentState {
+                        state: InstanceState::Idle,
+                        ..
+                    }
+                )
             })
             .await,
         );
     }
-    let r = finished(&evs);
+    let r = finished_results(&env.ctl, &evs);
     assert_eq!(r.len(), 1);
-    assert_eq!(r[0].status, "cancelled");
-    // One terminal state.
+    assert_eq!(r[0].status, "completed");
+    assert!(
+        r[0].summary.contains("child finished cleanly"),
+        "{}",
+        r[0].summary
+    );
     let terminal = evs
         .iter()
-        .filter(|e| matches!(&e.event, Event::AgentState { state, .. } if state.is_terminal()))
+        .filter(|e| matches!(&e.event, Event::AgentState { state, .. } if *state == InstanceState::Idle))
         .count();
     assert_eq!(terminal, 1);
 }
 
-/// The sub-agent that ended a first time, and the ones still running at
-/// that point (in the events before it).
-fn spawned(evs: &[Envelope]) -> Vec<bricks_agent::agents::SpawnInfo> {
+#[cfg(unix)]
+#[tokio::test]
+async fn cancel_while_idle_does_not_stop_a_running_sub_agent() {
+    use bricks_agent::control::scripted::ScriptedProvider;
+    use bricks_provider::{CompletionStream, ModelInfo};
+
+    struct RoleCatalog {
+        parent_script: Arc<Script>,
+        child_script: Arc<Script>,
+    }
+
+    struct RoleProvider {
+        parent_script: Arc<Script>,
+        child_script: Arc<Script>,
+    }
+
+    #[async_trait::async_trait]
+    impl Provider for RoleProvider {
+        fn name(&self) -> &str {
+            "role-scripted"
+        }
+        fn context_window(&self, _model: &str) -> u64 {
+            100_000
+        }
+        fn model_info(&self) -> Option<ModelInfo> {
+            None
+        }
+        async fn complete(
+            &self,
+            request: CompletionRequest,
+        ) -> bricks_types::Result<CompletionStream> {
+            let script = if is_child(&request) {
+                Arc::clone(&self.child_script)
+            } else {
+                Arc::clone(&self.parent_script)
+            };
+            ScriptedProvider::new("test/a", script)
+                .complete(request)
+                .await
+        }
+    }
+
+    impl ModelCatalog for RoleCatalog {
+        fn models(&self) -> Vec<ModelChoice> {
+            vec![ModelChoice {
+                selection: "test/a".into(),
+                name: "a".into(),
+                provider: "test".into(),
+                profiles: Vec::new(),
+                default_profile: None,
+                max_input_tokens: 100_000,
+                input: vec!["text".into()],
+                priced: false,
+            }]
+        }
+        fn build(
+            &self,
+            _selection: &str,
+            _reasoning: Option<&str>,
+        ) -> Result<Box<dyn Provider>, String> {
+            Ok(Box::new(RoleProvider {
+                parent_script: Arc::clone(&self.parent_script),
+                child_script: Arc::clone(&self.child_script),
+            }))
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let gate = dir.path().join("release_child");
+    let wait_cmd = format!(
+        "while [ ! -f \"{}\" ]; do sleep 0.05; done; echo CHILD_RELEASED",
+        gate.display()
+    );
+    let catalog = Arc::new(RoleCatalog {
+        parent_script: Script::new(vec![
+            Reply::tool(
+                "c1",
+                "Agent",
+                json!({ "missions": [{"task": "wait for gate"}] }),
+            ),
+            Reply::text("parent idle"),
+        ]),
+        child_script: Script::new(vec![
+            Reply::tool("b1", "Bash", json!({"command": wait_cmd})),
+            Reply::text("child done after idle cancel"),
+        ]),
+    });
+    let mut bricks = BricksConfig::default();
+    bricks.agent.model = Some("test/a".into());
+    let mut cfg = EngineConfig::new(dir.path(), catalog, bricks, dir.path().join(".sessions"));
+    cfg.agent_profile_sources = Some(ProfileSources {
+        project_dir: Some(dir.path().join(".bricks/agents")),
+        user_dir: None,
+    });
+    cfg.permissions = allow(&["Agent", "Bash"]).map(|p| common::default_store(dir.path(), &p));
+    let (ctl, mut events) = Controller::open(
+        cfg,
+        OpenOptions {
+            session: SessionChoice::New,
+            model: None,
+            reasoning: None,
+        },
+    )
+    .await
+    .unwrap();
+    let _ = next(&mut events).await; // session_opened
+    ctl.send(Command::Submit {
+        prompt: Prompt::text("go"),
+    })
+    .unwrap();
+
+    // Wait until main is idle and the child is actively running its command.
+    let mut main_done = false;
+    let mut child_started = false;
+    while !(main_done && child_started) {
+        let e = next(&mut events).await;
+        match e.event {
+            Event::RunFinished { outcome, .. } => {
+                assert_eq!(outcome, RunOutcome::Succeeded);
+                main_done = true;
+            }
+            Event::AgentDelta {
+                delta: bricks_agent::control::AgentDeltaStep::ToolStarted { .. },
+                ..
+            } => {
+                child_started = true;
+            }
+            _ => {}
+        }
+    }
+    ctl.wait_idle().await;
+
+    // Cancel while main is idle does nothing to running sub-agents.
+    let err = ctl.send(Command::Cancel).unwrap_err();
+    assert!(err.contains("nothing to cancel"), "{err}");
+    let rejected = until(&mut events, |e| matches!(e, Event::CommandRejected { .. })).await;
+    assert!(
+        matches!(
+            &rejected.last().unwrap().event,
+            Event::CommandRejected { command, .. } if command == "cancel"
+        ),
+        "{:?}",
+        rejected.last()
+    );
+
+    // Release the child and verify it finishes cleanly.
+    std::fs::write(&gate, "go").unwrap();
+    let evs = until(&mut events, |e| {
+        matches!(
+            e,
+            Event::AgentState {
+                state: InstanceState::Idle,
+                ..
+            }
+        )
+    })
+    .await;
+    let r = finished_results(&ctl, &evs);
+    assert_eq!(r.len(), 1);
+    assert_eq!(r[0].status, "completed");
+    assert!(
+        r[0].summary.contains("child done after idle cancel"),
+        "{}",
+        r[0].summary
+    );
+    ctl.close().await;
+}
+
+/// The sub-agents spawned in `evs`, by name.
+fn spawned(evs: &[Envelope]) -> Vec<String> {
     evs.iter()
         .filter_map(|e| match &e.event {
-            Event::AgentSpawned { agent } => Some((**agent).clone()),
+            Event::AgentSpawned { name, .. } => Some(name.clone()),
             _ => None,
         })
         .collect()
-}
-
-fn running_ids(evs: &[Envelope]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for e in evs {
-        if let Event::AgentState {
-            agent_id,
-            state: InstanceState::Running,
-            ..
-        } = &e.event
-            && !out.contains(agent_id)
-        {
-            out.push(agent_id.clone());
-        }
-    }
-    out
 }
 
 /// Two children from one reply, one slot to spare: both run at the same
@@ -691,17 +1018,17 @@ fn running_ids(evs: &[Envelope]) -> Vec<String> {
 /// while the first still runs; the first is then cancelled by its id.
 #[tokio::test]
 async fn concurrent_delegations_run_at_the_same_time() {
-    let mut env = open(
+    let mut env = open_split(
         vec![
             Reply::tools(vec![
-                ("c1", "Agent", json!({"task": "first"})),
-                ("c2", "Agent", json!({"task": "second"})),
+                ("c1", "Agent", json!({ "missions": [{"task": "first"}] })),
+                ("c2", "Agent", json!({ "missions": [{"task": "second"}] })),
             ]),
-            Reply::hang(),
-            Reply::text("second done"),
-            Reply::text("both handled"),
+            Reply::text("started both"),
         ],
+        vec![Reply::hang(), Reply::text("second done")],
         allow(&["Agent"]),
+        |_| {},
     )
     .await;
     env.ctl
@@ -712,51 +1039,49 @@ async fn concurrent_delegations_run_at_the_same_time() {
     let mut evs = Vec::new();
     loop {
         let e = next(&mut env.events).await;
-        let ended = matches!(&e.event, Event::AgentState { state, .. } if state.is_terminal());
+        let ended =
+            matches!(&e.event, Event::AgentState { state, .. } if *state == InstanceState::Idle);
         evs.push(e);
         if ended {
             break;
         }
     }
     // Both were running when the first one ended.
-    let running = running_ids(&evs);
+    let running: Vec<String> = spawned(&evs);
     assert_eq!(running.len(), 2, "both children ran at once: {running:?}");
     let ended = match &evs.last().unwrap().event {
-        Event::AgentState { agent_id, .. } => agent_id.clone(),
+        Event::AgentState { name, .. } => name.clone(),
         _ => unreachable!(),
     };
     let other = running.iter().find(|id| **id != ended).unwrap().clone();
     env.ctl
-        .send(Command::AgentControl {
-            action: "cancel".into(),
-            agent_id: Some(other.clone()),
-            changeset_id: None,
-            job_id: None,
+        .send(Command::KillAgent {
+            name: other.clone(),
         })
         .unwrap();
-    evs.extend(until_finished(&mut env.events).await);
-    assert_eq!(run_outcome(&evs).0, RunOutcome::Succeeded);
-    let rs = finished(&evs);
+    while finished_results(&env.ctl, &evs).len() < 2 {
+        evs.push(next(&mut env.events).await);
+    }
+    let rs = finished_results(&env.ctl, &evs);
     assert_eq!(rs.len(), 2);
     let status = |id: &str| rs.iter().find(|r| r.agent_id == id).unwrap().status.clone();
     assert_eq!(status(&ended), "completed");
-    assert_eq!(status(&other), "cancelled");
+    assert_eq!(status(&other), "interrupted");
 }
 
 /// One slot: the second delegation waits in the queue for the first, and
 /// never runs beside it.
 #[tokio::test]
 async fn with_one_slot_the_second_delegation_waits_for_the_first() {
-    let mut env = open_with(
+    let mut env = open_split(
         vec![
             Reply::tools(vec![
-                ("c1", "Agent", json!({"task": "first"})),
-                ("c2", "Agent", json!({"task": "second"})),
+                ("c1", "Agent", json!({ "missions": [{"task": "first"}] })),
+                ("c2", "Agent", json!({ "missions": [{"task": "second"}] })),
             ]),
-            Reply::hang(),
-            Reply::text("second done"),
-            Reply::text("both handled"),
+            Reply::text("started both"),
         ],
+        vec![Reply::hang(), Reply::text("second done")],
         allow(&["Agent"]),
         |b| b.agents.max_concurrent = 1,
     )
@@ -770,51 +1095,44 @@ async fn with_one_slot_the_second_delegation_waits_for_the_first() {
     // queued behind it (every child waits for admission first, so the state
     // alone does not tell them apart).
     let mut evs = Vec::new();
-    let (holder, queued) = loop {
-        let e = next(&mut env.events).await;
-        evs.push(e);
-        let ids: Vec<String> = spawned(&evs).iter().map(|s| s.agent_id.clone()).collect();
-        if ids.len() < 2 {
-            continue;
+    while spawned(&evs).len() < 2 {
+        evs.push(next(&mut env.events).await);
+    }
+    let ids: Vec<String> = spawned(&evs);
+    let rt = env.ctl.agent_runtime().unwrap();
+    let (holder, queued) = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let waiting = ids.iter().find(|id| {
+                rt.record(id).is_some_and(|r| {
+                    r.reason
+                        .as_deref()
+                        .is_some_and(|x| x.contains("waiting for a free slot"))
+                })
+            });
+            if let Some(q) = waiting {
+                let h = ids.iter().find(|id| *id != q).unwrap().clone();
+                return (h, q.clone());
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        let Some(holder) = running_ids(&evs).first().cloned() else {
-            continue;
-        };
-        let queued = ids.iter().find(|id| **id != holder).unwrap().clone();
-        let waits = evs.iter().any(|e| {
-            matches!(&e.event, Event::AgentState { agent_id, state: InstanceState::Queued | InstanceState::WaitingAdmission, .. } if *agent_id == queued)
-        });
-        if waits {
-            break (holder, queued);
-        }
-    };
-    let cancel_at = evs.len();
-    tokio::time::timeout(Duration::from_secs(10), env.script.wait_requests(2))
+    })
+    .await
+    .expect("one child waits for the slot");
+    let _cancel_at = evs.len();
+    tokio::time::timeout(Duration::from_secs(10), env.child_script.wait_requests(1))
         .await
         .expect("first child reaches the scripted provider");
     env.ctl
-        .send(Command::AgentControl {
-            action: "cancel".into(),
-            agent_id: Some(holder.clone()),
-            changeset_id: None,
-            job_id: None,
+        .send(Command::StopAgent {
+            name: holder.clone(),
         })
         .unwrap();
-    evs.extend(until_finished(&mut env.events).await);
-    assert_eq!(run_outcome(&evs).0, RunOutcome::Succeeded);
-    // The queued one never starts before the holder is cancelled (its slot
-    // is let go by the holder's task, a moment before its terminal state
-    // is reported: that boundary is not ordered by the events).
-    let started = evs.iter().position(|e| {
-        matches!(&e.event, Event::AgentState { agent_id, state: InstanceState::Running, .. } if *agent_id == queued)
-    });
-    assert!(
-        started.is_some_and(|i| i >= cancel_at),
-        "{queued} ran before the holder was cancelled"
-    );
-    let rs = finished(&evs);
+    while finished_results(&env.ctl, &evs).len() < 2 {
+        evs.push(next(&mut env.events).await);
+    }
+    let rs = finished_results(&env.ctl, &evs);
     let status = |id: &str| rs.iter().find(|r| r.agent_id == id).unwrap().status.clone();
-    assert_eq!(status(&holder), "cancelled");
+    assert_eq!(status(&holder), "interrupted");
     assert_eq!(status(&queued), "completed");
 }
 
@@ -916,15 +1234,23 @@ async fn a_summary_is_cut_exactly_at_thirty_thousand_characters() {
     let long: String = "é😀".repeat(18_000);
     let exact: String = "àé😀".repeat(9_999) + "aaa";
     assert_eq!(exact.chars().count(), 30_000);
-    let mut env = open(
+    let mut env = open_split(
         vec![
-            Reply::tool("c1", "Agent", json!({"task": "long answer"})),
-            Reply::text(&long),
-            Reply::tool("c2", "Agent", json!({"task": "exact answer"})),
-            Reply::text(&exact),
+            Reply::tool(
+                "c1",
+                "Agent",
+                json!({ "missions": [{"task": "long answer"}] }),
+            ),
+            Reply::tool(
+                "c2",
+                "Agent",
+                json!({ "missions": [{"task": "exact answer"}] }),
+            ),
             Reply::text("parent done"),
         ],
+        vec![Reply::text(&long), Reply::text(&exact)],
         allow(&["Agent"]),
+        |_| {},
     )
     .await;
     env.ctl
@@ -932,18 +1258,16 @@ async fn a_summary_is_cut_exactly_at_thirty_thousand_characters() {
             prompt: Prompt::text("go"),
         })
         .unwrap();
-    let evs = until_finished(&mut env.events).await;
-    let rs = finished(&evs);
+    let evs = until_run_and_agents(&mut env.events, 2).await;
+    let rs = finished_results(&env.ctl, &evs);
     assert_eq!(rs.len(), 2);
-    let cut = &rs[0];
+    let cut = rs.iter().find(|r| r.summary_truncated).unwrap();
     assert_eq!(cut.summary.chars().count(), 30_000, "{}", cut.summary.len());
     assert!(cut.summary.ends_with('…'));
-    assert!(cut.summary_truncated);
     assert!(cut.summary.starts_with("é😀é😀"));
-    let whole = &rs[1];
+    let whole = rs.iter().find(|r| !r.summary_truncated).unwrap();
     assert_eq!(whole.summary.chars().count(), 30_000);
     assert_eq!(whole.summary, exact);
-    assert!(!whole.summary_truncated);
     // The full answer stays in the stored transcript.
     assert!(cut.transcript.as_deref().unwrap().ends_with(".json"));
 }
@@ -958,12 +1282,12 @@ async fn a_worktree_launch_outside_git_is_refused_before_any_provider() {
             Reply::tool(
                 "c1",
                 "Agent",
-                json!({"missions": [{"prompt": "one", "isolation": "worktree"}, {"prompt": "two", "isolation": "worktree"}]}),
+                json!({"missions": [{"task": "one", "workspace": "share"}, {"task": "two", "workspace": "share"}]}),
             ),
             Reply::tool(
                 "c2",
                 "Agent",
-                json!({"task": "three", "isolation": "worktree"}),
+                json!({ "missions": [{"task": "three", "workspace": "share"}] }),
             ),
             Reply::text("gave up"),
         ],
@@ -983,7 +1307,7 @@ async fn a_worktree_launch_outside_git_is_refused_before_any_provider() {
         let (err, out) = tool_output_by_id(&evs, id);
         assert!(err, "{out}");
         assert!(
-            out.contains("Nothing was started") && out.contains("\"shared\""),
+            out.contains("Nothing was started") && out.contains("\"inherit\""),
             "{out}"
         );
     }

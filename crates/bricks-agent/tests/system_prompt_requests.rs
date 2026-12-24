@@ -94,7 +94,6 @@ impl ProjectLoader for Loader {
         let mut bricks = BricksConfig::default();
         bricks.agent.model = Some("test/a".into());
         bricks.agents.enabled = self.agents;
-        bricks.agents.max_depth = 2;
         let mut tools: Vec<String> = bricks_tools::coding()
             .iter()
             .map(|t| t.name().to_string())
@@ -218,7 +217,7 @@ async fn the_session_and_its_child_send_the_foundation_with_their_own_bullets() 
             Reply::tool(
                 "c1",
                 "Agent",
-                json!({"task": "Look.", "profile": "marker", "isolation": "shared"}),
+                json!({ "missions": [{"task": "Look.", "profile": "marker", "workspace": "inherit"}] }),
             ),
             Reply::text("child result"),
             Reply::text("done"),
@@ -280,14 +279,16 @@ async fn the_session_and_its_child_send_the_foundation_with_their_own_bullets() 
     assert!(p.find("MARK-RECALL").unwrap() > p.find("MARK-DYNAMIC").unwrap());
     assert_eq!(p.matches("## Skills").count(), 1);
 
-    // The child: the same foundation, decided by its own tools (it has the
-    // delegation tools of the runtime and inherits read-only memory access
+    // The child: the same foundation, decided by its own tools (it has
+    // Messagent, never Agent/Managent, and inherits read-only memory access
     // from the parent's long_term_memory), its role once, its profile once,
     // nothing of the parent's custom sections.
     let c = system(child);
     let names: Vec<&str> = child.tools.iter().map(|t| t.name.as_str()).collect();
     assert!(
-        names.contains(&"Agent")
+        !names.contains(&"Agent")
+            && !names.contains(&"Managent")
+            && names.contains(&"Messagent")
             && names.contains(&"Read")
             && !names.contains(&"CodeScout")
             && !names.contains(&"memory_search"),

@@ -88,10 +88,13 @@ follow, then its preloaded skills.
 #### Delegation
 
 **Included when:** `Agent` is announced (`system_prompt::SPAWNING_TOOLS`).
-`Managent` alone does not count. It says to
-delegate when that improves the work, to give the sub-agent its goal, context,
-files, constraints and expected result (it does not receive the conversation),
-and to check its summary and evidence before integrating it.
+`Managent` alone does not count. It tells the model that sub-agents start from
+a fresh context (so include the goal, context, files, constraints, expected
+output, and checks), that reports resume `main` automatically (so end your turn
+instead of waiting or polling), how `Messagent` (`send`, `read`) and `Managent`
+(`list`, `inspect`, `diff`, `apply` with optional `verify_cmd` and `dry_run`,
+`discard`, `stop`, `kill`) work, and to review diffs and evidence before
+integrating a `share` worktree.
 
 #### Skills Guidance
 
