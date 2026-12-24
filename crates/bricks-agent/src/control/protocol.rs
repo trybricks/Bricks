@@ -196,11 +196,18 @@ pub enum Event {
         warnings: Vec<String>,
     },
     RunStarted {
+        /// The message of the person; empty for a run opened by background
+        /// jobs.
         prompt: String,
         attachments: Vec<AttachmentInfo>,
         model: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         reasoning: Option<String>,
+        /// No message started this run: a background job ended after the last
+        /// one, and the model is resumed with its result
+        /// (`background_job_update`).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        woken: bool,
     },
     TextDelta {
         text: String,
@@ -382,6 +389,18 @@ pub enum Event {
     MessageInjected {
         id: String,
         text: String,
+    },
+    /// The results of finished background jobs (or their check-ins) were
+    /// delivered to the model, as the text it reads.
+    BackgroundJobUpdate {
+        text: String,
+    },
+    /// A background job failed after a cancelled or failed run: the model is
+    /// not resumed, it gets the result with the next message.
+    BackgroundJobFailed {
+        job_id: String,
+        label: String,
+        output: String,
     },
     /// Something worth showing that is not an error (retries, configuration
     /// diagnostics, nudges).
@@ -642,6 +661,8 @@ impl Event {
             Event::MessageQueued { .. } => "message_queued",
             Event::MessageDequeued { .. } => "message_dequeued",
             Event::MessageInjected { .. } => "message_injected",
+            Event::BackgroundJobUpdate { .. } => "background_job_update",
+            Event::BackgroundJobFailed { .. } => "background_job_failed",
             Event::Notice { .. } => "notice",
             Event::RunFinished { .. } => "run_finished",
             Event::MemoryMaintenanceStarted => "memory_maintenance_started",

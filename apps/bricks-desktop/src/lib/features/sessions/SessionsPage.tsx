@@ -53,9 +53,8 @@ import { FileManagerButton } from '$lib/features/file-icons/FileManagerButton'
 import { dateTimeFormat, localeTag, t, useLanguage } from '$lib/i18n/i18n'
 import type { Project, SessionItem } from '$lib/ipc/client'
 import EmptyState from '$lib/layout/EmptyState'
-import StatusDot from '$lib/layout/StatusDot'
+import SessionActivity from './SessionActivity'
 import { app, useApp } from '$lib/state/app'
-import { useConversation, type Conversation } from '$lib/state/conversation'
 import { router } from '$lib/state/router'
 import { cn } from '$lib/utils'
 
@@ -111,7 +110,6 @@ function formatTimestamp(timestampMs: number): { short: string; full: string; is
 interface SessionRowProps {
   session: SessionItem
   project: Project | undefined
-  conversation: Conversation | undefined
   isEditing: boolean
   draft: string
   onDraftChange: (value: string) => void
@@ -125,7 +123,6 @@ interface SessionRowProps {
 function SessionRow({
   session,
   project,
-  conversation,
   isEditing,
   draft,
   onDraftChange,
@@ -135,9 +132,7 @@ function SessionRow({
   onAskDelete,
   renameInputRef,
 }: SessionRowProps) {
-  const convRunning = useConversation(conversation, (c) => c.running) ?? false
   const keepFocusRef = useRef(false)
-  const isRunning = session.running || convRunning
   const title = sessionDisplayTitle(session)
   const projectLabel = project
     ? project.chats
@@ -202,13 +197,7 @@ function SessionRow({
               >
                 {title}
               </button>
-              {isRunning && (
-                <StatusDot
-                  status="running"
-                  label={t('sessions.runningInBackground')}
-                  title={t('sessions.runningInBackground')}
-                />
-              )}
+              <SessionActivity session={session} />
             </>
           )}
         </div>
@@ -644,7 +633,6 @@ export function SessionsPage() {
                               key={session.id}
                               session={session}
                               project={session.project_id ? projectsById.get(session.project_id) : undefined}
-                              conversation={conversations.get(session.id)}
                               isEditing={editingId === session.id}
                               draft={draft}
                               onDraftChange={setDraft}
@@ -662,7 +650,6 @@ export function SessionsPage() {
                           key={session.id}
                           session={session}
                           project={session.project_id ? projectsById.get(session.project_id) : undefined}
-                          conversation={conversations.get(session.id)}
                           isEditing={editingId === session.id}
                           draft={draft}
                           onDraftChange={setDraft}

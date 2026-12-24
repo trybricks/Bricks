@@ -458,7 +458,7 @@ Closing the agent (`agent.close().await`, async) or dropping it stops the sessio
 A job is a supervised command running in the background, either auto-backgrounded after `wait_ms` (`persistent: false`) or started with `background: true` (`persistent: true`). The jobs of a session are kept by a `JobRegistry` (`bricks_tools::jobs`), which holds the quota, the owner of each job, its events, and its logs. `JobEvent` and metadata use `persistent` instead of `is_daemon`.
 
 - Auto-backgrounded jobs (`persistent: false`) are awaited by the run, never killed by a timeout, cancelled when the run is cancelled, send periodic check-ins every `check_in_secs` (default 600 s), and deliver their full result on completion (reduced with `max_output_chars` = 40000 and full log path when cut).
-- Persistent jobs (`persistent: true`) start immediately with a fixed 10 second readiness wait when `ready_pattern` is given, survive run cancellation, are not awaited by the run, and notify the agent only if they crash (with a short tail).
+- Persistent jobs (`persistent: true`) start immediately with a fixed 10 second readiness wait when `ready_pattern` is given, survive run cancellation, are not awaited by the run, and deliver their result when they end or crash, resuming the agent if its turn is over.
 
 `JobSettings` (the `[background]` table) sets the limits, with these defaults: `max_jobs` 16, `check_in_secs` 600, `output_buffer_bytes` 1 MiB per stream, `max_line_bytes` 64 KiB, `raw_log_bytes` 50 MiB per log, `stop_grace_ms` 2000, `max_page_bytes` 64 KiB. `[bash]` keeps `default_timeout_secs` and `max_timeout_secs` for `PowerShell` and standalone SDK `Bash` without a job registry.
 

@@ -40,6 +40,7 @@ import { commandKey, fileKey, isShellCommand, operationKey } from '$lib/features
 import { isRecord } from '$lib/features/conversation/format'
 import { extractPartialFilePath } from '$lib/features/conversation/timeline/toolLine'
 import { responseByAnchor, responseGroups, type ResponseGroup } from '$lib/features/conversation/responses'
+import { finishedJobs, plainOutput, type FinishedJob } from './jobUpdates'
 import { ObservableStore } from './observable'
 
 let nextLocalId = 0
@@ -130,6 +131,18 @@ export interface ApprovalItem {
   refusedBy?: DecidedBy
 }
 
+/** The run that finished jobs open, if the item is theirs. */
+export function openedRun(item: TimelineItem): string | undefined {
+  return item.kind === 'jobs' ? item.openedRun : undefined
+}
+
+/** The finished jobs of an update; `null` when it names none (a check-in). */
+function jobsItem(text: string, opened: string | undefined): JobsItem | null {
+  const jobs = finishedJobs(text)
+  if (jobs.length === 0) return null
+  return { kind: 'jobs', id: localId('j'), jobs, ...(opened === undefined ? {} : { openedRun: opened }) }
+}
+
 /** One file of an applied change, as the engine wrote it. */
 export interface EditFile {
   /** The path as the change names it. */
@@ -165,6 +178,16 @@ export interface NoticeItem {
   separator?: boolean
 }
 
+/** Background jobs whose result the model just got: one row each. */
+export interface JobsItem {
+  kind: 'jobs'
+  id: string
+  runId?: string
+  jobs: FinishedJob[]
+  /** The run they open, in place of a user message: they resumed the model. */
+  openedRun?: string
+}
+
 export interface RunEndItem {
   kind: 'run_end'
   id: string
@@ -194,6 +217,7 @@ export type TimelineItem =
   | QuestionItem
   | EditItem
   | NoticeItem
+  | JobsItem
   | RunEndItem
   | AgentItem
 
@@ -807,6 +831,15 @@ export class Conversation extends ObservableStore {
     return this.runningRunId !== null
   }
 
+  /** The session agent's own background jobs still running (a sub-agent's are not counted). */
+  get runningJobs(): number {
+    let count = 0
+    for (const job of this.jobs.values()) {
+      if (job.state === 'running' && !this.agents.has(job.agentId)) count += 1
+    }
+    return count
+  }
+
   get pendingQuestions(): QuestionRequest[] {
     const version = this.getSnapshot()
     if (this.pendingQuestionsCache && this.pendingQuestionsCache.version === version) {
@@ -1169,7 +1202,12 @@ export class Conversation extends ObservableStore {
     const userItemIds = new Map<number, string>()
     let userIndex = -1
     for (const msg of history) {
-      if (msg.role === 'system') continue
+      if (msg.role === 'system') {
+        const text = msg.blocks[0]?.type === 'text' ? msg.blocks[0].text : ''
+        const line = jobsItem(text, msg.opened_run)
+        if (line) items.push(line)
+        continue
+      }
       // Every user-role message counts, the engine's skill activations included.
       if (msg.role === 'user') userIndex += 1
       // The user item of this message: the first one its text or its images make.
@@ -1286,7 +1324,8 @@ export class Conversation extends ObservableStore {
    * Places the stored runs on their messages. A record whose `user_index` is
    * proven gives its run to that user message and to the items after it, up to
    * the next record's user message (or the end of the timeline for the last
-   * record), keeping mid-run steered user messages attached to the same run;
+   * record), keeping mid-run steered user messages attached to the same run. The
+   * record of a run opened by finished jobs goes to the line that names it;
    * its summary (files, commands, time) is the record's; its end is a « bilan »
    * item after the response. A record without a proven index stays unplaced:
    * nothing is matched by text.
@@ -1305,8 +1344,9 @@ export class Conversation extends ObservableStore {
         .find((e) => e.type === 'run_started' && e.run_id === this.runningRunId)
       if (activeStart && activeStart.type === 'run_started') {
         const prompt = activeStart.prompt.trim()
-        const activeUser =
-          prompt !== ''
+        const activeUser = activeStart.woken
+          ? undefined
+          : prompt !== ''
             ? this.items.findLast(
                 (i): i is UserItem =>
                   i.kind === 'user' && !stopUserIds.has(i.id) && i.text.trim() === prompt,
@@ -1329,19 +1369,22 @@ export class Conversation extends ObservableStore {
       }
     }
     for (const record of records) {
-      if (record.user_index == null || this.runs.has(record.run_id)) continue
-      const id = userItemIds.get(record.user_index)
-      const at = this.items.findIndex((i) => i.kind === 'user' && i.id === id)
+      if (this.runs.has(record.run_id)) continue
+      const id = record.user_index == null ? undefined : userItemIds.get(record.user_index)
+      const at = this.items.findIndex((i) =>
+        id === undefined ? openedRun(i) === record.run_id : i.kind === 'user' && i.id === id,
+      )
       const item = this.items[at]
-      if (item?.kind !== 'user' || item.runId) continue
+      if (!item || item.runId) continue
       item.runId = record.run_id
-      this.runs.set(record.run_id, storedRun(record, item.text))
+      this.runs.set(record.run_id, storedRun(record, item.kind === 'user' ? item.text : ''))
       this.recordedRuns.add(record.run_id)
       let end = at + 1
       for (; end < this.items.length; end++) {
         const own = this.items[end]
         if (
           own.kind === 'run_end' ||
+          openedRun(own) !== undefined ||
           (own.kind === 'user' &&
             (stopUserIds.has(own.id) || (own.runId !== undefined && own.runId !== record.run_id)))
         ) {
@@ -1368,8 +1411,9 @@ export class Conversation extends ObservableStore {
       const lastRun = [...recent].reverse().find((e) => e.type === 'run_started' && e.run_id === running)
       if (lastRun && lastRun.type === 'run_started') {
         const prompt = lastRun.prompt.trim()
-        const idx =
-          prompt !== ''
+        const idx = lastRun.woken
+          ? this.items.findLastIndex((i) => openedRun(i) === running)
+          : prompt !== ''
             ? this.items.findLastIndex(
                 (i) => i.kind === 'user' && (!i.runId || i.runId === running) && i.text.trim() === prompt,
               )
@@ -1420,6 +1464,8 @@ export class Conversation extends ObservableStore {
         case 'message_queued':
         case 'message_dequeued':
         case 'message_injected':
+        case 'background_job_update':
+        case 'background_job_failed':
         case 'notice':
           this.lastSeq = Math.max(this.lastSeq, env.seq)
           if (env.type === 'tool_finished') this.recordCommand(env)
@@ -1759,6 +1805,26 @@ export class Conversation extends ObservableStore {
           attachments: [],
           at: env.at,
           steered: true,
+        })
+        itemsMutated = true
+        break
+      case 'background_job_update': {
+        const opens =
+          runId !== undefined &&
+          !this.items.some((i) => i.runId === runId && (i.kind === 'user' || openedRun(i) !== undefined))
+        const line = jobsItem(env.text, opens ? runId : undefined)
+        if (line) {
+          this.closeAssistant()
+          this.items.push({ ...line, runId })
+          itemsMutated = true
+        }
+        break
+      }
+      case 'background_job_failed':
+        this.items.push({
+          kind: 'jobs',
+          id: localId('j'),
+          jobs: [{ id: env.job_id, label: env.label, failed: true, output: plainOutput(env.output) }],
         })
         itemsMutated = true
         break
@@ -2205,6 +2271,8 @@ export class Conversation extends ObservableStore {
     }
     const commandLabel = this.runLabels.get(runId)
     this.closeAssistant()
+    // The line of the finished jobs opens it (`background_job_update`).
+    if (env.woken) return
     this.items.push({
       kind: 'user',
       id: localId('u'),

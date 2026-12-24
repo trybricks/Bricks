@@ -365,6 +365,7 @@ async fn the_bridge_keeps_the_last_run_and_its_sequence_number() {
                 attachments: vec![],
                 model: "test/a".into(),
                 reasoning: None,
+                woken: false,
             },
         )
     };
@@ -595,6 +596,81 @@ async fn a_typed_command_labels_the_run_its_submit_started_and_persists_it() {
     assert_eq!(stored[0].at, started["at"].as_i64().unwrap());
     // The view of the open session carries the same labels, oldest first.
     assert_eq!(entry.opened().await.run_labels, stored);
+    let _ = state.close_session(&id, false).await;
+}
+
+/// The run a finished job opens answers no submit: it takes neither the label
+/// nor the place of a message, and its line in the history names it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_run_opened_by_a_finished_job_is_kept_apart_from_the_messages() {
+    use bricks_agent::permission::{PermissionMode, SessionPolicy};
+    let home = tempfile::tempdir().unwrap();
+    let wd_dir = tempfile::tempdir().unwrap();
+    let wd = std::fs::canonicalize(wd_dir.path()).unwrap();
+    let (state, project) = state_with_project(home.path(), &wd);
+    let script = Script::new(vec![
+        Reply::tool(
+            "b1",
+            "Bash",
+            serde_json::json!({ "command": "sleep 0.8; echo JOB_DONE", "background": true }),
+        ),
+        Reply::text("lancé"),
+        Reply::text("terminé"),
+        Reply::text("suite"),
+    ]);
+    let entry = open_scripted(&state, &project, &wd, script).await;
+    let id = entry.session_id.clone();
+    let policy = Command::SetPermissionPolicy {
+        policy: SessionPolicy::chosen(PermissionMode::Run),
+    };
+    state
+        .send_command(&id, serde_json::to_value(policy).unwrap(), None)
+        .await
+        .expect("policy");
+
+    state
+        .send_command(&id, submit_json("lance"), None)
+        .await
+        .expect("first submit");
+    run_consumed(&entry, None).await;
+    let first = last_run_id(&entry).await;
+    let opened = run_consumed(&entry, Some(&first)).await;
+    let woken = last_run_started(&opened);
+    assert_eq!(woken["woken"], true, "{woken}");
+    let woken = woken["run_id"].as_str().unwrap().to_string();
+    let line = opened
+        .history
+        .iter()
+        .find(|m| m.opened_run.is_some())
+        .expect("the line of the job names its run");
+    assert_eq!(line.opened_run.as_deref(), Some(woken.as_str()));
+
+    // The next typed command still labels its own run.
+    state
+        .send_command(&id, submit_json("continue"), Some("/skill debug".into()))
+        .await
+        .expect("second submit");
+    run_consumed(&entry, Some(&woken)).await;
+    let last = last_run_id(&entry).await;
+    eventually("the label and the three records", || {
+        state.run_labels.list(&id).is_ok_and(|l| l.len() == 1)
+            && state.run_records.list(&id).is_ok_and(|r| r.len() == 3)
+    })
+    .await;
+    let labels = state.run_labels.list(&id).unwrap();
+    assert_eq!(labels[0].run_id, last);
+    let records: Vec<(String, Option<u32>)> = state
+        .run_records
+        .list(&id)
+        .unwrap()
+        .into_iter()
+        .map(|r| (r.run_id, r.user_index))
+        .collect();
+    assert_eq!(records[0], (first, Some(0)));
+    assert_eq!(records[1], (woken, None));
+    assert_eq!(records[2].0, last);
+    assert!(records[2].1.is_some(), "placed on its message");
     let _ = state.close_session(&id, false).await;
 }
 

@@ -28,6 +28,7 @@ import { useConversation, type AgentInfo } from '$lib/state/conversation'
 import { router, useRouter } from '$lib/state/router'
 import { ui, useUi } from '$lib/state/ui'
 import { agentName } from '$lib/features/agents/branch'
+import SessionActivity from '$lib/features/sessions/SessionActivity'
 import StatusDot from '$lib/layout/StatusDot'
 import { cn } from '$lib/utils'
 
@@ -510,6 +511,7 @@ export function Omnibox({ className }: OmniboxProps) {
                       <MessageSquareIcon aria-hidden="true" />
                       <span className="min-w-0 flex-1 truncate">{title}</span>
                       <span className="ml-auto flex shrink-0 items-center gap-2 text-caption text-muted-foreground">
+                        <SessionActivity session={session} />
                         <span className="max-w-28 truncate">{projectName}</span>
                         {age && <span className="tabular-nums text-muted-foreground/75">{age}</span>}
                       </span>

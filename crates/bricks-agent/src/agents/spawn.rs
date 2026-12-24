@@ -2035,7 +2035,7 @@ impl AgentSpawner {
         let policy = Arc::clone(&child.permission_policy);
         let result = crate::runner::run_prepared_controlled(
             &child,
-            &input,
+            Some(&input),
             tx,
             run_cancel,
             Some(Arc::clone(&controls)),

@@ -160,6 +160,8 @@ class AppStore extends ObservableStore {
   private starting = new Map<string, Promise<Conversation | null>>()
 
   private unsubscribe: (() => Promise<void>) | null = null
+  /** Counts `init` and `dispose`: an `init` overtaken by either keeps nothing. */
+  private lifecycle = 0
   private prefsTimer: ReturnType<typeof setTimeout> | null = null
   private foldersCache: { version: number; list: Project[] } | null = null
   private pinnedCache: { version: number; list: SessionItem[] } | null = null
@@ -488,8 +490,15 @@ class AppStore extends ObservableStore {
   }
 
   async init() {
+    const turn = ++this.lifecycle
     try {
-      this.unsubscribe = await ipc.subscribeEvents((e) => this.onEvent(e))
+      const unsubscribe = await ipc.subscribeEvents((e) => this.onEvent(e))
+      // Disposed meanwhile: a second subscription would deliver every event twice.
+      if (turn !== this.lifecycle) {
+        await unsubscribe()
+        return
+      }
+      this.unsubscribe = unsubscribe
       void this.restoreModelHistory()
       const [info, prefs, projects, updateStatus] = await Promise.all([
         ipc.appInfo(),
@@ -526,12 +535,15 @@ class AppStore extends ObservableStore {
     } catch (e) {
       this.startError = ipc.errorMessage(e)
     } finally {
-      this.ready = true
-      this.emit()
+      if (turn === this.lifecycle) {
+        this.ready = true
+        this.emit()
+      }
     }
   }
 
   async dispose() {
+    this.lifecycle += 1
     await this.unsubscribe?.()
     this.unsubscribe = null
   }

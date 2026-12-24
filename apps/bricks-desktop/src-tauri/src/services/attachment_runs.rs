@@ -283,6 +283,7 @@ mod tests {
                 HistoryBlock::Text { text: wrapper },
             ],
             attachments: Vec::new(),
+            opened_run: None,
         }];
         let records = vec![RunAttachments {
             run_id: "r".into(),

@@ -1,4 +1,5 @@
 import { memo } from 'react'
+import { t, useLanguage } from '$lib/i18n/i18n'
 import { useConversation, type Conversation, type TimelineItem } from '$lib/state/conversation'
 import UserMessage from './UserMessage'
 import AssistantMessage from './AssistantMessage'
@@ -7,6 +8,7 @@ import ApprovalCard from './ApprovalCard'
 import QuestionCard from './QuestionCard'
 import EditRow from './EditRow'
 import NoticeLine from './NoticeLine'
+import JobRows from './JobRows'
 import RunEndCard from './RunEndCard'
 import ResponseActions from './ResponseActions'
 import AgentLine from './AgentLine'
@@ -18,6 +20,7 @@ export interface TimelineEntryProps {
 }
 
 function TimelineEntryComponent({ item, conversation, answer = false }: TimelineEntryProps) {
+  useLanguage()
   const liveConversation =
     conversation && typeof conversation.subscribe === 'function' ? conversation : null
 
@@ -30,6 +33,11 @@ function TimelineEntryComponent({ item, conversation, answer = false }: Timeline
     const r = c.responseByAnchor(item.id)
     return r && r.complete && r.copyText.trim() ? r.finishedAt : null
   })
+  /** The jobs still running after the last answer; none while the model works. */
+  const runningJobs =
+    useConversation(liveConversation, (c) =>
+      !c.running && c.responses.at(-1)?.anchorItemId === item.id ? c.runningJobs : 0,
+    ) ?? 0
   const fallbackGroup = !liveConversation ? conversation?.responseByAnchor?.(item.id) : undefined
   const copyText = liveConversation
     ? (subscribedCopyText ?? null)
@@ -101,11 +109,19 @@ function TimelineEntryComponent({ item, conversation, answer = false }: Timeline
         showEdit ? <EditRow item={item} conversation={conversation} /> : null
       ) : item.kind === 'notice' ? (
         <NoticeLine item={item} />
+      ) : item.kind === 'jobs' ? (
+        <JobRows item={item} />
       ) : item.kind === 'run_end' ? (
         <RunEndCard item={item} conversation={conversation} />
       ) : item.kind === 'agent' ? (
         <AgentLine item={item} conversation={conversation} />
       ) : null}
+
+      {runningJobs > 0 && (
+        <p className="text-sm text-muted-foreground">
+          {t('conversation.jobsRunning', { count: runningJobs })}
+        </p>
+      )}
 
       {copyText && (
         <ResponseActions

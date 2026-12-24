@@ -757,6 +757,32 @@ impl Task {
         Some([view(&caps[0])?, view(&caps[1])?])
     }
 
+    /// The output kept in the logs, for a task whose output is not captured:
+    /// the latest lines, and where the rest is.
+    pub fn retained_output(&self) -> [Captured; 2] {
+        [Stream::Stdout, Stream::Stderr].map(|stream| {
+            let page = self.read(stream, OutputPosition::Tail, usize::MAX);
+            let mut text = String::new();
+            if page.evicted > 0 {
+                text.push_str(&format!(
+                    "[… {} earlier lines omitted here; complete raw output: {}]\n",
+                    page.evicted,
+                    page.raw_log.display()
+                ));
+            }
+            for (_, line) in page.lines {
+                text.push_str(&line);
+                text.push('\n');
+            }
+            text.push_str(page.partial.as_deref().unwrap_or_default());
+            Captured {
+                text,
+                raw_bytes: page.received_bytes,
+                ..Captured::default()
+            }
+        })
+    }
+
     /// Short label for job lists and notices: trimmed `description` when set,
     /// else a truncated copy of the command.
     pub fn label(&self) -> String {

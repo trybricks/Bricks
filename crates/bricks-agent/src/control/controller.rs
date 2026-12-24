@@ -1976,7 +1976,7 @@ impl Controller {
                     {
                         return;
                     }
-                    this.run_with_kind(run_id, converted, token).await
+                    this.run_with_kind(run_id, Some(converted), token).await
                 });
                 Ok(())
             }
@@ -2269,13 +2269,18 @@ impl Controller {
     async fn run_with_kind(
         &self,
         run_id: String,
-        converted: attach::Converted,
+        converted: Option<attach::Converted>,
         token: CancellationToken,
     ) {
         let agent = self.agent();
         let q = self.inner.queue.clone();
         let rid = Some(run_id.as_str());
-        let prompt_text = converted.input.text.clone();
+        let woken = converted.is_none();
+        let (input, attachments) = match converted {
+            Some(c) => (Some(c.input), c.attachments),
+            None => (None, Vec::new()),
+        };
+        let prompt_text = input.as_ref().map(|i| i.text.clone()).unwrap_or_default();
         let provisional = {
             let mut m = self.inner.meta.lock();
             let untitled = m.title.is_empty();
@@ -2293,9 +2298,10 @@ impl Controller {
             rid,
             Event::RunStarted {
                 prompt: prompt_text,
-                attachments: converted.attachments,
+                attachments,
                 model: agent.model_label(),
                 reasoning: agent.reasoning_profile(),
+                woken,
             },
             None,
         )
@@ -2350,7 +2356,7 @@ impl Controller {
         }
         let result = crate::runner::run_prepared_controlled(
             &agent,
-            &converted.input,
+            input.as_ref(),
             tx,
             token.clone(),
             Some(Arc::clone(&controls)),
@@ -2653,6 +2659,7 @@ async fn translate(
                 }
             }
             AgentEvent::MessageInjected { id, text } => Event::MessageInjected { id, text },
+            AgentEvent::BackgroundJobUpdate { text } => Event::BackgroundJobUpdate { text },
             AgentEvent::TurnComplete { usage, .. } => {
                 turns += 1;
                 Event::Usage {
@@ -3087,107 +3094,99 @@ fn install_plan_sink(q: &Arc<EventQueue>, agent: &Agent) {
 }
 
 impl Controller {
-    #[allow(clippy::too_many_arguments)]
-    fn on_job_finished(
-        &self,
-        expected_agent: &std::sync::Weak<Agent>,
-        job_id: &str,
-        agent_id: &str,
-        persistent: bool,
-        state: &str,
-        log_path: Option<String>,
-        summary_tail: Option<String>,
-    ) {
-        if self.inner.closed.load(Ordering::SeqCst) {
-            return;
-        }
-        let Some(expected) = expected_agent.upgrade() else {
-            return;
-        };
-        let current = self.agent();
-        if !Arc::ptr_eq(&current, &expected) {
-            return;
-        }
-        let Some(identity) = current.extensions.get::<crate::agents::AgentIdentity>() else {
-            return;
-        };
-        if identity.agent_id != agent_id {
-            return;
-        }
-        // Normal persistent job exits or manual stops never trigger unsolicited chat notices.
-        if !persistent || state != "failed" {
-            if let Some(jobs) = current.extensions.get::<bricks_tools::jobs::JobsHandle>()
-                && (persistent || state == "stopped")
-            {
-                jobs.0.mark_notified(job_id, Some(agent_id));
-            }
-            return;
-        }
-        // When a persistent job crashes, always emit a non-bubble system notice
-        // without injecting fake user chat messages.
-        let is_idle = *self.inner.activity.lock() == Activity::Idle;
-        if is_idle && let Some(jobs) = current.extensions.get::<bricks_tools::jobs::JobsHandle>() {
-            jobs.0.mark_notified(job_id, Some(agent_id));
-        }
-        let mut msg = format!("Background job {job_id} failed unexpectedly.");
-        if let Some(lp) = log_path {
-            msg.push_str(&format!(" Log: {lp}"));
-        }
-        if let Some(tail) = summary_tail {
-            msg.push_str(&format!("\n{tail}"));
-        }
-        let q = self.inner.queue.clone();
+    /// A job ended. The run in progress delivers its result; once the session
+    /// is idle, the model is resumed with it.
+    fn on_job_finished(&self, job_id: String, agent_id: String, failed: bool) {
+        let this = self.clone();
         tokio::spawn(async move {
-            q.push(None, Event::Notice { message: msg }, None).await;
+            this.wait_idle().await;
+            if this.inner.closed.load(Ordering::SeqCst) {
+                return;
+            }
+            // After a run that was cancelled or failed, nothing starts on its
+            // own: the result waits for the next message, and a crash is shown.
+            if this.inner.last_run_succeeded.load(Ordering::SeqCst) {
+                this.wake_for_finished_jobs();
+            } else if failed
+                && let Some(jobs) = this
+                    .agent()
+                    .extensions
+                    .get::<bricks_tools::jobs::JobsHandle>()
+                && jobs.0.awaits_delivery(&job_id)
+                && let Some(view) = jobs.0.view(&job_id, Some(&agent_id))
+            {
+                let output = bricks_tools::bash::task_result_report(&view.task).render_output();
+                let crash = Event::BackgroundJobFailed {
+                    job_id,
+                    label: view.task.label(),
+                    output,
+                };
+                this.inner.queue.push(None, crash, None).await;
+            }
         });
+    }
+
+    /// Start a run without a message when the session is idle and results of
+    /// background jobs wait for the model.
+    fn wake_for_finished_jobs(&self) {
+        let agent = self.agent();
+        let (Some(jobs), Some(identity)) = (
+            agent.extensions.get::<bricks_tools::jobs::JobsHandle>(),
+            agent.extensions.get::<crate::agents::AgentIdentity>(),
+        ) else {
+            return;
+        };
+        let run_id = format!("run_{}", uuid::Uuid::new_v4().simple());
+        {
+            let mut activity = self.inner.activity.lock();
+            if *activity != Activity::Idle || !jobs.0.has_unnotified_finished(&identity.agent_id) {
+                return;
+            }
+            *activity = Activity::Running {
+                run_id: run_id.clone(),
+            };
+        }
+        let token = agent.begin_run();
+        if let Err(message) = self.refresh_provider() {
+            self.set_activity(Activity::Idle);
+            self.inner.queue.push_now(None, Event::Notice { message });
+            return;
+        }
+        let this = self.clone();
+        tokio::spawn(async move { this.run_with_kind(run_id, None, token).await });
     }
 }
 
-/// Job events reach the queue in order, outside runs, and surface unexpected
-/// persistent job crashes as non-chat notices when idle.
+/// Job events reach the queue in order, outside runs, and the end of a job of
+/// the session's agent resumes it when it is idle.
 fn install_job_sink(q: &Arc<EventQueue>, agent: &Arc<Agent>, controller: std::sync::Weak<Inner>) {
     let Some(jobs) = agent.extensions.get::<bricks_tools::jobs::JobsHandle>() else {
         return;
     };
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<bricks_tools::jobs::JobEvent>();
     let q = q.clone();
-    let weak_agent = Arc::downgrade(agent);
+    let owner = agent
+        .extensions
+        .get::<crate::agents::AgentIdentity>()
+        .map(|i| i.agent_id.clone());
     tokio::spawn(async move {
         while let Some(ev) = rx.recv().await {
-            let finished_info = match &ev {
+            let finished = match &ev {
                 bricks_tools::jobs::JobEvent::Finished {
                     job_id,
                     agent_id,
-                    persistent,
                     state,
-                    log_path,
-                    summary_tail,
                     ..
-                } => Some((
-                    job_id.clone(),
-                    agent_id.clone(),
-                    *persistent,
-                    state.clone(),
-                    log_path.clone(),
-                    summary_tail.clone(),
-                )),
+                } if owner.as_ref() == Some(agent_id) && state != "stopped" => {
+                    Some((job_id.clone(), agent_id.clone(), state == "failed"))
+                }
                 _ => None,
             };
             q.push(None, job_event(ev), None).await;
-            if let Some((job_id, agent_id, persistent, state, log_path, summary_tail)) =
-                finished_info
+            if let Some((job_id, agent_id, failed)) = finished
                 && let Some(inner) = controller.upgrade()
             {
-                let ctl = Controller { inner };
-                ctl.on_job_finished(
-                    &weak_agent,
-                    &job_id,
-                    &agent_id,
-                    persistent,
-                    &state,
-                    log_path,
-                    summary_tail,
-                );
+                Controller { inner }.on_job_finished(job_id, agent_id, failed);
             }
         }
     });

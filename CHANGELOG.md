@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Commit 290 (2026/12/24)
+
+- Breaking: remove `log_path` and `summary_tail` from `JobEvent::Finished`.
+- Resume the model when a `background: true` job ends or crashes after its turn: `Controller` starts a run without a message (`run_started` with `woken: true` and an empty `prompt`) that opens with the job's result. While a run is in progress, the result is delivered at its next step. After a cancelled or failed run, the result waits for the next message and a crash is reported by the new `background_job_failed` event (`job_id`, `label`, `output`). Stopped jobs deliver nothing.
+- Deliver the output of `background: true` jobs like any other `Bash` result (up to `max_output_chars`) instead of a 15-line tail.
+- Add the `background_job_update` event with the text delivered to the model, and keep the id of the run it opened on the stored message.
+- Desktop: show each finished background job as one quiet line (`Task finished: ...` or `Task failed: ...`) with its output folded under it, in place of an empty user message, live and when a conversation is reopened. The answer that follows continues the response before it: one copy and fork bar, after the last answer, and no work bar when the model only answers.
+- Desktop: say under the last answer how many background jobs still run, and mark those conversations with a terminal icon in the omnibox and on the sessions page. The omnibox now also shows which conversations are working.
+- Desktop: keep one event subscription when React mounts the app twice in development, which doubled words in streamed answers.
+
 ### Commit 289 (2026/12/22)
 
 - Breaking: isolate every `Bash` call in a fresh `bash --noprofile --norc` process starting from the agent's working directory and Bricks' starting environment (nothing persists across calls: `cd`, `export`, functions, aliases, options). Remove `ShellState`, `session_cwd`, `session_has_override`, `Bash::permission_details`, and pre-run alias/function fingerprint checks. `PowerShell` keeps its persistent session and `timeout_secs`.

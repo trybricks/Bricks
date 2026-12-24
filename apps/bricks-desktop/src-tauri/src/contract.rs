@@ -214,6 +214,11 @@ pub struct HistoryMessage {
     /// keeps in the session's folder (empty for other messages and older ones).
     #[serde(default)]
     pub attachments: Vec<AttachmentRef>,
+    /// The run a system message opened: the results of background jobs that
+    /// resumed the model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub opened_run: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, TS)]

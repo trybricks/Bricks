@@ -129,12 +129,6 @@ pub enum JobEvent {
         /// Why a durable copy is missing, when copying failed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         logs_error: Option<String>,
-        /// Primary log path (durable stdout copy if kept, else live stdout log).
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        log_path: Option<String>,
-        /// Tail snippet of recent stdout/stderr when the job finished.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        summary_tail: Option<String>,
     },
 }
 
@@ -150,6 +144,15 @@ struct Entry {
     notified: bool,
     logs: Vec<String>,
     logs_error: Option<String>,
+}
+
+impl Entry {
+    /// The job ended by itself and its owner was not told yet. A job that was
+    /// stopped has nothing to tell.
+    fn awaits_delivery(&self) -> bool {
+        let state = self.task.state();
+        !self.notified && state.is_finished() && state != TaskState::Stopped
+    }
 }
 
 #[derive(Default)]
@@ -307,11 +310,6 @@ impl JobRegistry {
                 e.logs = logs.clone();
                 e.logs_error = logs_error.clone();
             }
-            let log_path = logs
-                .first()
-                .cloned()
-                .or_else(|| live_task_log_paths(&task).into_iter().next());
-            let summary_tail = build_summary_tail(&task);
             let (state, code, signal) = match task.state() {
                 TaskState::Completed { code } => ("completed", Some(code), None),
                 TaskState::Failed { code, signal } => ("failed", code, signal),
@@ -329,8 +327,6 @@ impl JobRegistry {
                 duration_ms: task.elapsed().as_millis() as u64,
                 logs,
                 logs_error,
-                log_path,
-                summary_tail,
             });
         });
         id
@@ -473,9 +469,7 @@ impl JobRegistry {
             table
                 .entries
                 .iter_mut()
-                .filter(|e| {
-                    e.owner.agent_id == agent_id && !e.notified && e.task.state().is_finished()
-                })
+                .filter(|e| e.owner.agent_id == agent_id && e.awaits_delivery())
                 .map(|e| {
                     e.notified = true;
                     (e.id.clone(), Arc::clone(&e.task))
@@ -574,7 +568,17 @@ impl JobRegistry {
             .lock()
             .entries
             .iter()
-            .any(|e| e.owner.agent_id == agent_id && !e.notified && e.task.state().is_finished())
+            .any(|e| e.owner.agent_id == agent_id && e.awaits_delivery())
+    }
+
+    /// Returns `true` while the result of the finished job `id` has not been
+    /// delivered to its owner.
+    pub fn awaits_delivery(&self, id: &str) -> bool {
+        self.table
+            .lock()
+            .entries
+            .iter()
+            .any(|e| e.id == id && e.awaits_delivery())
     }
 
     /// Suspend until at least one pending job of `agent_id` finishes, a
@@ -676,11 +680,6 @@ impl JobView {
             return self.log_paths.clone();
         }
         live_task_log_paths(&self.task)
-    }
-
-    /// Primary log path (stdout log if available).
-    pub fn primary_log_path(&self) -> Option<String> {
-        self.effective_log_paths().into_iter().next()
     }
 
     /// One line: id, state and exit, pid, duration, readiness, what each
@@ -1365,10 +1364,7 @@ fn format_finished_notification(id: &str, task: &Task) -> String {
     };
     let duration = bricks_types::duration::display_ms(task.elapsed());
     let label = task.label();
-    format!(
-        "{id} [{}{detail}] ({duration}) `{label}`: use `Job` `output` if needed",
-        state.label()
-    )
+    format!("{id} [{}{detail}] ({duration}) `{label}`", state.label())
 }
 
 /// The line that sets a line in progress apart on a page.
@@ -1643,7 +1639,7 @@ mod tests {
             page.content
         );
 
-        // Its end is an event, with durable logs and summary_tail.
+        // Its end is an event, with durable logs.
         tokio::time::sleep(Duration::from_millis(300)).await;
         let evs = events.lock().clone();
         assert!(matches!(
@@ -1655,24 +1651,20 @@ mod tests {
                 ..
             } if agent_id == "agent_a" && log_paths.len() == 2
         ));
-        let (logs, summary_tail) = evs
+        let logs = evs
             .iter()
             .find_map(|e| match e {
                 JobEvent::Finished {
                     state,
                     logs,
-                    summary_tail,
                     agent_id,
                     ..
-                } if state == "completed" && agent_id == "agent_a" => {
-                    Some((logs.clone(), summary_tail.clone()))
-                }
+                } if state == "completed" && agent_id == "agent_a" => Some(logs.clone()),
                 _ => None,
             })
             .expect("finished");
         assert_eq!(logs.len(), 2);
         assert!(std::fs::read_to_string(&logs[0]).unwrap().contains("two"));
-        assert!(summary_tail.as_deref().is_some_and(|s| s.contains("two")));
     }
 
     #[tokio::test]
@@ -1871,8 +1863,6 @@ mod tests {
         assert!(joined.contains(&ok_id), "{joined}");
         assert!(joined.contains("completed (exit 0)"), "{joined}");
         assert!(joined.contains("..."), "truncated command: {joined}");
-        assert!(joined.contains("Job"), "{joined}");
-        assert!(joined.contains("output"), "{joined}");
         assert!(joined.contains(&fail_id), "{joined}");
         assert!(joined.contains("failed (exit 7)"), "{joined}");
         assert!(!joined.contains(&running_id), "{joined}");

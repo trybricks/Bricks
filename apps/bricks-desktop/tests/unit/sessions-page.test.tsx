@@ -7,7 +7,8 @@ import SessionsPage from '../../src/lib/features/sessions/SessionsPage';
 import { setLanguage, t } from '../../src/lib/i18n/i18n';
 import type { Project, SessionItem } from '../../src/lib/ipc/client';
 import { app } from '../../src/lib/state/app';
-import { T0 } from './fixtures';
+import { Conversation, type JobInfo } from '../../src/lib/state/conversation';
+import { T0, openedSession } from './fixtures';
 
 const ipc = vi.hoisted(() => ({ invoke: vi.fn() }));
 const opener = vi.hoisted(() => ({ revealItemInDir: vi.fn(() => Promise.resolve()) }));
@@ -163,6 +164,19 @@ describe('SessionsPage', () => {
 		setFilter('nonexistent-query');
 		expect(target.querySelectorAll('tbody tr')).toHaveLength(0);
 		expect(target.textContent).toContain(t('sessions.noMatches'));
+	});
+
+	it('marks the conversation whose background job still runs', () => {
+		const conversation = new Conversation(openedSession(), CHATS.id);
+		conversation.jobs.set('job_a', { jobId: 'job_a', agentId: 'main_1', state: 'running' } as JobInfo);
+		app.conversations.set('s-chat-mid', conversation);
+		mountSessions();
+		const marked = Array.from(target.querySelectorAll('tbody tr')).filter((row) =>
+			row.querySelector(`[aria-label="${t('conversation.jobsRunning', { count: 1 })}"]`),
+		);
+		expect(marked).toHaveLength(1);
+		expect(marked[0].textContent).toContain('Middle Chat');
+		app.conversations.delete('s-chat-mid');
 	});
 
 	it('supports inline rename on clicking conversation name with IME-safe Enter commit and Escape cancel', () => {
