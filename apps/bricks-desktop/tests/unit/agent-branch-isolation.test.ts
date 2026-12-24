@@ -14,14 +14,37 @@ function parentWithAgent() {
 	const feed = new EnvelopeFeed({ runId: RUN });
 	conv.apply(feed.next({ type: 'run_started', prompt: 'Corrige', attachments: [], model: MODEL }, { at: T0 }));
 	conv.apply(feed.next({ type: 'tool_started', tool_call_id: 'tc-A', name: 'Agent', input: {} }));
-	conv.apply(feed.next({ type: 'agent_spawned', agent: spawnInfo({ agent_id: AGENT, tool_call_id: 'tc-A' }) }, { at: T0 + 100 }));
+	conv.apply(
+		feed.next(
+			{
+				type: 'agent_spawned',
+				name: AGENT,
+				profile: 'explore',
+				model: MODEL,
+				effort: 'low',
+				workspace: '/w',
+				task: 'Corrige',
+			},
+			{ at: T0 + 100 },
+		),
+	);
 	return { conv, feed, agent: conv.agents.get(AGENT)! };
 }
 
 function subAgentEdit(conv: Conversation, feed: EnvelopeFeed) {
-	conv.apply(feed.next({ type: 'agent_tool_started', agent_id: AGENT, tool_call_id: 'tc-1', name: 'Edit', input: { file_path: 'src/a.ts' } }));
 	conv.apply(
-		feed.next({ type: 'agent_tool_finished', agent_id: AGENT, tool_call_id: 'tc-1', name: 'Edit', is_error: false, duration_ms: 5, executed: true, status: 'success', output: '', output_truncated: false }),
+		feed.next({
+			type: 'agent_delta',
+			name: AGENT,
+			delta: { kind: 'tool_started', tool_call_id: 'tc-1', name: 'Edit', input: { file_path: 'src/a.ts' } },
+		}),
+	);
+	conv.apply(
+		feed.next({
+			type: 'agent_delta',
+			name: AGENT,
+			delta: { kind: 'tool_finished', tool_call_id: 'tc-1', name: 'Edit', is_error: false, duration_ms: 5, executed: true, status: 'success', output: '', output_truncated: false },
+		}),
 	);
 	conv.apply(feed.next({ type: 'edit_applied', tool_call_id: 'tc-1', tool: 'Edit', files: [FILE], agent_id: AGENT }));
 }

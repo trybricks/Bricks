@@ -30,7 +30,6 @@ export interface OperationView {
   /** A patch can be fetched with `changeLogDiff(recordId, path)`. */
   hasPatch: boolean
   agentId: string | null
-  changesetId: string | null
 }
 
 export interface FileView {
@@ -92,7 +91,6 @@ export function conversationChanges(
         binary: file.binary,
         hasPatch: file.has_patch,
         agentId: record.agent_id,
-        changesetId: record.changeset_id,
       })
     }
   }
@@ -118,7 +116,6 @@ export function conversationChanges(
         binary: file.binary ?? false,
         hasPatch: false,
         agentId: item.agentId ?? null,
-        changesetId: item.changesetId ?? null,
       })
     }
   }

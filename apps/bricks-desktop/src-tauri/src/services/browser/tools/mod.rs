@@ -8,7 +8,7 @@ use super::{
     BrowserService, OriginTrust, agent_browser, classify_url_origin, validate_browser_url,
 };
 use base64::Engine as _;
-use bricks_agent::agents::{AgentSpawnRequest, SpawnerHandle, render_result};
+use bricks_agent::agents::{AgentSpawnRequest, SpawnerHandle};
 use bricks_tools::tool_feedback::strip_null_fields;
 use bricks_tools::{Tool, ToolCategory, ToolContext, ToolImage, ToolResult};
 use serde::Deserialize;
@@ -60,14 +60,13 @@ impl BrowserUseTool {
 }
 
 #[derive(Debug, Default, Deserialize)]
-#[serde(default)]
+#[serde(deny_unknown_fields)]
 struct BrowserUseInput {
-    #[serde(alias = "prompt")]
     task: String,
+    #[serde(default)]
     url: Option<String>,
+    #[serde(default)]
     tab_id: Option<String>,
-    model: Option<String>,
-    return_screenshot: bool,
 }
 
 #[async_trait::async_trait]
@@ -78,11 +77,12 @@ impl Tool for BrowserUseTool {
 
     fn description(&self) -> &str {
         "Delegate a web browsing, inspection, or UI interaction task to Bricks' specialized \
-         `browser` sub-agent operating the built-in Chromium browser via agent-browser."
+         `browser` sub-agent operating the built-in Chromium browser via agent-browser. \
+         Returns at once with the sub-agent id; its report arrives asynchronously."
     }
 
     fn strict_schema(&self) -> bool {
-        false
+        true
     }
 
     fn is_concurrent_safe(&self, _input: &Value) -> bool {
@@ -108,14 +108,6 @@ impl Tool for BrowserUseTool {
                 "tab_id": {
                     "type": "string",
                     "description": "Optional existing browser tab ID."
-                },
-                "model": {
-                    "type": "string",
-                    "description": "Optional model override ('inherit' or 'provider_id/model_id')."
-                },
-                "return_screenshot": {
-                    "type": "boolean",
-                    "description": "When true, return a final PNG screenshot alongside the summary."
                 }
             },
             "required": ["task"]
@@ -168,32 +160,23 @@ impl Tool for BrowserUseTool {
             );
         };
 
-        let mut prompt = task.clone();
+        let mut mission = task.clone();
         if let Some(url) = validated_url.as_deref() {
-            prompt.push_str(&format!("\n\nStarting URL: {url}"));
+            mission.push_str(&format!("\n\nStarting URL: {url}"));
         }
         if let Some(tid) = tab_id.as_deref() {
-            prompt.push_str(&format!("\nTarget tab ID: {tid}"));
+            mission.push_str(&format!("\nTarget tab ID: {tid}"));
         }
 
         let req = AgentSpawnRequest {
-            prompt,
-            description: Some(short_description(&task)),
+            task: mission,
+            name: None,
             profile: Some("browser".to_string()),
-            model: parsed
-                .model
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(String::from),
+            workspace: Some("inherit".to_string()),
             effort: None,
-            fork: Some(false),
-            context: None,
-            background: Some(false),
-            isolation: Some("shared".to_string()),
         };
 
-        let agent_result = match spawner.0.spawn(req, ctx, None).await {
+        let info = match spawner.0.launch(req, ctx).await {
             Ok(res) => res,
             Err(err) => {
                 return policy::with_host_facts(
@@ -204,46 +187,19 @@ impl Tool for BrowserUseTool {
             }
         };
 
-        let rendered = render_result(&agent_result);
-        let mut out = if agent_result.status == "completed" {
-            ToolResult::success(rendered)
-        } else {
-            ToolResult::error(rendered)
-        }
+        let out = ToolResult::success(format!(
+            "Browser sub-agent {} started in the background. Its report arrives asynchronously.",
+            info.agent_id
+        ))
         .with_metadata(json!({
-            "agent_id": agent_result.agent_id,
-            "profile": agent_result.profile,
-            "status": agent_result.status,
-            "model": agent_result.model,
-            "turns": agent_result.turns,
-            "tool_calls": agent_result.tool_calls,
-            "duration_ms": agent_result.duration_ms,
+            "agent_id": info.agent_id,
+            "profile": info.profile,
+            "status": "started",
+            "model": info.model.applied,
+            "workspace": "inherit",
         }));
 
-        if parsed.return_screenshot {
-            let shot_tab = tab_id
-                .clone()
-                .or_else(|| self.browser.state().active_tab_id);
-            if shot_tab.is_some()
-                && let Ok(b64) = self.browser.capture_screenshot(shot_tab.as_deref()).await
-                && let Ok(raw) = base64::engine::general_purpose::STANDARD.decode(&b64)
-            {
-                out = out.with_images(vec![build_png_tool_image(&raw, "browser-use-final.png")]);
-            }
-        }
-
         policy::with_host_facts(out, &self.browser, tab_id.as_deref())
-    }
-}
-
-fn short_description(task: &str) -> String {
-    let one_line: String = task.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut chars = one_line.chars();
-    let head: String = chars.by_ref().take(60).collect();
-    if chars.next().is_some() {
-        format!("{head}…")
-    } else {
-        head
     }
 }
 
@@ -974,5 +930,275 @@ mod tests {
         let (title2, url2) = parse_nav_output("✓ \n  about:blank\n");
         assert!(title2.is_none());
         assert_eq!(url2.as_deref(), Some("about:blank"));
+    }
+
+    #[tokio::test]
+    async fn browser_use_rejects_removed_fields_and_returns_immediately_then_report_resumes_main() {
+        use bricks_agent::BricksConfig;
+        use bricks_agent::control::scripted::Reply;
+        use bricks_agent::control::{
+            Command, Controller, EngineConfig, Event, ModelCatalog, ModelChoice, OpenOptions,
+            Prompt, RunOutcome, SessionChoice,
+        };
+        use bricks_provider::{CompletionRequest, CompletionStream, Provider};
+        use bricks_tools::permissions::AllowAll;
+        use bricks_tools::{CostTracker, Extensions};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Arc::new(crate::engine::hub::Hub::new(Arc::new(
+            crate::services::changes::ChangeJournal::at(dir.path().join("changes")),
+        )));
+        let svc = BrowserService::new(hub, dir.path().join("profile"));
+        let tool = BrowserUseTool::new(Arc::clone(&svc));
+        let empty_ctx = ToolContext {
+            working_dir: dir.path().to_path_buf(),
+            session_id: "s1".into(),
+            permissions: Arc::new(AllowAll),
+            cost_tracker: Arc::new(CostTracker::new()),
+            mcp_manager: None,
+            extensions: Extensions::default(),
+        };
+
+        for bad in [
+            json!({ "task": "open example", "model": "p/m" }),
+            json!({ "task": "open example", "return_screenshot": true }),
+            json!({ "prompt": "open example" }),
+        ] {
+            let res = tool.execute(bad.clone(), &empty_ctx).await;
+            assert!(res.is_error, "expected error for {bad}: {}", res.content);
+            assert!(
+                res.content.contains("unknown field"),
+                "expected unknown field error for {bad}: {}",
+                res.content
+            );
+        }
+
+        // End-to-end through the real Controller: browser_use returns at once
+        // while the browser sub-agent is still running, and its report resumes main.
+        struct TestProvider {
+            parent_step: Arc<std::sync::atomic::AtomicUsize>,
+            release_child: Arc<tokio::sync::Notify>,
+            child_started: Arc<AtomicBool>,
+        }
+
+        #[async_trait::async_trait]
+        impl Provider for TestProvider {
+            fn name(&self) -> &str {
+                "test"
+            }
+            fn context_window(&self, _model: &str) -> u64 {
+                100_000
+            }
+            async fn complete(
+                &self,
+                req: CompletionRequest,
+            ) -> bricks_types::Result<CompletionStream> {
+                use bricks_types::{StopReason, StreamPart, Usage};
+
+                let is_child = req
+                    .instructions
+                    .as_deref()
+                    .is_some_and(|s| s.contains("Browser Steward"));
+                let reply = if is_child {
+                    self.child_started.store(true, Ordering::SeqCst);
+                    self.release_child.notified().await;
+                    Reply::text("Browser report: Example Domain")
+                } else {
+                    match self.parent_step.fetch_add(1, Ordering::SeqCst) {
+                        0 => Reply::tool(
+                            "b1",
+                            "browser_use",
+                            json!({ "task": "Open example.com and report title" }),
+                        ),
+                        1 => Reply::text("Started browser agent."),
+                        _ => {
+                            let all_text = serde_json::to_string(&req.messages).unwrap();
+                            assert!(
+                                all_text.contains("Browser report: Example Domain"),
+                                "main must receive browser report on resume: {all_text}"
+                            );
+                            Reply::text("Got the browser report.")
+                        }
+                    }
+                };
+                let (tx, rx) = tokio::sync::mpsc::channel(32);
+                tokio::spawn(async move {
+                    let _ = tx
+                        .send(StreamPart::StreamStart {
+                            id: "m".into(),
+                            model: "test/a".into(),
+                            usage: None,
+                        })
+                        .await;
+                    if !reply.text.is_empty() {
+                        let _ = tx.send(StreamPart::TextStart { id: "t0".into() }).await;
+                        for chunk in reply.text {
+                            let _ = tx
+                                .send(StreamPart::TextDelta {
+                                    id: "t0".into(),
+                                    delta: chunk,
+                                })
+                                .await;
+                        }
+                        let _ = tx.send(StreamPart::TextEnd { id: "t0".into() }).await;
+                    }
+                    let has_tools = !reply.tools.is_empty();
+                    for (id, name, input) in reply.tools {
+                        let _ = tx
+                            .send(StreamPart::ToolInputStart {
+                                id: id.clone(),
+                                tool_name: name,
+                                server_tool: false,
+                            })
+                            .await;
+                        let _ = tx
+                            .send(StreamPart::ToolInputDelta {
+                                id: id.clone(),
+                                delta: input.to_string(),
+                            })
+                            .await;
+                        let _ = tx.send(StreamPart::ToolInputEnd { id }).await;
+                    }
+                    let _ = tx
+                        .send(StreamPart::StepFinish {
+                            stop_reason: Some(if has_tools {
+                                StopReason::ToolUse
+                            } else {
+                                StopReason::EndTurn
+                            }),
+                            usage: Some(Usage::from_counts(100, 10, 0, 0, 0)),
+                        })
+                        .await;
+                    let _ = tx.send(StreamPart::Finish).await;
+                });
+                Ok(CompletionStream::new(rx))
+            }
+        }
+
+        struct TestCatalog {
+            parent_step: Arc<std::sync::atomic::AtomicUsize>,
+            release_child: Arc<tokio::sync::Notify>,
+            child_started: Arc<AtomicBool>,
+        }
+
+        impl ModelCatalog for TestCatalog {
+            fn models(&self) -> Vec<ModelChoice> {
+                vec![ModelChoice {
+                    selection: "test/a".into(),
+                    name: "a".into(),
+                    provider: "test".into(),
+                    profiles: Vec::new(),
+                    default_profile: None,
+                    max_input_tokens: 100_000,
+                    input: vec!["text".into()],
+                    priced: false,
+                }]
+            }
+            fn build(
+                &self,
+                _selection: &str,
+                _reasoning: Option<&str>,
+            ) -> Result<Box<dyn Provider>, String> {
+                Ok(Box::new(TestProvider {
+                    parent_step: Arc::clone(&self.parent_step),
+                    release_child: Arc::clone(&self.release_child),
+                    child_started: Arc::clone(&self.child_started),
+                }))
+            }
+        }
+
+        let parent_step = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let release_child = Arc::new(tokio::sync::Notify::new());
+        let child_started = Arc::new(AtomicBool::new(false));
+        let catalog = Arc::new(TestCatalog {
+            parent_step,
+            release_child: Arc::clone(&release_child),
+            child_started: Arc::clone(&child_started),
+        });
+
+        let mut bricks = BricksConfig::default();
+        bricks.agent.model = Some("test/a".into());
+        let mut cfg = EngineConfig::new(dir.path(), catalog, bricks, dir.path().join(".sessions"));
+        cfg.interactive = true;
+        cfg.tool_lender = Some(Arc::new(BrowserLender { browser: svc }));
+        let perm_store = bricks_agent::permission::PermissionStore::in_home(dir.path());
+        perm_store
+            .set_default(&bricks_agent::permission::SessionPolicy::chosen(
+                bricks_agent::permission::PermissionMode::Run,
+            ))
+            .unwrap();
+        cfg.permissions = Some(perm_store);
+
+        let (ctl, mut events) = Controller::open(
+            cfg,
+            OpenOptions {
+                session: SessionChoice::New,
+                model: None,
+                reasoning: None,
+            },
+        )
+        .await
+        .unwrap();
+        let _ = events.next().await; // initial Snapshot
+
+        ctl.send(Command::Submit {
+            prompt: Prompt::text("Check example.com"),
+        })
+        .unwrap();
+
+        let mut first_finished = false;
+        let mut browser_tool_returned = false;
+        let mut saw_agent_message = false;
+        let mut resumed_text = None;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while tokio::time::Instant::now() < deadline {
+            let env = tokio::time::timeout(Duration::from_secs(2), events.next())
+                .await
+                .expect("timed out waiting for controller event")
+                .expect("event stream closed");
+            match env.event {
+                Event::ToolFinished {
+                    name,
+                    is_error,
+                    output,
+                    ..
+                } if name == "browser_use" => {
+                    assert!(!is_error, "browser_use failed: {output}");
+                    assert!(
+                        output.contains("started in the background"),
+                        "expected immediate background launch: {output}"
+                    );
+                    browser_tool_returned = true;
+                }
+                Event::RunFinished { outcome, text, .. } => {
+                    assert_eq!(outcome, RunOutcome::Succeeded);
+                    if !first_finished {
+                        first_finished = true;
+                        assert!(
+                            browser_tool_returned,
+                            "browser_use must return before run 1 ends"
+                        );
+                        assert_eq!(text, "Started browser agent.");
+                        // Wait briefly until child is running, then release it so its report wakes main.
+                        while !child_started.load(Ordering::SeqCst) {
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                        }
+                        release_child.notify_waiters();
+                    } else {
+                        resumed_text = Some(text);
+                        break;
+                    }
+                }
+                Event::AgentMessage { text, report, .. } if report => {
+                    assert!(text.contains("Browser report: Example Domain"), "{text}");
+                    saw_agent_message = true;
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_agent_message, "expected AgentMessage report event");
+        assert_eq!(resumed_text.as_deref(), Some("Got the browser report."));
+        ctl.close().await;
     }
 }

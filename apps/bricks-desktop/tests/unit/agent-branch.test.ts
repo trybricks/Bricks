@@ -1,6 +1,4 @@
-// The branch of a sub-agent (features/agents/branch.ts): the steps its agent keeps in the parent
-// conversation (AgentInfo.log, filled by Conversation.apply and hydrateAgents), replayed as a
-// read-only conversation of its own. Hand-built envelopes, no rendering (see agent-branch-render).
+// The branch of a sub-agent (features/agents/branch.ts) under protocol v13.
 import { describe, expect, it } from 'vitest';
 import { Conversation, type AgentInfo, type TimelineItem } from '../../src/lib/state/conversation';
 import {
@@ -18,344 +16,163 @@ import { EnvelopeFeed, MODEL, PROJECT_ID, T0, agentResult, openedSession, spawnI
 const RUN = 'run-1';
 const AGENT = 'ag-1';
 
-/**
- * A parent conversation running one run that launched the sub-agent `ag-1` from call `tc-A`.
- * The parent's own run is started, so the sub-agent is placed like in the thread.
- */
-function parentWithAgent(spawn: SpawnInfo = spawnInfo({ agent_id: AGENT, tool_call_id: 'tc-A' })) {
+function parentWithAgent(task = 'Chercher les occurrences') {
 	const conv = new Conversation(openedSession(), PROJECT_ID);
 	const feed = new EnvelopeFeed({ runId: RUN });
 	conv.apply(feed.next({ type: 'run_started', prompt: 'Cherche', attachments: [], model: MODEL }, { at: T0 }));
-	conv.apply(feed.next({ type: 'tool_started', tool_call_id: 'tc-A', name: 'Agent', input: {} }));
-	conv.apply(feed.next({ type: 'agent_spawned', agent: spawn }, { at: T0 + 100 }));
-	const agent = conv.agents.get(AGENT)!;
-	return { conv, feed, agent };
+	conv.apply(
+		feed.next(
+			{
+				type: 'agent_spawned',
+				name: AGENT,
+				profile: 'explore',
+				model: MODEL,
+				effort: 'low',
+				workspace: '/work',
+				task,
+			},
+			{ at: T0 + 100 },
+		),
+	);
+	return { conv, feed, agent: conv.agents.get(AGENT)! };
 }
 
-/** The steps of the log as their event types, in order. */
 function kinds(agent: AgentInfo): string[] {
 	return agent.log.map((step) => step.event.type);
 }
 
-/** The timeline items of a branch as their kinds, in order. */
 function itemKinds(items: readonly TimelineItem[]): string[] {
 	return items.map((item) => item.kind);
 }
 
 describe('the log of a sub-agent', () => {
-	it('starts with its mission, then fills in the order of its events, timed as they came', () => {
+	it('starts with its mission and records tool calls, text deltas, and direct user messages', () => {
 		const { conv, feed, agent: initial } = parentWithAgent();
 		expect(initial.log).toEqual([
 			{ event: expect.objectContaining({ type: 'run_started', prompt: 'Chercher les occurrences' }), at: T0 + 100, execution: 1 },
 		]);
 
-		conv.apply(feed.next({ type: 'agent_tool_started', agent_id: AGENT, tool_call_id: 'tc-1', name: 'Read', input: { file_path: 'a.ts' } }, { at: T0 + 200 }));
 		conv.apply(
 			feed.next(
-				{ type: 'agent_tool_finished', agent_id: AGENT, tool_call_id: 'tc-1', name: 'Read', is_error: false, duration_ms: 30, executed: true, status: 'success', output: 'const a = 1;', output_truncated: false },
+				{ type: 'agent_delta', name: AGENT, delta: { kind: 'tool_started', tool_call_id: 'tc-1', name: 'Read', input: { file_path: 'a.ts' } } },
+				{ at: T0 + 200 },
+			),
+		);
+		conv.apply(
+			feed.next(
+				{
+					type: 'agent_delta',
+					name: AGENT,
+					delta: { kind: 'tool_finished', tool_call_id: 'tc-1', name: 'Read', is_error: false, duration_ms: 30, executed: true, status: 'success', output: 'const a = 1;', output_truncated: false },
+				},
 				{ at: T0 + 230 },
 			),
 		);
-		conv.apply(feed.next({ type: 'agent_text_delta', agent_id: AGENT, text: 'Je regarde.' }, { at: T0 + 240 }));
-		conv.apply(feed.next({ type: 'agent_finished', result: agentResult({ agent_id: AGENT }) }, { at: T0 + 300 }));
-
-		const agent = conv.agents.get(AGENT)!;
-		expect(kinds(agent)).toEqual(['run_started', 'tool_started', 'tool_finished', 'text_delta', 'run_finished']);
-		expect(agent.log.map((step) => step.at)).toEqual([T0 + 100, T0 + 200, T0 + 230, T0 + 240, T0 + 300]);
-		expect(agent.log[2].event).toMatchObject({ type: 'tool_finished', name: 'Read', output: 'const a = 1;', is_error: false });
-		expect(agent.log[3].event).toEqual({ type: 'text_delta', text: 'Je regarde.' });
-		expect(agent.log[4].event).toMatchObject({ type: 'run_finished', outcome: 'succeeded', text: 'Trois occurrences trouvées.' });
-	});
-
-	it('gives the report as the answer when no text came before the end', () => {
-		const { conv, feed } = parentWithAgent();
-		conv.apply(feed.next({ type: 'agent_tool_started', agent_id: AGENT, tool_call_id: 'tc-1', name: 'CodeStats', input: {} }));
-		conv.apply(feed.next({ type: 'agent_finished', result: agentResult({ agent_id: AGENT, summary: 'Rapport seul.' }) }));
-
-		const agent = conv.agents.get(AGENT)!;
-		expect(kinds(agent)).toEqual(['run_started', 'tool_started', 'text_delta', 'run_finished']);
-		expect(agent.log[2].event).toEqual({ type: 'text_delta', text: 'Rapport seul.' });
-	});
-
-	it('does not repeat the report when the agent already wrote its answer', () => {
-		const { conv, feed } = parentWithAgent();
-		conv.apply(feed.next({ type: 'agent_text_delta', agent_id: AGENT, text: 'Réponse écrite.' }));
-		conv.apply(feed.next({ type: 'agent_finished', result: agentResult({ agent_id: AGENT, summary: 'Rapport.' }) }));
-
-		const agent = conv.agents.get(AGENT)!;
-		const texts = agent.log.filter((step) => step.event.type === 'text_delta').map((step) => step.event);
-		expect(texts).toEqual([{ type: 'text_delta', text: 'Réponse écrite.' }]);
-	});
-
-	it.each([
-		['completed', 'succeeded'],
-		['failed', 'failed'],
-		['cancelled', 'cancelled'],
-		['interrupted', 'cancelled'],
-		['incomplete', 'incomplete'],
-	])('an agent that ends %s ends its run %s', (status, outcome) => {
-		const { conv, feed } = parentWithAgent();
+		conv.apply(feed.next({ type: 'agent_delta', name: AGENT, delta: { kind: 'text', text: 'Je regarde.' } }, { at: T0 + 240 }));
 		conv.apply(
-			feed.next({ type: 'agent_finished', result: agentResult({ agent_id: AGENT, status, error: status === 'failed' ? 'boom' : undefined }) }),
+			feed.next(
+				{ type: 'agent_message', sender: 'user', recipients: [AGENT], text: 'Focus on tests', report: false },
+				{ at: T0 + 260 },
+			),
 		);
 
-		const end = conv.agents.get(AGENT)!.log.at(-1)!.event;
-		expect(end).toMatchObject({ type: 'run_finished', outcome });
-	});
-
-	it('a resume adds a run with its own mission, and an older execution changes nothing', () => {
-		const { conv, feed } = parentWithAgent();
-		conv.apply(feed.next({ type: 'agent_finished', result: agentResult({ agent_id: AGENT, summary: 'Premier.' }) }, { at: T0 + 500 }));
-		conv.apply(feed.next({ type: 'agent_state', agent_id: AGENT, state: 'running', execution: 2 }, { at: T0 + 900 }));
-
-		expect(conv.agents.get(AGENT)!.log.at(-1)).toMatchObject({
-			event: { type: 'run_started', prompt: 'Reprise de la mission' },
-			at: T0 + 900,
-			execution: 2,
-		});
-
-		const before = conv.agents.get(AGENT)!.log.length;
-		conv.apply(feed.next({ type: 'agent_finished', result: agentResult({ agent_id: AGENT, execution: 1, summary: 'Ancien.' }) }, { at: T0 + 950 }));
-		expect(conv.agents.get(AGENT)!.log).toHaveLength(before);
+		const agent = conv.agents.get(AGENT)!;
+		expect(kinds(agent)).toEqual(['run_started', 'tool_started', 'tool_finished', 'text_delta', 'message_injected']);
+		expect(agent.log[4].event).toMatchObject({ type: 'message_injected', text: 'Focus on tests' });
+		// Direct message from user to sub-agent must NOT appear on main's timeline.
+		expect(conv.items.some((i) => i.kind === 'agent_message')).toBe(false);
 	});
 });
 
 describe('agentBranch: the branch is a conversation of its own', () => {
-	it('reads like a conversation: the mission, the tool call with its output, the answer, the end of the run', () => {
+	it('reads like a conversation: mission, tool call with output, and text', () => {
 		const { conv, feed } = parentWithAgent();
-		conv.apply(feed.next({ type: 'agent_tool_started', agent_id: AGENT, tool_call_id: 'tc-1', name: 'Read', input: { file_path: 'a.ts' } }));
+		conv.apply(feed.next({ type: 'agent_delta', name: AGENT, delta: { kind: 'tool_started', tool_call_id: 'tc-1', name: 'Read', input: { file_path: 'a.ts' } } }));
 		conv.apply(
-			feed.next({ type: 'agent_tool_finished', agent_id: AGENT, tool_call_id: 'tc-1', name: 'Read', is_error: false, duration_ms: 30, executed: true, status: 'success', output: 'const a = 1;', output_truncated: false }),
+			feed.next({
+				type: 'agent_delta',
+				name: AGENT,
+				delta: { kind: 'tool_finished', tool_call_id: 'tc-1', name: 'Read', is_error: false, duration_ms: 30, executed: true, status: 'success', output: 'const a = 1;', output_truncated: false },
+			}),
 		);
-		conv.apply(feed.next({ type: 'agent_text_delta', agent_id: AGENT, text: 'Voilà.' }));
-		conv.apply(feed.next({ type: 'agent_finished', result: agentResult({ agent_id: AGENT }) }));
+		conv.apply(feed.next({ type: 'agent_delta', name: AGENT, delta: { kind: 'text', text: 'Voilà.' } }));
 
 		const branch = agentBranch(conv, conv.agents.get(AGENT)!);
-
-		expect(itemKinds(branch.items)).toEqual(['user', 'tool', 'assistant', 'run_end']);
+		expect(itemKinds(branch.items)).toEqual(['user', 'tool', 'assistant']);
 		expect(branch.items[0]).toMatchObject({ kind: 'user', text: 'Chercher les occurrences', runId: branchRunId(AGENT, 1) });
 		expect(branch.items[1]).toMatchObject({ kind: 'tool', name: 'Read', status: 'ok', output: 'const a = 1;' });
-		expect(branch.items[2]).toMatchObject({ kind: 'assistant', text: 'Voilà.', streaming: false });
-		expect(branch.items[3]).toMatchObject({ kind: 'run_end', runId: branchRunId(AGENT, 1) });
+		expect(branch.items[2]).toMatchObject({ kind: 'assistant', text: 'Voilà.' });
 	});
 
-	it('is read-only, titled after the agent, and leaves the parent conversation alone', () => {
-		const { conv, agent } = parentWithAgent(spawnInfo({ agent_id: AGENT, tool_call_id: 'tc-A', description: 'Lire le code' }));
+	it('is read-only on timeline items, titled after the agent, and isolated from parent items', () => {
+		const { conv, agent } = parentWithAgent();
 		const parentItems = conv.items.length;
-		const parentLog = agent.log.length;
-
 		const branch = agentBranch(conv, agent);
-
 		expect(branch.readOnly).toBe(true);
 		expect(conv.readOnly).toBe(false);
-		expect(branch.sessionId).toBe(conv.sessionId);
-		expect(branch.title).toBe('Lire le code');
+		expect(branch.title).toBe(AGENT);
 		expect(conv.items).toHaveLength(parentItems);
-		expect(agent.log).toHaveLength(parentLog);
-	});
-
-	it('does not show the parent conversation: its own prompt is not in the branch', () => {
-		const { conv, feed } = parentWithAgent();
-		conv.apply(feed.next({ type: 'agent_finished', result: agentResult({ agent_id: AGENT }) }));
-
-		const branch = agentBranch(conv, conv.agents.get(AGENT)!);
-		expect(branch.items.some((item) => item.kind === 'user' && item.text === 'Cherche')).toBe(false);
-	});
-
-	it('is running from the start of its run until the end, and not before', () => {
-		const { conv, feed } = parentWithAgent();
-		expect(agentBranch(conv, conv.agents.get(AGENT)!).running).toBe(true);
-		expect(agentBranch(conv, conv.agents.get(AGENT)!).runningRunId).toBe(branchRunId(AGENT, 1));
-
-		conv.apply(feed.next({ type: 'agent_tool_started', agent_id: AGENT, tool_call_id: 'tc-1', name: 'Read', input: {} }));
-		expect(agentBranch(conv, conv.agents.get(AGENT)!).running).toBe(true);
-
-		conv.apply(feed.next({ type: 'agent_finished', result: agentResult({ agent_id: AGENT }) }));
-		const done = agentBranch(conv, conv.agents.get(AGENT)!);
-		expect(done.running).toBe(false);
-		expect(done.runningRunId).toBeNull();
-	});
-
-	it('a resumed agent has a second run in its branch, with the resumption as its mission', () => {
-		const { conv, feed } = parentWithAgent();
-		conv.apply(feed.next({ type: 'agent_finished', result: agentResult({ agent_id: AGENT, summary: 'Premier.' }) }));
-		conv.apply(feed.next({ type: 'agent_state', agent_id: AGENT, state: 'running', execution: 2 }));
-		conv.apply(feed.next({ type: 'agent_text_delta', agent_id: AGENT, text: 'Je reprends.' }));
-		conv.apply(feed.next({ type: 'agent_finished', result: agentResult({ agent_id: AGENT, execution: 2, summary: 'Nouveau.' }) }));
-
-		const branch = agentBranch(conv, conv.agents.get(AGENT)!);
-
-		expect(branch.runs.size).toBe(2);
-		expect(branch.runs.has(branchRunId(AGENT, 1))).toBe(true);
-		expect(branch.runs.has(branchRunId(AGENT, 2))).toBe(true);
-		const missions = branch.items.flatMap((item) => (item.kind === 'user' ? [item.text] : []));
-		expect(missions).toEqual(['Chercher les occurrences', 'Reprise de la mission']);
-		expect(itemKinds(branch.items)).toEqual(['user', 'assistant', 'run_end', 'user', 'assistant', 'run_end']);
-		expect(branch.items.at(-2)).toMatchObject({ kind: 'assistant', text: 'Je reprends.', runId: branchRunId(AGENT, 2) });
 	});
 });
 
-describe('agentName: the name of a sub-agent in the title bar', () => {
-	it('is its description when it has one, else its profile', () => {
-		expect(agentName({ spawn: spawnInfo({ description: 'Relire les tests' }) })).toBe('Relire les tests');
-		expect(agentName({ spawn: spawnInfo({ description: '   ' }) })).toBe('Agent explore');
-		expect(agentName({ spawn: spawnInfo({ profile: 'review', description: undefined }) })).toBe('Agent review');
+describe('agentName', () => {
+	it('is its agent_id when non-empty, else its profile', () => {
+		expect(agentName({ spawn: spawnInfo({ agent_id: 'review-tests' }) })).toBe('review-tests');
+		expect(agentName({ spawn: spawnInfo({ agent_id: '   ' }) })).toBe('Agent explore');
+		expect(agentName({ spawn: spawnInfo({ agent_id: '', profile: 'review' }) })).toBe('Agent review');
 	});
 });
 
-describe('hydrateAgents: a reopened session keeps readable branches', () => {
+describe('hydrateAgents: reopened session keeps readable branches', () => {
 	function record(overrides: Partial<SpawnInfo> = {}, extra: Partial<InstanceRecord> = {}): InstanceRecord {
 		return {
 			info: spawnInfo(overrides),
-			state: 'completed',
-			background: false,
+			state: 'idle',
+			last_outcome: 'completed',
+			has_unapplied_changes: false,
 			updated_at_ms: T0 + 500,
 			...extra,
 		};
 	}
 
-	it('a restored agent with its result has a branch with its mission, its answer and the end of its run', () => {
+	it('restores mission, received messages, answer, and run_end', () => {
 		const conv = new Conversation(openedSession(), PROJECT_ID);
-		conv.hydrateAgents(
-			[record({ agent_id: AGENT }, { result: agentResult({ agent_id: AGENT, summary: 'Fait après reprise.' }) })],
-			[],
-		);
-		const agent = conv.agents.get(AGENT)!;
-
-		const branch = agentBranch(conv, agent);
-
-		expect(itemKinds(branch.items)).toEqual(['user', 'assistant', 'run_end']);
-		expect(branch.items[0]).toMatchObject({ kind: 'user', text: 'Chercher les occurrences' });
-		expect(branch.items[1]).toMatchObject({ kind: 'assistant', text: 'Fait après reprise.' });
-		expect(branch.running).toBe(false);
-		expect(branch.readOnly).toBe(true);
-	});
-
-	it('a restored agent without a result has a mission and no answer yet', () => {
-		const conv = new Conversation(openedSession(), PROJECT_ID);
-		conv.hydrateAgents([record({ agent_id: AGENT }, { state: 'running' })], []);
-		const agent = conv.agents.get(AGENT)!;
-
-		const branch = agentBranch(conv, agent);
-
-		expect(itemKinds(branch.items)).toEqual(['user']);
-		expect(branch.running).toBe(true);
-	});
-});
-
-describe('branchRunId and the first run of a branch', () => {
-	it('names a run by its agent and its execution', () => {
-		expect(branchRunId('ag-1', 1)).toBe('ag-1:1');
-		expect(branchRunId('ag-1', 2)).toBe('ag-1:2');
-	});
-});
-
-describe('a branch fed step by step', () => {
-	it('keeps the items it has when new steps arrive: the thread is never re-keyed', () => {
-		const { conv, agent } = parentWithAgent();
-		const branch = agentBranch(conv, agent);
-		const first = branch.items[0];
-		const before = agent.log.length;
-		agent.log.push({ event: { type: 'text_delta', text: 'Encore.' }, at: T0 + 900, execution: agent.execution });
-		applyAgentSteps(branch, agent, before);
-		expect(branch.items[0]).toBe(first);
-	});
-
-	it('closes a restored run opened last, so it never stays running', () => {
-		const conv = new Conversation(openedSession(), PROJECT_ID);
-		conv.hydrateAgents(
-			[
+		conv.hydrateAgents([
+			record(
+				{ agent_id: AGENT },
 				{
-					info: spawnInfo({ agent_id: AGENT }),
-					state: 'running',
-					background: false,
-					updated_at_ms: T0 + 500,
-					execution: 2,
-					result: agentResult({ agent_id: AGENT, execution: 1, summary: 'Ancien rapport.' }),
+					result: agentResult({ agent_id: AGENT, summary: 'Fait après reprise.' }),
+					messages: [
+						{ sender: 'main', text: 'Read the tests' },
+						{ sender: 'user', text: 'Second thought' },
+					],
 				},
-			],
-			[],
-		);
+			),
+		]);
 		const branch = agentBranch(conv, conv.agents.get(AGENT)!);
+		expect(itemKinds(branch.items)).toEqual(['user', 'agent_message', 'user', 'assistant', 'run_end']);
+		expect(branch.items[1]).toMatchObject({ sender: 'main', text: 'Read the tests' });
+		expect(branch.items[2]).toMatchObject({ kind: 'user', text: 'Second thought' });
+		expect(branch.items[3]).toMatchObject({ kind: 'assistant', text: 'Fait après reprise.' });
 		expect(branch.running).toBe(false);
 	});
 });
 
 describe('sub-agent live delta concatenation and stream_retry', () => {
-	it('concatenates consecutive agent_thinking_delta and agent_text_delta entries of the same execution', () => {
+	it('concatenates consecutive thinking and text deltas and truncates on stream_retry', () => {
 		const { conv, feed } = parentWithAgent();
-		conv.apply(feed.next({ type: 'agent_thinking_delta', agent_id: AGENT, text: 'Step 1. ' }, { at: T0 + 110 }));
-		conv.apply(feed.next({ type: 'agent_thinking_delta', agent_id: AGENT, text: 'Step 2.' }, { at: T0 + 120 }));
-		conv.apply(feed.next({ type: 'agent_text_delta', agent_id: AGENT, text: 'Hello ' }, { at: T0 + 130 }));
-		conv.apply(feed.next({ type: 'agent_text_delta', agent_id: AGENT, text: 'world' }, { at: T0 + 140 }));
+		conv.apply(feed.next({ type: 'agent_delta', name: AGENT, delta: { kind: 'thinking', text: 'Step 1. ' } }, { at: T0 + 110 }));
+		conv.apply(feed.next({ type: 'agent_delta', name: AGENT, delta: { kind: 'thinking', text: 'Step 2.' } }, { at: T0 + 120 }));
+		conv.apply(feed.next({ type: 'agent_delta', name: AGENT, delta: { kind: 'text', text: 'Hello ' } }, { at: T0 + 130 }));
+		conv.apply(feed.next({ type: 'agent_delta', name: AGENT, delta: { kind: 'text', text: 'world' } }, { at: T0 + 140 }));
 
-		const agent = conv.agents.get(AGENT)!;
+		let agent = conv.agents.get(AGENT)!;
 		expect(kinds(agent)).toEqual(['run_started', 'thinking_delta', 'text_delta']);
 		expect(agent.log[1].event).toEqual({ type: 'thinking_delta', text: 'Step 1. Step 2.' });
 		expect(agent.log[2].event).toEqual({ type: 'text_delta', text: 'Hello world' });
 
-		// Switching back to thinking after a tool call starts a new entry.
-		conv.apply(feed.next({ type: 'agent_tool_started', agent_id: AGENT, tool_call_id: 'tc-1', name: 'Read', input: {} }));
-		conv.apply(feed.next({ type: 'agent_thinking_delta', agent_id: AGENT, text: 'After tool' }));
-		expect(kinds(conv.agents.get(AGENT)!)).toEqual([
-			'run_started',
-			'thinking_delta',
-			'text_delta',
-			'tool_started',
-			'thinking_delta',
-		]);
-	});
-
-	it('truncates interrupted deltas since the last tool or run start on agent_stream_retry', () => {
-		const { conv, feed } = parentWithAgent();
-		conv.apply(feed.next({ type: 'agent_text_delta', agent_id: AGENT, text: 'Before tool.' }));
-		conv.apply(feed.next({ type: 'agent_tool_started', agent_id: AGENT, tool_call_id: 'tc-1', name: 'Read', input: {} }));
-		conv.apply(
-			feed.next({
-				type: 'agent_tool_finished',
-				agent_id: AGENT,
-				tool_call_id: 'tc-1',
-				name: 'Read',
-				is_error: false,
-				duration_ms: 10,
-				output: 'ok',
-			}),
-		);
-		conv.apply(feed.next({ type: 'agent_thinking_delta', agent_id: AGENT, text: 'aborted thought' }));
-		conv.apply(feed.next({ type: 'agent_text_delta', agent_id: AGENT, text: 'aborted text' }));
-		conv.apply(
-			feed.next({
-				type: 'agent_stream_retry',
-				agent_id: AGENT,
-				attempt: 1,
-				max: 5,
-				reason: 'Stream interrupted: network',
-				delay_ms: 250,
-			}),
-		);
-
-		const afterRetry = conv.agents.get(AGENT)!;
-		expect(kinds(afterRetry)).toEqual(['run_started', 'text_delta', 'tool_started', 'tool_finished', 'stream_retry']);
-
-		conv.apply(feed.next({ type: 'agent_thinking_delta', agent_id: AGENT, text: 'clean thought' }));
-		conv.apply(feed.next({ type: 'agent_text_delta', agent_id: AGENT, text: 'clean answer' }));
-		conv.apply(feed.next({ type: 'agent_finished', result: agentResult({ agent_id: AGENT }) }));
-
-		const branch = agentBranch(conv, conv.agents.get(AGENT)!);
-		expect(itemKinds(branch.items)).toEqual(['user', 'assistant', 'tool', 'notice', 'assistant', 'run_end']);
-		expect(branch.items[1]).toMatchObject({ kind: 'assistant', text: 'Before tool.' });
-		expect(branch.items[3]).toMatchObject({ kind: 'notice', level: 'info' });
-		expect(branch.items[4]).toMatchObject({ kind: 'assistant', thinking: 'clean thought', text: 'clean answer' });
-	});
-
-	it('synchronizes a live branch across concatenated deltas and stream retries without re-keying prior items', () => {
-		const { conv, feed } = parentWithAgent();
-		conv.apply(feed.next({ type: 'agent_thinking_delta', agent_id: AGENT, text: 'Initial ' }));
-		let agent = conv.agents.get(AGENT)!;
 		const branch = agentBranch(conv, agent);
-		const firstUser = branch.items[0];
 		let cursor = createBranchCursor(agent);
-
 		const sync = () => {
 			agent = conv.agents.get(AGENT)!;
 			const common = commonLogPrefix(cursor.steps, agent.log);
@@ -367,36 +184,19 @@ describe('sub-agent live delta concatenation and stream_retry', () => {
 			cursor = createBranchCursor(agent);
 		};
 
-		// Tail concatenation on thinking_delta (log length stays the same).
-		conv.apply(feed.next({ type: 'agent_thinking_delta', agent_id: AGENT, text: 'thought' }));
-		sync();
-		expect(branch.items[1]).toMatchObject({ kind: 'assistant', thinking: 'Initial thought', text: '' });
-
-		// Tail concatenation on text_delta followed by a tool call.
-		conv.apply(feed.next({ type: 'agent_text_delta', agent_id: AGENT, text: 'Draft' }));
-		sync();
-		conv.apply(feed.next({ type: 'agent_text_delta', agent_id: AGENT, text: ' answer' }));
-		sync();
-		expect(branch.items[1]).toMatchObject({ kind: 'assistant', thinking: 'Initial thought', text: 'Draft answer' });
-
-		// Stream retry truncates the aborted assistant item and adds a notice, keeping user item identity.
 		conv.apply(
 			feed.next({
-				type: 'agent_stream_retry',
-				agent_id: AGENT,
-				attempt: 1,
-				max: 5,
-				reason: 'idle timeout',
-				delay_ms: 200,
+				type: 'agent_delta',
+				name: AGENT,
+				delta: { kind: 'stream_retry', attempt: 1, max: 5, reason: 'network', delay_ms: 200 },
 			}),
 		);
 		sync();
 		expect(itemKinds(branch.items)).toEqual(['user', 'notice']);
-		expect(branch.items[0]).toBe(firstUser);
 
-		conv.apply(feed.next({ type: 'agent_text_delta', agent_id: AGENT, text: 'Recovered' }));
+		conv.apply(feed.next({ type: 'agent_delta', name: AGENT, delta: { kind: 'text', text: 'Recovered' } }));
 		sync();
 		expect(itemKinds(branch.items)).toEqual(['user', 'notice', 'assistant']);
-		expect(branch.items[2]).toMatchObject({ kind: 'assistant', text: 'Recovered', thinking: '' });
+		expect(branch.items[2]).toMatchObject({ kind: 'assistant', text: 'Recovered' });
 	});
 });

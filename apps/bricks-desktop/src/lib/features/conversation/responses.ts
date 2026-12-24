@@ -4,7 +4,7 @@
 // continues the response before it: one button, after the last answer. Pure: unit-tested
 // (tests/unit/responses.test.ts).
 import type { RunRecord } from '$lib/ipc/client'
-import type { RunInfo, TimelineItem } from '$lib/state/conversation'
+import { openedRun, type RunInfo, type TimelineItem } from '$lib/state/conversation'
 
 export interface ResponseGroup {
   /** Stable within a conversation: the run id, else the user item's id. */
@@ -72,7 +72,7 @@ export function responseGroups(
       }
       continue
     }
-    const continues = item.kind === 'jobs' && item.openedRun !== undefined
+    const continues = openedRun(item) !== undefined
     if (continues) close()
     const current = state.open
     if (item.runId && current?.runId && current.runId !== item.runId) close()

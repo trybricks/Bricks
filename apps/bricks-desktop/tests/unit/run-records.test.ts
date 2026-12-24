@@ -65,9 +65,31 @@ describe('commands of a run', () => {
 		bashStart(conv, feed, 'tc-1', 'ls');
 		bashEnd(conv, feed, 'tc-1');
 		conv.apply(feed.next({ type: 'notice', message: 'sub-agent ag-1 started' }));
-		conv.apply(feed.next({ type: 'agent_spawned', agent: spawnInfo({ agent_id: 'ag-1', root_run_id: RUN_1 }) }));
-		conv.apply(feed.next({ type: 'agent_tool_started', agent_id: 'ag-1', tool_call_id: 'tc-1', name: 'Bash', input: { command: 'cargo test' } }));
-		conv.apply(feed.next({ type: 'agent_tool_finished', agent_id: 'ag-1', tool_call_id: 'tc-1', name: 'Bash', is_error: false, duration_ms: 3_000, executed: true, status: 'success', output: 'ok', output_truncated: false }));
+		conv.apply(
+			feed.next({
+				type: 'agent_spawned',
+				name: 'ag-1',
+				profile: 'explore',
+				model: 'test/a',
+				effort: 'low',
+				workspace: '/work',
+				task: 'test',
+			}),
+		);
+		conv.apply(
+			feed.next({
+				type: 'agent_delta',
+				name: 'ag-1',
+				delta: { kind: 'tool_started', tool_call_id: 'tc-1', name: 'Bash', input: { command: 'cargo test' } },
+			}),
+		);
+		conv.apply(
+			feed.next({
+				type: 'agent_delta',
+				name: 'ag-1',
+				delta: { kind: 'tool_finished', tool_call_id: 'tc-1', name: 'Bash', is_error: false, duration_ms: 3_000, executed: true, status: 'success', output: 'ok', output_truncated: false },
+			}),
+		);
 		endRun(conv, feed);
 
 		const list = commands(conv);
@@ -131,10 +153,32 @@ describe('commands of a run', () => {
 		const conv = openConversation();
 		const feed = new EnvelopeFeed({ runId: RUN_1 });
 		startRun(conv, feed);
-		conv.apply(feed.next({ type: 'agent_spawned', agent: spawnInfo({ agent_id: 'ag-1', root_run_id: RUN_1 }) }));
-		conv.apply(feed.next({ type: 'agent_tool_started', agent_id: 'ag-1', tool_call_id: 'tc-9', name: 'Bash', input: { command: 'serve' } }));
+		conv.apply(
+			feed.next({
+				type: 'agent_spawned',
+				name: 'ag-1',
+				profile: 'explore',
+				model: 'test/a',
+				effort: 'low',
+				workspace: '/work',
+				task: 'test',
+			}),
+		);
+		conv.apply(
+			feed.next({
+				type: 'agent_delta',
+				name: 'ag-1',
+				delta: { kind: 'tool_started', tool_call_id: 'tc-9', name: 'Bash', input: { command: 'serve' } },
+			}),
+		);
 		conv.apply(feed.next({ type: 'job_started', job_id: 'job_3', agent_id: 'ag-1', root_run_id: RUN_1, command: 'serve', cwd: '/w', pid: 9 }));
-		conv.apply(feed.next({ type: 'agent_tool_finished', agent_id: 'ag-1', tool_call_id: 'tc-9', name: 'Bash', is_error: false, duration_ms: 10, executed: true, status: 'running', output: '', output_truncated: false }));
+		conv.apply(
+			feed.next({
+				type: 'agent_delta',
+				name: 'ag-1',
+				delta: { kind: 'tool_finished', tool_call_id: 'tc-9', name: 'Bash', is_error: false, duration_ms: 10, executed: true, status: 'running', output: '', output_truncated: false },
+			}),
+		);
 		conv.apply(feed.next({ type: 'job_finished', job_id: 'job_3', state: 'stopped', duration_ms: 99, logs: [] }));
 		expect(commands(conv)).toEqual([expect.objectContaining({ agentId: 'ag-1', status: 'cancelled' })]);
 	});
@@ -145,9 +189,31 @@ describe('commands of a run', () => {
 		startRun(conv, feed);
 		bashStart(conv, feed, 'tc-7', 'pwd');
 		bashEnd(conv, feed, 'tc-7');
-		conv.apply(feed.next({ type: 'agent_spawned', agent: spawnInfo({ agent_id: 'ag-2', root_run_id: RUN_1 }) }));
-		conv.apply(feed.next({ type: 'agent_tool_started', agent_id: 'ag-2', tool_call_id: 'tc-7', name: 'Bash', input: { command: 'whoami' } }));
-		conv.apply(feed.next({ type: 'agent_tool_finished', agent_id: 'ag-2', tool_call_id: 'tc-7', name: 'Bash', is_error: false, duration_ms: 1, executed: true, status: 'success', output: 'me', output_truncated: false }));
+		conv.apply(
+			feed.next({
+				type: 'agent_spawned',
+				name: 'ag-2',
+				profile: 'explore',
+				model: 'test/a',
+				effort: 'low',
+				workspace: '/work',
+				task: 'test',
+			}),
+		);
+		conv.apply(
+			feed.next({
+				type: 'agent_delta',
+				name: 'ag-2',
+				delta: { kind: 'tool_started', tool_call_id: 'tc-7', name: 'Bash', input: { command: 'whoami' } },
+			}),
+		);
+		conv.apply(
+			feed.next({
+				type: 'agent_delta',
+				name: 'ag-2',
+				delta: { kind: 'tool_finished', tool_call_id: 'tc-7', name: 'Bash', is_error: false, duration_ms: 1, executed: true, status: 'success', output: 'me', output_truncated: false },
+			}),
+		);
 		endRun(conv, feed);
 		expect(commands(conv).map((c) => [c.agentId, c.command])).toEqual([
 			[null, 'pwd'],
@@ -207,7 +273,17 @@ describe('files of a run', () => {
 		const conv = openConversation();
 		const feed = new EnvelopeFeed({ runId: RUN_1 });
 		startRun(conv, feed);
-		conv.apply(feed.next({ type: 'agent_spawned', agent: spawnInfo({ agent_id: 'ag-1', root_run_id: RUN_1 }) }));
+		conv.apply(
+			feed.next({
+				type: 'agent_spawned',
+				name: 'ag-1',
+				profile: 'explore',
+				model: 'test/a',
+				effort: 'low',
+				workspace: '/work',
+				task: 'test',
+			}),
+		);
 		const files = [{ path: 'a.ts', kind: 'modify' as const, added: 1, removed: 0, binary: false }];
 		edit(conv, feed, 'tc-5', files, 'ag-1');
 		edit(conv, feed, 'tc-5', files, 'ag-1');

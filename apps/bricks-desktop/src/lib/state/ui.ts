@@ -17,12 +17,12 @@ export type InspectorView =
   | 'agents'
   | 'skills'
   | 'jobs'
-  | 'changeset'
+  | 'agent_diff'
   | 'clear'
 
 export interface InspectorState {
   view: InspectorView
-  /** View options: `details` (context, cost), `query`, `changesetId`, `agentId`... */
+  /** View options: `details` (context, cost), `query`, `agentName`, `agentId`... */
   args: Record<string, string | boolean | undefined>
 }
 

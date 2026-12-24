@@ -201,12 +201,6 @@ async function openAndSend(
   return sendTo(host, sid, command, NO_WATCH)
 }
 
-const CHANGESET_ACTIONS: Record<string, 'inspect' | 'apply' | 'discard'> = {
-  inspect_changes: 'inspect',
-  apply_changes: 'apply',
-  discard_changes: 'discard',
-}
-
 async function runEngine(command: Command, host: SlashHost, line: string): Promise<SlashOutcome> {
   switch (command.type) {
     case 'set_model': {
@@ -286,6 +280,26 @@ async function runEngine(command: Command, host: SlashHost, line: string): Promi
       return openAndSend(host, 'skills', {}, command)
     case 'agent_control':
       return agentControl(command, host)
+    case 'send_to_agent':
+    case 'stop_agent':
+    case 'kill_agent':
+    case 'discard_agent': {
+      const sid = host.currentSession()
+      if (sid === null) return refused(t('commands.openAConversationToUseThis'))
+      return sendTo(host, sid, command, NO_WATCH)
+    }
+    case 'diff_agent': {
+      const sid = host.currentSession()
+      if (sid === null) return refused(t('commands.openAConversationToSeeIts'))
+      host.open('agent_diff', { agentName: command.name, action: 'diff' })
+      return DONE
+    }
+    case 'apply_agent': {
+      const sid = host.currentSession()
+      if (sid === null) return refused(t('commands.openAConversationToSeeIts'))
+      host.open('agent_diff', { agentName: command.name, action: 'apply' })
+      return DONE
+    }
     case 'resume':
       return fromError(await host.resume(command.session_id))
     case 'set_permission_policy': {
@@ -315,18 +329,9 @@ async function agentControl(
 ): Promise<SlashOutcome> {
   const { action } = command
   const sid = host.currentSession()
-  const changeAction = CHANGESET_ACTIONS[action]
-  if (changeAction) {
-    if (sid === null) return refused(t('commands.openAConversationToSeeIts'))
-    // Inspect, apply and discard are confirmed in the view: nothing is sent here.
-    host.open('changeset', { changesetId: command.changeset_id, action: changeAction })
-    return DONE
-  }
   if (sid === null) return refused(t('commands.openAConversationToUseThis'))
   if (action === 'jobs' || action === 'stop_job') {
     host.open('jobs', { action, jobId: command.job_id })
-  } else if (command.agent_id) {
-    host.openAgent?.(command.agent_id)
   }
   return sendTo(host, sid, command, NO_WATCH)
 }

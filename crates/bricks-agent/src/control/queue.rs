@@ -14,7 +14,7 @@
 //! * When the consumer goes away (`close`), producers stop waiting and
 //!   their events are dropped: nobody is left to read them.
 
-use super::protocol::{Envelope, Event, SCHEMA_VERSION};
+use super::protocol::{AgentDeltaStep, Envelope, Event, SCHEMA_VERSION};
 use std::collections::VecDeque;
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
@@ -212,23 +212,23 @@ fn merge(into: &mut Event, next: &Event) -> bool {
             true
         }
         (
-            Event::AgentTextDelta {
-                agent_id: id_a,
-                text: a,
+            Event::AgentDelta {
+                name: id_a,
+                delta: AgentDeltaStep::Text { text: a },
             },
-            Event::AgentTextDelta {
-                agent_id: id_b,
-                text: b,
+            Event::AgentDelta {
+                name: id_b,
+                delta: AgentDeltaStep::Text { text: b },
             },
         )
         | (
-            Event::AgentThinkingDelta {
-                agent_id: id_a,
-                text: a,
+            Event::AgentDelta {
+                name: id_a,
+                delta: AgentDeltaStep::Thinking { text: a },
             },
-            Event::AgentThinkingDelta {
-                agent_id: id_b,
-                text: b,
+            Event::AgentDelta {
+                name: id_b,
+                delta: AgentDeltaStep::Thinking { text: b },
             },
         ) if id_a == id_b => {
             a.push_str(b);
@@ -282,18 +282,18 @@ mod tests {
         let q = EventQueue::new("s", 8);
         q.push(
             Some("r"),
-            Event::AgentThinkingDelta {
-                agent_id: "ag-1".into(),
-                text: "t1".into(),
+            Event::AgentDelta {
+                name: "ag-1".into(),
+                delta: AgentDeltaStep::Thinking { text: "t1".into() },
             },
             None,
         )
         .await;
         q.push(
             Some("r"),
-            Event::AgentThinkingDelta {
-                agent_id: "ag-1".into(),
-                text: "t2".into(),
+            Event::AgentDelta {
+                name: "ag-1".into(),
+                delta: AgentDeltaStep::Thinking { text: "t2".into() },
             },
             None,
         )
@@ -301,9 +301,11 @@ mod tests {
         // Different agent must not merge.
         q.push(
             Some("r"),
-            Event::AgentThinkingDelta {
-                agent_id: "ag-2".into(),
-                text: "other".into(),
+            Event::AgentDelta {
+                name: "ag-2".into(),
+                delta: AgentDeltaStep::Thinking {
+                    text: "other".into(),
+                },
             },
             None,
         )
@@ -311,18 +313,18 @@ mod tests {
         // Same agent switching from thinking to text must not merge.
         q.push(
             Some("r"),
-            Event::AgentTextDelta {
-                agent_id: "ag-1".into(),
-                text: "a".into(),
+            Event::AgentDelta {
+                name: "ag-1".into(),
+                delta: AgentDeltaStep::Text { text: "a".into() },
             },
             None,
         )
         .await;
         q.push(
             Some("r"),
-            Event::AgentTextDelta {
-                agent_id: "ag-1".into(),
-                text: "b".into(),
+            Event::AgentDelta {
+                name: "ag-1".into(),
+                delta: AgentDeltaStep::Text { text: "b".into() },
             },
             None,
         )
@@ -330,9 +332,9 @@ mod tests {
         // Interleaved ag-2 text delta must not merge with ag-1.
         q.push(
             Some("r"),
-            Event::AgentTextDelta {
-                agent_id: "ag-2".into(),
-                text: "c".into(),
+            Event::AgentDelta {
+                name: "ag-2".into(),
+                delta: AgentDeltaStep::Text { text: "c".into() },
             },
             None,
         )
@@ -340,12 +342,14 @@ mod tests {
         // Stream retry must not merge.
         q.push(
             Some("r"),
-            Event::AgentStreamRetry {
-                agent_id: "ag-1".into(),
-                attempt: 1,
-                max: 5,
-                reason: "network".into(),
-                delay_ms: 100,
+            Event::AgentDelta {
+                name: "ag-1".into(),
+                delta: AgentDeltaStep::StreamRetry {
+                    attempt: 1,
+                    max: 5,
+                    reason: "network".into(),
+                    delay_ms: 100,
+                },
             },
             None,
         )
@@ -358,28 +362,34 @@ mod tests {
         assert_eq!(
             got,
             vec![
-                Event::AgentThinkingDelta {
-                    agent_id: "ag-1".into(),
-                    text: "t1t2".into(),
+                Event::AgentDelta {
+                    name: "ag-1".into(),
+                    delta: AgentDeltaStep::Thinking {
+                        text: "t1t2".into()
+                    },
                 },
-                Event::AgentThinkingDelta {
-                    agent_id: "ag-2".into(),
-                    text: "other".into(),
+                Event::AgentDelta {
+                    name: "ag-2".into(),
+                    delta: AgentDeltaStep::Thinking {
+                        text: "other".into()
+                    },
                 },
-                Event::AgentTextDelta {
-                    agent_id: "ag-1".into(),
-                    text: "ab".into(),
+                Event::AgentDelta {
+                    name: "ag-1".into(),
+                    delta: AgentDeltaStep::Text { text: "ab".into() },
                 },
-                Event::AgentTextDelta {
-                    agent_id: "ag-2".into(),
-                    text: "c".into(),
+                Event::AgentDelta {
+                    name: "ag-2".into(),
+                    delta: AgentDeltaStep::Text { text: "c".into() },
                 },
-                Event::AgentStreamRetry {
-                    agent_id: "ag-1".into(),
-                    attempt: 1,
-                    max: 5,
-                    reason: "network".into(),
-                    delay_ms: 100,
+                Event::AgentDelta {
+                    name: "ag-1".into(),
+                    delta: AgentDeltaStep::StreamRetry {
+                        attempt: 1,
+                        max: 5,
+                        reason: "network".into(),
+                        delay_ms: 100,
+                    },
                 },
             ]
         );

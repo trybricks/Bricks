@@ -570,7 +570,7 @@ mod tests {
                 r#"{
                     "agent": { "model": "p/m", "max_turns": 1, "speed": 2 },
                     "permissions": { "write": "allow" },
-                    "agents": { "max_depth": 3, "limit_of_things": 0 }
+                    "agents": { "max_concurrent": 3, "max_depth": 2, "limit_of_things": 0 }
                 }"#,
             ),
             &[],
@@ -580,8 +580,8 @@ mod tests {
             Some("p/m"),
             "the rest of agent is read"
         );
-        assert_eq!(c.agents.max_depth, 3, "the rest of agents is read");
-        assert_eq!(c.diagnostics.len(), 4, "{:#?}", c.diagnostics);
+        assert_eq!(c.agents.max_concurrent, 3, "the rest of agents is read");
+        assert_eq!(c.diagnostics.len(), 5, "{:#?}", c.diagnostics);
         assert!(
             c.diagnostics
                 .iter()
@@ -589,7 +589,12 @@ mod tests {
             "the obsolete section is reported: {:#?}",
             c.diagnostics
         );
-        for key in ["agent.max_turns", "agent.speed", "agents.limit_of_things"] {
+        for key in [
+            "agent.max_turns",
+            "agent.speed",
+            "agents.max_depth",
+            "agents.limit_of_things",
+        ] {
             assert!(
                 c.diagnostics
                     .iter()

@@ -1,26 +1,25 @@
-//! The session's agent runtime: admission (depth, active slots, bounded
-//! queue), the instances and their results, and the usage ledger of each
-//! root run.
+//! The session's agent runtime: admission (active slots, bounded queue),
+//! the named instances and their three states (`running`, `idle`, `killed`),
+//! and the usage ledger of each root run.
 //!
 //! Definitions:
-//! * depth: the session's agent is 0, its children 1, their children 2 (a
-//!   protection against runaway recursion, not a count of tasks);
-//! * no cumulative cap: any number of tasks may run one after the other;
-//! * `max_concurrent`: active descendants, every entry included (launch,
-//!   batch, resume, at any depth). A slot is held while a child
-//!   generates or runs tools; it is **released while the child waits for
-//!   its own children** (and taken back before it continues), so a chain
-//!   root → child → grandchild works with `max_concurrent = 1`. The
-//!   session's own agent holds no slot.
-//! * a full queue, an admission timeout or a hard limit is an explicit
-//!   error; the tools stay in the catalogue.
+//! * sub-agents never start other sub-agents;
+//! * a sub-agent's identity is its name (`explore-1`, `auth-tests`, ...),
+//!   unique and never reused in the session (even after `kill`);
+//! * three states: `running` (working or waiting for a free slot), `idle`
+//!   (paused, holding no execution slot, keeping its last outcome), and
+//!   `killed` (ended for good, background jobs stopped, transcript kept);
+//! * `max_concurrent`: active sub-agents holding a slot. The session's own
+//!   agent holds no slot;
+//! * lock order when taking multiple locks: `records` -> `live` -> `mail`.
 
-use super::spawn::{AgentResult, InstanceState, SpawnInfo, SubAgentEvent};
+use super::messagent::AgentMessage;
+use super::spawn::{AgentResult, InstanceState, LastOutcome, SpawnInfo, SubAgentEvent, TurnOrigin};
 use crate::events::AgentEvent;
 use bricks_types::Usage;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -36,18 +35,14 @@ pub const DEFAULT_ADMISSION_TIMEOUT_SECS: u64 = 3600;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Limits {
     pub max_concurrent: usize,
-    pub max_depth: u32,
     pub max_queued: usize,
     /// Maximum wait for a free slot (`None` = wait until `CancellationToken` fires).
     pub admission_timeout: Option<Duration>,
-    /// Headless: how long to wait for background children after the answer.
-    pub background_drain: Duration,
 }
 
 /// Why admission refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AdmissionError {
-    DepthExceeded { depth: u32, max: u32 },
     QueueFull { max: usize },
     Timeout { secs: u64 },
     Cancelled,
@@ -56,10 +51,6 @@ pub enum AdmissionError {
 impl std::fmt::Display for AdmissionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::DepthExceeded { depth, max } => write!(
-                f,
-                "AgentDepthExceeded: a sub-agent at depth {depth} is beyond [agents] max_depth = {max}"
-            ),
             Self::QueueFull { max } => write!(
                 f,
                 "AgentQueueFull: {max} sub-agent(s) already wait for a slot ([agents] max_queued)"
@@ -111,20 +102,6 @@ impl Scheduler {
         }
     }
 
-    /// Check the depth of `n` new children of an agent at `parent_depth`
-    /// (a batch fits whole or is refused whole). There is no cumulative cap:
-    /// the slots and the bounded queue pace them.
-    pub fn reserve(&self, _root: &str, parent_depth: u32, _n: u32) -> Result<(), AdmissionError> {
-        let depth = parent_depth + 1;
-        if depth > self.limits.max_depth {
-            return Err(AdmissionError::DepthExceeded {
-                depth,
-                max: self.limits.max_depth,
-            });
-        }
-        Ok(())
-    }
-
     /// An activity slot: at once if free, else in the bounded queue (fair,
     /// first come first served), cancellable, with a deadline.
     pub async fn acquire(
@@ -164,94 +141,27 @@ impl Scheduler {
         r
     }
 
-    /// A slot again after a wait (no queue limit: the agent already held
-    /// one; cancellable).
-    pub async fn reacquire(&self, cancel: &CancellationToken) -> Option<OwnedSemaphorePermit> {
-        let p = tokio::select! {
-            p = Arc::clone(&self.slots).acquire_owned() => p.ok(),
-            _ = cancel.cancelled() => None,
-        };
-        if p.is_some() {
-            self.note_active();
-        }
-        p
-    }
-
     fn note_active(&self) {
         let active = self.limits.max_concurrent.max(1) - self.slots.available_permits();
         self.peak_active.fetch_max(active, Ordering::SeqCst);
     }
 }
 
-// ─── Activity lease ──────────────────────────────────────────────────────────
+// ─── Waker hook ──────────────────────────────────────────────────────────────
 
-/// What an active child holds: its scheduler slot. It is let go while the
-/// child waits for its own children and taken back afterwards.
-pub struct ActivityLease {
-    scheduler: Arc<Scheduler>,
-    slot: tokio::sync::Mutex<Option<OwnedSemaphorePermit>>,
-    /// Number of waits in progress. Its lock also orders the transitions:
-    /// the first wait lets the slot go, the last one takes it back before
-    /// another wait can start, so two waits of one child never both take a
-    /// slot back (with one slot, the second would wait forever for the one
-    /// its own lease holds).
-    waits: tokio::sync::Mutex<usize>,
-    cancel: CancellationToken,
-}
+/// Implemented by [`super::spawn::AgentSpawner`] so `Messagent` (called from
+/// `main` or any peer sub-agent) can wake an `idle` sub-agent using its launch
+/// profile, tools, model, effort, and stored transcript.
+#[async_trait::async_trait]
+pub trait AgentWaker: Send + Sync {
+    /// Validate that `name` can be woken (launch profile and required tools
+    /// still exist, transcript readable) and spawn its next turn draining
+    /// any coalesced inbox messages.
+    async fn wake(&self, name: &str, msg: AgentMessage, origin: TurnOrigin) -> Result<(), String>;
 
-impl ActivityLease {
-    pub fn new(
-        scheduler: Arc<Scheduler>,
-        slot: OwnedSemaphorePermit,
-        cancel: CancellationToken,
-    ) -> Arc<Self> {
-        Arc::new(Self {
-            scheduler,
-            slot: tokio::sync::Mutex::new(Some(slot)),
-            waits: tokio::sync::Mutex::new(0),
-            cancel,
-        })
-    }
-
-    /// Run `fut` (waiting for children) without holding the slot; take it
-    /// back afterwards.
-    pub async fn waiting<F: std::future::Future>(&self, fut: F) -> F::Output {
-        {
-            let mut waits = self.waits.lock().await;
-            *waits += 1;
-            if *waits == 1 {
-                self.slot.lock().await.take();
-            }
-        }
-        let out = fut.await;
-        let mut waits = self.waits.lock().await;
-        *waits -= 1;
-        if *waits == 0 {
-            let p = self.scheduler.reacquire(&self.cancel).await;
-            *self.slot.lock().await = p;
-        }
-        out
-    }
-
-    /// Let the slot go (end of the child).
-    pub async fn release(&self) {
-        self.slot.lock().await.take();
-    }
-}
-
-/// The lease of the agent whose tool context this is (children only).
-#[derive(Clone)]
-pub struct LeaseHandle(pub Arc<ActivityLease>);
-
-/// Wait for `fut` with the caller's lease released, if it has one.
-pub async fn while_waiting<F: std::future::Future>(
-    ext: &bricks_tools::Extensions,
-    fut: F,
-) -> F::Output {
-    match ext.get::<LeaseHandle>() {
-        Some(l) => l.0.waiting(fut).await,
-        None => fut.await,
-    }
+    /// Drain pending inbox messages for `name` (e.g. arrived right during turn
+    /// teardown) and start a follow-up turn.
+    async fn wake_from_inbox(&self, name: &str);
 }
 
 // ─── Instances ───────────────────────────────────────────────────────────────
@@ -261,49 +171,40 @@ pub async fn while_waiting<F: std::future::Future>(
 pub struct InstanceRecord {
     pub info: SpawnInfo,
     pub state: InstanceState,
+    /// How the last turn ended (`completed`, `incomplete`, `failed`, or
+    /// `interrupted`). `None` while the very first turn is still running.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_outcome: Option<LastOutcome>,
+    /// Optional reason string (for `last_outcome` or current `running` wait).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<AgentResult>,
-    pub background: bool,
     /// Durable metadata: milliseconds since the Unix epoch.
     pub updated_at_ms: u64,
     /// When the current execution started (milliseconds since the Unix epoch).
     #[serde(default)]
     pub started_at_ms: u64,
-    /// Short label for the agent's task, mirrored from `info.description`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
     /// Most recent action recorded for this agent (tool or lifecycle step).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_action: Option<String>,
-    /// The current execution of this identity: 1 at launch, one more for
-    /// each resume. Events, results and waits belong to one execution.
+    /// The current execution of this name: 1 at launch, one more for each wake.
     #[serde(default = "first_execution")]
     pub execution: u32,
-    /// What the launch actually used, to resume it with the same profile,
-    /// model, tools and workspace (never a secret). Absent for instances
-    /// launched before it existed: those cannot be resumed faithfully.
+    /// What the launch actually used, to wake it with the same profile,
+    /// model, effort, tools, and workspace (never a secret).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch: Option<super::spawn::LaunchRecord>,
-    /// Stopped by an explicit cancel: a later message is refused, a resume
-    /// must be asked for explicitly.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub stopped: bool,
 }
 
 impl InstanceRecord {
-    /// Short label for the task (`description` or `info.description`).
-    pub fn description(&self) -> Option<&str> {
-        self.description
-            .as_deref()
-            .or(self.info.description.as_deref())
-    }
-
     /// Elapsed milliseconds for the current execution (`result.duration_ms`
-    /// when finished, otherwise wall-clock time since `started_at_ms`).
+    /// when idle/killed with a result, otherwise wall-clock time since
+    /// `started_at_ms`).
     pub fn elapsed_ms(&self) -> u64 {
-        if let Some(res) = &self.result {
+        if self.state != InstanceState::Running
+            && let Some(res) = &self.result
+        {
             return res.duration_ms;
         }
         if self.started_at_ms > 0 {
@@ -323,22 +224,55 @@ fn first_execution() -> u32 {
 
 struct Live {
     cancel: CancellationToken,
-    done: tokio::sync::watch::Receiver<bool>,
     done_tx: tokio::sync::watch::Sender<bool>,
     handle: Option<tokio::task::JoinHandle<()>>,
     /// The running execution's message queue, while it runs.
     controls: Option<Arc<crate::events::StreamControls>>,
+    /// Whether the active turn must report to `main` when it ends.
+    /// `true` if opened or joined by `TurnOrigin::Main` or `TurnOrigin::Peer`.
+    /// `false` if opened only by `TurnOrigin::User`.
+    turn_reports_to_main: bool,
+    /// Set by `stop` so teardown treats the interruption cleanly and does not
+    /// immediately re-wake from any inbox message that raced with stop.
+    stop_requested: bool,
+    /// Custom reason supplied by `stop` (e.g. stricter permission policy).
+    stop_reason: Option<String>,
 }
 
-/// Why a resume was refused before anything started.
+/// Outcome of `AgentRuntime::stop`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ResumeRefusal {
-    Unknown,
-    OutOfScope,
-    /// Still running (or queued): send it a message instead.
-    NotEnded(InstanceState),
-    /// Another resume of the same identity already started.
-    Busy,
+pub enum StopResult {
+    /// Cancellation sent to a running sub-agent; it will transition to `idle (interrupted)`.
+    Stopping,
+    /// Already `idle`.
+    AlreadyIdle,
+    /// Already `killed`.
+    Killed,
+    /// Not found (or out of scope).
+    NotFound,
+}
+
+/// Outcome of `AgentRuntime::kill`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KillResult {
+    /// Marked `killed` (was_running indicates whether a live task was cancelled;
+    /// saved_patch indicates whether unapplied changes were saved as a patch).
+    Killed {
+        was_running: bool,
+        saved_patch: bool,
+    },
+    /// Already `killed`.
+    AlreadyKilled,
+    /// Not found (or out of scope).
+    NotFound,
+}
+
+/// Outcome of starting a wake turn under the runtime's locks.
+pub struct WakeStart {
+    pub execution: u32,
+    pub cancel: CancellationToken,
+    pub messages: Vec<AgentMessage>,
+    pub reports_to_main: bool,
 }
 
 /// Events of the runtime that are not tied to a run (background children
@@ -351,85 +285,25 @@ pub struct AgentRuntime {
     pub scheduler: Arc<Scheduler>,
     records: Mutex<Vec<InstanceRecord>>,
     live: Mutex<HashMap<String, Live>>,
+    /// Messagent: the team thread, per-agent inboxes, waking set, and `main`'s queue.
+    pub(crate) mail: Mutex<super::messagent::Mail>,
     usage: Mutex<HashMap<String, RunUsage>>,
     /// Cancelled when the session closes.
     pub session_token: CancellationToken,
     session_sink: Mutex<Option<SessionSink>>,
+    waker: Mutex<Option<Arc<dyn AgentWaker>>>,
+    jobs: Mutex<Option<bricks_tools::jobs::JobsHandle>>,
     manifest: Option<PathBuf>,
     pub workspaces: Arc<super::workspace::WorkspaceManager>,
-    /// Messagent: the team thread and the orchestrator's queue.
-    pub(crate) mail: Mutex<super::messagent::Mail>,
-    /// Grows at each delivery or end: waits wake up and look again.
+    /// Grows at each state change or delivery: SDK `Agent::run` wakes and checks again.
     wake: tokio::sync::watch::Sender<u64>,
-    /// The number of the next sub-agent (`sub_0000`…), never reused.
-    next_sub: Mutex<u32>,
-}
-
-/// Sub-agents of one session, at most (`sub_0000` to `sub_9999`).
-pub const MAX_SUB_AGENTS: u32 = 10_000;
-
-/// Why a wait for events ended.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WaitOutcome {
-    /// Deliveries wait for the waiter (results, messages): read next turn.
-    Delivered(usize),
-    /// One of the awaited sub-agents ended.
-    Ended(String),
-    TimedOut,
-    Cancelled,
-}
-
-/// Multi-agent wait mode for [`AgentRuntime::wait_many`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WaitMode {
-    /// Return as soon as a delivery arrives or at least one target finishes.
-    #[default]
-    Any,
-    /// Wait until all targeted (or active visible) agents finish.
-    All,
-}
-
-/// Terminal condition of a [`AgentRuntime::wait_many`] call.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WaitStatus {
-    Ready,
-    TimedOut,
-    Cancelled,
-}
-
-/// Snapshot of one agent returned in [`WaitManyOutcome`].
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct WaitAgentStatus {
-    pub agent_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    pub profile: String,
-    pub state: InstanceState,
-    pub elapsed_ms: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_action: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub status: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub summary: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub changeset: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub changeset_state: Option<super::workspace::ChangeSetState>,
-}
-
-/// Rich outcome returned by [`AgentRuntime::wait_many`].
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct WaitManyOutcome {
-    pub mode: WaitMode,
-    pub status: WaitStatus,
-    pub delivered: usize,
-    pub finished: Vec<WaitAgentStatus>,
-    pub pending: Vec<WaitAgentStatus>,
+    /// Reports currently in flight between transitioning a sub-agent to `idle`
+    /// and pushing the report into `main`'s queue.
+    pending_reports: AtomicUsize,
+    /// Names already used in this session (never reused, even after `kill`).
+    used_names: Mutex<HashSet<String>>,
+    /// Next numeric suffix to try per sanitized profile prefix.
+    profile_counters: Mutex<HashMap<String, u32>>,
 }
 
 /// Usage of one root run: the session agent's own, and its descendants'
@@ -450,11 +324,35 @@ impl RunUsage {
     }
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+/// Sanitize a profile name into a valid prefix for auto-generated agent names.
+fn name_prefix(profile: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for b in profile.bytes() {
+        let lower = b.to_ascii_lowercase();
+        if lower.is_ascii_lowercase() || lower.is_ascii_digit() {
+            out.push(lower as char);
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    if out.is_empty() {
+        "agent".to_string()
+    } else {
+        out
+    }
 }
 
 impl AgentRuntime {
@@ -467,14 +365,18 @@ impl AgentRuntime {
             scheduler: Scheduler::new(limits),
             records: Mutex::new(Vec::new()),
             live: Mutex::new(HashMap::new()),
+            mail: Mutex::new(Default::default()),
             usage: Mutex::new(HashMap::new()),
             session_token: CancellationToken::new(),
             session_sink: Mutex::new(None),
+            waker: Mutex::new(None),
+            jobs: Mutex::new(None),
             manifest,
             workspaces,
-            mail: Mutex::new(Default::default()),
             wake: tokio::sync::watch::channel(0).0,
-            next_sub: Mutex::new(0),
+            pending_reports: AtomicUsize::new(0),
+            used_names: Mutex::new(HashSet::new()),
+            profile_counters: Mutex::new(HashMap::new()),
         });
         rt.recover();
         rt
@@ -489,31 +391,43 @@ impl AgentRuntime {
         self.session_sink.lock().is_some()
     }
 
-    /// A ChangeSet was applied to the session's workspace: say so, and
-    /// report its lines as one applied change (its id identifies it, so a
-    /// repeat never counts twice). Called only after a successful apply.
-    pub fn changeset_applied(&self, done: &super::workspace::ChangeSet) {
+    /// Register the spawner waker so `Messagent` wakes `idle` sub-agents.
+    pub fn set_waker(&self, waker: Arc<dyn AgentWaker>) {
+        *self.waker.lock() = Some(waker);
+    }
+
+    pub(crate) fn waker(&self) -> Option<Arc<dyn AgentWaker>> {
+        self.waker.lock().clone()
+    }
+
+    /// Register the shared job registry so `kill` stops a sub-agent's
+    /// background jobs (while `stop` leaves them running).
+    pub fn set_jobs(&self, jobs: bricks_tools::jobs::JobsHandle) {
+        *self.jobs.lock() = Some(jobs);
+    }
+
+    pub fn jobs(&self) -> Option<bricks_tools::jobs::JobsHandle> {
+        self.jobs.lock().clone()
+    }
+
+    /// A sub-agent's workspace changes were applied to `main`'s folder:
+    /// report its files as one applied edit.
+    pub fn workspace_applied(&self, done: &super::workspace::ApplyResult) {
         use super::spawn::SubAgentEvent;
         use bricks_tools::preview::ChangeKind;
-        self.emit(AgentEvent::SubAgent(SubAgentEvent::ChangesUpdated {
-            changeset_id: done.id.clone(),
-            state: super::workspace::ChangeSetState::Applied,
-            files: done.files.iter().map(|f| f.path.clone()).collect(),
-            detail: None,
-        }));
+        if !done.applied || done.files.is_empty() {
+            return;
+        }
         self.emit(AgentEvent::SubAgent(SubAgentEvent::EditApplied {
             agent_id: done.agent_id.clone(),
-            tool_call_id: done.id.clone(),
-            tool: "apply_changes".into(),
-            changeset_id: Some(done.id.clone()),
+            tool_call_id: uuid::Uuid::new_v4().simple().to_string(),
+            tool: "apply".into(),
             files: done
                 .files
                 .iter()
                 .map(|f| {
-                    // The part of the ChangeSet's patch that concerns the file
-                    // (none for a binary file: its patch has no text).
                     let patch = (!f.binary)
-                        .then(|| patch_section(&done.patch, &f.path))
+                        .then(|| patch_section(&done.delta_patch, &f.path))
                         .flatten();
                     let (patch, patch_truncated) = match patch {
                         Some(p) => {
@@ -548,22 +462,33 @@ impl AgentRuntime {
         }
     }
 
-    /// A previous process's instances that never ended are marked
-    /// interrupted; nothing is restarted, no old pid is touched. A record
-    /// that cannot be read is reported and left out, and the original file is
-    /// kept as a `.bak` before the next save replaces it.
+    /// A previous process's instances that were `running` become `idle` with
+    /// `last_outcome: interrupted`. `idle` and `killed` keep their state.
+    /// Every name in the manifest (even from an unreadable entry) stays
+    /// reserved so names are never reused across restarts.
     fn recover(&self) {
         let Some(path) = &self.manifest else { return };
         let Ok(text) = std::fs::read_to_string(path) else {
             return;
         };
         let mut records = Vec::new();
+        let mut used = HashSet::new();
         let mut unreadable = false;
         match serde_json::from_str::<Vec<serde_json::Value>>(&text) {
             Ok(items) => {
                 for item in items {
+                    if let Some(id) = item
+                        .get("info")
+                        .and_then(|i| i.get("agent_id"))
+                        .and_then(|v| v.as_str())
+                    {
+                        used.insert(id.to_string());
+                    }
                     match serde_json::from_value::<InstanceRecord>(item) {
-                        Ok(r) => records.push(r),
+                        Ok(r) => {
+                            used.insert(r.info.agent_id.clone());
+                            records.push(r);
+                        }
                         Err(e) => {
                             unreadable = true;
                             tracing::warn!(error = %e, "an agent record cannot be read and is left out");
@@ -586,236 +511,171 @@ impl AgentRuntime {
             }
         }
         for r in records.iter_mut() {
-            if r.description.is_none() && r.info.description.is_some() {
-                r.description = r.info.description.clone();
-            }
-            if !r.state.is_terminal() {
-                r.state = InstanceState::Interrupted;
+            if r.state == InstanceState::Running {
+                r.state = InstanceState::Idle;
+                r.last_outcome = Some(LastOutcome::Interrupted);
                 r.reason = Some("the process that ran it ended before it finished".into());
                 r.updated_at_ms = now_ms();
             }
         }
-        // Every id the manifest names counts, a record that cannot be read
-        // included: an id is never given twice.
-        let next = text
-            .match_indices("sub_")
-            .filter_map(|(i, _)| {
-                let digits = text.get(i + 4..i + 8)?;
-                digits
-                    .bytes()
-                    .all(|b| b.is_ascii_digit())
-                    .then(|| digits.parse::<u32>().ok())
-                    .flatten()
-            })
-            .chain(
-                records
-                    .iter()
-                    .filter_map(|r| r.info.agent_id.strip_prefix("sub_")?.parse::<u32>().ok()),
-            )
-            .max()
-            .map_or(0, |n| n + 1);
-        *self.next_sub.lock() = next;
+        // Advance profile counters past any persisted `<prefix>-<n>` names.
+        let mut counters = self.profile_counters.lock();
+        for name in &used {
+            if let Some((prefix, num_str)) = name.rsplit_once('-')
+                && !num_str.is_empty()
+                && num_str.bytes().all(|b| b.is_ascii_digit())
+                && let Ok(n) = num_str.parse::<u32>()
+            {
+                let entry = counters.entry(prefix.to_string()).or_insert(0);
+                if n > *entry {
+                    *entry = n;
+                }
+            }
+        }
+        drop(counters);
+        *self.used_names.lock() = used;
         *self.records.lock() = records;
         self.save();
     }
 
-    /// The next sub-agent id, `sub_0000` to `sub_9999`, never reused in
-    /// the session.
-    pub fn allocate_id(&self) -> Result<String, String> {
-        let mut next = self.next_sub.lock();
-        if *next >= MAX_SUB_AGENTS {
-            return Err(format!(
-                "this session already started {MAX_SUB_AGENTS} sub-agents (sub_0000 to sub_9999): \
-                 no id is left; resume an ended sub-agent instead"
-            ));
+    /// Validate an explicit name or generate `<profile>-<n>`, ensuring the name
+    /// is never reused in this session (even after `kill`).
+    pub fn allocate_name(&self, profile: &str, requested: Option<&str>) -> Result<String, String> {
+        let mut used = self.used_names.lock();
+        if let Some(raw) = requested {
+            let name = super::spawn::validate_agent_name(raw)?;
+            if used.contains(&name) {
+                return Err(format!(
+                    "`name` `{name}` is already used in this session (names are never reused, even after kill)."
+                ));
+            }
+            used.insert(name.clone());
+            return Ok(name);
         }
-        let id = format!("sub_{:04}", *next);
-        *next += 1;
-        Ok(id)
+        let base_prefix = name_prefix(profile);
+        let mut counters = self.profile_counters.lock();
+        let start = counters.get(&base_prefix).copied().unwrap_or(0);
+        let mut n = start.saturating_add(1);
+        loop {
+            let suffix = format!("-{n}");
+            let max_prefix = 32usize.saturating_sub(suffix.len());
+            let mut prefix = base_prefix.as_str();
+            if prefix.len() > max_prefix {
+                prefix = &prefix[..max_prefix];
+                prefix = prefix.trim_end_matches('-');
+                if prefix.is_empty() {
+                    prefix = "a";
+                }
+            }
+            let candidate = format!("{prefix}{suffix}");
+            if !used.contains(&candidate) && super::spawn::validate_agent_name(&candidate).is_ok() {
+                used.insert(candidate.clone());
+                counters.insert(base_prefix, n);
+                return Ok(candidate);
+            }
+            n = n
+                .checked_add(1)
+                .ok_or_else(|| "no sub-agent name is left for this profile".to_string())?;
+        }
     }
 
-    /// Something was delivered or ended: waits look again.
+    /// Check whether a name is already used in this session without reserving it.
+    pub fn is_name_used(&self, name: &str) -> bool {
+        self.used_names.lock().contains(name)
+    }
+
+    /// Something was delivered or state changed: waiters look again.
     pub(crate) fn bump(&self) {
         self.wake.send_modify(|n| *n = n.wrapping_add(1));
     }
 
+    /// Wait until `wake` bumps (used by SDK `Agent::run` when no `Controller`
+    /// is present to resume `main`).
+    pub async fn wait_subagent_change(&self) {
+        let mut rx = self.wake.subscribe();
+        let _ = rx.changed().await;
+    }
+
+    /// Whether any sub-agent is currently `running` or still delivering its
+    /// final report to `main`.
+    pub fn has_running_subagents(&self) -> bool {
+        self.pending_reports.load(Ordering::SeqCst) > 0
+            || self
+                .records
+                .lock()
+                .iter()
+                .any(|r| r.state == InstanceState::Running)
+    }
+
+    /// Deliver `msg` to a sub-agent when it is expected to be `running`:
+    /// tries `controls` first, else pushes into `agent_inbox` under lock order
+    /// `records -> live -> mail`. Returns `Ok(true)` if the agent actually
+    /// transitioned to `idle` and now needs waking from its inbox.
+    pub(crate) fn enqueue_running_or_inbox(
+        &self,
+        to: &str,
+        msg: AgentMessage,
+        origin: TurnOrigin,
+    ) -> Result<bool, super::messagent::DeliveryError> {
+        use super::messagent::{DeliveryError, InboxEntry};
+        let recs = self.records.lock();
+        let live = self.live.lock();
+        let mut mail = self.mail.lock();
+        let Some(r) = recs.iter().find(|r| r.info.agent_id == to) else {
+            return Err(DeliveryError::Unknown);
+        };
+        if r.state == InstanceState::Killed {
+            return Err(DeliveryError::Killed);
+        }
+        if r.state == InstanceState::Running
+            && let Some(c) = live.get(to).and_then(|l| l.controls.as_ref())
+        {
+            match c.try_inject_agent_message(msg.clone(), false) {
+                Ok(()) => {
+                    drop(mail);
+                    drop(live);
+                    drop(recs);
+                    self.mark_turn_reports(to, origin);
+                    self.bump();
+                    return Ok(false);
+                }
+                Err(crate::events::InjectRefusal::Finished) => {}
+                Err(e) => return Err(DeliveryError::Refused(e)),
+            }
+        }
+        if mail
+            .agent_inbox
+            .get(to)
+            .is_some_and(|q| q.len() >= crate::events::MAX_PENDING_MESSAGES)
+        {
+            return Err(DeliveryError::Refused(
+                crate::events::InjectRefusal::QueueFull,
+            ));
+        }
+        let seq = mail.next_inbox_seq();
+        mail.agent_inbox
+            .entry(to.to_string())
+            .or_default()
+            .push(InboxEntry {
+                seq,
+                message: msg,
+                origin,
+            });
+        let needs_wake = r.state == InstanceState::Idle && !mail.waking.contains(to);
+        drop(mail);
+        drop(live);
+        drop(recs);
+        if !needs_wake {
+            self.mark_turn_reports(to, origin);
+        }
+        self.bump();
+        Ok(needs_wake)
+    }
+
     /// The message queue of a running sub-agent.
+    #[cfg(test)]
     pub(crate) fn controls_of(&self, id: &str) -> Option<Arc<crate::events::StreamControls>> {
         self.live.lock().get(id).and_then(|l| l.controls.clone())
-    }
-
-    /// Wait until something is delivered to `waiter`, one of `ids` ends,
-    /// the wait is cancelled, or `timeout` passes. Deliveries already
-    /// waiting end it at once; nothing is consumed (they are read next turn).
-    pub async fn wait_event(
-        &self,
-        waiter: &str,
-        ids: &[String],
-        timeout: Duration,
-        cancel: &CancellationToken,
-    ) -> WaitOutcome {
-        let deadline = tokio::time::Instant::now() + timeout;
-        let mut rx = self.wake.subscribe();
-        loop {
-            let waiting = self.waiting_for(waiter);
-            if waiting > 0 {
-                return WaitOutcome::Delivered(waiting);
-            }
-            if let Some(id) = ids.iter().find(|id| {
-                self.record(id)
-                    .is_some_and(|r| r.state.is_terminal() && r.result.is_some())
-            }) {
-                return WaitOutcome::Ended(id.clone());
-            }
-            tokio::select! {
-                changed = rx.changed() => if changed.is_err() { return WaitOutcome::Cancelled },
-                _ = tokio::time::sleep_until(deadline) => return WaitOutcome::TimedOut,
-                _ = cancel.cancelled() => return WaitOutcome::Cancelled,
-            }
-        }
-    }
-
-    fn is_record_finished(r: &InstanceRecord) -> bool {
-        r.state.is_terminal() && (r.result.is_some() || r.state == InstanceState::Interrupted)
-    }
-
-    fn wait_agent_status(&self, r: &InstanceRecord) -> WaitAgentStatus {
-        let cs = self.workspaces.changeset_of(&r.info.agent_id).or_else(|| {
-            r.result
-                .as_ref()
-                .and_then(|res| res.changeset.as_deref())
-                .and_then(|id| self.workspaces.changeset(id))
-        });
-        WaitAgentStatus {
-            agent_id: r.info.agent_id.clone(),
-            description: r.description().map(str::to_string),
-            profile: r.info.profile.clone(),
-            state: r.state,
-            elapsed_ms: r.elapsed_ms(),
-            last_action: r.last_action.clone(),
-            status: r.result.as_ref().map(|res| res.status.clone()),
-            error: r.result.as_ref().and_then(|res| res.error.clone()),
-            summary: r.result.as_ref().map(|res| res.summary.clone()),
-            changeset: cs
-                .as_ref()
-                .map(|c| c.id.clone())
-                .or_else(|| r.result.as_ref().and_then(|res| res.changeset.clone())),
-            changeset_state: cs.map(|c| c.state),
-        }
-    }
-
-    fn build_wait_many_outcome(
-        &self,
-        mode: WaitMode,
-        status: WaitStatus,
-        delivered: usize,
-        targets: &[String],
-    ) -> WaitManyOutcome {
-        let mut finished = Vec::new();
-        let mut pending = Vec::new();
-        for id in targets {
-            if let Some(r) = self.record(id) {
-                let summary = self.wait_agent_status(&r);
-                if Self::is_record_finished(&r) {
-                    finished.push(summary);
-                } else {
-                    pending.push(summary);
-                }
-            }
-        }
-        WaitManyOutcome {
-            mode,
-            status,
-            delivered,
-            finished,
-            pending,
-        }
-    }
-
-    /// Multi-agent wait supporting [`WaitMode::Any`] (first delivery or finished
-    /// target) and [`WaitMode::All`] (all targeted or active visible agents
-    /// finish), returning rich completion details.
-    pub async fn wait_many(
-        &self,
-        viewer: &str,
-        ids: &[String],
-        mode: WaitMode,
-        timeout: Duration,
-        cancel: &CancellationToken,
-    ) -> WaitManyOutcome {
-        let viewer_scope = (viewer != super::messagent::MAIN).then_some(viewer);
-        let mut targets: Vec<String> = Vec::new();
-        if !ids.is_empty() {
-            for id in ids {
-                if !targets.contains(id) {
-                    targets.push(id.clone());
-                }
-            }
-        } else {
-            for r in self.records() {
-                if self.visible_to(&r.info.agent_id, viewer_scope) && !Self::is_record_finished(&r)
-                {
-                    targets.push(r.info.agent_id);
-                }
-            }
-        }
-
-        let deadline = tokio::time::Instant::now() + timeout;
-        let mut rx = self.wake.subscribe();
-        loop {
-            if ids.is_empty() && mode == WaitMode::Any {
-                for r in self.records() {
-                    if self.visible_to(&r.info.agent_id, viewer_scope)
-                        && !Self::is_record_finished(&r)
-                        && !targets.contains(&r.info.agent_id)
-                    {
-                        targets.push(r.info.agent_id);
-                    }
-                }
-            }
-            let delivered = self.waiting_for(viewer);
-            let ready = match mode {
-                WaitMode::Any => {
-                    delivered > 0
-                        || targets.iter().any(|id| {
-                            self.record(id)
-                                .is_some_and(|r| Self::is_record_finished(&r))
-                        })
-                }
-                WaitMode::All => targets
-                    .iter()
-                    .all(|id| self.record(id).is_none_or(|r| Self::is_record_finished(&r))),
-            };
-            if ready {
-                return self.build_wait_many_outcome(mode, WaitStatus::Ready, delivered, &targets);
-            }
-            tokio::select! {
-                changed = rx.changed() => if changed.is_err() {
-                    return self.build_wait_many_outcome(
-                        mode,
-                        WaitStatus::Cancelled,
-                        self.waiting_for(viewer),
-                        &targets,
-                    );
-                },
-                _ = tokio::time::sleep_until(deadline) => {
-                    return self.build_wait_many_outcome(
-                        mode,
-                        WaitStatus::TimedOut,
-                        self.waiting_for(viewer),
-                        &targets,
-                    );
-                },
-                _ = cancel.cancelled() => {
-                    return self.build_wait_many_outcome(
-                        mode,
-                        WaitStatus::Cancelled,
-                        self.waiting_for(viewer),
-                        &targets,
-                    );
-                },
-            }
-        }
     }
 
     fn save(&self) {
@@ -832,47 +692,50 @@ impl AgentRuntime {
         }
     }
 
-    pub fn register(&self, info: SpawnInfo, background: bool, cancel: CancellationToken) {
-        let (done_tx, done) = tokio::sync::watch::channel(false);
+    pub fn register(&self, info: SpawnInfo, cancel: CancellationToken, origin: TurnOrigin) {
+        let (done_tx, _done) = tokio::sync::watch::channel(false);
         let now = now_ms();
-        let description = info.description.clone();
-        self.live.lock().insert(
-            info.agent_id.clone(),
-            Live {
-                cancel,
-                done,
-                done_tx,
-                handle: None,
-                controls: None,
-            },
-        );
-        self.records.lock().push(InstanceRecord {
-            info,
-            state: InstanceState::Created,
-            reason: None,
-            result: None,
-            background,
-            updated_at_ms: now,
-            started_at_ms: now,
-            description,
-            last_action: None,
-            execution: 1,
-            launch: None,
-            stopped: false,
-        });
+        let id = info.agent_id.clone();
+        self.used_names.lock().insert(id.clone());
+        {
+            let mut recs = self.records.lock();
+            let mut live = self.live.lock();
+            live.insert(
+                id,
+                Live {
+                    cancel,
+                    done_tx,
+                    handle: None,
+                    controls: None,
+                    turn_reports_to_main: origin.reports_to_main(),
+                    stop_requested: false,
+                    stop_reason: None,
+                },
+            );
+            recs.push(InstanceRecord {
+                info,
+                state: InstanceState::Running,
+                last_outcome: None,
+                reason: None,
+                result: None,
+                updated_at_ms: now,
+                started_at_ms: now,
+                last_action: None,
+                execution: 1,
+                launch: None,
+            });
+        }
         self.save();
+        self.bump();
     }
 
     /// The identity's details once known (its worktree, branch, skills)
-    /// and what its execution uses: `status` and the manifest stay true.
+    /// and what its execution uses: `list`/`inspect` and the manifest stay true.
     pub fn update_launch(&self, info: &SpawnInfo, launch: Option<super::spawn::LaunchRecord>) {
         {
             let mut recs = self.records.lock();
             if let Some(r) = recs.iter_mut().find(|r| r.info.agent_id == info.agent_id) {
                 r.info = info.clone();
-                if info.description.is_some() {
-                    r.description = info.description.clone();
-                }
                 if launch.is_some() {
                     r.launch = launch;
                 }
@@ -882,7 +745,20 @@ impl AgentRuntime {
         self.save();
     }
 
-    /// Record the most recent action performed by `agent_id` (for `list`/`status`).
+    /// Update the status reason string while an agent is `running` (e.g.
+    /// waiting for a free slot). Does not change state.
+    pub fn set_running_reason(&self, agent_id: &str, reason: Option<String>) {
+        let mut recs = self.records.lock();
+        if let Some(r) = recs
+            .iter_mut()
+            .find(|r| r.info.agent_id == agent_id && r.state == InstanceState::Running)
+        {
+            r.reason = reason;
+            r.updated_at_ms = now_ms();
+        }
+    }
+
+    /// Record the most recent action performed by `agent_id`.
     pub fn record_last_action(&self, agent_id: &str, action: String) {
         let mut recs = self.records.lock();
         if let Some(r) = recs.iter_mut().find(|r| r.info.agent_id == agent_id) {
@@ -896,65 +772,6 @@ impl AgentRuntime {
         self.record(agent_id).map(|r| r.elapsed_ms())
     }
 
-    /// Rebase a [`ChangeSet`] onto current `HEAD`, optionally verifying with
-    /// `verify_cmd` inside a temporary worktree. Registers the new `Ready`
-    /// `ChangeSet` when rebased, or marks the original `ChangeSet` as `Conflict`
-    /// when conflicted.
-    pub async fn rebase_changeset(
-        &self,
-        changeset_id: &str,
-        verify_cmd: Option<&str>,
-    ) -> Result<super::workspace::RebaseOutcome, super::workspace::WsError> {
-        use super::workspace::{ChangeSetState, RebaseOutcome, WsError};
-        let cs = self
-            .workspaces
-            .changeset(changeset_id)
-            .ok_or_else(|| WsError::NotFound(changeset_id.into()))?;
-        if cs.state != ChangeSetState::Ready && cs.state != ChangeSetState::Conflict {
-            return Err(WsError::Unsupported(
-                format!("ChangeSet {changeset_id} is {:?}", cs.state).to_lowercase(),
-            ));
-        }
-        let repo_root = self
-            .workspaces
-            .repo_root_for(&cs)
-            .or_else(|| {
-                self.record(&cs.agent_id)
-                    .map(|r| PathBuf::from(r.info.workspace))
-            })
-            .filter(|p| p.exists())
-            .ok_or_else(|| {
-                WsError::NotFound(format!(
-                    "cannot determine repository root for ChangeSet {changeset_id}"
-                ))
-            })?;
-
-        let outcome = super::workspace::rebase_changeset(&cs, &repo_root, verify_cmd).await?;
-        match &outcome {
-            RebaseOutcome::Rebased(new_cs) => {
-                self.workspaces.register_changeset((**new_cs).clone());
-                self.emit(AgentEvent::SubAgent(SubAgentEvent::ChangesReady(
-                    new_cs.clone(),
-                )));
-            }
-            RebaseOutcome::Conflict { files, message } => {
-                self.workspaces.set_changeset_state(
-                    &cs.id,
-                    ChangeSetState::Conflict,
-                    Some(message.clone()),
-                );
-                self.emit(AgentEvent::SubAgent(SubAgentEvent::ChangesUpdated {
-                    changeset_id: cs.id.clone(),
-                    state: ChangeSetState::Conflict,
-                    files: files.clone(),
-                    detail: Some(message.clone()),
-                }));
-            }
-            RebaseOutcome::VerifyFailed { .. } => {}
-        }
-        Ok(outcome)
-    }
-
     /// The current execution of an identity.
     pub fn execution(&self, id: &str) -> Option<u32> {
         self.records
@@ -964,75 +781,253 @@ impl AgentRuntime {
             .map(|r| r.execution)
     }
 
-    /// The message queue of the running execution `execution` (or none).
+    /// Attach the message queue of the running execution `execution` and drain
+    /// any messages queued in `agent_inbox` before `controls` was ready.
     pub(crate) fn set_controls(
         &self,
         id: &str,
         execution: u32,
         controls: Option<Arc<crate::events::StreamControls>>,
     ) {
-        if self.execution(id) != Some(execution) {
+        let recs = self.records.lock();
+        if !recs
+            .iter()
+            .any(|r| r.info.agent_id == id && r.execution == execution)
+        {
             return;
         }
-        if let Some(l) = self.live.lock().get_mut(id) {
+        let mut live = self.live.lock();
+        let mut mail = self.mail.lock();
+        if let Some(l) = live.get_mut(id) {
+            if let Some(c) = &controls
+                && let Some(waiting) = mail.agent_inbox.remove(id)
+            {
+                for entry in waiting {
+                    l.turn_reports_to_main |= entry.origin.reports_to_main();
+                    if c.try_inject_agent_message(entry.message.clone(), false)
+                        .is_err()
+                    {
+                        mail.agent_inbox
+                            .entry(id.to_string())
+                            .or_default()
+                            .push(entry);
+                    }
+                }
+            }
             l.controls = controls;
         }
     }
 
-    /// Start a new execution of an ended identity, atomically: of two
-    /// concurrent resumes, one starts. The record is queued again with a
-    /// fresh cancellation token (from the session) and a fresh end signal;
-    /// its previous result stays in its stored transcript.
-    pub fn begin_resume(
+    /// Atomically claim the right to wake `id` if it is `idle` and no other
+    /// wake is currently in progress. If a wake is already in progress, queues
+    /// `msg` in `agent_inbox` so it coalesces into the same turn and returns
+    /// `Ok(None)`.
+    pub(crate) fn claim_wake(
         &self,
         id: &str,
-        viewer: Option<&str>,
-    ) -> Result<(u32, CancellationToken), ResumeRefusal> {
-        if !self.visible_to(id, viewer) {
-            return Err(if self.record(id).is_some() {
-                ResumeRefusal::OutOfScope
-            } else {
-                ResumeRefusal::Unknown
-            });
+        msg: AgentMessage,
+        origin: TurnOrigin,
+    ) -> Result<Option<WakeClaim>, super::messagent::DeliveryError> {
+        use super::messagent::{DeliveryError, InboxEntry};
+        let recs = self.records.lock();
+        let live = self.live.lock();
+        let mut mail = self.mail.lock();
+        let Some(r) = recs.iter().find(|r| r.info.agent_id == id) else {
+            return Err(DeliveryError::Unknown);
+        };
+        match r.state {
+            InstanceState::Killed => Err(DeliveryError::Killed),
+            InstanceState::Running => {
+                // Already running (transitioned between calls): queue into controls or inbox.
+                if let Some(c) = live.get(id).and_then(|l| l.controls.as_ref()) {
+                    match c.try_inject_agent_message(msg.clone(), false) {
+                        Ok(()) => {
+                            drop(mail);
+                            drop(live);
+                            drop(recs);
+                            self.mark_turn_reports(id, origin);
+                            self.bump();
+                            return Ok(None);
+                        }
+                        Err(crate::events::InjectRefusal::Finished) => {}
+                        Err(e) => return Err(DeliveryError::Refused(e)),
+                    }
+                }
+                if mail
+                    .agent_inbox
+                    .get(id)
+                    .is_some_and(|q| q.len() >= crate::events::MAX_PENDING_MESSAGES)
+                {
+                    return Err(DeliveryError::Refused(
+                        crate::events::InjectRefusal::QueueFull,
+                    ));
+                }
+                let seq = mail.next_inbox_seq();
+                mail.agent_inbox
+                    .entry(id.to_string())
+                    .or_default()
+                    .push(InboxEntry {
+                        seq,
+                        message: msg,
+                        origin,
+                    });
+                drop(mail);
+                drop(live);
+                drop(recs);
+                self.mark_turn_reports(id, origin);
+                self.bump();
+                Ok(None)
+            }
+            InstanceState::Idle => {
+                if mail
+                    .agent_inbox
+                    .get(id)
+                    .is_some_and(|q| q.len() >= crate::events::MAX_PENDING_MESSAGES)
+                {
+                    return Err(DeliveryError::Refused(
+                        crate::events::InjectRefusal::QueueFull,
+                    ));
+                }
+                let seq = mail.next_inbox_seq();
+                mail.agent_inbox
+                    .entry(id.to_string())
+                    .or_default()
+                    .push(InboxEntry {
+                        seq,
+                        message: msg,
+                        origin,
+                    });
+                if mail.waking.contains(id) {
+                    // Another caller already claimed this wake: coalesced!
+                    return Ok(None);
+                }
+                mail.waking.insert(id.to_string());
+                Ok(Some(WakeClaim {
+                    id: id.to_string(),
+                    claimed_seq: Some(seq),
+                    armed: true,
+                }))
+            }
         }
+    }
+
+    /// Claim waking `id` for messages already sitting in `agent_inbox[id]`.
+    pub(crate) fn claim_wake_from_inbox(&self, id: &str) -> Option<WakeClaim> {
+        let recs = self.records.lock();
+        let _live = self.live.lock();
+        let mut mail = self.mail.lock();
+        let r = recs.iter().find(|r| r.info.agent_id == id)?;
+        if r.state != InstanceState::Idle {
+            return None;
+        }
+        if mail.agent_inbox.get(id).is_none_or(|q| q.is_empty()) {
+            return None;
+        }
+        if mail.waking.contains(id) {
+            return None;
+        }
+        mail.waking.insert(id.to_string());
+        Some(WakeClaim {
+            id: id.to_string(),
+            claimed_seq: None,
+            armed: true,
+        })
+    }
+
+    /// Release a failed wake claim, removing only the message pushed by that
+    /// claim so other queued messages are not silently discarded.
+    pub(crate) fn abort_wake(&self, claim: &mut WakeClaim) {
+        if !claim.armed {
+            return;
+        }
+        claim.armed = false;
+        let mut mail = self.mail.lock();
+        mail.waking.remove(&claim.id);
+        if let Some(seq) = claim.claimed_seq
+            && let Some(q) = mail.agent_inbox.get_mut(&claim.id)
+        {
+            q.retain(|e| e.seq != seq);
+            if q.is_empty() {
+                mail.agent_inbox.remove(&claim.id);
+            }
+        }
+    }
+
+    /// Commit a claimed wake: transition `idle` -> `running`, increment
+    /// `execution`, drain coalesced `agent_inbox` messages into the new turn,
+    /// and create a fresh `Live` handle.
+    pub(crate) fn commit_wake(
+        &self,
+        claim: &mut WakeClaim,
+    ) -> Result<WakeStart, super::messagent::DeliveryError> {
+        use super::messagent::DeliveryError;
         let cancel = self.session_token.child_token();
-        let (done_tx, done) = tokio::sync::watch::channel(false);
-        let execution = {
+        let (done_tx, _done) = tokio::sync::watch::channel(false);
+        let start = {
             let mut recs = self.records.lock();
             let mut live = self.live.lock();
-            let Some(r) = recs.iter_mut().find(|r| r.info.agent_id == id) else {
-                return Err(ResumeRefusal::Unknown);
+            let mut mail = self.mail.lock();
+            mail.waking.remove(&claim.id);
+            claim.armed = false;
+            let Some(r) = recs.iter_mut().find(|r| r.info.agent_id == claim.id) else {
+                mail.agent_inbox.remove(&claim.id);
+                return Err(DeliveryError::Unknown);
             };
-            if !r.state.is_terminal() {
-                return Err(ResumeRefusal::NotEnded(r.state));
+            if r.state == InstanceState::Killed {
+                mail.agent_inbox.remove(&claim.id);
+                return Err(DeliveryError::Killed);
             }
-            // The previous execution must be over, not only marked so.
-            if live.get(id).is_some_and(|l| !*l.done.borrow()) {
-                return Err(ResumeRefusal::Busy);
+            if r.state != InstanceState::Idle {
+                return Err(DeliveryError::AlreadyRunning);
             }
+            let entries = mail.agent_inbox.remove(&claim.id).unwrap_or_default();
+            let reports_to_main = entries.iter().any(|e| e.origin.reports_to_main());
+            let messages = entries.into_iter().map(|e| e.message).collect();
             let now = now_ms();
             r.execution += 1;
-            r.state = InstanceState::Queued;
-            r.reason = None;
-            r.result = None;
-            r.stopped = false;
+            r.state = InstanceState::Running;
+            r.reason = Some("waking: waiting for a free slot".into());
             r.last_action = None;
             r.started_at_ms = now;
             r.updated_at_ms = now;
             live.insert(
-                id.to_string(),
+                claim.id.clone(),
                 Live {
                     cancel: cancel.clone(),
-                    done,
                     done_tx,
                     handle: None,
                     controls: None,
+                    turn_reports_to_main: reports_to_main,
+                    stop_requested: false,
+                    stop_reason: None,
                 },
             );
-            r.execution
+            WakeStart {
+                execution: r.execution,
+                cancel,
+                messages,
+                reports_to_main,
+            }
         };
         self.save();
-        Ok((execution, cancel))
+        self.emit(AgentEvent::SubAgent(SubAgentEvent::State {
+            agent_id: claim.id.clone(),
+            state: InstanceState::Running,
+            last_outcome: None,
+            reason: Some("waking: waiting for a free slot".into()),
+            execution: start.execution,
+        }));
+        self.bump();
+        Ok(start)
+    }
+
+    pub(crate) fn mark_turn_reports(&self, id: &str, origin: TurnOrigin) {
+        if !origin.reports_to_main() {
+            return;
+        }
+        if let Some(l) = self.live.lock().get_mut(id) {
+            l.turn_reports_to_main = true;
+        }
     }
 
     pub fn attach_task(&self, id: &str, handle: tokio::task::JoinHandle<()>) {
@@ -1041,70 +1036,147 @@ impl AgentRuntime {
         }
     }
 
-    /// Set a state; a terminal state is set once and never changed.
-    /// Returns whether it changed.
-    pub fn set_state(&self, id: &str, state: InstanceState, reason: Option<String>) -> bool {
-        let changed = {
+    /// Finish one execution of `id`:
+    /// * If already `killed`, keeps `killed` (never reverts to `idle`), clears
+    ///   inbox, skips completion report to `main`.
+    /// * Otherwise transitions `running` -> `idle` with `last_outcome` and
+    ///   optional `reason`, emits `State` and `Finished`, and delivers a short
+    ///   report to `main` iff `turn_reports_to_main` is `true`.
+    /// * Returns whether follow-up inbox messages are waiting and the turn was
+    ///   NOT stopped/killed (caller can immediately trigger `wake_from_inbox`).
+    pub fn finish_turn(
+        &self,
+        id: &str,
+        result: AgentResult,
+        outcome: LastOutcome,
+        reason: Option<String>,
+    ) -> bool {
+        let (
+            transitioned_to_idle,
+            was_killed,
+            reports_to_main,
+            final_outcome,
+            final_reason,
+            has_more_inbox,
+        ) = {
             let mut recs = self.records.lock();
-            match recs.iter_mut().find(|r| r.info.agent_id == id) {
-                Some(r) if !r.state.is_terminal() => {
-                    r.state = state;
-                    r.reason = reason;
-                    r.updated_at_ms = now_ms();
-                    true
+            let mut live = self.live.lock();
+            let mut mail = self.mail.lock();
+            let Some(r) = recs.iter_mut().find(|r| r.info.agent_id == id) else {
+                return false;
+            };
+            if r.execution != result.execution {
+                return false;
+            }
+            let (reports, stop_req, stop_reason) = match live.get_mut(id) {
+                Some(l) => {
+                    l.controls = None;
+                    let _ = l.done_tx.send(true);
+                    (
+                        l.turn_reports_to_main,
+                        l.stop_requested,
+                        l.stop_reason.clone(),
+                    )
                 }
-                _ => false,
+                None => (false, false, None),
+            };
+            r.updated_at_ms = now_ms();
+            if r.state == InstanceState::Killed {
+                let mut stored = result.clone();
+                if stored.status == "cancelled" {
+                    stored.status = LastOutcome::Interrupted.as_str().to_string();
+                }
+                r.result = Some(stored);
+                mail.agent_inbox.remove(id);
+                (
+                    false,
+                    true,
+                    false,
+                    LastOutcome::Interrupted,
+                    r.reason.clone(),
+                    false,
+                )
+            } else {
+                let final_outcome = if stop_req {
+                    LastOutcome::Interrupted
+                } else {
+                    outcome
+                };
+                let final_reason = if stop_req {
+                    stop_reason.or(reason).or_else(|| Some("stopped".into()))
+                } else {
+                    reason
+                };
+                let mut stored = result.clone();
+                stored.status = final_outcome.as_str().to_string();
+                if final_reason.is_some()
+                    && stored.error.is_none()
+                    && final_outcome != LastOutcome::Completed
+                {
+                    stored.error = final_reason.clone();
+                }
+                r.result = Some(stored);
+                r.state = InstanceState::Idle;
+                r.last_outcome = Some(final_outcome);
+                r.reason = final_reason.clone();
+                let more = !stop_req && mail.agent_inbox.get(id).is_some_and(|q| !q.is_empty());
+                if reports {
+                    self.pending_reports.fetch_add(1, Ordering::SeqCst);
+                }
+                (true, false, reports, final_outcome, final_reason, more)
             }
         };
-        if changed && state.is_terminal() {
-            self.save();
-        }
-        changed
-    }
 
-    /// The end of one execution. A late end of an older execution (its
-    /// identity was resumed since) changes nothing.
-    pub fn finish(&self, id: &str, result: AgentResult) {
-        let current = {
-            let mut recs = self.records.lock();
-            match recs.iter_mut().find(|r| r.info.agent_id == id) {
-                Some(r) if r.execution == result.execution => {
-                    if r.result.is_none() {
-                        r.result = Some(result);
-                        r.updated_at_ms = now_ms();
-                    }
-                    true
-                }
-                _ => false,
-            }
-        };
-        if !current {
-            return;
-        }
         self.save();
-        if let Some(l) = self.live.lock().get_mut(id) {
-            l.controls = None;
-            let _ = l.done_tx.send(true);
+
+        if transitioned_to_idle {
+            let mut finished_res = result;
+            finished_res.status = final_outcome.as_str().to_string();
+            if final_reason.is_some()
+                && finished_res.error.is_none()
+                && final_outcome != LastOutcome::Completed
+            {
+                finished_res.error = final_reason.clone();
+            }
+            self.emit(AgentEvent::SubAgent(SubAgentEvent::State {
+                agent_id: id.to_string(),
+                state: InstanceState::Idle,
+                last_outcome: Some(final_outcome),
+                reason: final_reason.clone(),
+                execution: finished_res.execution,
+            }));
+            self.emit(AgentEvent::SubAgent(SubAgentEvent::Finished(Box::new(
+                finished_res.clone(),
+            ))));
+            if reports_to_main {
+                self.notify_main(id, &finished_res, final_outcome, final_reason.as_deref());
+                self.pending_reports.fetch_sub(1, Ordering::SeqCst);
+            }
+        } else if was_killed {
+            // Ensure final result is persisted cleanly with consistent outcome; do not emit Idle or report to main.
+            let mut finished_res = result;
+            if finished_res.status == "cancelled" {
+                finished_res.status = LastOutcome::Interrupted.as_str().to_string();
+            }
+            self.emit(AgentEvent::SubAgent(SubAgentEvent::Finished(Box::new(
+                finished_res,
+            ))));
         }
-        self.notify_parent(id);
+
         self.bump();
         self.maybe_final_usage(id);
+        has_more_inbox
     }
 
-    /// The end of a sub-agent, delivered once to the agent that launched
-    /// it (its report, shortened to fit one delivery; `Managent result`
-    /// gives it whole).
-    fn notify_parent(&self, id: &str) {
-        let Some(r) = self.record(id) else { return };
-        let Some(result) = &r.result else { return };
-        // The session's agent has an identity of its own (`main_…`): for the
-        // team it is `main`, the only parent that is no sub-agent.
-        let parent = r
-            .info
-            .parent_id
-            .clone()
-            .filter(|p| self.record(p).is_some())
-            .unwrap_or_else(|| super::messagent::MAIN.to_string());
+    /// Deliver a short report of `id`'s ended turn to `main`.
+    /// Never delivers automatically to a peer sub-agent.
+    fn notify_main(
+        &self,
+        id: &str,
+        result: &AgentResult,
+        outcome: LastOutcome,
+        reason: Option<&str>,
+    ) {
         let report = super::spawn::render_result(result);
         const ROOM: usize = crate::events::MAX_INJECTED_BYTES - 512;
         let body = if report.len() > ROOM {
@@ -1113,28 +1185,190 @@ impl AgentRuntime {
                 cut -= 1;
             }
             format!(
-                "{}\n[report shortened here; Managent result {id} gives it whole]",
+                "{}\n[report shortened here; Managent inspect {id} gives it whole]",
                 &report[..cut]
             )
         } else {
             report
         };
-        let _ = self.deliver(
-            &parent,
-            format!(
-                "[{id} · {} ended: {}]\n{body}",
-                super::messagent::member_name(&r.info),
-                result.status
-            ),
-        );
+        let suffix = reason
+            .filter(|r| !r.is_empty() && outcome != LastOutcome::Completed)
+            .map(|r| format!(" ({r})"))
+            .unwrap_or_default();
+        let _ = self.deliver_to_main(super::messagent::AgentMessage {
+            sender: id.to_string(),
+            recipients: vec![super::messagent::MAIN.to_string()],
+            text: format!("[{id} ended: {}{suffix}]\n{body}", outcome.as_str()),
+            report: true,
+        });
     }
 
-    /// An explicit stop: a later message is refused, nothing resumes it
-    /// unless a resume is asked for.
-    pub fn mark_stopped(&self, id: &str) {
-        let mut recs = self.records.lock();
-        if let Some(r) = recs.iter_mut().find(|r| r.info.agent_id == id) {
-            r.stopped = true;
+    /// Stop (pause) a running sub-agent: interrupts its current turn so it
+    /// transitions to `idle (interrupted)`, keeps its context, and does NOT
+    /// stop its background jobs.
+    pub fn stop(&self, id: &str, reason: Option<String>) -> StopResult {
+        let recs = self.records.lock();
+        let mut live = self.live.lock();
+        let Some(r) = recs.iter().find(|r| r.info.agent_id == id) else {
+            return StopResult::NotFound;
+        };
+        match r.state {
+            InstanceState::Killed => StopResult::Killed,
+            InstanceState::Idle => StopResult::AlreadyIdle,
+            InstanceState::Running => {
+                if let Some(l) = live.get_mut(id) {
+                    l.stop_requested = true;
+                    l.stop_reason = reason.or_else(|| Some("stopped".into()));
+                    l.cancel.cancel();
+                }
+                StopResult::Stopping
+            }
+        }
+    }
+
+    /// Pause all currently running sub-agents (used when permission policy
+    /// becomes stricter). Returns the names stopped.
+    pub fn stop_all_running(&self, reason: Option<String>) -> Vec<String> {
+        let recs = self.records.lock();
+        let mut live = self.live.lock();
+        let mut stopped = Vec::new();
+        for r in recs.iter() {
+            if r.state == InstanceState::Running {
+                if let Some(l) = live.get_mut(&r.info.agent_id) {
+                    l.stop_requested = true;
+                    l.stop_reason = reason.clone().or_else(|| Some("stopped".into()));
+                    l.cancel.cancel();
+                }
+                stopped.push(r.info.agent_id.clone());
+            }
+        }
+        stopped
+    }
+
+    /// Kill a sub-agent for good (`killed`): cancels any running turn, clears
+    /// its pending inbox, waits briefly for its task to exit, stops its
+    /// background jobs, saves any unapplied changes as a standalone patch,
+    /// removes its worktree and private git ref, and keeps its transcript.
+    pub async fn kill(&self, id: &str) -> KillResult {
+        let (was_running, execution, last_outcome, handle) = {
+            let mut recs = self.records.lock();
+            let mut live = self.live.lock();
+            let mut mail = self.mail.lock();
+            let Some(r) = recs.iter_mut().find(|r| r.info.agent_id == id) else {
+                return KillResult::NotFound;
+            };
+            if r.state == InstanceState::Killed {
+                return KillResult::AlreadyKilled;
+            }
+            let was_running = r.state == InstanceState::Running;
+            r.state = InstanceState::Killed;
+            r.reason = Some("killed".into());
+            r.updated_at_ms = now_ms();
+            mail.agent_inbox.remove(id);
+            mail.waking.remove(id);
+            let handle = if let Some(l) = live.get_mut(id) {
+                l.stop_requested = true;
+                l.stop_reason = Some("killed".into());
+                l.cancel.cancel();
+                l.handle.take()
+            } else {
+                None
+            };
+            (was_running, r.execution, r.last_outcome, handle)
+        };
+        if let Some(mut h) = handle {
+            let _ = tokio::time::timeout(Duration::from_secs(5), &mut h).await;
+            if !h.is_finished() {
+                h.abort();
+                let _ = tokio::time::timeout(Duration::from_secs(1), h).await;
+            }
+        }
+        self.save();
+        // Stop background jobs owned by this sub-agent (never done on `stop`).
+        if let Some(jobs) = self.jobs() {
+            jobs.0.stop_owned_by(id).await;
+        }
+        // Save unapplied changes as a standalone patch, then remove worktree & ref.
+        let saved_patch = match self.workspaces.cleanup_on_kill(id).await {
+            Ok(p) => p.is_some(),
+            Err(e) => {
+                tracing::warn!(agent_id = id, error = %e, "could not clean up worktree on kill");
+                false
+            }
+        };
+        // Told once its changes are saved: it says whether there are any left.
+        self.emit(AgentEvent::SubAgent(SubAgentEvent::State {
+            agent_id: id.to_string(),
+            state: InstanceState::Killed,
+            last_outcome,
+            reason: Some("killed".into()),
+            execution,
+        }));
+        self.bump();
+        self.maybe_final_usage(id);
+        KillResult::Killed {
+            was_running,
+            saved_patch,
+        }
+    }
+
+    /// Kill all non-killed (`running` and `idle`) sub-agents. Returns their names.
+    pub async fn kill_all(&self) -> Vec<String> {
+        let targets: Vec<String> = self
+            .records
+            .lock()
+            .iter()
+            .filter(|r| r.state != InstanceState::Killed)
+            .map(|r| r.info.agent_id.clone())
+            .collect();
+        let mut killed = Vec::new();
+        for id in targets {
+            if matches!(self.kill(&id).await, KillResult::Killed { .. }) {
+                killed.push(id);
+            }
+        }
+        killed
+    }
+
+    /// Test helper: force state directly (never used by production code).
+    #[cfg(test)]
+    pub fn set_state_for_test(
+        &self,
+        id: &str,
+        state: InstanceState,
+        last_outcome: Option<LastOutcome>,
+        reason: Option<String>,
+    ) {
+        {
+            let mut recs = self.records.lock();
+            if let Some(r) = recs.iter_mut().find(|r| r.info.agent_id == id) {
+                r.state = state;
+                r.last_outcome = last_outcome;
+                r.reason = reason;
+                r.updated_at_ms = now_ms();
+            }
+        }
+        self.save();
+        self.bump();
+    }
+
+    /// Re-emit the current `State` event for `id` (for example after
+    /// applying or discarding unapplied workspace changes).
+    pub fn emit_state(&self, id: &str) {
+        let snap = self
+            .records
+            .lock()
+            .iter()
+            .find(|r| r.info.agent_id == id)
+            .map(|r| (r.state, r.last_outcome, r.reason.clone(), r.execution));
+        if let Some((state, last_outcome, reason, execution)) = snap {
+            self.emit(AgentEvent::SubAgent(SubAgentEvent::State {
+                agent_id: id.to_string(),
+                state,
+                last_outcome,
+                reason,
+                execution,
+            }));
         }
     }
 
@@ -1150,8 +1384,9 @@ impl AgentRuntime {
         self.records.lock().clone()
     }
 
-    /// Whether `viewer` may see `id`: the session agent sees every
-    /// instance of the session; a sub-agent sees its own descendants.
+    /// Whether `viewer` may see `id`: the session agent sees every instance
+    /// of the session; a sub-agent sees its own direct children (which is
+    /// empty because sub-agents never spawn other sub-agents).
     pub fn visible_to(&self, id: &str, viewer: Option<&str>) -> bool {
         let Some(viewer) = viewer else { return true };
         let recs = self.records.lock();
@@ -1166,74 +1401,14 @@ impl AgentRuntime {
         false
     }
 
-    /// Cancel an instance and its descendants.
-    pub fn cancel(&self, id: &str) -> usize {
-        let ids: Vec<String> = {
-            let recs = self.records.lock();
-            let mut out = vec![id.to_string()];
-            let mut i = 0;
-            while i < out.len() {
-                let p = out[i].clone();
-                for r in recs.iter() {
-                    if r.info.parent_id.as_deref() == Some(p.as_str())
-                        && !out.contains(&r.info.agent_id)
-                    {
-                        out.push(r.info.agent_id.clone());
-                    }
-                }
-                i += 1;
-            }
-            out
-        };
-        let live = self.live.lock();
-        let mut n = 0;
-        for i in &ids {
-            if let Some(l) = live.get(i)
-                && !*l.done.borrow()
-            {
-                l.cancel.cancel();
-                n += 1;
-            }
-        }
-        n
-    }
-
-    /// Cancel every instance of a root run.
-    pub fn cancel_root(&self, root: &str) -> usize {
-        let ids: Vec<String> = self
-            .records
-            .lock()
-            .iter()
-            .filter(|r| r.info.root_run_id == root && !r.state.is_terminal())
-            .map(|r| r.info.agent_id.clone())
-            .collect();
-        ids.iter().map(|i| self.cancel(i)).sum()
-    }
-
-    /// Wait for an instance's end (bounded, cancellable). Its record.
-    pub async fn wait(
-        &self,
-        id: &str,
-        timeout: Duration,
-        cancel: &CancellationToken,
-    ) -> Option<InstanceRecord> {
-        let rx = self.live.lock().get(id).map(|l| l.done.clone());
-        if let Some(mut rx) = rx {
-            tokio::select! {
-                _ = rx.wait_for(|d| *d) => {}
-                _ = tokio::time::sleep(timeout) => {}
-                _ = cancel.cancelled() => {}
-            }
-        }
-        self.record(id)
-    }
-
-    /// Instances not finished yet (of one root run, or all).
+    /// Instances currently `running` (of one root run, or all).
     pub fn pending(&self, root: Option<&str>) -> Vec<InstanceRecord> {
         self.records
             .lock()
             .iter()
-            .filter(|r| !r.state.is_terminal() && root.is_none_or(|x| r.info.root_run_id == x))
+            .filter(|r| {
+                r.state == InstanceState::Running && root.is_none_or(|x| r.info.root_run_id == x)
+            })
             .cloned()
             .collect()
     }
@@ -1249,7 +1424,7 @@ impl AgentRuntime {
         let _ = tokio::time::timeout(timeout, futures::future::join_all(handles)).await;
     }
 
-    /// Close the session: cancel everything, wait for cleanup (bounded).
+    /// Close the session: cancel everything running, wait for cleanup (bounded).
     pub async fn shutdown(&self, timeout: Duration) {
         self.session_token.cancel();
         let ids: Vec<String> = self
@@ -1258,7 +1433,7 @@ impl AgentRuntime {
             .map(|r| r.info.agent_id)
             .collect();
         for i in &ids {
-            self.cancel(i);
+            self.stop(i, Some("session closed".into()));
         }
         self.settle(&ids, timeout).await;
     }
@@ -1321,12 +1496,18 @@ impl AgentRuntime {
     }
 }
 
+/// Claim marker ensuring a failed wake releases `waking` explicitly via `abort_wake`.
+pub(crate) struct WakeClaim {
+    pub(crate) id: String,
+    pub(crate) claimed_seq: Option<u64>,
+    pub(crate) armed: bool,
+}
+
 /// The runtime of the agent whose tool context this is.
 #[derive(Clone)]
 pub struct RuntimeHandle(pub Arc<AgentRuntime>);
 
-/// The section of a git patch (`git diff` output) that concerns `path`: each
-/// section starts with a `diff --git a/<old> b/<new>` line.
+/// The section of a git patch (`git diff` output) that concerns `path`.
 fn patch_section(patch: &str, path: &str) -> Option<String> {
     let bytes = patch.as_bytes();
     let mut starts: Vec<usize> = patch
@@ -1352,43 +1533,43 @@ fn patch_section(patch: &str, path: &str) -> Option<String> {
 mod tests {
     use super::*;
 
-    fn limits(max_concurrent: usize, max_depth: u32, _unused: u32, max_queued: usize) -> Limits {
+    fn limits(max_concurrent: usize, max_queued: usize) -> Limits {
         Limits {
             max_concurrent,
-            max_depth,
             max_queued,
             admission_timeout: Some(Duration::from_secs(5)),
-            background_drain: Duration::from_secs(5),
         }
     }
 
-    #[test]
-    fn only_the_depth_is_checked_and_there_is_no_cumulative_cap() {
-        let s = Scheduler::new(limits(4, 2, 0, 8));
-        // Any number of batches, one after the other: the slots pace them.
-        for _ in 0..40 {
-            assert!(s.reserve("r", 0, 3).is_ok());
-        }
-        // Grandchildren (depth 2) allowed, depth 3 refused.
-        assert!(s.reserve("r", 1, 1).is_ok());
-        assert_eq!(
-            s.reserve("r", 2, 1),
-            Err(AdmissionError::DepthExceeded { depth: 3, max: 2 })
-        );
+    fn info_of(id: &str) -> SpawnInfo {
+        serde_json::from_value(serde_json::json!({
+            "agent_id": id, "root_run_id": "run_1", "parent_id": "main_1",
+            "profile": "explore", "profile_source": "s", "profile_revision": "r",
+            "model": {"requested": "inherit", "applied": "m"},
+            "reasoning": {"requested": "inherit", "applied": "(none)"},
+            "workspace": "/w", "isolation": "shared", "task": "t", "created_at": "now"
+        }))
+        .unwrap()
+    }
+
+    fn runtime(manifest: Option<PathBuf>) -> Arc<AgentRuntime> {
+        let ws = Arc::new(super::super::workspace::WorkspaceManager::new(
+            None,
+            Default::default(),
+        ));
+        AgentRuntime::new(limits(4, 4), ws, manifest)
     }
 
     #[tokio::test]
     async fn queue_full_timeout_and_cancellation() {
         let s = Scheduler::new(Limits {
             admission_timeout: Some(Duration::from_millis(50)),
-            ..limits(1, 2, 10, 1)
+            ..limits(1, 1)
         });
         let never = CancellationToken::new();
         let p = s.acquire(&never, || {}).await.unwrap();
-        // One may wait; it times out.
         let t = s.acquire(&never, || {}).await;
         assert_eq!(t.err(), Some(AdmissionError::Timeout { secs: 1 }));
-        // Queue full: a waiter is there, a second is refused at once.
         let s2 = Arc::clone(&s);
         let waiter = tokio::spawn(async move {
             let c = CancellationToken::new();
@@ -1399,7 +1580,6 @@ mod tests {
             s.acquire(&never, || {}).await.err(),
             Some(AdmissionError::QueueFull { max: 1 })
         );
-        // Cancellation while queued gives the place back.
         let _ = waiter.await;
         let c = CancellationToken::new();
         c.cancel();
@@ -1413,124 +1593,116 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_waiting_parent_gives_its_slot_to_its_child_with_one_slot() {
-        let s = Scheduler::new(limits(1, 3, 10, 4));
-        let cancel = CancellationToken::new();
-        let parent_slot = s.acquire(&cancel, || {}).await.unwrap();
-        let lease = ActivityLease::new(Arc::clone(&s), parent_slot, cancel.clone());
-        let s2 = Arc::clone(&s);
-        // The child needs the only slot: it gets it while the parent waits.
-        let got = lease
-            .waiting(async move {
-                let c = CancellationToken::new();
-                let p = s2.acquire(&c, || {}).await;
-                p.is_ok()
-            })
-            .await;
-        assert!(got);
-        // The parent has its slot back: nobody else can take one.
-        assert_eq!(s.stats().active, 1);
-        lease.release().await;
-        assert_eq!(s.stats().active, 0);
-    }
-
-    /// A child that waits for its own child gives its slot up. A sibling
-    /// queued before it takes that slot, so the grandchild expires, explicitly,
-    /// with nothing left reserved: once the sibling lets go, the slot is free.
-    #[tokio::test]
-    async fn an_expired_grandchild_leaks_no_slot_of_a_waiting_child() {
-        let s = Scheduler::new(Limits {
-            admission_timeout: Some(Duration::from_millis(50)),
-            ..limits(2, 3, 10, 4)
-        });
-        let never = CancellationToken::new();
-        let sibling_holds = s.acquire(&never, || {}).await.unwrap();
-        let child_slot = s.acquire(&never, || {}).await.unwrap();
-        let lease = ActivityLease::new(Arc::clone(&s), child_slot, never.clone());
-        // The sibling queues now; the child's slot goes to it when released.
-        // It holds the slot for a while, then lets go: the child takes its
-        // slot back then.
-        let s_sibling = Arc::clone(&s);
-        let sibling = tokio::spawn(async move {
-            let slot = s_sibling
-                .acquire(&CancellationToken::new(), || {})
-                .await
-                .unwrap();
-            tokio::time::sleep(Duration::from_millis(200)).await;
-            drop(slot);
-        });
-        tokio::time::sleep(Duration::from_millis(10)).await;
-        let s2 = Arc::clone(&s);
-        let grandchild = lease
-            .waiting(async move { s2.acquire(&CancellationToken::new(), || {}).await.err() })
-            .await;
-        assert_eq!(grandchild, Some(AdmissionError::Timeout { secs: 1 }));
-        assert_eq!(s.stats().queued, 0, "the expired wait gave its place back");
-        sibling.await.unwrap();
-        lease.release().await;
-        drop(sibling_holds);
-        assert_eq!(s.stats().active, 0);
-        assert!(s.acquire(&CancellationToken::new(), || {}).await.is_ok());
-    }
-
-    #[test]
-    fn interrupted_instances_are_marked_on_recovery() {
+    async fn restart_turns_running_into_idle_interrupted_and_keeps_others() {
         let d = tempfile::tempdir().unwrap();
         let manifest = d.path().join("manifest.json");
-        let ws = Arc::new(super::super::workspace::WorkspaceManager::new(
+        let rt = runtime(Some(manifest.clone()));
+        rt.register(info_of("run-1"), CancellationToken::new(), TurnOrigin::Main);
+        rt.register(
+            info_of("idle-1"),
+            CancellationToken::new(),
+            TurnOrigin::Main,
+        );
+        rt.register(
+            info_of("dead-1"),
+            CancellationToken::new(),
+            TurnOrigin::Main,
+        );
+        rt.set_state_for_test(
+            "idle-1",
+            InstanceState::Idle,
+            Some(LastOutcome::Completed),
             None,
-            Default::default(),
-        ));
-        let rt = AgentRuntime::new(limits(2, 2, 10, 4), Arc::clone(&ws), Some(manifest.clone()));
-        // A record written before 0.4.8 (with `max_turns`) still loads.
-        let info: SpawnInfo = serde_json::from_value(serde_json::json!({
-            "agent_id": "agent_x", "root_run_id": "run_1", "profile": "p", "profile_source": "s",
-            "profile_revision": "r", "model": {"requested": "inherit", "applied": "m"},
-            "reasoning": {"requested": "inherit", "applied": "(none)"}, "max_turns": 3,
-            "workspace": "/w", "isolation": "shared", "task": "t", "created_at": "now"
-        }))
-        .unwrap();
-        rt.register(info, true, CancellationToken::new());
-        rt.set_state("agent_x", InstanceState::Running, None);
+        );
+        rt.kill("dead-1").await;
         drop(rt);
-        let rt = AgentRuntime::new(limits(2, 2, 10, 4), ws, Some(manifest));
-        let r = rt.record("agent_x").unwrap();
-        assert_eq!(r.state, InstanceState::Interrupted);
+
+        let rt = runtime(Some(manifest));
+        let r_run = rt.record("run-1").unwrap();
+        assert_eq!(r_run.state, InstanceState::Idle);
+        assert_eq!(r_run.last_outcome, Some(LastOutcome::Interrupted));
+        assert!(
+            r_run
+                .reason
+                .as_deref()
+                .is_some_and(|x| x.contains("ended before it finished"))
+        );
+        let r_idle = rt.record("idle-1").unwrap();
+        assert_eq!(r_idle.state, InstanceState::Idle);
+        assert_eq!(r_idle.last_outcome, Some(LastOutcome::Completed));
+        let r_dead = rt.record("dead-1").unwrap();
+        assert_eq!(r_dead.state, InstanceState::Killed);
         assert!(rt.pending(None).is_empty(), "nothing is restarted");
+        // Names are never reused after restart, even after kill.
+        assert!(rt.allocate_name("general", Some("dead-1")).is_err());
+        assert!(rt.allocate_name("general", Some("run-1")).is_err());
+        assert!(rt.allocate_name("general", Some("idle-1")).is_err());
     }
 
-    /// One record that cannot be read does not cost the others, and the
-    /// original manifest is kept as a backup before the next save.
     #[test]
-    fn an_unreadable_record_keeps_the_others_and_the_original_file() {
+    fn allocate_name_generates_from_profile_validates_and_never_reuses() {
+        let rt = runtime(None);
+        assert_eq!(rt.allocate_name("explore", None).unwrap(), "explore-1");
+        assert_eq!(rt.allocate_name("explore", None).unwrap(), "explore-2");
+        assert_eq!(rt.allocate_name("general", None).unwrap(), "general-1");
+        assert_eq!(rt.allocate_name("browser", None).unwrap(), "browser-1");
+        // Explicit name skips collision for future auto-generated names.
+        assert_eq!(
+            rt.allocate_name("explore", Some("explore-3")).unwrap(),
+            "explore-3"
+        );
+        assert_eq!(rt.allocate_name("explore", None).unwrap(), "explore-4");
+        // Reserved names refused.
+        for reserved in ["main", "team", "user"] {
+            assert!(rt.allocate_name("general", Some(reserved)).is_err());
+        }
+        // Invalid characters/length refused.
+        for bad in ["", "Upper", "a_b", "a b", &"x".repeat(33)] {
+            assert!(rt.allocate_name("general", Some(bad)).is_err());
+        }
+        // Duplicate explicit name refused.
+        assert!(rt.allocate_name("general", Some("explore-1")).is_err());
+    }
+
+    #[tokio::test]
+    async fn killed_name_is_never_reused_and_record_stays() {
+        let rt = runtime(None);
+        let name = rt.allocate_name("explore", Some("alpha")).unwrap();
+        rt.register(info_of(&name), CancellationToken::new(), TurnOrigin::Main);
+        assert!(matches!(
+            rt.kill(&name).await,
+            KillResult::Killed {
+                was_running: true,
+                saved_patch: false,
+            }
+        ));
+        assert_eq!(rt.record(&name).unwrap().state, InstanceState::Killed);
+        assert!(rt.allocate_name("explore", Some("alpha")).is_err());
+        assert_eq!(rt.allocate_name("explore", None).unwrap(), "explore-1");
+    }
+
+    #[test]
+    fn an_unreadable_record_keeps_the_others_and_reserves_its_name() {
         let d = tempfile::tempdir().unwrap();
         let manifest = d.path().join("manifest.json");
-        let ws = Arc::new(super::super::workspace::WorkspaceManager::new(
-            None,
-            Default::default(),
-        ));
-        let rt = AgentRuntime::new(limits(2, 2, 10, 4), Arc::clone(&ws), Some(manifest.clone()));
-        let info: SpawnInfo = serde_json::from_value(serde_json::json!({
-            "agent_id": "agent_x", "root_run_id": "run_1", "profile": "p", "profile_source": "s",
-            "profile_revision": "r", "model": {"requested": "inherit", "applied": "m"},
-            "reasoning": {"requested": "inherit", "applied": "(none)"},
-            "workspace": "/w", "isolation": "shared", "task": "t", "created_at": "now"
-        }))
-        .unwrap();
-        rt.register(info, true, CancellationToken::new());
-        rt.set_state("agent_x", InstanceState::Running, None);
+        let rt = runtime(Some(manifest.clone()));
+        rt.register(
+            info_of("good-1"),
+            CancellationToken::new(),
+            TurnOrigin::Main,
+        );
+        rt.register(info_of("bad-1"), CancellationToken::new(), TurnOrigin::Main);
         drop(rt);
         let mut items: Vec<serde_json::Value> =
             serde_json::from_str(&std::fs::read_to_string(&manifest).unwrap()).unwrap();
-        items.push(serde_json::json!({"info": "unreadable"}));
+        items[1]["state"] = serde_json::json!("invented");
         let original = serde_json::to_string(&items).unwrap();
         std::fs::write(&manifest, &original).unwrap();
 
-        let rt = AgentRuntime::new(limits(2, 2, 10, 4), ws, Some(manifest));
-        assert_eq!(
-            rt.record("agent_x").unwrap().state,
-            InstanceState::Interrupted
-        );
+        let rt = runtime(Some(manifest));
+        assert_eq!(rt.record("good-1").unwrap().state, InstanceState::Idle);
+        assert!(rt.record("bad-1").is_none());
+        assert!(rt.allocate_name("general", Some("bad-1")).is_err());
         let backups: Vec<PathBuf> = std::fs::read_dir(d.path())
             .unwrap()
             .map(|e| e.unwrap().path())
@@ -1542,15 +1714,11 @@ mod tests {
 
     #[test]
     fn usage_is_counted_once_per_response() {
-        let ws = Arc::new(super::super::workspace::WorkspaceManager::new(
-            None,
-            Default::default(),
-        ));
-        let rt = AgentRuntime::new(limits(2, 2, 10, 4), ws, None);
+        let rt = runtime(None);
         let u = |i, o| Usage::from_counts(i, o, 0, 0, 0);
         rt.add_usage("r", true, &u(100, 10));
-        rt.add_usage("r", false, &u(7, 3)); // child
-        rt.add_usage("r", false, &u(5, 1)); // grandchild
+        rt.add_usage("r", false, &u(7, 3));
+        rt.add_usage("r", false, &u(5, 1));
         rt.add_usage("r", true, &u(50, 5));
         let ru = rt.run_usage("r");
         assert_eq!((ru.own.input_tokens, ru.own.output_tokens), (150, 15));
@@ -1562,12 +1730,37 @@ mod tests {
             (ru.total().input_tokens, ru.total().output_tokens),
             (162, 19)
         );
-        // Reading or replaying never changes the counts.
-        let _ = rt.root_finished("r");
-        let _ = rt.root_finished("r");
-        assert_eq!(rt.run_usage("r").total().input_tokens, 162);
-        // No price: the cost stays unknown, not zero.
-        assert!(rt.run_usage("r").total().cost_usd.is_none());
+    }
+
+    #[test]
+    fn a_late_finish_of_an_older_execution_is_ignored() {
+        let rt = runtime(None);
+        rt.register(info_of("w-1"), CancellationToken::new(), TurnOrigin::Main);
+        let mut r1 = AgentResult::lost(&info_of("w-1"));
+        r1.status = "completed".into();
+        r1.error = None;
+        rt.finish_turn("w-1", r1.clone(), LastOutcome::Completed, None);
+        assert_eq!(rt.record("w-1").unwrap().state, InstanceState::Idle);
+        let mut claim = rt
+            .claim_wake(
+                "w-1",
+                AgentMessage {
+                    sender: "main".into(),
+                    recipients: vec!["w-1".into()],
+                    text: "next".into(),
+                    report: false,
+                },
+                TurnOrigin::Main,
+            )
+            .unwrap()
+            .unwrap();
+        let start = rt.commit_wake(&mut claim).unwrap();
+        assert_eq!(start.execution, 2);
+        // Late execution 1 finish is ignored.
+        rt.finish_turn("w-1", r1, LastOutcome::Completed, None);
+        let r = rt.record("w-1").unwrap();
+        assert_eq!(r.execution, 2);
+        assert_eq!(r.state, InstanceState::Running);
     }
 
     #[test]
@@ -1585,929 +1778,159 @@ mod tests {
         assert_eq!(patch_section("", "x.rs"), None);
     }
 
-    fn info_of(id: &str) -> SpawnInfo {
-        serde_json::from_value(serde_json::json!({
-            "agent_id": id, "root_run_id": "run_1", "parent_id": "main_1",
-            "profile": "p", "profile_source": "s", "profile_revision": "r",
-            "model": {"requested": "inherit", "applied": "m"},
-            "reasoning": {"requested": "inherit", "applied": "(none)"},
-            "workspace": "/w", "isolation": "shared", "task": "t", "created_at": "now",
-            "depth": 1
-        }))
-        .unwrap()
-    }
-
-    fn runtime(manifest: Option<PathBuf>) -> Arc<AgentRuntime> {
-        let ws = Arc::new(super::super::workspace::WorkspaceManager::new(
-            None,
-            Default::default(),
-        ));
-        AgentRuntime::new(limits(4, 3, 10, 4), ws, manifest)
-    }
-
-    /// The end of an older execution, arriving after a resume, finishes
-    /// nothing: the new execution keeps its state and its result.
     #[test]
-    fn a_late_end_of_an_older_execution_does_not_finish_the_new_one() {
+    fn peer_initiated_turn_reports_to_main_never_to_peer() {
+        use super::super::messagent::MAIN;
         let rt = runtime(None);
-        rt.register(info_of("agent_x"), false, CancellationToken::new());
-        rt.set_state("agent_x", InstanceState::Running, None);
-        let mut first = AgentResult::lost(&info_of("agent_x"));
-        first.status = "completed".into();
-        first.error = None;
-        rt.finish("agent_x", first.clone());
-        rt.set_state("agent_x", InstanceState::Completed, None);
-        let (exec, _cancel) = rt.begin_resume("agent_x", None).unwrap();
-        assert_eq!(exec, 2);
-        // Still the first execution's late end: ignored.
-        rt.finish("agent_x", first);
-        let r = rt.record("agent_x").unwrap();
-        assert_eq!(r.execution, 2);
-        assert_eq!(r.state, InstanceState::Queued);
-        assert!(r.result.is_none(), "the new execution has no result yet");
-        // A second resume while this one is not over: refused.
+        rt.register(info_of("alice"), CancellationToken::new(), TurnOrigin::Main);
+        rt.register(info_of("bob"), CancellationToken::new(), TurnOrigin::Main);
+        let alice_q = Arc::new(crate::events::StreamControls::new(CancellationToken::new()));
+        rt.set_controls("alice", 1, Some(Arc::clone(&alice_q)));
+        // Bob finishes turn 1 -> idle.
+        let mut r1 = AgentResult::lost(&info_of("bob"));
+        r1.status = "completed".into();
+        r1.error = None;
+        rt.finish_turn("bob", r1, LastOutcome::Completed, None);
+        // Drain main's backlog from bob's turn 1.
+        let _ = rt.take_unannounced_backlog();
+        rt.mail.lock().backlog.clear();
+
+        // Alice (peer) wakes bob -> TurnOrigin::Peer.
+        let mut claim = rt
+            .claim_wake(
+                "bob",
+                AgentMessage {
+                    sender: "alice".into(),
+                    recipients: vec!["bob".into()],
+                    text: "help me".into(),
+                    report: false,
+                },
+                TurnOrigin::Peer,
+            )
+            .unwrap()
+            .unwrap();
+        let start = rt.commit_wake(&mut claim).unwrap();
+        assert!(start.reports_to_main);
+
+        // Bob finishes turn 2 -> report goes to MAIN, NOT alice!
+        let mut r2 = AgentResult::lost(&info_of("bob"));
+        r2.execution = 2;
+        r2.status = "completed".into();
+        r2.error = None;
+        rt.finish_turn("bob", r2, LastOutcome::Completed, None);
+
         assert_eq!(
-            rt.begin_resume("agent_x", None).err(),
-            Some(ResumeRefusal::NotEnded(InstanceState::Queued))
-        );
-        // Its own end counts.
-        let mut own = AgentResult::lost(&info_of("agent_x"));
-        own.execution = 2;
-        own.status = "completed".into();
-        own.error = None;
-        rt.finish("agent_x", own);
-        let r = rt.record("agent_x").unwrap();
-        assert_eq!(r.result.as_ref().map(|x| x.execution), Some(2));
-    }
-
-    /// The context of a tool call: by the sub-agent `who`, or by the
-    /// session's agent (`None`). Sub-agents are children of `main_1`, as the
-    /// controller names the session's agent.
-    fn tool_ctx(rt: &Arc<AgentRuntime>, who: Option<&str>) -> bricks_tools::ToolContext {
-        use bricks_tools::{CostTracker, Extensions, ToolContext};
-        let extensions = Extensions::default();
-        extensions.insert(RuntimeHandle(Arc::clone(rt)));
-        if let Some(id) = who {
-            extensions.insert(super::super::spawn::AgentIdentity {
-                agent_id: id.into(),
-                parent_id: Some("main_1".into()),
-                root_run_id: "run_1".into(),
-            });
-        }
-        ToolContext {
-            working_dir: std::env::temp_dir(),
-            session_id: "main_1".into(),
-            permissions: Arc::new(bricks_tools::permissions::AllowAll),
-            cost_tracker: Arc::new(CostTracker::new()),
-            mcp_manager: None,
-            extensions,
-        }
-    }
-
-    /// Runs `Messagent` as `who` (`None`: the session's agent).
-    async fn messagent(
-        rt: &Arc<AgentRuntime>,
-        who: Option<&str>,
-        input: serde_json::Value,
-    ) -> bricks_tools::ToolResult {
-        use bricks_tools::Tool;
-        super::super::messagent::MessagentTool
-            .execute(input, &tool_ctx(rt, who))
-            .await
-    }
-
-    /// A sub-agent of the session, running, with its message queue.
-    fn running(rt: &Arc<AgentRuntime>, id: &str) -> Arc<crate::events::StreamControls> {
-        rt.register(info_of(id), false, CancellationToken::new());
-        rt.set_state(id, InstanceState::Running, None);
-        let queue = Arc::new(crate::events::StreamControls::new(CancellationToken::new()));
-        rt.set_controls(id, 1, Some(Arc::clone(&queue)));
-        queue
-    }
-
-    /// The orchestrator's queue, for one of its runs going on.
-    fn orchestrator_queue(rt: &Arc<AgentRuntime>) -> Arc<crate::events::StreamControls> {
-        let queue = Arc::new(crate::events::StreamControls::new(CancellationToken::new()));
-        rt.set_main_controls(Some(Arc::clone(&queue)));
-        queue
-    }
-
-    /// `send` reaches one agent, several (each once), or the team. Each
-    /// recipient reads it with its header; the sender is never one of them.
-    #[tokio::test]
-    async fn messagent_reaches_one_several_or_the_team() {
-        use serde_json::json;
-        let rt = runtime(None);
-        let c0 = running(&rt, "sub_0000");
-        let c1 = running(&rt, "sub_0001");
-        let cm = orchestrator_queue(&rt);
-
-        let one = messagent(
-            &rt,
-            None,
-            json!({"action": "send", "to": "sub_0000", "content": "one"}),
-        )
-        .await;
-        assert!(!one.is_error, "{}", one.content);
-        assert_eq!(one.content, "m0001 sent to sub_0000.");
-        assert_eq!(
-            c0.drain_messages()
-                .into_iter()
-                .map(|m| m.text)
-                .collect::<Vec<_>>(),
-            vec!["[Messagent m0001 from main to sub_0000]\none".to_string()]
-        );
-        assert_eq!(c1.pending_messages(), 0);
-
-        let several = messagent(
-            &rt,
-            None,
-            json!({"action": "send", "to": ["sub_0000", "sub_0001", "sub_0000"], "content": "both"}),
-        )
-        .await;
-        assert_eq!(several.content, "m0002 sent to sub_0000, sub_0001.");
-        assert_eq!(c0.pending_messages(), 1, "a repeated id is one recipient");
-        assert_eq!(c1.pending_messages(), 1);
-
-        let team = messagent(
-            &rt,
-            Some("sub_0000"),
-            json!({"action": "send", "to": "team", "content": "all"}),
-        )
-        .await;
-        assert_eq!(team.content, "m0003 sent to the team.");
-        assert_eq!(
-            cm.drain_messages()
-                .into_iter()
-                .map(|m| m.text)
-                .collect::<Vec<_>>(),
-            vec!["[Messagent m0003 from sub_0000 to team]\nall".to_string()]
-        );
-        assert_eq!(
-            c1.pending_messages(),
-            2,
-            "the team reaches the other sub-agent"
-        );
-        assert_eq!(c0.pending_messages(), 1, "the sender is not a recipient");
-
-        let from_main = messagent(
-            &rt,
-            None,
-            json!({"action": "send", "to": "team", "content": "again"}),
-        )
-        .await;
-        assert_eq!(from_main.content, "m0004 sent to the team.");
-        assert_eq!(
-            cm.pending_messages(),
+            alice_q.pending_messages(),
             0,
-            "the orchestrator is not its own recipient"
+            "peer must NOT receive automatic report"
         );
-        assert_eq!(c0.pending_messages(), 2);
-        assert_eq!(c1.pending_messages(), 3);
+        assert_eq!(rt.waiting_for(MAIN), 1, "main MUST receive the report");
     }
 
-    /// A refusal says what was not sent and sends nothing, to anyone.
-    #[tokio::test]
-    async fn messagent_refusals_send_nothing() {
-        use serde_json::json;
-        let rt = runtime(None);
-        let c0 = running(&rt, "sub_0000");
-        let c1 = running(&rt, "sub_0001");
-        let too_large = "x".repeat(super::super::messagent::MAX_TEXT_BYTES + 1);
-        let refused = [
-            (
-                json!({"action": "send", "to": "sub_0000", "content": "  \n"}),
-                "the message is empty; nothing was sent.",
-            ),
-            (
-                json!({"action": "send", "to": "sub_0000", "content": too_large}),
-                "is over 15872 bytes",
-            ),
-            (
-                json!({"action": "send", "to": "sub_9999", "content": "x"}),
-                "no agent `sub_9999` in this team; nothing was sent.",
-            ),
-            (
-                json!({"action": "send", "to": "sub_0000", "content": "x", "reply_to": "m9999"}),
-                "no message `m9999` to reply to; nothing was sent.",
-            ),
-            (
-                json!({"action": "send", "content": "x"}),
-                "`send` needs `to`",
-            ),
-        ];
-        for (input, why) in refused {
-            let r = messagent(&rt, None, input).await;
-            assert!(r.is_error, "{}", r.content);
-            assert!(r.content.contains(why), "{} / {why}", r.content);
-        }
-        let myself = messagent(
-            &rt,
-            Some("sub_0000"),
-            json!({"action": "send", "to": "sub_0000", "content": "me"}),
-        )
-        .await;
-        assert!(
-            myself.is_error && myself.content.contains("yourself"),
-            "{}",
-            myself.content
-        );
-        assert_eq!(c0.pending_messages(), 0);
-        assert_eq!(c1.pending_messages(), 0);
-
-        // A full queue refuses, and says so.
-        for _ in 0..crate::events::MAX_PENDING_MESSAGES {
-            let ok = messagent(
-                &rt,
-                None,
-                json!({"action": "send", "to": "sub_0000", "content": "q"}),
-            )
-            .await;
-            assert!(!ok.is_error, "{}", ok.content);
-        }
-        let full = messagent(
-            &rt,
-            None,
-            json!({"action": "send", "to": "sub_0000", "content": "overflow"}),
-        )
-        .await;
-        assert!(
-            full.is_error && full.content.contains("already has 32 messages waiting"),
-            "{}",
-            full.content
-        );
-        assert_eq!(
-            c0.pending_messages(),
-            crate::events::MAX_PENDING_MESSAGES,
-            "nothing of the refused message is queued"
-        );
-
-        // An ended agent reads nothing: a message does not restart it.
-        rt.set_state("sub_0001", InstanceState::Completed, None);
-        rt.finish("sub_0001", AgentResult::lost(&info_of("sub_0001")));
-        let ended = messagent(
-            &rt,
-            None,
-            json!({"action": "send", "to": "sub_0001", "content": "late"}),
-        )
-        .await;
-        assert!(
-            ended.is_error && ended.content.contains("does not restart it"),
-            "{}",
-            ended.content
-        );
-
-        // Alone in the team, the orchestrator has nobody to write to.
-        let alone = runtime(None);
-        let nobody = messagent(
-            &alone,
-            None,
-            json!({"action": "send", "to": "team", "content": "hello?"}),
-        )
-        .await;
-        assert!(
-            nobody.is_error && nobody.content.contains("nobody else is in the team now"),
-            "{}",
-            nobody.content
-        );
-    }
-
-    /// The largest text a message takes is delivered whole, its header
-    /// included: a recipient never gets a refusal for a text the tool accepted.
-    #[tokio::test]
-    async fn a_message_of_the_largest_size_is_delivered_whole() {
-        use serde_json::json;
-        let rt = runtime(None);
-        let queue = running(&rt, "sub_0000");
-        let largest = "x".repeat(super::super::messagent::MAX_TEXT_BYTES);
-        let r = messagent(
-            &rt,
-            None,
-            json!({"action": "send", "to": "sub_0000", "content": largest}),
-        )
-        .await;
-        assert!(!r.is_error, "{}", r.content);
-        assert_eq!(queue.pending_messages(), 1);
-    }
-
-    /// A chain of replies runs to eight; the ninth is refused, and the
-    /// orchestrator is told when a sub-agent is the one who tried it.
     #[test]
-    fn messagent_chain_stops_after_eight_replies_and_tells_the_orchestrator() {
-        use super::super::messagent::{MAIN, MAX_CHAIN, Target};
+    fn user_only_turn_skips_main_report_unless_main_or_peer_joins() {
+        use super::super::messagent::MAIN;
         let rt = runtime(None);
-        running(&rt, "sub_0000");
-        let (first, _) = rt
-            .post(
-                MAIN,
-                Target::Agents(vec!["sub_0000".into()]),
-                "start".into(),
-                None,
+        rt.register(info_of("bob"), CancellationToken::new(), TurnOrigin::User);
+        let mut r1 = AgentResult::lost(&info_of("bob"));
+        r1.status = "completed".into();
+        r1.error = None;
+        rt.finish_turn("bob", r1, LastOutcome::Completed, None);
+        assert_eq!(
+            rt.waiting_for(MAIN),
+            0,
+            "User-only turn skips report to main"
+        );
+
+        // Now User wakes bob, then Main joins -> report MUST be sent!
+        let mut claim = rt
+            .claim_wake(
+                "bob",
+                AgentMessage {
+                    sender: "user".into(),
+                    recipients: vec!["bob".into()],
+                    text: "hi".into(),
+                    report: false,
+                },
+                TurnOrigin::User,
             )
+            .unwrap()
             .unwrap();
-        assert_eq!(first.chain, 0);
-        let mut last = first.id;
-        for step in 1..=MAX_CHAIN {
-            let (from, to) = if step % 2 == 1 {
-                ("sub_0000", MAIN)
-            } else {
-                (MAIN, "sub_0000")
-            };
-            let (post, missed) = rt
-                .post(
-                    from,
-                    Target::Agents(vec![to.into()]),
-                    format!("reply {step}"),
-                    Some(last.clone()),
-                )
-                .unwrap();
-            assert_eq!(post.chain, step);
-            assert!(missed.is_empty());
-            last = post.id;
-        }
-        let err = rt
-            .post(
-                "sub_0000",
-                Target::Agents(vec![MAIN.into()]),
-                "one more".into(),
-                Some(last),
-            )
-            .unwrap_err();
-        assert!(
-            err.contains("8 replies in a row") && err.contains("was refused"),
-            "{err}"
-        );
-        let told = rt.mail.lock().backlog.last().cloned().unwrap_or_default();
-        assert!(
-            told.contains("sub_0000 tried to continue") && told.contains("past 8 replies"),
-            "{told}"
-        );
-    }
+        let start = rt.commit_wake(&mut claim).unwrap();
+        assert!(!start.reports_to_main);
+        rt.mark_turn_reports("bob", TurnOrigin::Main);
 
-    /// `read` gives the team thread's posts the reader has not got yet: a
-    /// team post is delivered to its recipients' queues at once, so `read`
-    /// gives it to a late member (or one whose delivery failed), once; `all`
-    /// gives the whole thread.
-    #[tokio::test]
-    async fn messagent_read_gives_only_the_new_team_posts() {
-        use serde_json::json;
-        let rt = runtime(None);
-        running(&rt, "sub_0000");
-        let read = |who: Option<&'static str>, input: serde_json::Value| {
-            let rt = Arc::clone(&rt);
-            async move { messagent(&rt, who, input).await.content }
-        };
-        messagent(
-            &rt,
-            None,
-            json!({"action": "send", "to": "team", "content": "one"}),
-        )
-        .await;
-        // A member who joins later has not got it: `read` gives it, once.
-        running(&rt, "sub_0001");
-        let first = read(Some("sub_0001"), json!({"action": "read"})).await;
-        assert!(
-            first.contains("[Messagent m0001 from main to team]\none"),
-            "{first}"
-        );
+        let mut r2 = AgentResult::lost(&info_of("bob"));
+        r2.execution = 2;
+        r2.status = "completed".into();
+        r2.error = None;
+        rt.finish_turn("bob", r2, LastOutcome::Completed, None);
         assert_eq!(
-            read(Some("sub_0001"), json!({"action": "read"})).await,
-            "No new message in the team thread."
-        );
-        // A team post reaches both queues: nothing is left for `read`.
-        messagent(
-            &rt,
-            Some("sub_0000"),
-            json!({"action": "send", "to": "team", "content": "two"}),
-        )
-        .await;
-        assert_eq!(
-            read(Some("sub_0001"), json!({"action": "read"})).await,
-            "No new message in the team thread."
-        );
-        let whole = read(Some("sub_0001"), json!({"action": "read", "all": true})).await;
-        assert!(
-            whole.contains("\none") && whole.contains("\ntwo"),
-            "{whole}"
-        );
-        // The orchestrator got `two` in its queue: `read` does not give it again.
-        let main_reads = read(None, json!({"action": "read"})).await;
-        assert!(
-            main_reads.contains("\none") && !main_reads.contains("\ntwo"),
-            "{main_reads}"
-        );
-    }
-
-    /// `members` lists the orchestrator, then every sub-agent, with its state.
-    #[tokio::test]
-    async fn messagent_members_lists_the_team_with_its_states() {
-        use serde_json::json;
-        let rt = runtime(None);
-        running(&rt, "sub_0000");
-        running(&rt, "sub_0001");
-        rt.set_state("sub_0001", InstanceState::Completed, None);
-        let listed = messagent(&rt, Some("sub_0000"), json!({"action": "members"})).await;
-        assert!(!listed.is_error, "{}", listed.content);
-        let lines: Vec<&str> = listed.content.lines().collect();
-        assert_eq!(
-            lines[0], "- main · Orchestrateur · running",
-            "{}",
-            listed.content
-        );
-        assert_eq!(
-            lines[1], "- sub_0000 · Agent p · running (you)",
-            "{}",
-            listed.content
-        );
-        assert_eq!(
-            lines[2], "- sub_0001 · Agent p · completed",
-            "{}",
-            listed.content
-        );
-    }
-
-    /// What is sent to the orchestrator between its runs waits for its next
-    /// run, and is moved into it.
-    #[test]
-    fn what_the_orchestrator_gets_between_its_runs_waits_for_the_next_one() {
-        use super::super::messagent::{MAIN, Target};
-        let rt = runtime(None);
-        running(&rt, "sub_0000");
-        rt.post(
-            "sub_0000",
-            Target::Agents(vec![MAIN.into()]),
-            "waiting".into(),
-            None,
-        )
-        .unwrap();
-        assert_eq!(rt.waiting_for(MAIN), 1);
-        let queue = orchestrator_queue(&rt);
-        assert_eq!(
-            queue.pending_messages(),
+            rt.waiting_for(MAIN),
             1,
-            "moved into the run that starts"
-        );
-        assert_eq!(rt.waiting_for(MAIN), 1);
-        assert_eq!(
-            queue.drain_messages().len(),
-            1,
-            "the run reads it between its turns"
-        );
-        rt.set_main_controls(None);
-        rt.post(
-            "sub_0000",
-            Target::Agents(vec![MAIN.into()]),
-            "later".into(),
-            None,
-        )
-        .unwrap();
-        assert_eq!(rt.waiting_for(MAIN), 1, "kept until the next run");
-        let next = orchestrator_queue(&rt);
-        assert_eq!(next.pending_messages(), 1, "and moved into it");
-        assert_eq!(rt.waiting_for(MAIN), 1);
-    }
-
-    /// A wait ends at once when something waits for the waiter or when the
-    /// awaited agent has ended; without either, it times out, consuming nothing.
-    #[tokio::test]
-    async fn wait_ends_on_a_delivery_or_on_the_end_of_the_awaited_agent() {
-        use super::super::messagent::{MAIN, Target};
-        let rt = runtime(None);
-        running(&rt, "sub_0000");
-        let cancel = CancellationToken::new();
-        assert_eq!(
-            rt.wait_event(MAIN, &[], Duration::from_millis(30), &cancel)
-                .await,
-            WaitOutcome::TimedOut
-        );
-        rt.post(
-            "sub_0000",
-            Target::Agents(vec![MAIN.into()]),
-            "hi".into(),
-            None,
-        )
-        .unwrap();
-        for _ in 0..2 {
-            assert_eq!(
-                rt.wait_event(MAIN, &[], Duration::from_secs(5), &cancel)
-                    .await,
-                WaitOutcome::Delivered(1),
-                "read next turn, not consumed here"
-            );
-        }
-        let awaited = vec!["sub_0000".to_string()];
-        assert_eq!(
-            rt.wait_event("sub_0001", &awaited, Duration::from_millis(30), &cancel)
-                .await,
-            WaitOutcome::TimedOut
-        );
-        rt.set_state("sub_0000", InstanceState::Completed, None);
-        rt.finish("sub_0000", AgentResult::lost(&info_of("sub_0000")));
-        assert_eq!(
-            rt.wait_event("sub_0001", &awaited, Duration::from_secs(5), &cancel)
-                .await,
-            WaitOutcome::Ended("sub_0000".into())
-        );
-    }
-
-    /// The report of a sub-agent whose parent is the orchestrator (`main`,
-    /// the id the team uses) waits in the orchestrator's queue.
-    #[test]
-    fn the_report_of_a_sub_agent_waits_for_the_orchestrator() {
-        use super::super::messagent::MAIN;
-        let rt = runtime(None);
-        let mut info = info_of("sub_0000");
-        info.parent_id = Some(MAIN.into());
-        rt.register(info.clone(), false, CancellationToken::new());
-        rt.set_state("sub_0000", InstanceState::Completed, None);
-        rt.finish("sub_0000", AgentResult::lost(&info));
-        assert_eq!(rt.waiting_for(MAIN), 1);
-    }
-
-    /// A top-level run's identity is `main_<hex>` (runner.rs), and its
-    /// sub-agents carry that id as their parent: their report still reaches
-    /// the orchestrator, which the team names `main`.
-    #[test]
-    fn the_report_of_a_top_level_sub_agent_waits_for_the_orchestrator() {
-        use super::super::messagent::MAIN;
-        let rt = runtime(None);
-        rt.register(info_of("sub_0000"), false, CancellationToken::new());
-        rt.set_state("sub_0000", InstanceState::Completed, None);
-        rt.finish("sub_0000", AgentResult::lost(&info_of("sub_0000")));
-        assert_eq!(rt.waiting_for(MAIN), 1);
-    }
-
-    /// Sub-agent ids are `sub_0000`, `sub_0001`…, in order and never reused.
-    #[test]
-    fn allocate_id_counts_from_zero_and_is_never_reused() {
-        let rt = runtime(None);
-        assert_eq!(rt.allocate_id().unwrap(), "sub_0000");
-        assert_eq!(rt.allocate_id().unwrap(), "sub_0001");
-        let ids: std::collections::HashSet<String> =
-            (0..100).map(|_| rt.allocate_id().unwrap()).collect();
-        assert_eq!(ids.len(), 100);
-        assert!(ids.contains("sub_0101"));
-        assert_eq!(rt.allocate_id().unwrap(), "sub_0102");
-    }
-
-    /// After a restart, the ids go on after the last one recorded.
-    #[test]
-    fn allocate_id_goes_on_after_a_restart() {
-        let dir = tempfile::tempdir().unwrap();
-        let manifest = dir.path().join("manifest.json");
-        {
-            let rt = runtime(Some(manifest.clone()));
-            for _ in 0..3 {
-                let id = rt.allocate_id().unwrap();
-                rt.register(info_of(&id), false, CancellationToken::new());
-            }
-        }
-        let rt = runtime(Some(manifest));
-        assert_eq!(rt.allocate_id().unwrap(), "sub_0003");
-    }
-
-    /// A team post delivered to a member is not given again by its `read`,
-    /// even when the member joined after an earlier post.
-    #[tokio::test]
-    async fn a_late_member_does_not_read_again_what_was_delivered_to_it() {
-        use serde_json::json;
-        let rt = runtime(None);
-        running(&rt, "sub_0000");
-        messagent(
-            &rt,
-            None,
-            json!({"action": "send", "to": "team", "content": "one"}),
-        )
-        .await;
-        running(&rt, "sub_0001");
-        messagent(
-            &rt,
-            None,
-            json!({"action": "send", "to": "team", "content": "two"}),
-        )
-        .await;
-        let got = messagent(&rt, Some("sub_0001"), json!({"action": "read"})).await;
-        assert!(!got.content.contains("\ntwo"), "{}", got.content);
-    }
-
-    /// An id is not given again because its record cannot be read after a
-    /// restart: the unreadable record is left out, its id is not.
-    #[test]
-    fn an_unreadable_record_keeps_its_id_out_of_reach() {
-        let dir = tempfile::tempdir().unwrap();
-        let manifest = dir.path().join("manifest.json");
-        {
-            let rt = runtime(Some(manifest.clone()));
-            for _ in 0..2 {
-                let id = rt.allocate_id().unwrap();
-                rt.register(info_of(&id), false, CancellationToken::new());
-            }
-        }
-        let mut items: Vec<serde_json::Value> =
-            serde_json::from_str(&std::fs::read_to_string(&manifest).unwrap()).unwrap();
-        // Its state is no longer one the runtime knows: the record cannot be read.
-        items[1]["state"] = serde_json::json!("invented");
-        std::fs::write(&manifest, serde_json::to_string(&items).unwrap()).unwrap();
-        let rt = runtime(Some(manifest));
-        assert_eq!(rt.allocate_id().unwrap(), "sub_0002");
-    }
-
-    /// Ten thousand sub-agents per session, then no id is left: the refusal
-    /// says so and names the range.
-    #[test]
-    fn allocate_id_runs_out_after_ten_thousand() {
-        let rt = runtime(None);
-        for n in 0..MAX_SUB_AGENTS {
-            assert_eq!(rt.allocate_id().unwrap(), format!("sub_{n:04}"));
-        }
-        let err = rt.allocate_id().unwrap_err();
-        assert!(
-            err.contains("10000 sub-agents") && err.contains("sub_9999"),
-            "{err}"
-        );
-    }
-
-    /// A manifest written by an earlier version, with a termination kind this
-    /// version does not know, loads: the record is kept as historical and the
-    /// file is not replaced by a backup.
-    #[test]
-    fn an_unknown_termination_kind_loads_as_historical_and_is_not_wiped() {
-        let d = tempfile::tempdir().unwrap();
-        let manifest = d.path().join("manifest.json");
-        let mut result = serde_json::to_value(AgentResult::lost(&info_of("agent_old"))).unwrap();
-        result["status"] = "incomplete".into();
-        result["termination"] = serde_json::json!({"kind": "max_turns", "limit": 30});
-        let record = serde_json::json!({
-            "info": info_of("agent_old"),
-            "state": "incomplete",
-            "background": false,
-            "updated_at_ms": 1,
-            "result": result,
-        });
-        std::fs::write(&manifest, serde_json::to_string(&vec![record]).unwrap()).unwrap();
-        let rt = runtime(Some(manifest.clone()));
-        let r = rt.record("agent_old").expect("the record is kept");
-        assert_eq!(r.state, InstanceState::Incomplete, "not interrupted");
-        assert_eq!(
-            r.result.unwrap().termination,
-            Some(crate::Termination::Historical {
-                kind: "max_turns".into()
-            })
-        );
-        let on_disk: Vec<serde_json::Value> =
-            serde_json::from_str(&std::fs::read_to_string(&manifest).unwrap()).unwrap();
-        assert_eq!(on_disk.len(), 1, "not wiped");
-        assert_eq!(on_disk[0]["result"]["termination"]["kind"], "max_turns");
-        let backups = std::fs::read_dir(d.path())
-            .unwrap()
-            .filter(|e| {
-                e.as_ref()
-                    .unwrap()
-                    .path()
-                    .to_string_lossy()
-                    .ends_with(".bak")
-            })
-            .count();
-        assert_eq!(backups, 0, "readable: no backup needed");
-    }
-
-    /// The admission window is the configured one, measured on a controlled
-    /// clock; an expired admission leaves nothing reserved.
-    #[tokio::test(start_paused = true)]
-    async fn an_admission_window_of_sixty_seconds_expires_exactly_and_releases_nothing() {
-        let s = Scheduler::new(Limits {
-            admission_timeout: Some(Duration::from_secs(60)),
-            ..limits(1, 3, 10, 4)
-        });
-        let never = CancellationToken::new();
-        let holder = s.acquire(&never, || {}).await.unwrap();
-        let t0 = tokio::time::Instant::now();
-        let r = s.acquire(&never, || {}).await;
-        assert_eq!(r.err(), Some(AdmissionError::Timeout { secs: 60 }));
-        assert_eq!(t0.elapsed(), Duration::from_secs(60));
-        assert_eq!(s.stats().queued, 0);
-        drop(holder);
-        assert_eq!(s.stats().active, 0);
-        assert!(s.acquire(&never, || {}).await.is_ok());
-    }
-
-    /// When `admission_timeout` is `None` (`admission_timeout_secs = 0`), a
-    /// queued child waits past 60s until cancelled or a slot opens.
-    #[tokio::test(start_paused = true)]
-    async fn unlimited_admission_waits_until_cancelled() {
-        let s = Scheduler::new(Limits {
-            admission_timeout: None,
-            ..limits(1, 3, 10, 4)
-        });
-        let never = CancellationToken::new();
-        let _holder = s.acquire(&never, || {}).await.unwrap();
-        let cancel = CancellationToken::new();
-        let s2 = Arc::clone(&s);
-        let c2 = cancel.clone();
-        let waiter = tokio::spawn(async move { s2.acquire(&c2, || {}).await });
-        tokio::time::sleep(Duration::from_secs(3600)).await;
-        assert!(!waiter.is_finished(), "waiter must not time out when None");
-        cancel.cancel();
-        assert_eq!(waiter.await.unwrap().err(), Some(AdmissionError::Cancelled));
-        assert_eq!(s.stats().queued, 0);
-    }
-
-    /// `members` names the worktree of each sub-agent that has one; a
-    /// sub-agent of the shared workspace names none.
-    #[tokio::test]
-    async fn messagent_members_names_each_worktree_and_none_for_the_shared_workspace() {
-        use serde_json::json;
-        let rt = runtime(None);
-        running(&rt, "sub_0000");
-        let mut info = info_of("sub_0001");
-        info.isolation = "worktree".into();
-        info.workspace = "/wt/sub_0001".into();
-        rt.register(info, false, CancellationToken::new());
-        rt.set_state("sub_0001", InstanceState::Running, None);
-        let listed = messagent(&rt, Some("sub_0000"), json!({"action": "members"})).await;
-        assert!(!listed.is_error, "{}", listed.content);
-        let lines: Vec<&str> = listed.content.lines().collect();
-        assert_eq!(
-            lines[1], "- sub_0000 · Agent p · running (you)",
-            "{}",
-            listed.content
-        );
-        assert_eq!(
-            lines[2], "- sub_0001 · Agent p · running · worktree /wt/sub_0001",
-            "{}",
-            listed.content
+            "Main joined the turn so report is sent"
         );
     }
 
     #[test]
-    fn description_last_action_and_elapsed_are_tracked_and_serialized() {
+    fn two_simultaneous_messages_to_idle_agent_claim_one_wake() {
         let rt = runtime(None);
-        let mut info = info_of("sub_0000");
-        info.description = Some("inspect workspace".into());
-        rt.register(info, true, CancellationToken::new());
-        rt.set_state("sub_0000", InstanceState::Running, None);
-        rt.record_last_action("sub_0000", "Read src/lib.rs".into());
+        rt.register(info_of("bob"), CancellationToken::new(), TurnOrigin::Main);
+        let mut r1 = AgentResult::lost(&info_of("bob"));
+        r1.status = "completed".into();
+        r1.error = None;
+        rt.finish_turn("bob", r1, LastOutcome::Completed, None);
 
-        let r = rt.record("sub_0000").unwrap();
-        assert_eq!(r.description(), Some("inspect workspace"));
-        assert_eq!(r.last_action.as_deref(), Some("Read src/lib.rs"));
-        assert!(r.started_at_ms > 0);
-        assert!(rt.elapsed_ms("sub_0000").is_some());
-
-        let json = serde_json::to_value(&r).unwrap();
-        assert_eq!(json["description"], "inspect workspace");
-        assert_eq!(json["last_action"], "Read src/lib.rs");
-
-        // When finished, elapsed_ms reflects result.duration_ms.
-        let mut res = AgentResult::lost(&r.info);
-        res.status = "completed".into();
-        res.error = None;
-        res.duration_ms = 4321;
-        rt.set_state("sub_0000", InstanceState::Completed, None);
-        rt.finish("sub_0000", res);
-        assert_eq!(rt.elapsed_ms("sub_0000"), Some(4321));
-    }
-
-    #[tokio::test]
-    async fn wait_many_supports_any_and_all_modes() {
-        use super::super::messagent::MAIN;
-        let rt = runtime(None);
-        let mut i0 = info_of("sub_0000");
-        i0.description = Some("first task".into());
-        let mut i1 = info_of("sub_0001");
-        i1.description = Some("second task".into());
-        rt.register(i0.clone(), true, CancellationToken::new());
-        rt.register(i1.clone(), true, CancellationToken::new());
-        rt.set_state("sub_0000", InstanceState::Running, None);
-        rt.set_state("sub_0001", InstanceState::Running, None);
-        rt.record_last_action("sub_0001", "Bash cargo test".into());
-
-        let cancel = CancellationToken::new();
-        let ids = vec!["sub_0000".to_string(), "sub_0001".to_string()];
-
-        // Finish sub_0000 while sub_0001 is still running (which also delivers to MAIN).
-        let rt_bg = Arc::clone(&rt);
-        let i0_clone = i0.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-            let mut res = AgentResult::lost(&i0_clone);
-            res.status = "completed".into();
-            res.error = None;
-            res.summary = "done 0".into();
-            rt_bg.set_state("sub_0000", InstanceState::Completed, None);
-            rt_bg.finish("sub_0000", res);
-        });
-
-        // WaitMode::Any wakes on sub_0000 finishing (with sub_0001 still pending).
-        let any = rt
-            .wait_many(MAIN, &ids, WaitMode::Any, Duration::from_secs(2), &cancel)
-            .await;
-        assert_eq!(any.status, WaitStatus::Ready);
-        assert_eq!(any.mode, WaitMode::Any);
-        assert_eq!(any.finished.len(), 1);
-        assert_eq!(any.finished[0].agent_id, "sub_0000");
-        assert_eq!(any.finished[0].description.as_deref(), Some("first task"));
-        assert_eq!(any.pending.len(), 1);
-        assert_eq!(any.pending[0].agent_id, "sub_0001");
-        assert_eq!(
-            any.pending[0].last_action.as_deref(),
-            Some("Bash cargo test")
-        );
-
-        // WaitMode::All does NOT return early even though MAIN already has sub_0000's delivery!
-        let timed_out = rt
-            .wait_many(MAIN, &[], WaitMode::All, Duration::from_millis(30), &cancel)
-            .await;
-        assert_eq!(timed_out.status, WaitStatus::TimedOut);
-        assert_eq!(timed_out.pending.len(), 1);
-        assert_eq!(timed_out.pending[0].agent_id, "sub_0001");
-
-        // Now finish sub_0001: WaitMode::All completes cleanly.
-        let rt_bg = Arc::clone(&rt);
-        tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-            let mut res = AgentResult::lost(&i1);
-            res.status = "completed".into();
-            res.error = None;
-            res.summary = "done 1".into();
-            rt_bg.set_state("sub_0001", InstanceState::Completed, None);
-            rt_bg.finish("sub_0001", res);
-        });
-        let all = rt
-            .wait_many(MAIN, &ids, WaitMode::All, Duration::from_secs(2), &cancel)
-            .await;
-        assert_eq!(all.status, WaitStatus::Ready);
-        assert_eq!(all.mode, WaitMode::All);
-        assert_eq!(all.finished.len(), 2);
-        assert!(all.pending.is_empty());
-    }
-
-    #[tokio::test]
-    async fn runtime_rebase_changeset_registers_rebased_and_marks_conflicts() {
-        use super::super::workspace::{ChangeSetState, RebaseOutcome, WorkspaceManager};
-        let repo = tempfile::tempdir().unwrap();
-        let git = |args: &[&str]| {
-            let o = std::process::Command::new("git")
-                .args(args)
-                .current_dir(repo.path())
-                .env("GIT_AUTHOR_NAME", "t")
-                .env("GIT_AUTHOR_EMAIL", "t@t")
-                .env("GIT_COMMITTER_NAME", "t")
-                .env("GIT_COMMITTER_EMAIL", "t@t")
-                .output()
-                .unwrap();
-            assert!(o.status.success(), "git {args:?}");
+        let msg = |t: &str| AgentMessage {
+            sender: "main".into(),
+            recipients: vec!["bob".into()],
+            text: t.into(),
+            report: false,
         };
-        git(&["init", "-q", "-b", "main"]);
-        std::fs::write(repo.path().join("a.txt"), "1\n2\n3\n4\n5\n6\n").unwrap();
-        git(&["add", "."]);
-        git(&["commit", "-q", "-m", "init"]);
-
-        let base = tempfile::tempdir().unwrap();
-        let ws = Arc::new(WorkspaceManager::new(
-            Some(base.path().to_path_buf()),
-            Default::default(),
-        ));
-        let rt = AgentRuntime::new(limits(2, 2, 10, 4), Arc::clone(&ws), None);
-
-        let snap = ws.snapshot(repo.path()).await.unwrap();
-        let wt1 = ws.create(&snap, "run_1", "sub_0000").await.unwrap();
-        std::fs::write(wt1.root.join("a.txt"), "1\n2\n3\n4\n5\n6-sub0\n").unwrap();
-        let cs0 = ws
-            .finalize("sub_0000", "clean", vec![])
-            .await
-            .unwrap()
+        let c1 = rt
+            .claim_wake("bob", msg("first"), TurnOrigin::Main)
             .unwrap();
-
-        let wt2 = ws.create(&snap, "run_1", "sub_0001").await.unwrap();
-        std::fs::write(wt2.root.join("a.txt"), "1-sub1\n2\n3\n4\n5\n6\n").unwrap();
-        let cs1 = ws
-            .finalize("sub_0001", "conflict", vec![])
-            .await
-            .unwrap()
+        let c2 = rt
+            .claim_wake("bob", msg("second"), TurnOrigin::Main)
             .unwrap();
+        assert!(c1.is_some(), "first caller claims the wake");
+        assert!(c2.is_none(), "second caller coalesces into the same turn");
 
-        // Advance HEAD on line 1 (conflicts with cs1, clean 3-way merge with cs0).
-        std::fs::write(repo.path().join("a.txt"), "1-head\n2\n3\n4\n5\n6\n").unwrap();
-        git(&["add", "."]);
-        git(&["commit", "-q", "-m", "head"]);
+        let mut claim = c1.unwrap();
+        let start = rt.commit_wake(&mut claim).unwrap();
+        assert_eq!(start.execution, 2);
+        assert_eq!(start.messages.len(), 2);
+        assert_eq!(start.messages[0].text, "first");
+        assert_eq!(start.messages[1].text, "second");
+    }
 
-        let out0 = rt.rebase_changeset(&cs0.id, None).await.unwrap();
-        let RebaseOutcome::Rebased(new_cs0) = out0 else {
-            panic!("expected Rebased, got {out0:?}");
-        };
-        assert_eq!(new_cs0.rebased_from.as_deref(), Some(cs0.id.as_str()));
-        assert_eq!(
-            ws.changeset(&new_cs0.id).unwrap().state,
-            ChangeSetState::Ready
+    #[test]
+    fn stop_all_running_pauses_only_running_and_preserves_idle_and_killed() {
+        let rt = runtime(None);
+        rt.register(info_of("r1"), CancellationToken::new(), TurnOrigin::Main);
+        rt.register(info_of("i1"), CancellationToken::new(), TurnOrigin::Main);
+        rt.set_state_for_test(
+            "i1",
+            InstanceState::Idle,
+            Some(LastOutcome::Completed),
+            None,
         );
-        assert_eq!(ws.changeset_of("sub_0000").unwrap().id, new_cs0.id);
-
-        let out1 = rt.rebase_changeset(&cs1.id, None).await.unwrap();
-        assert!(matches!(out1, RebaseOutcome::Conflict { .. }), "{out1:?}");
-        assert_eq!(
-            ws.changeset(&cs1.id).unwrap().state,
-            ChangeSetState::Conflict
+        rt.register(info_of("k1"), CancellationToken::new(), TurnOrigin::Main);
+        rt.set_state_for_test(
+            "k1",
+            InstanceState::Killed,
+            Some(LastOutcome::Interrupted),
+            Some("killed".into()),
         );
+        let stopped = rt.stop_all_running(Some("policy stricter".into()));
+        assert_eq!(stopped, vec!["r1".to_string()]);
+        let l = rt.live.lock();
+        assert!(l.get("r1").unwrap().cancel.is_cancelled());
+        assert_eq!(
+            l.get("r1").unwrap().stop_reason.as_deref(),
+            Some("policy stricter")
+        );
+        assert!(!l.get("i1").unwrap().cancel.is_cancelled());
+        assert!(!l.get("k1").unwrap().cancel.is_cancelled());
     }
 }

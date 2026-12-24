@@ -186,6 +186,8 @@ let output1 = agent.run("What files are in src/?").await?;
 let output2 = agent.run("Now fix the bug in main.rs").await?;
 ```
 
+When `Agent::run` runs without a `Controller` (SDK mode) and spawns sub-agents, the run stays open while any sub-agent is still running and reads their reports before finishing. Under a `Controller` (CLI and Desktop), the turn ends normally and arriving reports open a resumed run (`run_started` with `woken: true`).
+
 ### Streaming (events in real-time)
 
 `run_stream` takes the agent behind an `Arc`, so the run can outlive the caller's stack frame. It returns an `AgentStream` that yields events as they happen. `AgentStream::cancel()` is applied to the run. `respond_permission()` and `inject_message()` are accepted by `AgentStream`, but `run_stream_input` ignores their control messages (`crates/bricks-agent/src/lib.rs:286-287`), so they have no effect in this version.
@@ -363,7 +365,7 @@ Supporting modules in the same directory handle per-attempt execution (`attempt.
 | `SkillActivated` / `SkillNotActivated` | skill name, source, revision or reason | An Agent Skill was activated, refused, or withdrawn because it was removed, reinstalled or changed |
 | `MemoryRecalled { items, tokens, omitted, budget }` | counts and token budget | The memory index was added to the run's prompt |
 | `MemoryMaintenanceStarted` / `MemoryMaintenanceFinished(result)` | maintenance report | Deferred memory work started, or ended with its report |
-| `SubAgent(SubAgentEvent)` | sub-agent event | A sub-agent changed state, streamed `TextDelta` / `ThinkingDelta` / `StreamRetry`, ran a tool, or finished |
+| `SubAgent(SubAgentEvent)` | sub-agent event | A sub-agent was spawned, changed state (`running`, `idle` with `last_outcome`, `killed`), streamed `TextDelta` / `ThinkingDelta` / `StreamRetry`, ran a tool, or finished. In protocol schema v13, these map to `agent_spawned`, `agent_state`, `agent_delta`, and `agent_message`. |
 
 ### Terminal Events
 

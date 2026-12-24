@@ -222,8 +222,9 @@ pub struct CitationsConfig {
 // ─── Messages (ModelMessage vs UIMessage) ───────────────────────────────────
 
 /// Model-facing conversation message sent to LLM providers. May include
-/// in-place `Role::System` notes such as `<plan>`, `<memory_update>`, and
-/// `<background_job_update>` when `allow_system_in_messages` is true.
+/// in-place `Role::System` notes such as `<plan>`, `<memory_update>`,
+/// `<background_job_update>`, and `<agent_message>` when
+/// `allow_system_in_messages` is true.
 pub type ModelMessage = Message;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -238,8 +239,8 @@ pub struct Message {
 
 /// Display-oriented message derived from transcript history or live stream
 /// events. Internal context tags (`<plan>`, `<memory_update>`,
-/// `<background_job_update>`) stay strictly in [`ModelMessage`] and never leak
-/// into [`UIMessage`].
+/// `<background_job_update>`, `<agent_message>`) stay strictly in
+/// [`ModelMessage`] and never leak into [`UIMessage`].
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct UIMessage {
     pub id: String,
@@ -302,6 +303,8 @@ pub fn is_internal_context_message(text: &str) -> bool {
         || trimmed.starts_with("<memory_update ")
         || trimmed.starts_with("<background_job_update>")
         || trimmed.starts_with("<background_job_update ")
+        || trimmed.starts_with("<agent_message>")
+        || trimmed.starts_with("<agent_message ")
 }
 
 impl UIMessage {
@@ -1763,6 +1766,9 @@ mod tool_and_schema_types_tests {
         ));
         assert!(is_internal_context_message(
             "<background_job_update>\njob done\n</background_job_update>"
+        ));
+        assert!(is_internal_context_message(
+            "<agent_message from=\"general-1\" to=\"main\" report=\"true\">\ndone\n</agent_message>"
         ));
         assert!(!is_internal_context_message("normal system prompt"));
 

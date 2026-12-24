@@ -635,17 +635,17 @@ describe('/clear, /compact, /skill and command answers', () => {
 		expect(conv.items.at(-1)).toMatchObject({ kind: 'notice', level: 'error' });
 	});
 
-	it('agent_control_result keeps the last answer of an instance or changeset command', () => {
+	it('agent_control_result keeps the last answer of an agent or job command', () => {
 		const conv = conversation();
 		const feed = new EnvelopeFeed({ runId: RUN_A });
 		conv.apply(
 			feed.next(
-				{ type: 'agent_control_result', action: 'apply_changes', ok: false, text: 'conflit : rien écrit' },
+				{ type: 'agent_control_result', action: 'apply_agent', ok: false, text: 'conflit : rien écrit' },
 				{ at: T0 + 600 }
 			)
 		);
 		expect(conv.lastAgentControl).toEqual({
-			action: 'apply_changes',
+			action: 'apply_agent',
 			ok: false,
 			text: 'conflit : rien écrit',
 			at: T0 + 600

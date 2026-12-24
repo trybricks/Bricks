@@ -171,10 +171,10 @@ describe('the jobs still running', () => {
 	it('are counted until they end, without those of a sub-agent', () => {
 		const conv = firstRun();
 		const feed = new EnvelopeFeed({ runId: FIRST });
-		conv.agents.set('sub_0000', {} as AgentInfo);
+		conv.agents.set('general-1', {} as AgentInfo);
 		conv.apply({ ...feed.next(started('job_a', 'main_1')), seq: 10 });
 		conv.apply({ ...feed.next(started('job_b', 'main_1')), seq: 11 });
-		conv.apply({ ...feed.next(started('job_c', 'sub_0000')), seq: 12 });
+		conv.apply({ ...feed.next(started('job_c', 'general-1')), seq: 12 });
 		expect(conv.runningJobs).toBe(2);
 		conv.apply({
 			...feed.next({ type: 'job_finished', job_id: 'job_a', state: 'completed', code: 0, duration_ms: 5 } as EngineEvent),

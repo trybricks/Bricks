@@ -996,16 +996,16 @@ async fn background_job_completes_within_single_run_without_user_message_bubble(
 
 #[cfg(unix)]
 #[tokio::test]
-async fn cancelling_a_run_interrupts_background_wait_and_stops_job() {
+async fn cancelling_a_run_interrupts_wait_and_leaves_promoted_job_running() {
     let mut env = open_with(
         vec![
             Reply::tool(
                 "b1",
                 "Bash",
-                json!({ "command": "sleep 30 && echo AFTER_CANCEL", "wait_ms": 20 }),
+                json!({ "command": "sleep 0.6 && echo AFTER_CANCEL", "wait_ms": 20 }),
             ),
             Reply::text("Waiting on background job."),
-            Reply::text("should never be requested"),
+            Reply::text("Saw promoted result after next message."),
         ],
         false,
         Some(SessionPolicy::chosen(PermissionMode::Run)),
@@ -1018,7 +1018,10 @@ async fn cancelling_a_run_interrupts_background_wait_and_stops_job() {
             prompt: Prompt::text("start and cancel"),
         })
         .unwrap();
-    until(&mut env.events, "job_started").await;
+    let started = until(&mut env.events, "job_started").await;
+    let Event::JobStarted { job_id, pid, .. } = started.event else {
+        unreachable!()
+    };
     tokio::time::timeout(Duration::from_secs(10), env.script.wait_requests(2))
         .await
         .expect("second LLM request reached");
@@ -1028,27 +1031,142 @@ async fn cancelling_a_run_interrupts_background_wait_and_stops_job() {
         .await
         .expect("cancelled run finishes");
     assert_eq!(outcome(evs.last().unwrap()), RunOutcome::Cancelled);
+    assert!(
+        bricks_tools::shell::procs::is_running(pid),
+        "auto-backgrounded job must keep running after Stop"
+    );
 
-    if !evs
+    let finished = match evs
         .iter()
-        .any(|e| matches!(e.event, Event::JobFinished { .. }))
+        .find(|e| matches!(e.event, Event::JobFinished { .. }))
     {
-        tokio::time::timeout(
+        Some(e) => e.clone(),
+        None => tokio::time::timeout(
             Duration::from_secs(10),
             until(&mut env.events, "job_finished"),
         )
         .await
-        .expect("job_finished arrives");
-    }
+        .expect("job_finished arrives"),
+    };
+    assert!(
+        matches!(
+            &finished.event,
+            Event::JobFinished { job_id: jid, state, code: Some(0), .. }
+            if jid == &job_id && state == "completed"
+        ),
+        "expected promoted job to complete cleanly: {:?}",
+        finished.event
+    );
+
     tokio::time::sleep(Duration::from_millis(200)).await;
     while let Some(e) = env.events.try_next() {
         assert!(
             !matches!(e.event, Event::RunStarted { .. }),
-            "cancelled run must not trigger extra run: {:?}",
+            "cancelled run must not resume on its own: {:?}",
             e.event
         );
     }
     assert_eq!(env.script.requests().len(), 2);
+
+    // The next message delivers the finished promoted job's result.
+    env.ctl
+        .send(Command::Submit {
+            prompt: Prompt::text("continue"),
+        })
+        .unwrap();
+    let next_evs = tokio::time::timeout(Duration::from_secs(10), until_finished(&mut env.events))
+        .await
+        .expect("next run finishes");
+    assert_eq!(outcome(next_evs.last().unwrap()), RunOutcome::Succeeded);
+    let last_req = serde_json::to_string(&env.script.requests()[2].1.messages).unwrap();
+    assert!(last_req.contains(&job_id), "{last_req}");
+    assert!(last_req.contains("AFTER_CANCEL"), "{last_req}");
+    env.ctl.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn cancelling_a_run_leaves_persistent_job_running_until_it_finishes() {
+    let mut env = open_with(
+        vec![
+            Reply::tool(
+                "p1",
+                "Bash",
+                json!({ "command": "sleep 0.6 && echo BG_AFTER_CANCEL", "background": true }),
+            ),
+            Reply::tool(
+                "p2",
+                "Bash",
+                json!({ "command": "sleep 30", "wait_ms": 10000 }),
+            ),
+            Reply::text("Saw persistent result after next message."),
+        ],
+        false,
+        Some(SessionPolicy::chosen(PermissionMode::Run)),
+        64,
+    )
+    .await;
+    until(&mut env.events, "session_opened").await;
+    env.ctl
+        .send(Command::Submit {
+            prompt: Prompt::text("start persistent and cancel"),
+        })
+        .unwrap();
+    let started = until(&mut env.events, "job_started").await;
+    let Event::JobStarted { job_id, pid, .. } = started.event else {
+        unreachable!()
+    };
+    until(&mut env.events, "tool_finished").await;
+    until(&mut env.events, "tool_started").await;
+
+    env.ctl.send(Command::Cancel).unwrap();
+    let evs = tokio::time::timeout(Duration::from_secs(10), until_finished(&mut env.events))
+        .await
+        .expect("cancelled run finishes");
+    assert_eq!(outcome(evs.last().unwrap()), RunOutcome::Cancelled);
+    assert!(
+        bricks_tools::shell::procs::is_running(pid),
+        "persistent job must keep running after Stop"
+    );
+
+    let finished = tokio::time::timeout(
+        Duration::from_secs(10),
+        until(&mut env.events, "job_finished"),
+    )
+    .await
+    .expect("job_finished arrives");
+    assert!(
+        matches!(
+            &finished.event,
+            Event::JobFinished { job_id: jid, state, code: Some(0), .. }
+            if jid == &job_id && state == "completed"
+        ),
+        "expected persistent job to complete cleanly: {:?}",
+        finished.event
+    );
+
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    while let Some(e) = env.events.try_next() {
+        assert!(
+            !matches!(e.event, Event::RunStarted { .. }),
+            "cancelled run must not resume on its own: {:?}",
+            e.event
+        );
+    }
+    assert_eq!(env.script.requests().len(), 2);
+
+    env.ctl
+        .send(Command::Submit {
+            prompt: Prompt::text("continue"),
+        })
+        .unwrap();
+    let next_evs = tokio::time::timeout(Duration::from_secs(10), until_finished(&mut env.events))
+        .await
+        .expect("next run finishes");
+    assert_eq!(outcome(next_evs.last().unwrap()), RunOutcome::Succeeded);
+    let last_req = serde_json::to_string(&env.script.requests()[2].1.messages).unwrap();
+    assert!(last_req.contains(&job_id), "{last_req}");
+    assert!(last_req.contains("BG_AFTER_CANCEL"), "{last_req}");
     env.ctl.close().await;
 }
 

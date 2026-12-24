@@ -12,32 +12,84 @@ pub(super) fn push_message(agent: &Agent, msg: Message) {
 }
 
 /// Preserve injected input in both histories at a valid conversation boundary.
-/// Preserve injected user messages in both histories at a loop exit without
-/// consuming background job notifications (left for reactive controller wakeups).
+/// User steering messages stay `Role::User`; sub-agent reports and Messagent
+/// messages are recorded as `Role::System` notes (`<agent_message>`).
 pub(super) async fn inject_pending_controls(
     agent: &Agent,
     controls: Option<&crate::events::StreamControls>,
     event_tx: Option<&tokio::sync::mpsc::Sender<crate::events::AgentEvent>>,
 ) {
-    if let Some(controls) = controls {
-        for message in controls.drain_messages() {
-            push_message(agent, Message::user(message.text.clone()));
-            agent
-                .context
-                .lock()
-                .invalidate("a user message was injected");
-            if let Some(id) = message.id {
-                let ev = crate::events::AgentEvent::MessageInjected {
-                    id,
-                    text: message.text,
-                };
-                if let Some(tx) = event_tx {
-                    let _ = tx.send(ev.clone()).await;
-                }
-                agent.emit(ev);
+    inject_controls_inner(agent, controls, None, event_tx).await;
+}
+
+/// Inject pending agent messages (and any queued user messages), assigning
+/// `opened_run` to the first system note injected. Returns `true` when at
+/// least one agent message was injected.
+async fn inject_controls_inner(
+    agent: &Agent,
+    controls: Option<&crate::events::StreamControls>,
+    mut opened_run: Option<&mut Option<String>>,
+    event_tx: Option<&tokio::sync::mpsc::Sender<crate::events::AgentEvent>>,
+) -> bool {
+    let Some(controls) = controls else {
+        return false;
+    };
+    let mut injected_agent_message = false;
+    for message in controls.drain_messages() {
+        if let Some((am, announced)) = message.agent_message {
+            let mut note = Message::system(am.format_note());
+            if let Some(slot) = opened_run.as_deref_mut() {
+                note.id = slot.take();
             }
+            push_message(agent, note);
+            agent.context.lock().invalidate("agent message received");
+            injected_agent_message = true;
+            if !announced {
+                super::send(
+                    agent,
+                    event_tx,
+                    crate::events::AgentEvent::AgentMessage {
+                        sender: am.sender,
+                        recipients: am.recipients,
+                        text: am.text,
+                        report: am.report,
+                    },
+                )
+                .await;
+            }
+            continue;
+        }
+        push_message(agent, Message::user(message.text.clone()));
+        agent
+            .context
+            .lock()
+            .invalidate("a user message was injected");
+        if let Some(id) = message.id {
+            let ev = crate::events::AgentEvent::MessageInjected {
+                id,
+                text: message.text,
+            };
+            if let Some(tx) = event_tx {
+                let _ = tx.send(ev.clone()).await;
+            }
+            agent.emit(ev);
         }
     }
+    injected_agent_message
+}
+
+/// Inject everything waiting to open a woken run (agent messages and finished
+/// background job updates). Only the first system note injected carries
+/// `opened_run`, so the conversation groups the whole woken run under one opener.
+pub(super) async fn inject_woken_updates(
+    agent: &Agent,
+    controls: Option<&crate::events::StreamControls>,
+    mut opened_run: Option<String>,
+    event_tx: Option<&tokio::sync::mpsc::Sender<crate::events::AgentEvent>>,
+) -> bool {
+    let had_mail = inject_controls_inner(agent, controls, Some(&mut opened_run), event_tx).await;
+    let had_jobs = inject_job_updates(agent, opened_run, event_tx).await;
+    had_mail || had_jobs
 }
 
 /// Preserve injected input, finished background job updates, and due check-ins before a model turn.
@@ -213,15 +265,24 @@ pub(crate) async fn drain_and_format_job_updates(
 /// were running), so the history stays valid for the next request. Effects
 /// the tools already had are not undone; the result says so.
 pub(super) fn repair_interrupted(agent: &Agent, why: &str) {
-    let unanswered = compact::find_unanswered_tool_uses(&agent.messages.lock());
-    if unanswered.is_empty() {
-        return;
+    let results = interrupted_results(&agent.messages.lock(), why);
+    if let Some(results) = results {
+        push_message(agent, results);
     }
-    let blocks: Vec<ContentBlock> = unanswered
-        .into_iter()
-        .map(|id| tool_result_block(&id, interrupted_text(why), true))
-        .collect();
-    push_message(agent, Message::user_blocks(blocks));
+}
+
+/// The message that answers the tool calls `messages` leaves without a result;
+/// `None` when there is none.
+pub(crate) fn interrupted_results(messages: &[Message], why: &str) -> Option<Message> {
+    let unanswered = compact::find_unanswered_tool_uses(messages);
+    (!unanswered.is_empty()).then(|| {
+        Message::user_blocks(
+            unanswered
+                .into_iter()
+                .map(|id| tool_result_block(&id, interrupted_text(why), true))
+                .collect(),
+        )
+    })
 }
 
 /// Store the active and raw histories under the session id, as one pair

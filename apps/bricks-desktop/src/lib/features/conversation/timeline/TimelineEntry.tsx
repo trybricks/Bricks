@@ -9,6 +9,7 @@ import QuestionCard from './QuestionCard'
 import EditRow from './EditRow'
 import NoticeLine from './NoticeLine'
 import JobRows from './JobRows'
+import AgentMessageRow from './AgentMessageRow'
 import RunEndCard from './RunEndCard'
 import ResponseActions from './ResponseActions'
 import AgentLine from './AgentLine'
@@ -33,10 +34,10 @@ function TimelineEntryComponent({ item, conversation, answer = false }: Timeline
     const r = c.responseByAnchor(item.id)
     return r && r.complete && r.copyText.trim() ? r.finishedAt : null
   })
-  /** The jobs still running after the last answer; none while the model works. */
+  /** The tasks (background jobs + sub-agents) still running after the last answer; none while the model works. */
   const runningJobs =
     useConversation(liveConversation, (c) =>
-      !c.running && c.responses.at(-1)?.anchorItemId === item.id ? c.runningJobs : 0,
+      !c.running && c.responses.at(-1)?.anchorItemId === item.id ? c.runningTasks : 0,
     ) ?? 0
   const fallbackGroup = !liveConversation ? conversation?.responseByAnchor?.(item.id) : undefined
   const copyText = liveConversation
@@ -111,6 +112,8 @@ function TimelineEntryComponent({ item, conversation, answer = false }: Timeline
         <NoticeLine item={item} />
       ) : item.kind === 'jobs' ? (
         <JobRows item={item} />
+      ) : item.kind === 'agent_message' ? (
+        <AgentMessageRow item={item} />
       ) : item.kind === 'run_end' ? (
         <RunEndCard item={item} conversation={conversation} />
       ) : item.kind === 'agent' ? (
@@ -126,7 +129,8 @@ function TimelineEntryComponent({ item, conversation, answer = false }: Timeline
       {copyText && (
         <ResponseActions
           text={copyText}
-          sessionId={conversation.sessionId}
+          // A sub-agent's page has no conversation of its own to fork.
+          sessionId={conversation.readOnly ? '' : conversation.sessionId}
           finishedAt={finishedAt}
         />
       )}

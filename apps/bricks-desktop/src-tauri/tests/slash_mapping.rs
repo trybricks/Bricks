@@ -135,23 +135,18 @@ fn matrix() -> Vec<Case> {
         ),
         case(
             "agents",
-            "/agents running",
-            Engine(json!({"type": "agent_control", "action": "list"})),
+            "/agents stop a1",
+            Engine(json!({"type": "stop_agent", "name": "a1"})),
         ),
         case(
             "agents",
-            "/agents status a1",
-            Engine(json!({"type": "agent_control", "action": "status", "agent_id": "a1"})),
-        ),
-        case(
-            "agents",
-            "/agents result a1",
-            Engine(json!({"type": "agent_control", "action": "result", "agent_id": "a1"})),
+            "/agents kill a1",
+            Engine(json!({"type": "kill_agent", "name": "a1"})),
         ),
         case(
             "agents",
             "/agents cancel a1",
-            Engine(json!({"type": "agent_control", "action": "cancel", "agent_id": "a1"})),
+            Engine(json!({"type": "kill_agent", "name": "a1"})),
         ),
         // Quirk kept from the TUI: `/agents status` without an id searches profiles for the word.
         case(
@@ -238,44 +233,36 @@ fn matrix() -> Vec<Case> {
             "/skill",
             Invalid("give a skill name (see /skills)"),
         ),
-        // /changes <id> [inspect|apply|discard]
+        // /changes <agent> [diff|apply|discard]
         case(
             "changes",
-            "/changes cs-1",
-            Engine(
-                json!({"type": "agent_control", "action": "inspect_changes", "changeset_id": "cs-1"}),
-            ),
+            "/changes worker-1",
+            Engine(json!({"type": "diff_agent", "name": "worker-1"})),
         ),
         case(
             "changes",
-            "/changes cs-1 inspect",
-            Engine(
-                json!({"type": "agent_control", "action": "inspect_changes", "changeset_id": "cs-1"}),
-            ),
+            "/changes worker-1 diff",
+            Engine(json!({"type": "diff_agent", "name": "worker-1"})),
         ),
         case(
             "changes",
-            "/changes cs-1 apply",
-            Engine(
-                json!({"type": "agent_control", "action": "apply_changes", "changeset_id": "cs-1"}),
-            ),
+            "/changes worker-1 apply",
+            Engine(json!({"type": "apply_agent", "name": "worker-1", "dry_run": false})),
         ),
         case(
             "changes",
-            "/changes cs-1 discard",
-            Engine(
-                json!({"type": "agent_control", "action": "discard_changes", "changeset_id": "cs-1"}),
-            ),
+            "/changes worker-1 discard",
+            Engine(json!({"type": "discard_agent", "name": "worker-1"})),
         ),
         case(
             "changes",
-            "/changes cs-1 merge",
-            Invalid("unknown action `merge`: inspect, apply, discard"),
+            "/changes worker-1 merge",
+            Invalid("unknown action `merge`: diff, apply, discard"),
         ),
         case(
             "changes",
             "/changes",
-            Invalid("give a ChangeSet id (from `changes ready`)"),
+            Invalid("give a sub-agent name (from `/agents running`)"),
         ),
         // /jobs: engine jobs of the session, graceful stop by id
         case(
@@ -587,16 +574,21 @@ async fn search_regex_flag_follows_the_re_prefix() {
 
 #[tokio::test]
 async fn changes_and_jobs_carry_their_ids_to_the_engine() {
-    for (line, action) in [
-        ("/changes cs-9 inspect", "inspect_changes"),
-        ("/changes cs-9 apply", "apply_changes"),
-        ("/changes cs-9 discard", "discard_changes"),
+    for (line, expected) in [
+        (
+            "/changes worker-9 diff",
+            json!({"type": "diff_agent", "name": "worker-9"}),
+        ),
+        (
+            "/changes worker-9 apply",
+            json!({"type": "apply_agent", "name": "worker-9", "dry_run": false}),
+        ),
+        (
+            "/changes worker-9 discard",
+            json!({"type": "discard_agent", "name": "worker-9"}),
+        ),
     ] {
-        assert_eq!(
-            parse_ok(line).await,
-            engine(json!({"type": "agent_control", "action": action, "changeset_id": "cs-9"})),
-            "{line}"
-        );
+        assert_eq!(parse_ok(line).await, engine(expected), "{line}");
     }
     assert_eq!(
         parse_ok("/jobs stop job-7").await,

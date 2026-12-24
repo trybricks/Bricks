@@ -176,16 +176,6 @@ export function HistoryChanges() {
                   {basename(selectedEntry.file.path)}
                 </span>
               </span>
-              {selectedEntry.record.changeset_id && (
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  className="shrink-0"
-                  onClick={() => ui.open('changeset', { changesetId: selectedEntry.record.changeset_id! })}
-                >
-                  {shortId(selectedEntry.record.changeset_id)}
-                </Button>
-              )}
             </header>
             <div className="p-2">
               {diffLoading ? (

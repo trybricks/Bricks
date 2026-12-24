@@ -14,7 +14,7 @@ import ClearView from '$lib/features/inspect/ClearView'
 import AgentProfilesView from '$lib/features/catalog/AgentProfilesView'
 import SkillsView from '$lib/features/catalog/SkillsView'
 import JobsView from '$lib/features/catalog/JobsView'
-import ChangesetView from '$lib/features/catalog/ChangesetView'
+import AgentDiffView from '$lib/features/catalog/AgentDiffView'
 import SessionView from '$lib/features/session-info/SessionView'
 import SessionsView from '$lib/features/session-info/SessionsView'
 import ToolsView from '$lib/features/session-info/ToolsView'
@@ -33,7 +33,7 @@ const VIEWS: Record<InspectorView, { title: string; component: ComponentType<Vie
   agents: { get title() { return t('common.agentProfiles') }, component: AgentProfilesView },
   skills: { get title() { return t('common.skills') }, component: SkillsView },
   jobs: { get title() { return t('common.backgroundJobs') }, component: JobsView },
-  changeset: { get title() { return t('common.isolatedChanges') }, component: ChangesetView },
+  agent_diff: { get title() { return t('catalog.subAgentDiff') }, component: AgentDiffView },
   session: { get title() { return t('common.session') }, component: SessionView },
   sessions: { get title() { return t('commands.resumeASession') }, component: SessionsView },
   tools: { get title() { return t('common.tools') }, component: ToolsView },

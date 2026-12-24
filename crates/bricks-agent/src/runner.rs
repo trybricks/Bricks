@@ -33,7 +33,9 @@ use context::{
 };
 pub use context::{apply_tool_result_budget, apply_tool_result_budget_with};
 pub(crate) use context::{compact_now, context_status, offered_tool_names, tool_definitions};
-pub(crate) use history::{clear_context, load_session_history, revise_context, save_session};
+pub(crate) use history::{
+    clear_context, interrupted_results, load_session_history, revise_context, save_session,
+};
 use history::{inject_pending, inject_pending_controls, push_message, repair_interrupted};
 use skills::{activate_user_skills, commit_skill_activation, is_skill_proposal};
 use stop_when::{
@@ -292,6 +294,45 @@ pub(crate) async fn run_prepared_controlled(
     controls: Option<Arc<crate::events::StreamControls>>,
     permissions: Arc<dyn bricks_tools::permissions::PermissionPolicy>,
 ) -> Result<AgentOutput> {
+    // When running via SDK `Agent::run` (no `ControllerManaged` marker and no
+    // caller-supplied `StreamControls`) with a sub-agent runtime attached,
+    // bind `main_controls` for the duration of the run so sub-agent reports
+    // reach this loop and keep it open until they finish.
+    let sdk_rt = (controls.is_none()
+        && agent
+            .extensions
+            .get::<crate::agents::ControllerManaged>()
+            .is_none()
+        && agent
+            .extensions
+            .get::<crate::agents::AgentIdentity>()
+            .is_none_or(|i| i.parent_id.is_none()))
+    .then(|| {
+        agent
+            .extensions
+            .get::<crate::agents::RuntimeHandle>()
+            .map(|h| Arc::clone(&h.0))
+    })
+    .flatten();
+    let controls = match (controls, &sdk_rt) {
+        (Some(c), _) => Some(c),
+        (None, Some(rt)) => {
+            let c = Arc::new(crate::events::StreamControls::new(cancel.clone()));
+            rt.set_main_controls(Some(Arc::clone(&c)));
+            Some(c)
+        }
+        (None, None) => None,
+    };
+    struct ClearSdkMainControls(Option<Arc<crate::agents::AgentRuntime>>);
+    impl Drop for ClearSdkMainControls {
+        fn drop(&mut self) {
+            if let Some(rt) = self.0.take() {
+                rt.set_main_controls(None);
+            }
+        }
+    }
+    let _clear_sdk_main = ClearSdkMainControls(sdk_rt);
+
     let mut capture = RunCaptureState::default();
     let result = run_loop(
         agent,
@@ -802,9 +843,9 @@ async fn run_loop(
         }
         None => {
             let run_id = agent.extensions.get::<RootRunHint>().map(|h| h.0.clone());
-            if !history::inject_job_updates(agent, run_id, Some(&event_tx)).await {
+            if !history::inject_woken_updates(agent, controls, run_id, Some(&event_tx)).await {
                 return Err(BricksError::InvalidInput(
-                    "no background job result is waiting to be delivered".into(),
+                    "no background job result or agent message is waiting to be delivered".into(),
                 ));
             }
         }
@@ -868,7 +909,6 @@ async fn run_loop(
             job_owner: Some(job_owner),
             agent_identity: Some(identity),
             parent_model: Some(parent_model),
-            live_children: Some(crate::agents::spawn::LiveChildren::default()),
             long_term_memory: Some(crate::memory_files::RunLongTermMemory(long_term.clone())),
             root_run_hint,
         };
@@ -1456,6 +1496,47 @@ async fn run_loop(
                     }
                 }
             }
+            if agent
+                .extensions
+                .get::<crate::agents::ControllerManaged>()
+                .is_none()
+                && agent
+                    .extensions
+                    .get::<crate::agents::AgentIdentity>()
+                    .is_none_or(|i| i.parent_id.is_none())
+                && let Some(rt) = agent.extensions.get::<crate::agents::RuntimeHandle>()
+                && rt.0.has_running_subagents()
+            {
+                send(
+                    agent,
+                    Some(&event_tx),
+                    AgentEvent::Status("Waiting for sub-agent(s) to finish...".into()),
+                )
+                .await;
+                let control_fut = async {
+                    match controls {
+                        Some(c) => loop {
+                            let n = c.notified();
+                            if c.has_pending_messages() {
+                                return;
+                            }
+                            n.await;
+                        },
+                        None => std::future::pending::<()>().await,
+                    }
+                };
+                tokio::select! {
+                    _ = cancel.cancelled() => {
+                        return Err(crate::BricksError::Cancelled);
+                    }
+                    _ = control_fut => {
+                        continue;
+                    }
+                    _ = rt.0.wait_subagent_change() => {
+                        continue;
+                    }
+                }
+            }
             if controls.is_some_and(|c| !c.finish_if_empty()) {
                 continue;
             }
@@ -1706,13 +1787,6 @@ async fn run_loop(
                 }
                 agent.raw_history.lock().push(Message::user_blocks(raw));
                 agent.messages.lock().push(Message::user_blocks(active));
-                // Sub-agents stop with the run's token; wait for their
-                // cleanup (shells, terminal state) rather than drop them.
-                crate::agents::spawn::settle_children(
-                    &agent.extensions,
-                    std::time::Duration::from_secs(10),
-                )
-                .await;
                 return Err(BricksError::Cancelled);
             }
 

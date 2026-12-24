@@ -125,7 +125,11 @@ export function timelineBlocks(
   }
 
   const isStandalone = (item: TimelineItem) =>
-    item.kind === 'run_end' || openedRun(item) !== undefined || (item.kind === 'notice' && item.separator === true)
+    item.kind === 'run_end' ||
+    item.kind === 'agent' ||
+    item.kind === 'agent_message' ||
+    openedRun(item) !== undefined ||
+    (item.kind === 'notice' && item.separator === true)
 
   // The steps of each run in the window, segmented around user items (initial or steered)
   // so steps performed after mid-run steering stay below the steered bubble, pre-steer

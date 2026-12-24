@@ -1,7 +1,6 @@
 ---
 name: browser
 description: Browser Steward sub-agent for operating Bricks' integrated web browser with execution permissions and a web-only toolset.
-model: inherit
 effort: inherit
 permissions: run
 tools:
@@ -10,7 +9,7 @@ tools:
     - Read
     - Messagent
     - mcp__*
-isolation: shared
+workspace: inherit
 memory: off
 ---
 

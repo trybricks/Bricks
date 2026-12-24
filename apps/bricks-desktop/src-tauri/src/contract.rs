@@ -431,7 +431,6 @@ pub struct ChangeRecord {
     pub session_id: String,
     pub run_id: Option<String>,
     pub agent_id: Option<String>,
-    pub changeset_id: Option<String>,
     pub tool: String,
     pub tool_call_id: String,
     #[ts(type = "number")]

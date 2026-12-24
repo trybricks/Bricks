@@ -955,8 +955,8 @@ class AppStore extends ObservableStore {
         nextConversations.set(conv.sessionId, conv)
         this.conversations = nextConversations
         const c = conv
-        Promise.all([ipc.sessionAgents(c.sessionId), ipc.sessionChangesets(c.sessionId)])
-          .then(([records, sets]) => c.hydrateAgents(records, sets))
+        ipc.sessionAgents(c.sessionId)
+          .then((records) => c.hydrateAgents(records))
           .catch(() => {})
       }
       this.upsertSession(projectId, opened.session)

@@ -74,10 +74,9 @@ fn applied(evs: &[Envelope]) -> Vec<Applied> {
                 tool_call_id,
                 files,
                 agent_id,
-                changeset_id,
                 ..
             } => {
-                assert!(agent_id.is_none() && changeset_id.is_none());
+                assert!(agent_id.is_none());
                 Some((
                     tool_call_id.clone(),
                     files

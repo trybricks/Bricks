@@ -156,7 +156,6 @@ messages! {
     LEAVES_THE_WORKSPACE_REFUSED: "`{path}` leaves the workspace: refused", "`{path}` sort de l'espace de travail : refusé";
     LINES_START_AT_1: "lines start at 1", "les lignes commencent à 1";
     LINE_IS_PAST_THE_END_OF: "line {line} is past the end of the file ({total} lines)", "ligne {line} au-delà de la fin du fichier ({total} lignes)";
-    MAXIMUM_SUB_AGENT_DEPTH: "Maximum sub-agent depth", "Profondeur maximale des sous-agents";
     MESSAGE_ATTACHMENTS: "message attachments", "pièces jointes des messages";
     MINIMAL: "minimal", "minimale";
     MODEL_IDENTIFIER: "model identifier", "identifiant du modèle";

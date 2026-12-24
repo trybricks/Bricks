@@ -9,7 +9,6 @@ import EmptyState from '$lib/layout/EmptyState'
 import { app, useApp } from '$lib/state/app'
 import { useConversation } from '$lib/state/conversation'
 import { useUi } from '$lib/state/ui'
-import { changesetIdsOf, changesetLinkLabel } from '$lib/features/catalog/changeset-links'
 import { conversationChanges, type FileView } from './conversation-changes'
 import FileChangeRow from './FileChangeRow'
 import { buildFileTree } from './tree'
@@ -149,9 +148,7 @@ export function ConversationChanges() {
           <div className="rounded-lg border border-border bg-card p-1">
             <BranchedMenu
               nodes={buildFileTree(group.files, (entry) => entry.path)}
-              renderFile={(entry, name) => {
-                const ids = changesetIdsOf(entry.operations)
-                return (
+              renderFile={(entry, name) => (
                   <FileChangeRow
                     name={name}
                     path={entry.path}
@@ -163,25 +160,8 @@ export function ConversationChanges() {
                     patches={patchesOf(entry)}
                     defaultExpanded={matchesFocusedFile(entry, focusedFilePath)}
                     expandSignal={focusSeq}
-                    actions={
-                      ids.length > 0 ? (
-                        <>
-                          {ids.map((id) => (
-                            <Button
-                              key={id}
-                              variant="ghost"
-                              size="xs"
-                              onClick={() => ui.open('changeset', { changesetId: id })}
-                            >
-                              {changesetLinkLabel(ids, id)}
-                            </Button>
-                          ))}
-                        </>
-                      ) : undefined
-                    }
                   />
-                )
-              }}
+                )}
             />
           </div>
         </section>

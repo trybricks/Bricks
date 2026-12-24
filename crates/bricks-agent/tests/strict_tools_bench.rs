@@ -577,10 +577,10 @@ async fn strict_tools_compliance_null_roundtrip_and_benchmark() {
     let msg_res = MessagentTool
         .execute(
             json!({
-                "action": "members",
+                "action": "read",
                 "to": null,
-                "content": null,
-                "reply_to": null,
+                "text": null,
+                "scope": null,
                 "all": null
             }),
             &ctx,
@@ -594,25 +594,15 @@ async fn strict_tools_compliance_null_roundtrip_and_benchmark() {
 
     // Agent / Managent payload null stripping check via parse_input / strip_null_fields
     let agent_stripped = strip_null_fields(&json!({
-        "prompt": null,
-        "description": null,
-        "profile": null,
-        "model": null,
-        "effort": null,
-        "fork": null,
-        "isolation": null,
         "missions": [{
-            "prompt": "Audit crate",
-            "description": null,
+            "task": "Audit crate",
+            "name": null,
             "profile": null,
-            "model": null,
-            "effort": null,
-            "fork": null,
-            "isolation": null
+            "workspace": null,
+            "effort": null
         }]
     }));
-    assert!(agent_stripped.get("prompt").is_none());
-    assert!(agent_stripped["missions"][0].get("fork").is_none());
+    assert!(agent_stripped["missions"][0].get("name").is_none());
 
     #[derive(serde::Deserialize)]
     #[allow(dead_code)]

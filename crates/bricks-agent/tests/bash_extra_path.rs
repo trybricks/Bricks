@@ -18,29 +18,7 @@ use serde_json::json;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
 use std::time::Duration;
-
-/// The scripted models; each waits for the sub-agents it was given.
-struct Follow(
-    Arc<ScriptedCatalog>,
-    Arc<common::follow::Waited>,
-    Arc<AtomicBool>,
-);
-
-impl ModelCatalog for Follow {
-    fn models(&self) -> Vec<ModelChoice> {
-        self.0.models()
-    }
-    fn build(&self, selection: &str, reasoning: Option<&str>) -> Result<Box<dyn Provider>, String> {
-        Ok(Box::new(common::follow::FollowHandles {
-            inner: self.0.build(selection, reasoning)?,
-            selection: selection.to_string(),
-            waited: Arc::clone(&self.1),
-            enabled: Arc::clone(&self.2),
-        }))
-    }
-}
 
 /// A project whose prompt is assembled for each request, with `[bash]
 /// extra_path`.
@@ -72,7 +50,63 @@ impl ProjectLoader for Loader {
     }
 }
 
-async fn run(extra_path: &Path, replies: Vec<Reply>) -> Vec<CompletionRequest> {
+async fn run_split(
+    extra_path: &Path,
+    parent_replies: Vec<Reply>,
+    child_replies: Vec<Reply>,
+    expect_agents: usize,
+) -> Vec<CompletionRequest> {
+    struct RoleProvider {
+        selection: String,
+        parent: Arc<Script>,
+        child: Arc<Script>,
+    }
+    #[async_trait::async_trait]
+    impl Provider for RoleProvider {
+        fn name(&self) -> &str {
+            "test"
+        }
+        fn context_window(&self, _: &str) -> u64 {
+            100_000
+        }
+        fn model_info(&self) -> Option<bricks_provider::ModelInfo> {
+            bricks_agent::control::scripted::ScriptedProvider::new(
+                &self.selection,
+                self.parent.clone(),
+            )
+            .model_info()
+        }
+        async fn complete(
+            &self,
+            req: CompletionRequest,
+        ) -> bricks_types::Result<bricks_provider::CompletionStream> {
+            let is_child = req
+                .instructions
+                .as_deref()
+                .is_some_and(|s| s.contains("You are a sub-agent"));
+            let script = if is_child {
+                self.child.clone()
+            } else {
+                self.parent.clone()
+            };
+            bricks_agent::control::scripted::ScriptedProvider::new(&self.selection, script)
+                .complete(req)
+                .await
+        }
+    }
+    struct RoleCatalog(Arc<Script>, Arc<Script>);
+    impl ModelCatalog for RoleCatalog {
+        fn models(&self) -> Vec<ModelChoice> {
+            ScriptedCatalog::new(&["a"], self.0.clone()).models()
+        }
+        fn build(&self, selection: &str, _: Option<&str>) -> Result<Box<dyn Provider>, String> {
+            Ok(Box::new(RoleProvider {
+                selection: selection.to_string(),
+                parent: self.0.clone(),
+                child: self.1.clone(),
+            }))
+        }
+    }
     let dir = tempfile::tempdir().unwrap();
     let wd = std::fs::canonicalize(dir.path()).unwrap();
     let profiles = wd.join(".bricks/agents");
@@ -82,16 +116,13 @@ async fn run(extra_path: &Path, replies: Vec<Reply>) -> Vec<CompletionRequest> {
         "---\nname: marker\ndescription: A marker profile.\n---\nInstructions.\n",
     )
     .unwrap();
-    let script = Script::new(replies);
+    let parent_script = Script::new(parent_replies);
+    let child_script = Script::new(child_replies);
     let mut bricks = BricksConfig::default();
     bricks.agent.model = Some("test/a".into());
     let mut cfg = EngineConfig::new(
         &wd,
-        Arc::new(Follow(
-            ScriptedCatalog::new(&["a"], script.clone()),
-            Arc::new(common::follow::Waited::default()),
-            Arc::new(AtomicBool::new(true)),
-        )),
+        Arc::new(RoleCatalog(parent_script.clone(), child_script.clone())),
         bricks,
         wd.join(".sessions"),
     );
@@ -117,18 +148,37 @@ async fn run(extra_path: &Path, replies: Vec<Reply>) -> Vec<CompletionRequest> {
         prompt: Prompt::text("go"),
     })
     .unwrap();
+    let mut finished_agents = 0usize;
+    let mut run_done = false;
     loop {
         let e = tokio::time::timeout(Duration::from_secs(30), events.next())
             .await
             .expect("an event")
             .expect("open");
-        if matches!(e.event, Event::RunFinished { .. }) {
+        match e.event {
+            Event::AgentState {
+                state: bricks_agent::agents::InstanceState::Idle,
+                ..
+            } => finished_agents += 1,
+            Event::RunFinished { .. } => run_done = true,
+            _ => {}
+        }
+        if run_done && finished_agents >= expect_agents {
             break;
         }
     }
-    let requests = script.requests().into_iter().map(|(_, r)| r).collect();
+    let mut requests: Vec<CompletionRequest> = parent_script
+        .requests()
+        .into_iter()
+        .map(|(_, r)| r)
+        .collect();
+    requests.extend(child_script.requests().into_iter().map(|(_, r)| r));
     ctl.close().await;
     requests
+}
+
+async fn run(extra_path: &Path, replies: Vec<Reply>) -> Vec<CompletionRequest> {
+    run_split(extra_path, replies, vec![], 0).await
 }
 
 fn fake(dir: &Path, name: &str, says: &str) {
@@ -168,18 +218,22 @@ async fn the_session_bash_has_the_extra_directory_and_no_detected_executables_li
 async fn a_sub_agent_has_the_extra_directory() {
     let extra = tempfile::tempdir().unwrap();
     fake(extra.path(), "bricks-fake-tool", "MARK-FAKE-TOOL");
-    let requests = run(
+    let requests = run_split(
         extra.path(),
         vec![
             Reply::tool(
                 "c1",
                 "Agent",
-                json!({"task": "Look.", "profile": "marker", "isolation": "shared"}),
+                json!({ "missions": [{"task": "Look.", "profile": "marker", "workspace": "inherit"}] }),
             ),
-            Reply::tool("c2", "Bash", json!({ "command": "bricks-fake-tool" })),
-            Reply::text("child result"),
+            Reply::text("started"),
             Reply::text("done"),
         ],
+        vec![
+            Reply::tool("c2", "Bash", json!({ "command": "bricks-fake-tool" })),
+            Reply::text("child result"),
+        ],
+        1,
     )
     .await;
     assert!(

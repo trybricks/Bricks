@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 
 /// Version of the event and command schema. Incremented on any change a
 /// consumer could notice; documented in `docs/cli.md`.
-pub const SCHEMA_VERSION: u32 = 12;
+pub const SCHEMA_VERSION: u32 = 13;
 
 /// Largest patch an edit event carries for one file. A longer one is cut and
 /// marked (`patch_truncated`).
@@ -203,9 +203,9 @@ pub enum Event {
         model: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         reasoning: Option<String>,
-        /// No message started this run: a background job ended after the last
-        /// one, and the model is resumed with its result
-        /// (`background_job_update`).
+        /// No message started this run: a background job ended or an agent
+        /// message arrived after the last one, and the model is resumed with
+        /// it (`background_job_update`, `agent_message`).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         woken: bool,
     },
@@ -293,17 +293,13 @@ pub enum Event {
     },
     /// A change was applied to the session's workspace: a tool call of the
     /// session agent or of a sub-agent working in that workspace
-    /// (`agent_id`) succeeded, or a ChangeSet was applied (`changeset_id`).
-    /// One event per change; `(agent_id, tool_call_id)` or `changeset_id`
-    /// identifies it.
+    /// (`agent_id`) succeeded, or a living workspace was applied.
     EditApplied {
         tool_call_id: String,
         tool: String,
         files: Vec<WrittenFile>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent_id: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        changeset_id: Option<String>,
     },
     MemoryRecalled {
         items: usize,
@@ -395,6 +391,14 @@ pub enum Event {
     BackgroundJobUpdate {
         text: String,
     },
+    /// A sub-agent report or Messagent message delivered to the model (or
+    /// waiting after a cancelled/failed run).
+    AgentMessage {
+        sender: String,
+        recipients: Vec<String>,
+        text: String,
+        report: bool,
+    },
     /// A background job failed after a cancelled or failed run: the model is
     /// not resumed, it gets the result with the next message.
     BackgroundJobFailed {
@@ -449,86 +453,32 @@ pub enum Event {
         notes: Vec<String>,
         elapsed_ms: u64,
     },
-    /// A sub-agent was created (`agent` gives its identity, profile,
-    /// model and reasoning as requested and applied, workspace).
+    /// A sub-agent was created.
     AgentSpawned {
-        agent: Box<crate::agents::SpawnInfo>,
+        name: String,
+        profile: String,
+        model: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
+        workspace: String,
+        task: String,
     },
-    /// A sub-agent changed state (`waiting_admission`, `starting`,
-    /// `running`, `cancelling`, then one terminal state).
+    /// A sub-agent changed state (`running`, `idle`, or `killed`) or its
+    /// unapplied changes flag changed.
     AgentState {
-        agent_id: String,
+        name: String,
         state: crate::agents::InstanceState,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        last_outcome: Option<crate::agents::LastOutcome>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         reason: Option<String>,
-        /// The execution of the identity this state belongs to: 1 at launch,
-        /// one more for each resume. A state of an older execution is stale.
-        #[serde(default = "crate::agents::spawn::first_execution")]
-        execution: u32,
+        #[serde(default)]
+        has_unapplied_changes: bool,
     },
-    /// A text delta streamed by a sub-agent.
-    AgentTextDelta {
-        agent_id: String,
-        text: String,
-    },
-    /// A reasoning delta streamed by a sub-agent.
-    AgentThinkingDelta {
-        agent_id: String,
-        text: String,
-    },
-    /// A sub-agent's streaming response failed mid-stream before any tool ran
-    /// and is being retried from the start.
-    AgentStreamRetry {
-        agent_id: String,
-        attempt: u32,
-        max: u32,
-        reason: String,
-        delay_ms: u64,
-    },
-    /// A sub-agent's tool call started.
-    AgentToolStarted {
-        agent_id: String,
-        tool_call_id: String,
+    /// One step streamed by a sub-agent.
+    AgentDelta {
         name: String,
-        input: serde_json::Value,
-    },
-    AgentToolFinished {
-        agent_id: String,
-        tool_call_id: String,
-        name: String,
-        is_error: bool,
-        duration_ms: u64,
-        /// See `tool_finished.executed`.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        executed: Option<bool>,
-        /// See `tool_finished.status`.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        status: Option<String>,
-        /// The tool's output, cut to [`MAX_SUBAGENT_OUTPUT_BYTES`]. Absent
-        /// for events written before the output was carried.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        output: Option<String>,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        output_truncated: bool,
-    },
-    /// The compact result of a sub-agent (its usage is its own: the run's
-    /// `usage` events do not include it).
-    AgentFinished {
-        result: Box<crate::agents::AgentResult>,
-    },
-    /// An isolated sub-agent's work, ready to inspect and apply.
-    ChangesReady {
-        changeset: Box<crate::agents::ChangeSet>,
-    },
-    /// A ChangeSet was applied, discarded, or hit a conflict (nothing
-    /// written on conflict).
-    ChangesUpdated {
-        changeset_id: String,
-        state: crate::agents::ChangeSetState,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        files: Vec<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        detail: Option<String>,
+        delta: AgentDeltaStep,
     },
     /// Usage of a root run: the session agent's own, its descendants' and
     /// the total, each response counted once. Published when the run ends
@@ -662,6 +612,7 @@ impl Event {
             Event::MessageDequeued { .. } => "message_dequeued",
             Event::MessageInjected { .. } => "message_injected",
             Event::BackgroundJobUpdate { .. } => "background_job_update",
+            Event::AgentMessage { .. } => "agent_message",
             Event::BackgroundJobFailed { .. } => "background_job_failed",
             Event::Notice { .. } => "notice",
             Event::RunFinished { .. } => "run_finished",
@@ -670,15 +621,8 @@ impl Event {
             Event::SearchResults { .. } => "search_results",
             Event::AgentSpawned { .. } => "agent_spawned",
             Event::AgentState { .. } => "agent_state",
-            Event::AgentTextDelta { .. } => "agent_text_delta",
-            Event::AgentThinkingDelta { .. } => "agent_thinking_delta",
-            Event::AgentStreamRetry { .. } => "agent_stream_retry",
-            Event::AgentToolStarted { .. } => "agent_tool_started",
-            Event::AgentToolFinished { .. } => "agent_tool_finished",
-            Event::AgentFinished { .. } => "agent_finished",
+            Event::AgentDelta { .. } => "agent_delta",
             Event::AgentProfiles { .. } => "agent_profiles",
-            Event::ChangesReady { .. } => "changes_ready",
-            Event::ChangesUpdated { .. } => "changes_updated",
             Event::RunUsage { .. } => "run_usage",
             Event::AgentControlResult { .. } => "agent_control_result",
             Event::JobStarted { .. } => "job_started",
@@ -701,10 +645,54 @@ impl Event {
             self,
             Event::TextDelta { .. }
                 | Event::ThinkingDelta { .. }
-                | Event::AgentTextDelta { .. }
-                | Event::AgentThinkingDelta { .. }
+                | Event::AgentDelta {
+                    delta: AgentDeltaStep::Text { .. } | AgentDeltaStep::Thinking { .. },
+                    ..
+                }
         )
     }
+}
+
+/// One streamed step inside [`Event::AgentDelta`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AgentDeltaStep {
+    /// `main` or another sub-agent wrote to it, and it reads the message now.
+    Message {
+        sender: String,
+        text: String,
+    },
+    Text {
+        text: String,
+    },
+    Thinking {
+        text: String,
+    },
+    ToolStarted {
+        tool_call_id: String,
+        name: String,
+        input: serde_json::Value,
+    },
+    ToolFinished {
+        tool_call_id: String,
+        name: String,
+        is_error: bool,
+        duration_ms: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        executed: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        output_truncated: bool,
+    },
+    StreamRetry {
+        attempt: u32,
+        max: u32,
+        reason: String,
+        delay_ms: u64,
+    },
 }
 
 /// A source holding project skills, for the trust request.
@@ -879,20 +867,35 @@ pub enum Command {
     },
     /// Read the profile files again; running sub-agents keep theirs.
     ReloadAgentProfiles,
-    /// Act on the session's sub-agents and ChangeSets (`list`, `status`,
-    /// `result`, `cancel`, `inspect_changes`, `apply_changes`,
-    /// `discard_changes`); answered by `agent_control_result`. A person's
-    /// command: the session's working tree is the destination of `apply`.
+    /// Act on the session's background jobs (`jobs`, `stop_job`); answered by
+    /// `agent_control_result`.
     AgentControl {
         action: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        agent_id: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        changeset_id: Option<String>,
-        /// For `jobs` (list the session's jobs) and `stop_job`.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         job_id: Option<String>,
     },
+    /// Send a direct message from the person to a named sub-agent (`text` <= 16 KiB).
+    /// Delivered with `TurnOrigin::User`: `main` is not told or resumed, and no report
+    /// is sent for a turn opened only by the person.
+    SendToAgent { name: String, text: String },
+    /// Pause a running sub-agent (`running` -> `idle (interrupted)`), keeping its context
+    /// and leaving its background jobs running.
+    StopAgent { name: String },
+    /// Kill a named sub-agent (or `"all"`), stopping its background jobs and saving any
+    /// unapplied changes as a patch.
+    KillAgent { name: String },
+    /// Show the unapplied diff of a sub-agent's living workspace (or saved patch).
+    DiffAgent { name: String },
+    /// Apply a sub-agent's unapplied changes to `main`'s folder (all or nothing).
+    ApplyAgent {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        verify_cmd: Option<String>,
+        #[serde(default)]
+        dry_run: bool,
+    },
+    /// Discard a sub-agent's unapplied changes.
+    DiscardAgent { name: String },
     /// List the skills (all candidates, 20 per page, filtered by `query`);
     /// answered by `skills`. Accepted at any time.
     ListSkills {
@@ -944,6 +947,12 @@ impl Command {
             Command::ListAgentProfiles { .. } => "list_agent_profiles",
             Command::ReloadAgentProfiles => "reload_agent_profiles",
             Command::AgentControl { .. } => "agent_control",
+            Command::SendToAgent { .. } => "send_to_agent",
+            Command::StopAgent { .. } => "stop_agent",
+            Command::KillAgent { .. } => "kill_agent",
+            Command::DiffAgent { .. } => "diff_agent",
+            Command::ApplyAgent { .. } => "apply_agent",
+            Command::DiscardAgent { .. } => "discard_agent",
             Command::ListSkills { .. } => "list_skills",
             Command::ReloadSkills => "reload_skills",
             Command::TrustProjectSkills { .. } => "trust_project_skills",
@@ -1007,7 +1016,7 @@ mod tests {
 
     #[test]
     fn the_schema_is_up_to_date_and_the_new_fields_are_only_written_when_set() {
-        assert_eq!(SCHEMA_VERSION, 12);
+        assert_eq!(SCHEMA_VERSION, 13);
         let mut w = written(false);
         let v = serde_json::to_value(&w).unwrap();
         assert!(
@@ -1040,16 +1049,16 @@ mod tests {
             },
         };
         let v = serde_json::to_value(&injected).unwrap();
-        assert_eq!(v["schema"], 12);
+        assert_eq!(v["schema"], 13);
         assert_eq!(v["type"], "message_injected");
         assert_eq!(v["id"], "msg_1");
         assert_eq!(v["text"], "steer");
         let back: Envelope = serde_json::from_value(v).unwrap();
         assert_eq!(back, injected);
 
-        // In v11, message_injected.id is mandatory.
+        // In v11+, message_injected.id is mandatory.
         let missing_id = serde_json::json!({
-            "schema": 12, "session_id": "s", "seq": 2, "at": 0,
+            "schema": 13, "session_id": "s", "seq": 2, "at": 0,
             "type": "message_injected", "text": "steer"
         });
         assert!(serde_json::from_value::<Envelope>(missing_id).is_err());

@@ -87,6 +87,9 @@ struct Live {
     running_label: Option<PendingLabel>,
     /// Builds the records of the runs (answer, commands, files).
     recorder: Recorder,
+    /// Root run IDs whose final descendant usage has already been recorded in
+    /// `usage_ledger`, preventing double counting.
+    recorded_descendant_runs: std::collections::HashSet<String>,
     /// The message that started the run in progress, if one did.
     running_tag: Option<String>,
 }
@@ -148,6 +151,7 @@ impl OpenSession {
                 expected: VecDeque::new(),
                 running_label: None,
                 recorder: Recorder::default(),
+                recorded_descendant_runs: std::collections::HashSet::new(),
                 running_tag: None,
             }),
             labels,
@@ -522,7 +526,6 @@ pub fn ingest(hub: &Arc<Hub>, entry: &Arc<OpenSession>, env: Envelope) {
                 tool,
                 files,
                 agent_id,
-                changeset_id,
             } if !files.is_empty() => {
                 // The `@` file index of the project is stale after a write.
                 crate::commands::files::invalidate(&entry.project_id);
@@ -532,13 +535,17 @@ pub fn ingest(hub: &Arc<Hub>, entry: &Arc<OpenSession>, env: Envelope) {
                     tool,
                     tool_call_id,
                     agent_id.as_deref(),
-                    changeset_id.as_deref(),
                     files,
                 ));
             }
             Event::Usage { turn, .. } => spent = Some((None, (**turn).clone())),
-            Event::AgentFinished { result } => {
-                spent = Some((Some(result.model.clone()), result.usage.clone()));
+            Event::RunUsage {
+                root_run_id,
+                descendants,
+                final_total: true,
+                ..
+            } if live.recorded_descendant_runs.insert(root_run_id.clone()) => {
+                spent = Some((None, (**descendants).clone()));
             }
             _ => {}
         }
@@ -717,7 +724,6 @@ fn journal_entry(
     tool: &str,
     tool_call_id: &str,
     agent_id: Option<&str>,
-    changeset_id: Option<&str>,
     files: &[WrittenFile],
 ) -> NewChange {
     let patches: Vec<StoredPatch> = files
@@ -738,7 +744,6 @@ fn journal_entry(
         session_id: env.session_id.clone(),
         run_id: env.run_id.clone(),
         agent_id: agent_id.map(String::from),
-        changeset_id: changeset_id.map(String::from),
         tool: tool.to_string(),
         tool_call_id: tool_call_id.to_string(),
         at: env.at,
@@ -851,6 +856,7 @@ mod tests {
             expected: VecDeque::new(),
             running_label: None,
             recorder: Recorder::default(),
+            recorded_descendant_runs: std::collections::HashSet::new(),
             running_tag: None,
         }
     }
@@ -897,5 +903,13 @@ mod tests {
         // A record id is `<project id>_<random>`: the project part never
         // contains an underscore.
         assert!(!crate::services::projects::project_id("/x").contains('_'));
+    }
+
+    #[test]
+    fn final_descendant_usage_is_tracked_once_per_root_run() {
+        let mut live = live_with(false);
+        assert!(live.recorded_descendant_runs.insert("run_1".into()));
+        assert!(!live.recorded_descendant_runs.insert("run_1".into()));
+        assert!(live.recorded_descendant_runs.insert("run_2".into()));
     }
 }

@@ -1,11 +1,10 @@
 ---
 name: general
 description: General-purpose sub-agent for coding, debugging, research, and multi-step execution.
-model: inherit
 effort: inherit
 permissions: inherit
 tools: inherit
-isolation: shared
+workspace: inherit
 ---
 
 # General

@@ -78,6 +78,14 @@ pub enum AgentEvent {
     BackgroundJobUpdate {
         text: String,
     },
+    /// A sub-agent report or Messagent message was delivered to the model as a
+    /// system note.
+    AgentMessage {
+        sender: String,
+        recipients: Vec<String>,
+        text: String,
+        report: bool,
+    },
     TurnComplete {
         turn: u32,
         stop_reason: StopReason,
@@ -285,6 +293,7 @@ impl AgentStream {
             inner.messages.push(QueuedMessage {
                 id: None,
                 text: message,
+                agent_message: None,
             });
         }
     }
@@ -370,13 +379,18 @@ impl std::fmt::Display for InjectRefusal {
 
 /// Messages waiting for the next model request, at most.
 pub const MAX_PENDING_MESSAGES: usize = 32;
-/// One injected message, at most (UTF-8 bytes).
-pub const MAX_INJECTED_BYTES: usize = 16 * 1024;
+/// One injected message, at most (UTF-8 bytes): leaves room for headers around
+/// a full 16 KiB Messagent message.
+pub const MAX_INJECTED_BYTES: usize = 16 * 1024 + 1024;
 
 #[derive(Debug, Clone)]
 pub(crate) struct QueuedMessage {
     pub(crate) id: Option<String>,
     pub(crate) text: String,
+    /// Present for a sub-agent report or Messagent message (delivered as a
+    /// `Role::System` note), paired with whether the UI already received it
+    /// while `main` stayed stopped.
+    pub(crate) agent_message: Option<(crate::agents::AgentMessage, bool)>,
 }
 
 #[derive(Default)]
@@ -402,11 +416,15 @@ impl StreamControls {
         }
     }
 
-    /// Queue a message for the next model request, or say why not. Checked
-    /// under the same lock as the end of the run, so an accepted message is
-    /// always read (the run continues for it) and a refused one never is.
-    pub(crate) fn try_inject(&self, message: String) -> std::result::Result<(), InjectRefusal> {
-        self.try_inject_inner(message, false).map(|_| ())
+    /// Queue a sub-agent report or Messagent message for the next model
+    /// request, or say why not.
+    pub(crate) fn try_inject_agent_message(
+        &self,
+        msg: crate::agents::AgentMessage,
+        announced: bool,
+    ) -> std::result::Result<(), InjectRefusal> {
+        self.try_inject_inner(msg.text.clone(), false, Some((msg, announced)))
+            .map(|_| ())
     }
 
     /// Queue a user steering message with a stable queue id so the UI can
@@ -415,7 +433,7 @@ impl StreamControls {
         &self,
         message: String,
     ) -> std::result::Result<String, InjectRefusal> {
-        self.try_inject_inner(message, true)
+        self.try_inject_inner(message, true, None)
             .map(|id| id.expect("user steering message always gets an id"))
     }
 
@@ -423,6 +441,7 @@ impl StreamControls {
         &self,
         message: String,
         assign_id: bool,
+        agent_message: Option<(crate::agents::AgentMessage, bool)>,
     ) -> std::result::Result<Option<String>, InjectRefusal> {
         if message.trim().is_empty() {
             return Err(InjectRefusal::Empty);
@@ -446,6 +465,7 @@ impl StreamControls {
         inner.messages.push(QueuedMessage {
             id: id.clone(),
             text: message,
+            agent_message,
         });
         self.notify.notify_waiters();
         Ok(id)
@@ -462,6 +482,7 @@ impl StreamControls {
     }
 
     /// Messages accepted and not read yet.
+    #[cfg(test)]
     pub(crate) fn pending_messages(&self) -> usize {
         self.inner.lock().messages.len()
     }

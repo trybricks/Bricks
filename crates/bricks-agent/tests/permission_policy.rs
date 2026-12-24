@@ -725,7 +725,7 @@ async fn a_sub_agent_does_not_ask_under_its_sessions_policy() {
             Reply::tool(
                 "c1",
                 "Agent",
-                json!({"task": "écrire un fichier", "isolation": "shared"}),
+                json!({ "missions": [{"task": "écrire un fichier", "workspace": "inherit"}] }),
             ),
             Reply::tool(
                 "cw1",
@@ -759,7 +759,7 @@ async fn a_sub_agent_is_refused_by_a_deny_of_its_session() {
             Reply::tool(
                 "c1",
                 "Agent",
-                json!({"task": "écrire un fichier", "isolation": "shared"}),
+                json!({ "missions": [{"task": "écrire un fichier", "workspace": "inherit"}] }),
             ),
             Reply::tool(
                 "cw1",

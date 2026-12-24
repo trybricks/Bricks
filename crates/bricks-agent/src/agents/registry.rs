@@ -392,14 +392,11 @@ impl ProfileRegistry {
             match &slot.entry {
                 Entry::Valid(p) => {
                     let mut attrs = vec![
-                        format!("isolation: {}", p.isolation.as_str()),
+                        format!("workspace: {}", p.workspace.as_str()),
                         format!("tools: {}", p.tools.summary()),
                     ];
                     if p.permissions != super::profile::ProfilePermissions::Inherit {
                         attrs.push(format!("permissions: {}", p.permissions.as_str()));
-                    }
-                    if p.model != super::profile::ModelPref::Inherit {
-                        attrs.push(format!("model: {}", p.model.label()));
                     }
                     if let Some(effort) = p.requested_effort() {
                         attrs.push(format!("effort: {effort}"));
@@ -539,9 +536,7 @@ impl ProfileCatalog {
 
 #[cfg(test)]
 mod tests {
-    use super::super::profile::{
-        Isolation, MemoryAccess, ModelPref, ProfilePermissions, ToolPolicy,
-    };
+    use super::super::profile::{MemoryAccess, ProfilePermissions, ToolPolicy, WorkspaceMode};
     use super::*;
 
     fn profile(name: &str, desc: &str) -> String {
@@ -556,25 +551,24 @@ mod tests {
         assert_eq!(names, vec!["browser", "explore", "general"]);
 
         let general = reg.get("general").unwrap();
-        assert_eq!(general.model, ModelPref::Inherit);
         assert_eq!(general.permissions, ProfilePermissions::Inherit);
         assert_eq!(general.tools, ToolPolicy::Inherit);
-        assert_eq!(general.isolation, Isolation::Shared);
+        assert_eq!(general.workspace, WorkspaceMode::Inherit);
         assert!(general.allows_tool("Bash"));
         assert!(general.allows_tool("Write"));
         assert!(general.allows_tool("Edit"));
-        assert!(general.allows_tool("Agent"));
+        assert!(general.allows_tool("Messagent"));
 
         let explore = reg.get("explore").unwrap();
-        assert_eq!(explore.model, ModelPref::Inherit);
         assert_eq!(explore.permissions, ProfilePermissions::Inherit);
-        assert_eq!(explore.isolation, Isolation::Shared);
-        // Bash, PowerShell, Job, and read-only tools MUST be allowed in explore.
+        assert_eq!(explore.workspace, WorkspaceMode::Inherit);
+        // Bash, PowerShell, Job, Messagent, and read-only tools MUST be allowed in explore.
         assert!(explore.allows_tool("Bash"));
         assert!(explore.allows_tool("PowerShell"));
         assert!(explore.allows_tool("Job"));
         assert!(explore.allows_tool("Read"));
         assert!(explore.allows_tool("CodeStats"));
+        assert!(explore.allows_tool("Messagent"));
         assert_eq!(explore.memory, Some(MemoryAccess::ReadOnly));
         // Mutating and delegation tools MUST be denied in explore.
         for denied in [
@@ -584,17 +578,15 @@ mod tests {
             "DocBuild",
             "Agent",
             "Managent",
-            "Messagent",
         ] {
             assert!(!explore.allows_tool(denied), "explore must deny `{denied}`");
         }
 
         let browser = reg.get("browser").unwrap();
-        assert_eq!(browser.model, ModelPref::Inherit);
         assert_eq!(browser.effort.as_deref(), Some("inherit"));
         assert_eq!(browser.requested_effort(), None);
         assert_eq!(browser.permissions, ProfilePermissions::Run);
-        assert_eq!(browser.isolation, Isolation::Shared);
+        assert_eq!(browser.workspace, WorkspaceMode::Inherit);
         assert_eq!(browser.memory, Some(MemoryAccess::Off));
         for allowed in ["Browser", "Read", "Messagent", "mcp__demo__read"] {
             assert!(
@@ -741,7 +733,7 @@ mod tests {
         std::fs::create_dir_all(&proj).unwrap();
         std::fs::write(
             proj.join("reviewer.md"),
-            "---\nname: reviewer\ndescription: Reviews code.\nisolation: worktree\npermissions: read_only\neffort: high\n---\nReview carefully.\n",
+            "---\nname: reviewer\ndescription: Reviews code.\nworkspace: share\npermissions: read_only\neffort: high\n---\nReview carefully.\n",
         )
         .unwrap();
 
@@ -756,7 +748,7 @@ mod tests {
             text.contains("`reviewer` (project): Reviews code."),
             "{text}"
         );
-        assert!(text.contains("isolation: worktree"), "{text}");
+        assert!(text.contains("workspace: share"), "{text}");
         assert!(text.contains("permissions: read_only"), "{text}");
         assert!(text.contains("effort: high"), "{text}");
         assert!(!text.contains("Invalid profiles"), "{text}");

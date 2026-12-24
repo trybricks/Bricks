@@ -663,3 +663,31 @@ Nothing is converted, and no alias is kept: choose the default for new conversat
 2. Replace `permissions: execute` with `permissions: run` in your sub-agent profiles. The old value is refused.
 3. In each custom tool, implement `is_read_only` when the call has no side effect, and remove `permission_level` and `permission = "..."`.
 4. Rename the builder call and the types above, and read `is_read_only` instead of `level` in consumers of the JSONL events.
+
+---
+
+## Concord: sub-agent system redesign (protocol schema 13)
+
+Concord turns every sub-agent into a persistent conversation with three states (`running`, `idle` with `last_outcome`, and `killed`), automatic wake-on-message, non-destructive Stop semantics, and living `share` git worktrees. There is no backward compatibility: removed parameters, actions, profile fields, settings, and events are refused or replaced directly.
+
+### Tool changes
+
+| Tool | Removed | Replacement |
+|---|---|---|
+| `Agent` | `prompt`, `description`, `model`, `fork`, `context`, `background`, `isolation`, `fail_fast`, `system_prompt` | `missions` only, a list of 1 to 16 even for one. Each has a `task` and optional `name`, `profile`, `workspace` (`inherit` or `share`) and `effort`. Sub-agents always inherit `main`'s model at launch and start from a fresh context. |
+| `Messagent` | `members` action, `reply_to`, `content`, and the `MAX_CHAIN` exchange limit | `send` (`to`, `text` up to 16 KiB) and `read` (`scope`, `all`). `read` always starts with the team member and state line. |
+| `Managent` | `status`, `result`, `wait`, `resume`, `cancel`, `inspect_changes`, `check_changes`, `rebase_changes`, `apply_changes`, `discard_changes`, and fields `agent_id`, `agent_ids`, `mode`, `timeout_secs`, `prompt`, `changeset_id` | `list`, `inspect` (`name`), `stop` (`name`), `kill` (`name` or `all: true`), `diff` (`name`), `apply` (`name`, optional `verify_cmd`, optional `dry_run`), `discard` (`name`). |
+| `browser_use` | `model`, `return_screenshot` | Returns immediately with the `browser` sub-agent name; its report resumes `main` asynchronously. Use `Browser` `screenshot` for screenshot images. |
+
+### Profile and settings changes
+
+* **Profiles:** Remove `model` and rename `isolation` (`shared` / `worktree`) to `workspace` (`inherit` / `share`). The built-in `explore` profile keeps `Messagent` and `Bash`. A new built-in `browser` profile backs `browser_use`.
+* **`[agents]` settings:** Removed `auto_model`, `reasoning_aliases`, `max_context_chars`, `max_depth`, `background_drain_secs`, `background_drain_ms`, and `admission_timeout_ms` (and removed `default_isolation` from docs). Kept: `enabled`, `max_concurrent`, `max_queued`, `admission_timeout_secs` (default `3600`), `summary_chars`, `skills_max_bytes`, and `subagent_memory_write`.
+
+### Engine and protocol changes
+
+* **Engine removals:** Removed the blocking launch (`spawn`, `Spawned::Results`, `fail_fast`), `ActivityLease`, `wait_many`, `begin_resume`, public ChangeSet types, `truncate_fork_history`, `agents/admission.rs`, `WaitingAdmission`, `cancel_root`, and `stop_ephemeral_owned_by`.
+* **Stop semantics:** Stop on `main` never stops sub-agents or background jobs (including commands that auto-backgrounded after `wait_ms`). Stop on a sub-agent pauses it as `idle` (`interrupted`) and keeps its background jobs. Kill stops its background jobs and saves unapplied changes as a patch.
+* **Names:** Explicit or generated sub-agent names (`explore-1`, `auth-tests`) replace `sub_0000` everywhere and are never reused in a session.
+* **Protocol schema 13:** Replaced the old sub-agent work events (`agent_text_delta`, `agent_thinking_delta`, `agent_stream_retry`, `agent_tool_started`, `agent_tool_finished`, `agent_finished`) and ChangeSet events (`changes_ready`, `changes_updated`) with `agent_spawned`, `agent_state`, `agent_delta`, and `agent_message`. Replaced the sub-agent actions of `agent_control` with `send_to_agent`, `stop_agent`, `kill_agent`, `diff_agent`, `apply_agent`, and `discard_agent`; `agent_control` keeps `jobs` and `stop_job` only.
+* **Desktop UI:** Replaced `ChangesetView` with `AgentDiffView`, added a direct composer and Stop button in `AgentBranch`, added Roster menu actions with Kill confirmation for unapplied changes, and updated the running count to include running sub-agents.

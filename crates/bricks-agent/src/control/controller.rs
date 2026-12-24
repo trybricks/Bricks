@@ -691,17 +691,38 @@ fn build_agent(
         b = b.skills(access);
     }
     let agent = Arc::new(b.build().map_err(|e| e.to_string())?);
+    agent.extensions.insert(crate::agents::ControllerManaged);
     agent.extensions.insert(crate::agents::AgentIdentity {
         agent_id: format!("main_{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
         parent_id: None,
         root_run_id: String::new(),
     });
-    let weak = Arc::downgrade(&agent);
-    agent
-        .extensions
-        .insert(crate::agents::ParentHistory(Arc::new(move || {
-            weak.upgrade().map(|a| a.messages()).unwrap_or_default()
-        })));
+    if let Some(sp) = &spawner {
+        sp.ensure_waker();
+        sp.set_session_context(
+            agent.working_dir().to_path_buf(),
+            Arc::clone(&agent.permission_policy),
+            agent.mcp_manager(),
+            agent
+                .extensions
+                .get::<bricks_tools::web_runtime::WebRuntime>()
+                .map(|w| (*w).clone()),
+            agent
+                .extensions
+                .get::<crate::agents::SubAgentSink>()
+                .map(|s| (*s).clone()),
+            agent
+                .extensions
+                .get::<bricks_tools::jobs::JobsHandle>()
+                .map(|j| (*j).clone()),
+            agent
+                .extensions
+                .get::<bricks_tools::shell::ShellConfig>()
+                .map(|c| (*c).clone()),
+            agent.skill_session().map(|s| s.access.clone()),
+            agent.long_term_memory(),
+        );
+    }
     Ok((agent, spawner))
 }
 
@@ -950,7 +971,7 @@ impl Controller {
             closed: AtomicBool::new(false),
         });
         if let Some(sp) = &spawner {
-            install_session_sink(&queue, sp.runtime());
+            install_session_sink(&queue, sp.runtime(), Arc::downgrade(&inner));
         }
         install_job_sink(&queue, &inner.agent.read(), Arc::downgrade(&inner));
         install_plan_sink(&queue, &inner.agent.read());
@@ -1122,17 +1143,14 @@ impl Controller {
         let revision = cell.set_saved(policy.clone(), |policy, revision| {
             crate::permission::save_session_policy(&dir, policy, revision)
         })?;
-        // Launching sub-agents became stricter: the running ones, launched
-        // under the looser rule, stop; their work, partial results and
-        // ChangeSets are kept.
+        // Launching sub-agents became stricter: pause the running ones
+        // (they transition to `idle (interrupted)`, keeping their context
+        // and background jobs).
         if policy.effect(&launch).0 > before
             && let Some(sp) = self.inner.spawner.read().clone()
         {
-            let rt = sp.runtime();
-            for r in rt.pending(None) {
-                rt.mark_stopped(&r.info.agent_id);
-                rt.cancel(&r.info.agent_id);
-            }
+            sp.runtime()
+                .stop_all_running(Some("permission policy became stricter".into()));
         }
         self.inner
             .queue
@@ -1265,110 +1283,144 @@ impl Controller {
         Err(reason)
     }
 
-    /// A person's action on the session's sub-agents (the frontend's
-    /// equivalent of `Managent`; the session's tree is the destination
-    /// of `apply_changes`).
-    async fn agent_control(
+    /// Handle a `send_to_agent` command: deliver a direct message from the
+    /// person with `TurnOrigin::User` (no report, never resumes `main`).
+    async fn send_to_agent(
         &self,
         sp: &Arc<crate::agents::AgentSpawner>,
-        action: &str,
-        agent_id: Option<String>,
-        changeset_id: Option<String>,
+        name: String,
+        text: String,
+    ) -> (bool, String) {
+        let msg = crate::agents::AgentMessage {
+            sender: "user".into(),
+            recipients: vec![name.clone()],
+            text: text.clone(),
+            report: false,
+        };
+        match sp
+            .wake_with_message(&name, msg, crate::agents::TurnOrigin::User)
+            .await
+        {
+            Ok(()) => {
+                self.inner
+                    .queue
+                    .push(
+                        None,
+                        Event::AgentMessage {
+                            sender: "user".into(),
+                            recipients: vec![name.clone()],
+                            text,
+                            report: false,
+                        },
+                        None,
+                    )
+                    .await;
+                (true, format!("sent to {name}"))
+            }
+            Err(e) => (false, e),
+        }
+    }
+
+    async fn stop_agent(
+        &self,
+        sp: &Arc<crate::agents::AgentSpawner>,
+        name: &str,
+    ) -> (bool, String) {
+        match sp.runtime().stop(name, Some("stopped".into())) {
+            crate::agents::runtime::StopResult::Stopping => {
+                (true, format!("stop requested for {name}"))
+            }
+            crate::agents::runtime::StopResult::AlreadyIdle => {
+                (true, format!("{name} is already idle"))
+            }
+            crate::agents::runtime::StopResult::Killed => (false, format!("{name} is killed")),
+            crate::agents::runtime::StopResult::NotFound => (false, "unknown sub-agent".into()),
+        }
+    }
+
+    async fn kill_agent(
+        &self,
+        sp: &Arc<crate::agents::AgentSpawner>,
+        name: &str,
+    ) -> (bool, String) {
+        if name == "all" {
+            let killed = sp.runtime().kill_all().await;
+            return (
+                true,
+                if killed.is_empty() {
+                    "no active sub-agent to kill".into()
+                } else {
+                    format!("killed: {}", killed.join(", "))
+                },
+            );
+        }
+        match sp.runtime().kill(name).await {
+            crate::agents::runtime::KillResult::Killed { .. } => (true, format!("{name} killed")),
+            crate::agents::runtime::KillResult::AlreadyKilled => {
+                (true, format!("{name} is already killed"))
+            }
+            crate::agents::runtime::KillResult::NotFound => (false, "unknown sub-agent".into()),
+        }
+    }
+
+    async fn diff_agent(
+        &self,
+        sp: &Arc<crate::agents::AgentSpawner>,
+        name: &str,
+    ) -> (bool, String) {
+        match sp.runtime().workspaces.diff(name, 200_000).await {
+            Ok(d) => (
+                true,
+                if d.truncated {
+                    format!("{}\n[shortened]", d.patch)
+                } else {
+                    d.patch
+                },
+            ),
+            Err(e) => (false, e.to_string()),
+        }
+    }
+
+    async fn apply_agent(
+        &self,
+        sp: &Arc<crate::agents::AgentSpawner>,
+        name: &str,
+        verify_cmd: Option<String>,
+        dry_run: bool,
     ) -> (bool, String) {
         let rt = sp.runtime();
         let wd = self.agent().working_dir().to_path_buf();
-        let rec = |id: &Option<String>| id.as_deref().and_then(|i| rt.record(i));
-        match action {
-            "list" => {
-                let recs = rt.records();
-                if recs.is_empty() {
-                    return (true, "No sub-agent in this session.".into());
-                }
-                (
-                    true,
-                    recs.iter()
-                        .map(|r| crate::agents::tool::render_record_with_runtime(r, rt))
-                        .collect::<Vec<_>>()
-                        .join("\n"),
-                )
-            }
-            "status" => match rec(&agent_id) {
-                Some(r) => (
-                    true,
-                    crate::agents::tool::render_record_with_runtime(&r, rt),
-                ),
-                None => (false, "unknown sub-agent".into()),
-            },
-            "result" => match rec(&agent_id) {
-                Some(r) => match &r.result {
-                    Some(res) => (true, crate::agents::render_result(res)),
-                    None => (true, format!("no result yet ({})", r.state.as_str())),
-                },
-                None => (false, "unknown sub-agent".into()),
-            },
-            "cancel" => match rec(&agent_id) {
-                Some(r) => {
-                    rt.mark_stopped(&r.info.agent_id);
-                    let n = rt.cancel(&r.info.agent_id);
-                    (true, format!("cancellation requested ({n} running)"))
-                }
-                None => (false, "unknown sub-agent".into()),
-            },
-            "inspect_changes" | "apply_changes" | "discard_changes" => {
-                let cs = changeset_id.or_else(|| {
-                    agent_id
-                        .as_deref()
-                        .and_then(|a| rt.workspaces.changeset_of(a))
-                        .map(|c| c.id)
-                });
-                let Some(cs) = cs else {
-                    return (false, "no ChangeSet given or found".into());
-                };
-                match action {
-                    "inspect_changes" => match rt.workspaces.patch_text(&cs, 200_000) {
-                        Ok((p, cut)) => (true, if cut { format!("{p}\n[shortened]") } else { p }),
-                        Err(e) => (false, e.to_string()),
-                    },
-                    "apply_changes" => match rt.workspaces.apply(&cs, &wd).await {
-                        Ok(done) => {
-                            let files: Vec<String> =
-                                done.files.iter().map(|f| f.path.clone()).collect();
-                            rt.changeset_applied(&done);
-                            (true, format!("applied: {}", files.join(", ")))
-                        }
-                        Err(e) => {
-                            if let crate::agents::workspace::WsError::Conflict { files, detail } =
-                                &e
-                            {
-                                rt.emit(AgentEvent::SubAgent(
-                                    crate::agents::SubAgentEvent::ChangesUpdated {
-                                        changeset_id: cs.clone(),
-                                        state: crate::agents::ChangeSetState::Conflict,
-                                        files: files.clone(),
-                                        detail: Some(detail.clone()),
-                                    },
-                                ));
-                            }
-                            (false, e.to_string())
-                        }
-                    },
-                    _ => match rt.workspaces.discard(&cs).await {
-                        Ok(_) => {
-                            rt.emit(AgentEvent::SubAgent(
-                                crate::agents::SubAgentEvent::ChangesUpdated {
-                                    changeset_id: cs.clone(),
-                                    state: crate::agents::ChangeSetState::Discarded,
-                                    files: Vec::new(),
-                                    detail: None,
-                                },
-                            ));
-                            (true, "discarded".into())
-                        }
-                        Err(e) => (false, e.to_string()),
-                    },
+        match rt
+            .workspaces
+            .apply(name, &wd, verify_cmd.as_deref(), dry_run)
+            .await
+        {
+            Ok(done) => {
+                let files: Vec<String> = done.files.iter().map(|f| f.path.clone()).collect();
+                if dry_run {
+                    (true, format!("dry run ok: {}", files.join(", ")))
+                } else {
+                    rt.workspace_applied(&done);
+                    rt.emit_state(name);
+                    (true, format!("applied: {}", files.join(", ")))
                 }
             }
-            other => (false, format!("unknown action `{other}`")),
+            Err(e) => (false, e.to_string()),
+        }
+    }
+
+    async fn discard_agent(
+        &self,
+        sp: &Arc<crate::agents::AgentSpawner>,
+        name: &str,
+    ) -> (bool, String) {
+        let rt = sp.runtime();
+        match rt.workspaces.discard(name).await {
+            Ok(_) => {
+                rt.emit_state(name);
+                (true, "discarded".into())
+            }
+            Err(e) => (false, e.to_string()),
         }
     }
 
@@ -1644,17 +1696,6 @@ impl Controller {
                     t.cancel();
                     return Ok(());
                 }
-                // Idle, with background sub-agents still running: stop them.
-                let sp = self.inner.spawner.read().clone();
-                if let Some(sp) = sp {
-                    let pending = sp.runtime().pending(None);
-                    if !pending.is_empty() {
-                        for r in pending {
-                            sp.runtime().cancel(&r.info.agent_id);
-                        }
-                        return Ok(());
-                    }
-                }
                 self.reject(&cmd, "nothing to cancel".into())
             }
             Command::ListAgentProfiles { ref query, page } => {
@@ -1664,35 +1705,157 @@ impl Controller {
             }
             Command::AgentControl {
                 ref action,
-                ref agent_id,
-                ref changeset_id,
                 ref job_id,
             } => {
-                if action == "jobs" || action == "stop_job" {
-                    let this = self.clone();
-                    let (action, job_id) = (action.clone(), job_id.clone());
-                    tokio::spawn(async move {
-                        let (ok, text) = this.job_control(&action, job_id).await;
-                        let ev = Event::AgentControlResult { action, ok, text };
-                        this.inner.queue.push(None, ev, None).await;
-                    });
-                    return Ok(());
+                if action != "jobs" && action != "stop_job" {
+                    return self.reject(
+                        &cmd,
+                        format!(
+                            "unknown job action `{action}` (expected `jobs` or `stop_job`; use dedicated agent commands for sub-agents)"
+                        ),
+                    );
                 }
-                let sp = self.inner.spawner.read().clone();
-                let Some(sp) = sp else {
+                let this = self.clone();
+                let (action, job_id) = (action.clone(), job_id.clone());
+                tokio::spawn(async move {
+                    let (ok, text) = this.job_control(&action, job_id).await;
+                    let ev = Event::AgentControlResult { action, ok, text };
+                    this.inner.queue.push(None, ev, None).await;
+                });
+                Ok(())
+            }
+            Command::SendToAgent { ref name, ref text } => {
+                if text.trim().is_empty() {
+                    return self.reject(&cmd, "the message is empty".into());
+                }
+                if text.len() > crate::agents::messagent::MAX_TEXT_BYTES {
+                    return self.reject(
+                        &cmd,
+                        format!(
+                            "the message is over {} bytes",
+                            crate::agents::messagent::MAX_TEXT_BYTES
+                        ),
+                    );
+                }
+                let Some(sp) = self.inner.spawner.read().clone() else {
                     return self.reject(
                         &cmd,
                         "sub-agents are disabled ([agents] enabled = false)".into(),
                     );
                 };
                 let this = self.clone();
-                let (action, agent_id, changeset_id) =
-                    (action.clone(), agent_id.clone(), changeset_id.clone());
+                let (name, text) = (name.clone(), text.clone());
                 tokio::spawn(async move {
-                    let (ok, text) = this
-                        .agent_control(&sp, &action, agent_id, changeset_id)
-                        .await;
-                    let ev = Event::AgentControlResult { action, ok, text };
+                    let (ok, text) = this.send_to_agent(&sp, name, text).await;
+                    let ev = Event::AgentControlResult {
+                        action: "send_to_agent".into(),
+                        ok,
+                        text,
+                    };
+                    this.inner.queue.push(None, ev, None).await;
+                });
+                Ok(())
+            }
+            Command::StopAgent { ref name } => {
+                let Some(sp) = self.inner.spawner.read().clone() else {
+                    return self.reject(
+                        &cmd,
+                        "sub-agents are disabled ([agents] enabled = false)".into(),
+                    );
+                };
+                let this = self.clone();
+                let name = name.clone();
+                tokio::spawn(async move {
+                    let (ok, text) = this.stop_agent(&sp, &name).await;
+                    let ev = Event::AgentControlResult {
+                        action: "stop_agent".into(),
+                        ok,
+                        text,
+                    };
+                    this.inner.queue.push(None, ev, None).await;
+                });
+                Ok(())
+            }
+            Command::KillAgent { ref name } => {
+                let Some(sp) = self.inner.spawner.read().clone() else {
+                    return self.reject(
+                        &cmd,
+                        "sub-agents are disabled ([agents] enabled = false)".into(),
+                    );
+                };
+                let this = self.clone();
+                let name = name.clone();
+                tokio::spawn(async move {
+                    let (ok, text) = this.kill_agent(&sp, &name).await;
+                    let ev = Event::AgentControlResult {
+                        action: "kill_agent".into(),
+                        ok,
+                        text,
+                    };
+                    this.inner.queue.push(None, ev, None).await;
+                });
+                Ok(())
+            }
+            Command::DiffAgent { ref name } => {
+                let Some(sp) = self.inner.spawner.read().clone() else {
+                    return self.reject(
+                        &cmd,
+                        "sub-agents are disabled ([agents] enabled = false)".into(),
+                    );
+                };
+                let this = self.clone();
+                let name = name.clone();
+                tokio::spawn(async move {
+                    let (ok, text) = this.diff_agent(&sp, &name).await;
+                    let ev = Event::AgentControlResult {
+                        action: "diff_agent".into(),
+                        ok,
+                        text,
+                    };
+                    this.inner.queue.push(None, ev, None).await;
+                });
+                Ok(())
+            }
+            Command::ApplyAgent {
+                ref name,
+                ref verify_cmd,
+                dry_run,
+            } => {
+                let Some(sp) = self.inner.spawner.read().clone() else {
+                    return self.reject(
+                        &cmd,
+                        "sub-agents are disabled ([agents] enabled = false)".into(),
+                    );
+                };
+                let this = self.clone();
+                let (name, verify_cmd) = (name.clone(), verify_cmd.clone());
+                tokio::spawn(async move {
+                    let (ok, text) = this.apply_agent(&sp, &name, verify_cmd, dry_run).await;
+                    let ev = Event::AgentControlResult {
+                        action: "apply_agent".into(),
+                        ok,
+                        text,
+                    };
+                    this.inner.queue.push(None, ev, None).await;
+                });
+                Ok(())
+            }
+            Command::DiscardAgent { ref name } => {
+                let Some(sp) = self.inner.spawner.read().clone() else {
+                    return self.reject(
+                        &cmd,
+                        "sub-agents are disabled ([agents] enabled = false)".into(),
+                    );
+                };
+                let this = self.clone();
+                let name = name.clone();
+                tokio::spawn(async move {
+                    let (ok, text) = this.discard_agent(&sp, &name).await;
+                    let ev = Event::AgentControlResult {
+                        action: "discard_agent".into(),
+                        ok,
+                        text,
+                    };
                     this.inner.queue.push(None, ev, None).await;
                 });
                 Ok(())
@@ -2198,7 +2361,7 @@ impl Controller {
                 .await;
         }
         if let Some(sp) = &spawner {
-            install_session_sink(&self.inner.queue, sp.runtime());
+            install_session_sink(&self.inner.queue, sp.runtime(), Arc::downgrade(&self.inner));
         }
         install_job_sink(&self.inner.queue, &agent, Arc::downgrade(&self.inner));
         install_plan_sink(&self.inner.queue, &agent);
@@ -2328,12 +2491,19 @@ impl Controller {
         self.inner.broker.begin_run(tx.clone(), token.clone());
         self.inner.ask.begin_run(tx.clone(), token.clone());
         let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+        let spawner_rt = self
+            .inner
+            .spawner
+            .read()
+            .as_ref()
+            .map(|s| Arc::clone(s.runtime()));
         let translator = tokio::spawn(translate(
             rx,
             done_rx,
             q.clone(),
             run_id.clone(),
             agent.clone(),
+            spawner_rt,
             token.clone(),
         ));
         agent
@@ -2438,13 +2608,11 @@ impl Controller {
         // (a consumer that stops there still gets it): partial while
         // background sub-agents still run, final again when the last ends.
         let sp = self.inner.spawner.read().clone();
-        if let (Some(sp), Some(id)) = (sp, agent.extensions.get::<crate::agents::AgentIdentity>()) {
-            if matches!(&result, Err(BricksError::Cancelled)) {
-                sp.runtime().cancel_root(&id.root_run_id);
-            }
-            if let AgentEvent::SubAgent(ev) = sp.runtime().root_finished(&id.root_run_id) {
-                q.push(rid, sub_agent_event(ev), Some(&token)).await;
-            }
+        if let (Some(sp), Some(id)) = (sp, agent.extensions.get::<crate::agents::AgentIdentity>())
+            && let AgentEvent::SubAgent(ev) = sp.runtime().root_finished(&id.root_run_id)
+            && let Some((ev_rid, ev)) = sub_agent_event(ev, Some(sp.runtime())).await
+        {
+            q.push(ev_rid.as_deref().or(rid), ev, Some(&token)).await;
         }
         let succeeded = matches!(
             &finished,
@@ -2453,24 +2621,9 @@ impl Controller {
                 ..
             }
         );
-        let cancelled = matches!(
-            &finished,
-            Event::RunFinished {
-                outcome: RunOutcome::Cancelled,
-                ..
-            }
-        );
         self.inner
             .last_run_succeeded
             .store(succeeded, Ordering::SeqCst);
-        if cancelled
-            && let (Some(jobs), Some(identity)) = (
-                agent.extensions.get::<bricks_tools::jobs::JobsHandle>(),
-                agent.extensions.get::<crate::agents::AgentIdentity>(),
-            )
-        {
-            jobs.0.stop_ephemeral_owned_by(&identity.agent_id).await;
-        }
         q.push(rid, finished, Some(&token)).await;
         {
             let mut m = self.inner.meta.lock();
@@ -2522,6 +2675,17 @@ impl Controller {
         }
     }
 
+    /// Kill all sub-agents of this session and remove every managed worktree
+    /// and private git ref (used before deleting a conversation).
+    pub async fn kill_all_subagents(&self) {
+        let sp = self.inner.spawner.read().clone();
+        if let Some(sp) = sp {
+            let rt = sp.runtime();
+            let _ = rt.kill_all().await;
+            let _ = rt.workspaces.cleanup_all_worktrees().await;
+        }
+    }
+
     /// End the session: cancel what runs, close the agent's shells and MCP
     /// connections. The session itself stays stored.
     pub async fn close(&self) {
@@ -2560,6 +2724,7 @@ async fn translate(
     q: Arc<EventQueue>,
     run_id: String,
     agent: Arc<Agent>,
+    agent_rt: Option<Arc<crate::agents::AgentRuntime>>,
     token: CancellationToken,
 ) -> (String, u32) {
     let rid = Some(run_id.as_str());
@@ -2660,6 +2825,17 @@ async fn translate(
             }
             AgentEvent::MessageInjected { id, text } => Event::MessageInjected { id, text },
             AgentEvent::BackgroundJobUpdate { text } => Event::BackgroundJobUpdate { text },
+            AgentEvent::AgentMessage {
+                sender,
+                recipients,
+                text,
+                report,
+            } => Event::AgentMessage {
+                sender,
+                recipients,
+                text,
+                report,
+            },
             AgentEvent::TurnComplete { usage, .. } => {
                 turns += 1;
                 Event::Usage {
@@ -2700,7 +2876,13 @@ async fn translate(
                     None => continue,
                 }
             }
-            AgentEvent::SubAgent(e) => sub_agent_event(e),
+            AgentEvent::SubAgent(e) => {
+                let Some((ev_rid, ev)) = sub_agent_event(e, agent_rt.as_deref()).await else {
+                    continue;
+                };
+                q.push(ev_rid.as_deref().or(rid), ev, Some(&token)).await;
+                continue;
+            }
             AgentEvent::Job(e) => job_event(e),
             AgentEvent::MemoryRecalled {
                 items,
@@ -2744,7 +2926,6 @@ async fn translate(
                 tool,
                 files: files.iter().map(WrittenFile::from_change).collect(),
                 agent_id: None,
-                changeset_id: None,
             },
             // Internal or reported otherwise (`run_finished`, `usage`).
             AgentEvent::PermissionRequired(_)
@@ -2926,8 +3107,12 @@ pub(crate) fn skills_listing(
     }
 }
 
-/// A sub-agent runtime event, as a protocol event.
-pub(crate) fn sub_agent_event(e: crate::agents::SubAgentEvent) -> Event {
+/// A sub-agent runtime event, as a protocol event (optional envelope `run_id`, event).
+pub(crate) async fn sub_agent_event(
+    e: crate::agents::SubAgentEvent,
+    rt: Option<&crate::agents::AgentRuntime>,
+) -> Option<(Option<String>, Event)> {
+    use super::protocol::AgentDeltaStep;
     use crate::agents::SubAgentEvent as S;
     match e {
         S::SkillActivated {
@@ -2936,60 +3121,125 @@ pub(crate) fn sub_agent_event(e: crate::agents::SubAgentEvent) -> Event {
             source,
             revision,
             origin,
-        } => Event::SkillActivated {
-            agent_id: Some(agent_id),
-            name,
-            source,
-            revision,
-            origin,
-        },
+        } => Some((
+            None,
+            Event::SkillActivated {
+                agent_id: Some(agent_id),
+                name,
+                source,
+                revision,
+                origin,
+            },
+        )),
         S::SkillNotActivated {
             agent_id,
             name,
             reason,
-        } => Event::SkillActivationFailed {
-            agent_id: Some(agent_id),
-            name,
-            reason,
-        },
-        S::Spawned(info) => Event::AgentSpawned { agent: info },
-        S::TextDelta { agent_id, text } => Event::AgentTextDelta { agent_id, text },
-        S::ThinkingDelta { agent_id, text } => Event::AgentThinkingDelta { agent_id, text },
+        } => Some((
+            None,
+            Event::SkillActivationFailed {
+                agent_id: Some(agent_id),
+                name,
+                reason,
+            },
+        )),
+        S::Spawned(info) => {
+            let effort = (!info.reasoning.applied.is_empty() && info.reasoning.applied != "(none)")
+                .then(|| info.reasoning.applied.clone());
+            let rid = Some(info.root_run_id);
+            Some((
+                rid,
+                Event::AgentSpawned {
+                    name: info.agent_id,
+                    profile: info.profile,
+                    model: info.model.applied,
+                    effort,
+                    workspace: info.workspace,
+                    task: info.task,
+                },
+            ))
+        }
+        S::Message {
+            agent_id,
+            sender,
+            text,
+        } => Some((
+            None,
+            Event::AgentDelta {
+                name: agent_id,
+                delta: AgentDeltaStep::Message { sender, text },
+            },
+        )),
+        S::TextDelta { agent_id, text } => Some((
+            None,
+            Event::AgentDelta {
+                name: agent_id,
+                delta: AgentDeltaStep::Text { text },
+            },
+        )),
+        S::ThinkingDelta { agent_id, text } => Some((
+            None,
+            Event::AgentDelta {
+                name: agent_id,
+                delta: AgentDeltaStep::Thinking { text },
+            },
+        )),
         S::StreamRetry {
             agent_id,
             attempt,
             max,
             reason,
             delay_ms,
-        } => Event::AgentStreamRetry {
-            agent_id,
-            attempt,
-            max,
-            reason,
-            delay_ms,
-        },
+        } => Some((
+            None,
+            Event::AgentDelta {
+                name: agent_id,
+                delta: AgentDeltaStep::StreamRetry {
+                    attempt,
+                    max,
+                    reason,
+                    delay_ms,
+                },
+            },
+        )),
         S::State {
             agent_id,
             state,
+            last_outcome,
             reason,
-            execution,
-        } => Event::AgentState {
-            agent_id,
-            state,
-            reason,
-            execution,
-        },
+            ..
+        } => {
+            let has_unapplied_changes = match rt {
+                Some(rt) => rt.workspaces.has_unapplied_changes(&agent_id).await,
+                None => false,
+            };
+            Some((
+                None,
+                Event::AgentState {
+                    name: agent_id,
+                    state,
+                    last_outcome,
+                    reason,
+                    has_unapplied_changes,
+                },
+            ))
+        }
         S::ToolStarted {
             agent_id,
             tool_call_id,
             name,
             input,
-        } => Event::AgentToolStarted {
-            agent_id,
-            tool_call_id,
-            name,
-            input,
-        },
+        } => Some((
+            None,
+            Event::AgentDelta {
+                name: agent_id,
+                delta: AgentDeltaStep::ToolStarted {
+                    tool_call_id,
+                    name,
+                    input,
+                },
+            },
+        )),
         S::ToolFinished {
             agent_id,
             tool_call_id,
@@ -3000,43 +3250,37 @@ pub(crate) fn sub_agent_event(e: crate::agents::SubAgentEvent) -> Event {
             status,
             output,
             output_truncated,
-        } => Event::AgentToolFinished {
-            agent_id,
-            tool_call_id,
-            name,
-            is_error,
-            duration_ms,
-            executed,
-            status,
-            output,
-            output_truncated,
-        },
-        S::Finished(result) => Event::AgentFinished { result },
-        S::ChangesReady(changeset) => Event::ChangesReady { changeset },
+        } => Some((
+            None,
+            Event::AgentDelta {
+                name: agent_id,
+                delta: AgentDeltaStep::ToolFinished {
+                    tool_call_id,
+                    name,
+                    is_error,
+                    duration_ms,
+                    executed,
+                    status,
+                    output,
+                    output_truncated,
+                },
+            },
+        )),
+        S::Finished(_) => None,
         S::EditApplied {
             agent_id,
             tool_call_id,
             tool,
-            changeset_id,
             files,
-        } => Event::EditApplied {
-            tool_call_id,
-            tool,
-            files,
-            agent_id: Some(agent_id),
-            changeset_id,
-        },
-        S::ChangesUpdated {
-            changeset_id,
-            state,
-            files,
-            detail,
-        } => Event::ChangesUpdated {
-            changeset_id,
-            state,
-            files,
-            detail,
-        },
+        } => Some((
+            None,
+            Event::EditApplied {
+                tool_call_id,
+                tool,
+                files,
+                agent_id: Some(agent_id),
+            },
+        )),
         S::RunUsage {
             root_run_id,
             own,
@@ -3044,32 +3288,48 @@ pub(crate) fn sub_agent_event(e: crate::agents::SubAgentEvent) -> Event {
             total,
             pending_agents,
             final_total,
-        } => Event::RunUsage {
-            root_run_id,
-            own,
-            descendants,
-            total,
-            pending_agents,
-            final_total,
-        },
+        } => Some((
+            None,
+            Event::RunUsage {
+                root_run_id,
+                own,
+                descendants,
+                total,
+                pending_agents,
+                final_total,
+            },
+        )),
     }
 }
 
 /// Events of the runtime outside runs (background sub-agents, final
-/// totals) reach the queue in order, through one forwarder.
-fn install_session_sink(q: &Arc<EventQueue>, rt: &Arc<crate::agents::AgentRuntime>) {
+/// totals) reach the queue in order, through one forwarder. Messages that
+/// land in `main`'s idle backlog wake it (or show as a line after Stop).
+fn install_session_sink(
+    q: &Arc<EventQueue>,
+    rt: &Arc<crate::agents::AgentRuntime>,
+    controller: std::sync::Weak<Inner>,
+) {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<AgentEvent>();
     let q = q.clone();
+    let rt_sink = Arc::clone(rt);
     tokio::spawn(async move {
         while let Some(ev) = rx.recv().await {
-            if let AgentEvent::SubAgent(e) = ev {
-                q.push(None, sub_agent_event(e), None).await;
+            if let AgentEvent::SubAgent(e) = ev
+                && let Some((ev_rid, ev)) = sub_agent_event(e, Some(&rt_sink)).await
+            {
+                q.push(ev_rid.as_deref(), ev, None).await;
             }
         }
     });
     rt.set_session_sink(Arc::new(move |ev| {
         let _ = tx.send(ev);
     }));
+    rt.set_main_backlog_hook(Some(Arc::new(move || {
+        if let Some(inner) = controller.upgrade() {
+            Controller { inner }.on_main_message();
+        }
+    })));
 }
 
 /// Plan updates reach the queue in their revision order, once each, with
@@ -3126,20 +3386,69 @@ impl Controller {
         });
     }
 
-    /// Start a run without a message when the session is idle and results of
-    /// background jobs wait for the model.
+    /// A sub-agent report or Messagent message landed in `main`'s backlog.
+    /// When `last_run_succeeded`, resume `main`; after Stop or failure, show
+    /// the line and leave the message for the next user turn.
+    fn on_main_message(&self) {
+        let this = self.clone();
+        tokio::spawn(async move {
+            this.wait_idle().await;
+            if this.inner.closed.load(Ordering::SeqCst) {
+                return;
+            }
+            let pending = {
+                let activity = this.inner.activity.lock();
+                if *activity != Activity::Idle {
+                    return;
+                }
+                if this.inner.last_run_succeeded.load(Ordering::SeqCst) {
+                    drop(activity);
+                    this.wake_for_finished_jobs();
+                    return;
+                }
+                this.inner
+                    .spawner
+                    .read()
+                    .as_ref()
+                    .map(|sp| sp.runtime().take_unannounced_backlog())
+                    .unwrap_or_default()
+            };
+            for msg in pending {
+                this.inner.queue.push_now(
+                    None,
+                    Event::AgentMessage {
+                        sender: msg.sender,
+                        recipients: msg.recipients,
+                        text: msg.text,
+                        report: msg.report,
+                    },
+                );
+            }
+        });
+    }
+
+    /// Start a run without a message when the session is idle and finished
+    /// background jobs or agent messages wait for `main`.
     fn wake_for_finished_jobs(&self) {
         let agent = self.agent();
-        let (Some(jobs), Some(identity)) = (
-            agent.extensions.get::<bricks_tools::jobs::JobsHandle>(),
-            agent.extensions.get::<crate::agents::AgentIdentity>(),
-        ) else {
-            return;
-        };
         let run_id = format!("run_{}", uuid::Uuid::new_v4().simple());
         {
             let mut activity = self.inner.activity.lock();
-            if *activity != Activity::Idle || !jobs.0.has_unnotified_finished(&identity.agent_id) {
+            if *activity != Activity::Idle {
+                return;
+            }
+            let has_jobs = agent
+                .extensions
+                .get::<bricks_tools::jobs::JobsHandle>()
+                .zip(agent.extensions.get::<crate::agents::AgentIdentity>())
+                .is_some_and(|(jobs, identity)| jobs.0.has_unnotified_finished(&identity.agent_id));
+            let has_mail = self
+                .inner
+                .spawner
+                .read()
+                .as_ref()
+                .is_some_and(|sp| sp.runtime().has_backlog(crate::agents::messagent::MAIN));
+            if !has_jobs && !has_mail {
                 return;
             }
             *activity = Activity::Running {

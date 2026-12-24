@@ -474,39 +474,35 @@ Create and update the plan of the conversation: the complete list of its steps, 
 
 ## Sub-agent tools
 
-`Agent` (one mission with `prompt`, or up to 16 with `missions`), `Managent` (status, waiting, results, resumes, cancellation, and ChangeSets), and `Messagent` (internal mail between agents in a session) are native tools. The controller registers them when `[agents] enabled` is true (the default). They are not in `bricks::tools::all()`.
+`Agent` (1 to 16 `missions`), `Managent` (status, inspection, stop, kill, and living workspace actions), and `Messagent` (team messaging and thread reads) are native tools. The controller registers them when `[agents] enabled` is true (the default). They are not in `bricks::tools::all()`.
 
-Available profiles (`general`, `explore`, plus custom `.bricks/agents/*.md` and `~/.bricks/agents/*.md` profiles) are loaded dynamically and listed directly in the `Agent` tool description.
+Available profiles (`general`, `explore`, `browser`, plus custom `.bricks/agents/*.md` and `~/.bricks/agents/*.md` profiles) are loaded dynamically and listed directly in the `Agent` tool description.
 
-`Agent` parameters: `profile` (default `"general"`), `description` (3 to 5 word UI label), `prompt` (with `task` accepted as an alias), `model`, `effort`, `fork` (default `false`), `isolation` (`"shared"` or `"worktree"`), and `missions` (1 to 16 mission objects).
+`Agent` takes only `missions`, a list of 1 to 16 missions, even for one. Fields of a mission: `task` (required), `name` (optional, 1 to 32 chars in `[a-z0-9-]`, not `main`, `team`, or `user`, never reused), `profile` (default `"general"`), `workspace` (`"inherit"` or `"share"`), and `effort` (optional, validated against the current model). There is no `model` parameter: sub-agents always use `main`'s model at launch. Removed parameters (`prompt`, `description`, `model`, `fork`, `context`, `background`, `isolation`, `fail_fast`, `system_prompt`) are refused as unknown fields.
 
-Sub-agents always run in parallel. `Agent` returns their ids at once; `Managent wait` and `result` give the results.
+Sub-agents always start from a fresh context, run in parallel, and never start other sub-agents. `Agent` returns their names immediately; end your turn when waiting and each report resumes `main` automatically.
 
-**Permission:** `Agent`: Execute, so the Ask mode asks before each launch. Your answer covers that call only. A child's own calls follow the same policy: a call the policy would request runs for the child, because launching it was the approval, while refusals still hold. A profile's `permissions` can narrow this (see `docs/agents.md` in the repository). `Managent`: Read for `list`, `status`, `result`, `wait`, `inspect_changes`, and `check_changes`; Execute for `resume`, `cancel`, `rebase_changes`, `apply_changes`, and `discard_changes`. `resume` follows the stricter of the `Agent` and `Managent` rules. `Messagent`: Read.
+**Permission:** `Agent`: Execute, so Ask mode asks before each launch. Your answer covers that call only. A sub-agent's own calls follow the same policy: a call the policy would request runs for the sub-agent, because launching it was the approval, while refusals still hold. A profile's `permissions` can narrow this (see `docs/agents.md` in the repository). `Managent`: Read for `list`, `inspect`, `diff`, and `apply` with `dry_run: true` and no `verify_cmd`; Execute for `stop`, `kill`, `discard`, and all other `apply` calls. `Messagent`: Read.
 
 The `Managent` actions, by their parameters:
 
 | action | parameters | effect |
 |---|---|---|
-| `list` | none | lists visible sub-agents with `agent_id`, `description`, `profile`, `state`, `elapsed_ms`, `last_action`, ChangeSet id and state, and slot counts |
-| `status` | `agent_id` | shows the same enriched status for one sub-agent |
-| `result` | `agent_id` | returns the sub-agent's final summary, changed files, commands run, and warnings |
-| `wait` | `mode` (`"any"` or `"all"`), `agent_id` or `agent_ids`, `timeout_ms` (default 60000, max 600000) | waits for sub-agents and returns `finished` and `pending` entries; a timeout cancels nothing |
-| `resume` | `agent_id`, `prompt` | resumes an ended sub-agent in its own conversation with a new prompt |
-| `cancel` | `agent_id` | requests cancellation of `agent_id` and its descendants |
-| `inspect_changes` | `changeset_id` or `agent_id` | shows changed files and patch diff for an isolated worktree ChangeSet |
-| `check_changes` | `changeset_id` or `agent_id` | checks whether the ChangeSet applies cleanly without writing files |
-| `rebase_changes` | `changeset_id` or `agent_id`, optional `verify_cmd` | rebases the ChangeSet onto `HEAD` in a temporary worktree and optionally runs `verify_cmd`, which the safety guard checks first |
-| `apply_changes` | `changeset_id` or `agent_id` | applies the ChangeSet to the working tree without committing |
-| `discard_changes` | `changeset_id` or `agent_id` | discards the ChangeSet and removes its worktree while keeping its patch record |
+| `list` | none | lists visible sub-agents with name, profile, state (`running`, `idle`, `killed`), last outcome, workspace, last action, unapplied changes flag, and slot counts |
+| `inspect` | `name` | returns the sub-agent's status, full last report, changed files, and commands run |
+| `stop` | `name` | interrupts the current turn and pauses the sub-agent as `idle` (`interrupted`), keeping its context and background jobs |
+| `kill` | `name` or `all: true` | ends the sub-agent permanently, stops its background jobs, saves unapplied changes as a patch, and removes its worktree and private git ref |
+| `diff` | `name` | shows changed files and patch since creation or the last `apply` (or from the saved patch after `kill`) |
+| `apply` | `name`, optional `verify_cmd`, optional `dry_run` | all-or-nothing three-way merge into `main`'s folder without committing; keeps the worktree alive (`dry_run: true` stops before writing and does not advance the starting ref) |
+| `discard` | `name` | drops unapplied changes and resets the worktree to its starting point; keeps the worktree and sub-agent alive |
 
-Their parameters, the limits (`max_depth` = 1, `max_concurrent` = 16, `max_queued` = 64, `admission_timeout_ms` = 60000, `summary_chars` = 30000), and the isolation rules are in `docs/agents.md` in the repository.
+Their parameters, settings (`max_concurrent` = 16, `max_queued` = 64, `admission_timeout_secs` = 3600, `summary_chars` = 30000, `skills_max_bytes` = 24000, `subagent_memory_write` = `false`, `enabled` = `true`), and living workspace rules are in `docs/agents.md` in the repository.
 
 ### Messagent
 
-Team mail between the agents of a session: `send`, `read` (new messages, or the whole thread with `all`), and `members`. It is a native tool registered with the agent runtime, outside `bricks::tools::all()` (see [Sub-agent tools](#sub-agent-tools)).
+Team messaging between the agents of a session: `send` and `read`. It is a native tool registered with the agent runtime, outside `bricks::tools::all()` (see [Sub-agent tools](#sub-agent-tools)).
 
-Recipients read a message between two turns, after the tool calls of the turn in progress; a message never interrupts a running command. A message does not restart an ended sub-agent. Refusals are explicit (unknown recipient, empty content, over 16 KiB, 32 messages already waiting for a recipient); nothing is reported as sent when it was not. Without an agent runtime in the session, nothing is sent or read.
+A `running` recipient reads a message between two turns without interrupting an active command. An `idle` recipient addressed directly wakes with its full context. For `team`, only `idle` members mentioned with `@name` wake; other idle members find the post when they call `read`. A `killed` recipient is refused with a clear error. There is no `MAX_CHAIN` limit on consecutive exchanges. Each recipient holds at most 32 queued messages; further sends are refused, never dropped.
 
 **Permission:** Read
 
@@ -514,27 +510,55 @@ Recipients read a message between two turns, after the tool calls of the turn in
   type={{
     action: {
       type: 'string',
-      description: '"send", "read" or "members".',
+      description: '"send" or "read".',
       required: true,
     },
     to: {
       type: 'string | string[]',
-      description: 'send: `main`, a sub-agent id (`sub_0000`), a list of ids, or `"team"`.',
+      description: 'send: "main", a member name, a list of names, or "team".',
     },
-    content: {
+    text: {
       type: 'string',
-      description: 'send: the message, 16 KiB at most.',
+      description: 'send: the message text, 16 KiB at most.',
     },
-    reply_to: {
+    scope: {
       type: 'string',
-      description: 'send: the id of the message answered (`m0001`).',
+      description: 'read: "team" (default), "main", or a member name.',
     },
     all: {
       type: 'boolean',
-      description: 'read: the whole thread instead of the new messages.',
+      description: 'read: true for the whole thread of that scope instead of unread messages only.',
     },
   }}
 />
+
+`read` always starts with one line listing all team members and their states. Removed actions and fields (`members`, `reply_to`, `content`) are refused as unknown fields.
+
+### browser_use
+
+Delegates a web browsing, inspection, or UI interaction task to Bricks' specialized `browser` sub-agent operating the built-in Chromium browser via `Browser`. Like `Agent`, it returns immediately with the sub-agent name, and its report arrives asynchronously to resume `main`. Available in Bricks Desktop sessions where the browser service is registered.
+
+**Permission:** Execute (always asked in Ask mode).
+
+<TypeTable
+  type={{
+    task: {
+      type: 'string',
+      description: 'Self-contained description of the browser task and what to report back.',
+      required: true,
+    },
+    url: {
+      type: 'string',
+      description: 'Optional starting HTTP(S) URL.',
+    },
+    tab_id: {
+      type: 'string',
+      description: 'Optional existing browser tab ID.',
+    },
+  }}
+/>
+
+Removed parameters (`model`, `return_screenshot`) are refused as unknown fields. Use `Browser` `screenshot` when a screenshot image is needed.
 
 ---
 

@@ -12,9 +12,9 @@ export function branchRunId(agentId: string, execution: number): string {
   return `${agentId}:${execution}`
 }
 
-/** The name a sub-agent goes by: its label, else its profile. */
+/** The name a sub-agent goes by: its identity name, else its profile. */
 export function agentName(agent: Pick<AgentInfo, 'spawn'>): string {
-  const label = agent.spawn.description?.trim()
+  const label = agent.spawn.agent_id?.trim()
   return label ? label : t('common.agent', { profile: agent.spawn.profile })
 }
 

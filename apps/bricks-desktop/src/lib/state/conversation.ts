@@ -17,12 +17,12 @@ import type {
   AgentResult,
   ApprovalRequest,
   AttachmentInfo,
-  ChangeSet,
   ContextStatus,
   DecidedBy,
   Envelope,
   Event as EngineEvent,
   InstanceState,
+  LastOutcome,
   PlanState,
   PromptBlock,
   QuestionOutcome,
@@ -35,12 +35,12 @@ import type {
   Termination,
   WrittenFile,
 } from '$lib/ipc/engine'
-import { TERMINAL_AGENT_STATES } from '$lib/ipc/engine'
 import { commandKey, fileKey, isShellCommand, operationKey } from '$lib/features/conversation/operations'
 import { isRecord } from '$lib/features/conversation/format'
 import { extractPartialFilePath } from '$lib/features/conversation/timeline/toolLine'
 import { responseByAnchor, responseGroups, type ResponseGroup } from '$lib/features/conversation/responses'
 import { finishedJobs, plainOutput, type FinishedJob } from './jobUpdates'
+import { parseAgentMessage, type AgentMessageNote } from './agentMessages'
 import { ObservableStore } from './observable'
 
 let nextLocalId = 0
@@ -131,9 +131,9 @@ export interface ApprovalItem {
   refusedBy?: DecidedBy
 }
 
-/** The run that finished jobs open, if the item is theirs. */
+/** The run that finished jobs or an agent message open, if the item is theirs. */
 export function openedRun(item: TimelineItem): string | undefined {
-  return item.kind === 'jobs' ? item.openedRun : undefined
+  return item.kind === 'jobs' || item.kind === 'agent_message' ? item.openedRun : undefined
 }
 
 /** The finished jobs of an update; `null` when it names none (a check-in). */
@@ -141,6 +141,18 @@ function jobsItem(text: string, opened: string | undefined): JobsItem | null {
   const jobs = finishedJobs(text)
   if (jobs.length === 0) return null
   return { kind: 'jobs', id: localId('j'), jobs, ...(opened === undefined ? {} : { openedRun: opened }) }
+}
+
+function agentMessageItem(note: AgentMessageNote, opened: string | undefined): AgentMessageItem {
+  return {
+    kind: 'agent_message',
+    id: localId('m'),
+    sender: note.sender,
+    recipients: note.recipients,
+    text: note.text,
+    report: note.report,
+    ...(opened === undefined ? {} : { openedRun: opened }),
+  }
 }
 
 /** One file of an applied change, as the engine wrote it. */
@@ -166,7 +178,6 @@ export interface EditItem {
   tool: string
   files: EditFile[]
   agentId?: string
-  changesetId?: string
 }
 
 export interface NoticeItem {
@@ -185,6 +196,19 @@ export interface JobsItem {
   runId?: string
   jobs: FinishedJob[]
   /** The run they open, in place of a user message: they resumed the model. */
+  openedRun?: string
+}
+
+/** A sub-agent report or Messagent message delivered to the model (or waiting after Stop). */
+export interface AgentMessageItem {
+  kind: 'agent_message'
+  id: string
+  runId?: string
+  sender: string
+  recipients: string[]
+  text: string
+  report: boolean
+  /** The run it opens, in place of a user message: it resumed the model. */
   openedRun?: string
 }
 
@@ -218,6 +242,7 @@ export type TimelineItem =
   | EditItem
   | NoticeItem
   | JobsItem
+  | AgentMessageItem
   | RunEndItem
   | AgentItem
 
@@ -313,14 +338,15 @@ export interface AgentInfo {
   id: string
   spawn: SpawnInfo
   state: InstanceState
+  lastOutcome?: LastOutcome | null
   reason?: string
+  hasUnappliedChanges: boolean
   spawnedAt: number
-  endedAt?: number
   tools: AgentToolCall[]
   result?: AgentResult
   /** The current execution: 1 at launch, one more for each resume. */
   execution: number
-  /** Its work as the events of a conversation of its own: its read-only branch replays them. */
+  /** Its work as the events of a conversation of its own: its branch replays them. */
   log: AgentStep[]
 }
 
@@ -331,19 +357,26 @@ export interface AgentStep {
   execution: number
 }
 
+/** How a sub-agent's turn ended, as the outcome of a run of its branch. */
+function turnOutcome(status: string | null | undefined): RunOutcome {
+  switch (status) {
+    case 'completed':
+      return 'succeeded'
+    case 'failed':
+      return 'failed'
+    case 'cancelled':
+    case 'interrupted':
+      return 'cancelled'
+    default:
+      return 'incomplete'
+  }
+}
+
 /** A sub-agent's end, as the end of a run of its branch. */
 function agentRunFinished(result: AgentResult): EngineEvent {
-  const outcome: RunOutcome =
-    result.status === 'completed'
-      ? 'succeeded'
-      : result.status === 'failed'
-        ? 'failed'
-        : result.status === 'cancelled' || result.status === 'interrupted'
-          ? 'cancelled'
-          : 'incomplete'
   return {
     type: 'run_finished',
-    outcome,
+    outcome: turnOutcome(result.status),
     error: result.error ?? undefined,
     text: result.summary,
     turns: result.turns,
@@ -360,6 +393,11 @@ function agentRunStarted(spawn: SpawnInfo, resumed: boolean): EngineEvent {
   }
 }
 
+/** What another agent wrote to a sub-agent, as a line of its branch. */
+function agentMail(to: string, sender: string, text: string): EngineEvent {
+  return { type: 'agent_message', sender, recipients: [to], text, report: false }
+}
+
 /** The end of a branch run: the report as its answer when no text came before it. */
 function closeAgentLog(agent: AgentInfo, result: AgentResult, at: number) {
   const lastStart = agent.log.findLastIndex((s) => s.event.type === 'run_started')
@@ -370,6 +408,26 @@ function closeAgentLog(agent: AgentInfo, result: AgentResult, at: number) {
     agent.log.push({ event: { type: 'text_delta', text: result.summary }, at, execution })
   }
   agent.log.push({ event: agentRunFinished(result), at, execution })
+}
+
+/** The step that ends the open run of a branch, as its live events tell it. */
+function agentTurnEnd(agent: AgentInfo, state: Extract<Envelope, { type: 'agent_state' }>): AgentStep {
+  const start = agent.log.findLastIndex((s) => s.event.type === 'run_started')
+  const text = agent.log
+    .slice(start + 1)
+    .map((s) => (s.event.type === 'text_delta' ? s.event.text : ''))
+    .join('')
+  return {
+    event: {
+      type: 'run_finished',
+      outcome: turnOutcome(state.state === 'killed' ? 'interrupted' : state.last_outcome),
+      error: state.last_outcome === 'failed' ? (state.reason ?? undefined) : undefined,
+      text,
+      turns: 0,
+    },
+    at: state.at,
+    execution: agent.execution,
+  }
 }
 
 /** Concatenates a sub-agent delta onto the last log entry of the same type and execution. */
@@ -400,7 +458,11 @@ function appendAgentDelta(
 /** Truncates interrupted text/thinking deltas since the last tool or run boundary and appends a retry step. */
 function retryAgentLog(
   agent: AgentInfo,
-  env: Extract<Envelope, { type: 'agent_stream_retry' }>,
+  attempt: number,
+  max: number,
+  reason: string,
+  delay_ms: number,
+  at: number,
 ): AgentStep[] {
   let cut = agent.log.length
   while (cut > 0) {
@@ -418,12 +480,12 @@ function retryAgentLog(
     {
       event: {
         type: 'stream_retry',
-        attempt: env.attempt,
-        max: env.max,
-        reason: env.reason,
-        delay_ms: env.delay_ms,
+        attempt,
+        max,
+        reason,
+        delay_ms,
       },
-      at: env.at,
+      at,
       execution: agent.execution,
     },
   ]
@@ -568,16 +630,6 @@ function isEngineSkillActivation(text: string): boolean {
 }
 
 /**
- * A delivery of the team to the orchestrator, kept as a user-role message
- * (crates/bricks-agent `agents/messagent.rs`, `runtime.rs` notify_parent): a
- * Messagent message or a sub-agent's report. The person did not type it.
- */
-export function isTeamDelivery(text: string): boolean {
-  const t = text.trimStart()
-  return /^\[Messagent m\d{4} from /.test(t) || /^\[sub_\d{4} · .+ ended: /.test(t) || t.startsWith('[Messagent] ')
-}
-
-/**
  * A per-turn context note the engine appends onto a user message so the
  * system prompt keeps its KV cache (crates/bricks-agent `runner.rs`,
  * `instruction_files.rs`, `request_env.rs`). The person did not type it.
@@ -701,7 +753,6 @@ export class Conversation extends ObservableStore {
   items: TimelineItem[] = []
   runs = new Map<string, RunInfo>()
   agents = new Map<string, AgentInfo>()
-  changesets = new Map<string, ChangeSet>()
   approvals = new Map<string, ApprovalRequest>()
   /** Questions of `Ask` waiting for the person. */
   questions = new Map<string, QuestionRequest>()
@@ -838,6 +889,20 @@ export class Conversation extends ObservableStore {
       if (job.state === 'running' && !this.agents.has(job.agentId)) count += 1
     }
     return count
+  }
+
+  /** Running sub-agents. */
+  get runningAgents(): number {
+    let count = 0
+    for (const agent of this.agents.values()) {
+      if (agent.state === 'running') count += 1
+    }
+    return count
+  }
+
+  /** Running background jobs + running sub-agents. */
+  get runningTasks(): number {
+    return this.runningJobs + this.runningAgents
   }
 
   get pendingQuestions(): QuestionRequest[] {
@@ -1013,10 +1078,10 @@ export class Conversation extends ObservableStore {
   }
 
   /**
-   * Restores sub-agents and ChangeSets kept by the engine runtime (after a
-   * reopen the events of earlier runs are gone). Live entries win.
+   * Restores sub-agents kept by the engine runtime (after a reopen the events
+   * of earlier runs are gone). Live entries win.
    */
-  hydrateAgents(records: InstanceRecord[], changesets: ChangeSet[]) {
+  hydrateAgents(records: InstanceRecord[]) {
     let changed = false
     for (const r of records) {
       if (this.agents.has(r.info.agent_id)) continue
@@ -1025,9 +1090,10 @@ export class Conversation extends ObservableStore {
         id: r.info.agent_id,
         spawn: r.info,
         state: r.state,
+        lastOutcome: r.last_outcome ?? null,
         reason: r.reason,
+        hasUnappliedChanges: r.has_unapplied_changes ?? false,
         spawnedAt: Date.parse(r.info.created_at) || r.updated_at_ms,
-        endedAt: TERMINAL_AGENT_STATES.includes(r.state) ? r.updated_at_ms : undefined,
         tools: [],
         result: r.result,
         execution: r.execution ?? 1,
@@ -1035,15 +1101,16 @@ export class Conversation extends ObservableStore {
       }
       const at = Date.parse(r.info.created_at) || r.updated_at_ms
       agent.log.push({ event: agentRunStarted(r.info, false), at, execution: agent.execution })
+      for (const { sender, text } of r.messages ?? []) {
+        const event: EngineEvent =
+          sender === 'user'
+            ? { type: 'run_started', prompt: text, attachments: [], model: r.info.model.applied }
+            : agentMail(agent.id, sender, text)
+        agent.log.push({ event, at, execution: agent.execution })
+      }
       if (r.result) closeAgentLog(agent, r.result, r.updated_at_ms)
       this.agents.set(r.info.agent_id, agent)
       this.placeAgent(r.info.agent_id, r.info.root_run_id, r.info.tool_call_id ?? undefined, r.execution ?? 1)
-    }
-    for (const cs of changesets) {
-      if (!this.changesets.has(cs.id)) {
-        this.changesets.set(cs.id, cs)
-        changed = true
-      }
     }
     if (changed) {
       this.items = [...this.items]
@@ -1205,7 +1272,12 @@ export class Conversation extends ObservableStore {
       if (msg.role === 'system') {
         const text = msg.blocks[0]?.type === 'text' ? msg.blocks[0].text : ''
         const line = jobsItem(text, msg.opened_run)
-        if (line) items.push(line)
+        if (line) {
+          items.push(line)
+          continue
+        }
+        const note = parseAgentMessage(text)
+        if (note) items.push(agentMessageItem(note, msg.opened_run))
         continue
       }
       // Every user-role message counts, the engine's skill activations included.
@@ -1223,9 +1295,7 @@ export class Conversation extends ObservableStore {
             // Only user text: an assistant text is never hidden, whatever it contains.
             if (
               msg.role === 'user' &&
-              (isEngineSkillActivation(block.text) ||
-                isTeamDelivery(block.text) ||
-                isEngineContextNote(block.text))
+              (isEngineSkillActivation(block.text) || isEngineContextNote(block.text))
             )
               break
             if (msg.role === 'user') {
@@ -1465,6 +1535,7 @@ export class Conversation extends ObservableStore {
         case 'message_dequeued':
         case 'message_injected':
         case 'background_job_update':
+        case 'agent_message':
         case 'background_job_failed':
         case 'notice':
           this.lastSeq = Math.max(this.lastSeq, env.seq)
@@ -1703,7 +1774,6 @@ export class Conversation extends ObservableStore {
                   tool: env.tool,
                   files: env.files,
                   agent_id: env.agent_id,
-                  changeset_id: env.changeset_id,
                 },
                 at: env.at,
                 execution: agent.execution,
@@ -1723,7 +1793,6 @@ export class Conversation extends ObservableStore {
           tool: env.tool,
           files: env.files.map(editFile),
           agentId: env.agent_id,
-          changesetId: env.changeset_id,
         })
         this.recordEdit(env, runId)
         itemsMutated = true
@@ -1820,6 +1889,48 @@ export class Conversation extends ObservableStore {
         }
         break
       }
+      case 'agent_message': {
+        // Direct messages from the person to a sub-agent stay on that
+        // sub-agent's branch; they are never placed on main's timeline.
+        if (env.sender === 'user' && !env.recipients.includes('main')) {
+          for (const recipient of env.recipients) {
+            const agent = this.agents.get(recipient)
+            if (!agent) continue
+            // It opens a turn, or joins the one going on. The news that the
+            // agent works may come before or after the message that wakes it.
+            const last = agent.log.at(-1)?.event
+            const waking = last?.type === 'run_started' && last.woken === true
+            const event: EngineEvent =
+              agent.state === 'running' && !waking
+                ? { type: 'message_injected', id: `direct-${env.seq}`, text: env.text }
+                : {
+                    type: 'run_started',
+                    prompt: env.text,
+                    attachments: [],
+                    model: agent.spawn.model.applied,
+                  }
+            const execution = agent.state === 'running' ? agent.execution : agent.execution + 1
+            this.agents.set(recipient, {
+              ...agent,
+              log: [...agent.log, { event, at: env.at, execution }],
+            })
+          }
+          break
+        }
+        const opens =
+          runId !== undefined &&
+          !this.items.some((i) => i.runId === runId && (i.kind === 'user' || openedRun(i) !== undefined))
+        this.closeAssistant()
+        this.items.push({
+          ...agentMessageItem(
+            { sender: env.sender, recipients: env.recipients, text: env.text, report: env.report },
+            opens ? runId : undefined,
+          ),
+          runId,
+        })
+        itemsMutated = true
+        break
+      }
       case 'background_job_failed':
         this.items.push({
           kind: 'jobs',
@@ -1912,167 +2023,163 @@ export class Conversation extends ObservableStore {
         break
       }
       case 'agent_spawned': {
+        const rootRunId = env.run_id ?? this.runningRunId ?? ''
+        const spawn: SpawnInfo = {
+          agent_id: env.name,
+          root_run_id: rootRunId,
+          profile: env.profile,
+          profile_source: '',
+          profile_revision: '',
+          model: { requested: env.model, applied: env.model },
+          reasoning: { requested: env.effort ?? '', applied: env.effort ?? '' },
+          workspace: env.workspace,
+          isolation: 'shared',
+          task: env.task,
+          created_at: new Date(env.at).toISOString(),
+          background: true,
+        }
         const agent: AgentInfo = {
-          id: env.agent.agent_id,
-          spawn: env.agent,
-          state: 'created',
+          id: env.name,
+          spawn,
+          state: 'running',
+          lastOutcome: null,
+          hasUnappliedChanges: false,
           spawnedAt: env.at,
           tools: [],
           execution: 1,
-          log: [{ event: agentRunStarted(env.agent, false), at: env.at, execution: 1 }],
+          log: [{ event: agentRunStarted(spawn, false), at: env.at, execution: 1 }],
         }
-        this.agents.set(env.agent.agent_id, agent)
-        this.placeAgent(env.agent.agent_id, env.agent.root_run_id, env.agent.tool_call_id ?? undefined, 1)
+        this.agents.set(env.name, agent)
+        this.placeAgent(env.name, rootRunId || undefined, undefined, 1)
         itemsMutated = true
         break
       }
       case 'agent_state': {
-        const existing = this.agents.get(env.agent_id)
-        const execution = env.execution ?? 1
+        const existing = this.agents.get(env.name)
         if (existing) {
-          let nextAgent = existing
-          if (execution > existing.execution) {
-            // A resume: the same identity starts a new execution, timed from now.
-            nextAgent = {
-              ...existing,
-              execution,
-              spawnedAt: env.at,
-              endedAt: undefined,
-              result: undefined,
-              tools: [],
-              log: [...existing.log, { event: agentRunStarted(existing.spawn, true), at: env.at, execution }],
-            }
-            this.placeAgent(existing.id, env.run_id ?? existing.spawn.root_run_id, undefined, execution)
-            itemsMutated = true
+          let nextAgent: AgentInfo = {
+            ...existing,
+            state: env.state,
+            lastOutcome: env.last_outcome ?? existing.lastOutcome ?? null,
+            reason: env.reason ?? undefined,
+            hasUnappliedChanges: env.has_unapplied_changes,
           }
-          // A state of an older execution is stale: it changes nothing.
-          if (execution === nextAgent.execution) {
+          if (existing.state === 'idle' && env.state === 'running') {
+            const execution = existing.execution + 1
+            // The message that wakes it may have opened its run already.
+            const opened = existing.log.some(
+              (s) => s.event.type === 'run_started' && s.execution === execution,
+            )
+            const start: EngineEvent = {
+              type: 'run_started',
+              prompt: '',
+              attachments: [],
+              model: existing.spawn.model.applied,
+              woken: true,
+            }
             nextAgent = {
               ...nextAgent,
-              state: env.state,
-              reason: env.reason,
-              endedAt: TERMINAL_AGENT_STATES.includes(env.state) ? env.at : nextAgent.endedAt,
+              execution,
+              spawnedAt: env.at,
+              tools: [],
+              log: opened ? existing.log : [...existing.log, { event: start, at: env.at, execution }],
             }
+          } else if (existing.state === 'running' && env.state !== 'running') {
+            nextAgent = { ...nextAgent, log: [...existing.log, agentTurnEnd(existing, env)] }
           }
-          this.agents.set(env.agent_id, nextAgent)
+          this.agents.set(env.name, nextAgent)
         }
         break
       }
-      case 'agent_text_delta': {
-        const a = this.agents.get(env.agent_id)
-        if (a) {
-          this.agents.set(a.id, {
-            ...a,
-            log: appendAgentDelta(a, 'text_delta', env.text, env.at),
-          })
-        }
-        break
-      }
-      case 'agent_thinking_delta': {
-        const a = this.agents.get(env.agent_id)
-        if (a) {
-          this.agents.set(a.id, {
-            ...a,
-            log: appendAgentDelta(a, 'thinking_delta', env.text, env.at),
-          })
-        }
-        break
-      }
-      case 'agent_stream_retry': {
-        const a = this.agents.get(env.agent_id)
-        if (a) {
-          this.agents.set(a.id, {
-            ...a,
-            log: retryAgentLog(a, env),
-          })
-        }
-        break
-      }
-      case 'agent_tool_started': {
-        const a = this.agents.get(env.agent_id)
-        if (a) {
-          this.agents.set(a.id, {
-            ...a,
-            tools: [
-              ...a.tools,
-              {
-                toolCallId: env.tool_call_id,
-                name: env.name,
-                input: env.input,
-                status: 'running',
-              },
-            ],
-            log: [
-              ...a.log,
-              {
-                event: { type: 'tool_started', tool_call_id: env.tool_call_id, name: env.name, input: env.input },
-                at: env.at,
-                execution: a.execution,
-              },
-            ],
-          })
-        }
-        break
-      }
-      case 'agent_tool_finished': {
-        const agent = this.agents.get(env.agent_id)
-        if (agent) {
-          const tools = [...agent.tools]
-          const tIdx = tools.findLastIndex((t) => t.toolCallId === env.tool_call_id)
-          const matchedTool = tIdx >= 0 ? tools[tIdx] : undefined
-          if (tIdx >= 0) {
-            tools[tIdx] = {
-              ...tools[tIdx],
-              status: env.is_error ? 'error' : 'ok',
-              durationMs: env.duration_ms,
-            }
-          }
-          this.recordAgentCommand(env, agent, matchedTool?.input)
-          this.agents.set(agent.id, {
-            ...agent,
-            tools,
-            log: [
-              ...agent.log,
-              {
-                event: {
-                  type: 'tool_finished',
-                  tool_call_id: env.tool_call_id,
-                  name: env.name,
-                  is_error: env.is_error,
-                  duration_ms: env.duration_ms,
-                  output: env.output ?? '',
-                  executed: env.executed,
-                  status: env.status,
+      case 'agent_delta': {
+        const a = this.agents.get(env.name)
+        if (!a) break
+        const d = env.delta
+        switch (d.kind) {
+          case 'message':
+            this.agents.set(a.id, {
+              ...a,
+              log: [
+                ...a.log,
+                { event: agentMail(a.id, d.sender, d.text), at: env.at, execution: a.execution },
+              ],
+            })
+            break
+          case 'text':
+            this.agents.set(a.id, {
+              ...a,
+              log: appendAgentDelta(a, 'text_delta', d.text, env.at),
+            })
+            break
+          case 'thinking':
+            this.agents.set(a.id, {
+              ...a,
+              log: appendAgentDelta(a, 'thinking_delta', d.text, env.at),
+            })
+            break
+          case 'stream_retry':
+            this.agents.set(a.id, {
+              ...a,
+              log: retryAgentLog(a, d.attempt, d.max, d.reason, d.delay_ms, env.at),
+            })
+            break
+          case 'tool_started':
+            this.agents.set(a.id, {
+              ...a,
+              tools: [
+                ...a.tools,
+                {
+                  toolCallId: d.tool_call_id,
+                  name: d.name,
+                  input: d.input,
+                  status: 'running',
                 },
-                at: env.at,
-                execution: agent.execution,
-              },
-            ],
-          })
-        }
-        break
-      }
-      case 'agent_finished': {
-        const a = this.agents.get(env.result.agent_id)
-        if (a && (env.result.execution ?? 1) === a.execution) {
-          const nextAgent: AgentInfo = {
-            ...a,
-            result: env.result,
-            endedAt: a.endedAt ?? env.at,
-            log: [...a.log],
+              ],
+              log: [
+                ...a.log,
+                {
+                  event: { type: 'tool_started', tool_call_id: d.tool_call_id, name: d.name, input: d.input },
+                  at: env.at,
+                  execution: a.execution,
+                },
+              ],
+            })
+            break
+          case 'tool_finished': {
+            const tools = [...a.tools]
+            const tIdx = tools.findLastIndex((t) => t.toolCallId === d.tool_call_id)
+            const matchedTool = tIdx >= 0 ? tools[tIdx] : undefined
+            if (tIdx >= 0) {
+              tools[tIdx] = {
+                ...tools[tIdx],
+                status: d.is_error ? 'error' : 'ok',
+                durationMs: d.duration_ms,
+              }
+            }
+            this.recordAgentCommand(d, a, matchedTool?.input)
+            this.agents.set(a.id, {
+              ...a,
+              tools,
+              log: [
+                ...a.log,
+                {
+                  event: {
+                    type: 'tool_finished',
+                    tool_call_id: d.tool_call_id,
+                    name: d.name,
+                    is_error: d.is_error,
+                    duration_ms: d.duration_ms,
+                    output: d.output ?? '',
+                    executed: d.executed,
+                    status: d.status,
+                  },
+                  at: env.at,
+                  execution: a.execution,
+                },
+              ],
+            })
+            break
           }
-          closeAgentLog(nextAgent, env.result, env.at)
-          this.agents.set(a.id, nextAgent)
-        }
-        break
-      }
-      case 'changes_ready':
-        this.changesets.set(env.changeset.id, env.changeset)
-        break
-      case 'changes_updated': {
-        const cs = this.changesets.get(env.changeset_id)
-        if (cs) {
-          this.changesets.set(env.changeset_id, { ...cs, state: env.state })
         }
         break
       }
@@ -2362,25 +2469,25 @@ export class Conversation extends ObservableStore {
 
   /** A sub-agent's shell call ended (its own entry, under its root run). */
   private recordAgentCommand(
-    env: Extract<Envelope, { type: 'agent_tool_finished' }>,
+    step: Extract<import('$lib/ipc/engine').AgentDeltaStep, { kind: 'tool_finished' }>,
     agent: AgentInfo,
     input: unknown,
   ) {
-    if (!isShellCommand(env.name, input) || env.executed === false) return
+    if (!isShellCommand(step.name, input) || step.executed === false) return
     const rootRunId = agent.spawn.root_run_id
     const run = this.liveRun(rootRunId)
     if (!run) return
     this.putCommand(run, {
-      key: commandKey(rootRunId, env.agent_id, env.tool_call_id),
+      key: commandKey(rootRunId, agent.id, step.tool_call_id),
       rootRunId,
-      agentId: env.agent_id,
-      toolCallId: env.tool_call_id,
-      name: env.name,
+      agentId: agent.id,
+      toolCallId: step.tool_call_id,
+      name: step.name,
       command: commandText(input),
-      status: statusOf(env.status),
-      isError: env.is_error,
-      durationMs: env.duration_ms,
-      output: env.output ?? null,
+      status: statusOf(step.status),
+      isError: step.is_error,
+      durationMs: step.duration_ms,
+      output: step.output ?? null,
     })
   }
 

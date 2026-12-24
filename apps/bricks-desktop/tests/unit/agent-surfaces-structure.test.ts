@@ -6,7 +6,6 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { call } from './french-keys';
 
 const SRC = fileURLToPath(new URL('../../src/', import.meta.url));
 const src = (path: string) => readFileSync(join(SRC, path), 'utf8');
@@ -45,21 +44,15 @@ describe('the sub-agent line in the thread', () => {
 		}
 	});
 
-	it('is a single-line trace button: bot icon, Agent, profile, description and chevron, with no inline steps or time', () => {
-		expect(line).toContain('<BotIcon');
-		expect(line).toContain('{agent.spawn.profile}');
-		expect(line).toContain('<Trace.Title>{description}</Trace.Title>');
-		expect(line).toContain('<ChevronRightIcon />');
+	it('is a single quiet line: Started <name>, with no icon row, inline steps, or time', () => {
+		expect(line).toContain("t('conversation.startedAgent', { name })");
+		expect(line).not.toContain('<BotIcon');
 		expect(line).not.toContain('<Trace.Collapsible');
 		expect(line).not.toMatch(/formatDuration|agentDurationMs|setInterval/);
 	});
 
 	it('opens the branch of its agent on click', () => {
 		expect(line).toContain('onClick={() => ui.openAgent(agent.id)}');
-	});
-
-	it('shows a resumed agent once, where it was resumed', () => {
-		expect(line).toContain('item.execution !== agent.execution');
 	});
 });
 
@@ -77,11 +70,12 @@ describe('the branch of a sub-agent (AgentBranch.tsx)', () => {
 		expect(text).toContain('applyAgentSteps(state.branch, liveAgent, state.applied)');
 	});
 
-	it('has nothing to write to: a fixed bar says so, and there is no field, form or command', () => {
-		expect(text).toContain(call('Vous ne pouvez pas écrire à un sous-agent !'));
-		expect(text).not.toContain('<textarea');
-		expect(text).not.toContain('<form');
-		expect(text).not.toContain('control(');
+	it('provides a direct composer sending send_to_agent and a Stop button sending stop_agent', () => {
+		expect(text).toContain("type: 'send_to_agent'");
+		expect(text).toContain("type: 'stop_agent'");
+		expect(text).toContain('<Textarea');
+		expect(text).toContain('<form');
+		expect(text).not.toContain('youCantWriteToASub');
 	});
 });
 
@@ -160,9 +154,9 @@ describe('the removed inspector, message form and tool names', () => {
 		expect(offendersOf(/control\('message'/)).toEqual([]);
 	});
 
-	it('the « / » dispatcher opens the branch through openAgent, not the removed view', () => {
+	it('the « / » dispatcher opens agent_diff for diff_agent/apply_agent, not the removed view', () => {
 		const dispatch = src(DISPATCH);
-		expect(dispatch).toContain('host.openAgent?.(command.agent_id)');
+		expect(dispatch).toContain("host.open('agent_diff'");
 		expect(dispatch).not.toContain("'agent_instances'");
 	});
 });
