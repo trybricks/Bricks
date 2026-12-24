@@ -482,7 +482,7 @@ impl Agent {
         tokio::spawn(async move {
             let result = runner::run_prepared_controlled(
                 &agent,
-                &input,
+                Some(&input),
                 event_tx.clone(),
                 cancel.clone(),
                 Some(run_controls.clone()),

@@ -181,7 +181,7 @@ impl Tool for BashTool {
                 },
                 "background": {
                     "type": "boolean",
-                    "description": "For servers and long-lived processes that must stay up only: start immediately as a background job (interactive stdin when input is omitted). Omitted or false: wait up to wait_ms, then auto-background."
+                    "description": "For servers and long-lived processes that must stay up only: start immediately as a background job (interactive stdin when input is omitted). If it ends, its result reaches you automatically. Omitted or false: wait up to wait_ms, then auto-background."
                 },
                 "input": {
                     "type": "string",
@@ -553,11 +553,8 @@ fn is_rg_no_match(command: &str, exit_code: i32, stderr: &str) -> bool {
 #[cfg(unix)]
 pub fn task_result_report(task: &shell::background::Task) -> ToolReport {
     use shell::background::TaskState;
-    use shell::capture::Captured;
 
-    let [stdout, mut stderr] = task
-        .output()
-        .unwrap_or_else(|| [Captured::default(), Captured::default()]);
+    let [stdout, mut stderr] = task.output().unwrap_or_else(|| task.retained_output());
     stderr.text = task.mask_script_path(&stderr.text);
 
     let mut rg_no_match = false;
@@ -850,7 +847,8 @@ async fn start_background(
     }
     lines.push(format!(
         "Follow it with `Job` (job_id \"{job_id}\": action \"status\", \"output\", \"send_input\", \
-         or \"stop\") or read the logs with `Read`. You are notified if it crashes."
+         or \"stop\") or read the logs with `Read`. If it ends or crashes, its result reaches you \
+         automatically, even after you end your turn."
     ));
     // What it wrote, when that tells why it ended or is not ready yet.
     if status != ToolStatus::Running || matches!(st.readiness, Readiness::Waiting) {

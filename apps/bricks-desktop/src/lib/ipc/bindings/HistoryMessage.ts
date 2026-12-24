@@ -8,4 +8,9 @@ export type HistoryMessage = { role: HistoryRole, blocks: Array<HistoryBlock>,
  * The attachments a user message was sent with, as copies the desktop
  * keeps in the session's folder (empty for other messages and older ones).
  */
-attachments: Array<AttachmentRef>, };
+attachments: Array<AttachmentRef>, 
+/**
+ * The run a system message opened: the results of background jobs that
+ * resumed the model.
+ */
+opened_run?: string, };

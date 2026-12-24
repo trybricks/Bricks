@@ -97,7 +97,7 @@ Events (`type`):
 | type | fields | |
 |---|---|---|
 | `session_opened` | `working_dir, model, reasoning?, effective_reasoning?, resumed, message_count, warnings` | first event; `reasoning`: the requested profile (absent: the model's default); `effective_reasoning`: the one that applies (absent when the model declares none) |
-| `run_started` | `prompt, attachments[{kind,path,bytes,sha256?,note?}], model, reasoning?` | |
+| `run_started` | `prompt, attachments[{kind,path,bytes,sha256?,note?}], model, reasoning?, woken?` | `woken: true` when no message started the run: a background job ended after the last one and the model is resumed with its result; `prompt` is then empty |
 | `text_delta` | `text` | the answer, streamed |
 | `thinking_delta` | `text` | only reasoning the provider exposed; never reconstructed |
 | `stream_retry` | `attempt, max, reason, delay_ms` | a streaming response failed mid-stream before any tool ran and is being retried from the start |
@@ -124,6 +124,8 @@ Events (`type`):
 | `session_saved` | | |
 | `title_changed` | `title` | the model named the session from its first prompt (the first title is that prompt, shortened); only when the frontend enables generated titles, and never over a rename |
 | `plan_updated` | `plan{version, revision, todos[{content, status}], updated_at}` | the conversation's plan (TodoWrite) was saved: the complete state, whose `revision` orders it against the session state and other updates; `status`: `pending`, `in_progress`, `completed`, `skipped`, `failed`; the envelope's `run_id` is the run whose tool call made the update, and the event comes before that call's `tool_finished`; never sent for a refused update |
+| `background_job_update` | `text` | the results of finished background jobs, or check-ins of running ones, as delivered to the model |
+| `background_job_failed` | `job_id`, `label`, `output` | a background job failed after a cancelled or failed run: the model is not resumed and gets the result with the next message |
 | `notice` | `message` | retries, configuration diagnostics, continuations after a cut answer, no-progress warnings |
 | `run_finished` | `outcome, failure?, error?, termination?, text, turns, approvals_unsatisfied?` | **exactly one per run**; `outcome`: `succeeded`, `incomplete`, `failed`, `cancelled`; `failure`: `approval_required`, `error`; `termination.kind`: `completed`, `output_truncated` (`continuations`), `no_progress` (`repeats`), `content_filtered`, `empty_response`; a kind stored by an earlier version (`max_turns`, before 0.4.8) is kept as stored and is a historical end, never `completed`; `turns`: generation turns that got a response |
 | `memory_maintenance_started` | | after `run_finished` |

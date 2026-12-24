@@ -419,6 +419,8 @@ export type Event =
       attachments: AttachmentInfo[]
       model: string
       reasoning?: string
+      /** No message started it: finished background jobs resumed the model. */
+      woken?: boolean
     }
   | { type: 'text_delta'; text: string }
   | { type: 'thinking_delta'; text: string }
@@ -490,6 +492,10 @@ export type Event =
   | { type: 'message_queued'; id: string; text: string }
   | { type: 'message_dequeued'; id: string }
   | { type: 'message_injected'; id: string; text: string }
+  /** The results of finished background jobs (or their check-ins), as the model reads them. */
+  | { type: 'background_job_update'; text: string }
+  /** A job failed after a cancelled or failed run: the model gets it with the next message. */
+  | { type: 'background_job_failed'; job_id: string; label: string; output: string }
   | { type: 'notice'; message: string }
   | {
       type: 'run_finished'

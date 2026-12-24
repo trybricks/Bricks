@@ -266,7 +266,7 @@ pub async fn run_prepared(
 ) -> Result<AgentOutput> {
     run_prepared_controlled(
         agent,
-        input,
+        Some(input),
         event_tx,
         cancel,
         None,
@@ -282,9 +282,11 @@ struct RunCaptureState {
     recorded: bool,
 }
 
+/// `input` is the message of the person, `None` for a run that finished
+/// background jobs open: the model is then resumed with their results.
 pub(crate) async fn run_prepared_controlled(
     agent: &Agent,
-    input: &UserInput,
+    input: Option<&UserInput>,
     event_tx: mpsc::Sender<AgentEvent>,
     cancel: tokio_util::sync::CancellationToken,
     controls: Option<Arc<crate::events::StreamControls>>,
@@ -328,7 +330,7 @@ pub(crate) async fn run_prepared_controlled(
                 .and_then(|m| m.get_text().map(str::to_string));
             capture_run_turns(
                 agent,
-                &input.text,
+                input.map_or("", |i| &i.text),
                 partial_assistant.as_deref(),
                 &capture.tool_calls,
                 Some(&event_tx),
@@ -716,16 +718,16 @@ pub(crate) async fn maintain_memory(
 /// The agentic loop of one run.
 async fn run_loop(
     agent: &Agent,
-    input: &UserInput,
+    input: Option<&UserInput>,
     event_tx: &mpsc::Sender<AgentEvent>,
     cancel: &tokio_util::sync::CancellationToken,
     controls: Option<&crate::events::StreamControls>,
     permissions: Arc<dyn bricks_tools::permissions::PermissionPolicy>,
     capture: &mut RunCaptureState,
 ) -> Result<AgentOutput> {
-    let prompt = input.text.as_str();
+    let prompt = input.map_or("", |i| i.text.as_str());
     // Nothing to do: refused before the session is loaded or a request sent.
-    if crate::subagent::is_blank(prompt) && input.attachments.is_empty() {
+    if input.is_some_and(|i| crate::subagent::is_blank(prompt) && i.attachments.is_empty()) {
         return Err(BricksError::InvalidInput(
             "the prompt is empty and has no attachment".into(),
         ));
@@ -781,20 +783,31 @@ async fn run_loop(
 
     // Skills chosen by the person, before their request: all checked and
     // placed, or none and the request is not sent.
-    activate_user_skills(agent, &input.skills, &event_tx, cancel).await?;
-
-    if input.attachments.is_empty() {
-        push_message(agent, Message::user(prompt));
-    } else {
-        // An attachment-only prompt carries no empty text block.
-        let mut blocks = Vec::new();
-        if !crate::subagent::is_blank(prompt) {
-            blocks.push(ContentBlock::Text {
-                text: prompt.to_string(),
-            });
+    match input {
+        Some(input) => {
+            activate_user_skills(agent, &input.skills, &event_tx, cancel).await?;
+            if input.attachments.is_empty() {
+                push_message(agent, Message::user(prompt));
+            } else {
+                // An attachment-only prompt carries no empty text block.
+                let mut blocks = Vec::new();
+                if !crate::subagent::is_blank(prompt) {
+                    blocks.push(ContentBlock::Text {
+                        text: prompt.to_string(),
+                    });
+                }
+                blocks.extend(input.attachments.iter().cloned());
+                push_message(agent, Message::user_blocks(blocks));
+            }
         }
-        blocks.extend(input.attachments.iter().cloned());
-        push_message(agent, Message::user_blocks(blocks));
+        None => {
+            let run_id = agent.extensions.get::<RootRunHint>().map(|h| h.0.clone());
+            if !history::inject_job_updates(agent, run_id, Some(&event_tx)).await {
+                return Err(BricksError::InvalidInput(
+                    "no background job result is waiting to be delivered".into(),
+                ));
+            }
+        }
     }
     let mut overflow_recoveries: u32 = 0;
     let mut stream_recoveries: u32 = 0;

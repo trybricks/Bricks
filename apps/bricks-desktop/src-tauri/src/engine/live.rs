@@ -423,7 +423,7 @@ pub fn ingest(hub: &Arc<Hub>, entry: &Arc<OpenSession>, env: Envelope) {
         let mut live = entry.live.lock();
         live.last_seq = env.seq;
         match &env.event {
-            Event::RunStarted { prompt, .. } => {
+            Event::RunStarted { prompt, woken, .. } => {
                 live.ring.clear();
                 live.ring_head = None;
                 live.running = true;
@@ -432,7 +432,12 @@ pub fn ingest(hub: &Arc<Hub>, entry: &Arc<OpenSession>, env: Envelope) {
                 // The run of the oldest accepted submit still unstarted; a
                 // typed command labels only the run its own submit started.
                 live.running_label = None;
-                let expected = live.expected.pop_front();
+                // A run opened by background jobs answers no submit.
+                let expected = if *woken {
+                    None
+                } else {
+                    live.expected.pop_front()
+                };
                 live.running_tag = expected.as_ref().and_then(|e| e.tag.clone());
                 if let Some(tag) = live.running_tag.clone() {
                     let _ = entry.notices.send(RunNotice::Started { tag });

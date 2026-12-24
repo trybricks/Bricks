@@ -19,7 +19,7 @@ Bricks keeps long work running without holding the conversation. Every `Bash` ca
 Every job gets a `job_id` (`job_` and 12 hexadecimal characters), its pid, its state, its readiness, its working directory, and its optional `description`. `JobEvent` and metadata use `persistent` instead of `is_daemon`.
 
 * **Auto-backgrounded (`persistent: false`).** Any `Bash` call without `background: true` (or with `background: false`) that is still running after `wait_ms` moves to the background automatically. The run waits for it, never kills it on a timeout, and cancels it if the run is cancelled. Every `check_in_secs` (default 600 s in `[background]`), the agent receives a check-in with elapsed time, idle time, and tail lines. When it ends, the agent receives the full result (status, exit code, duration, stdout, stderr, notes, reduced with `max_output_chars` = 40000 and full log path when cut), so it does not need to call `Job`. The duration is the time the command ran, not the time until its result was delivered.
-* **Persistent (`persistent: true`).** Started with `background: true` only for servers or long-lived processes that must stay up. It starts immediately and returns its `job_id`, pid, state, readiness, and directory. The run does not wait for it, run cancellation does not stop it, and the agent is only notified if it crashes (with a short tail).
+* **Persistent (`persistent: true`).** Started with `background: true` only for servers or long-lived processes that must stay up. It starts immediately and returns its `job_id`, pid, state, readiness, and directory. The run does not wait for it, run cancellation does not stop it, and nothing is said while it runs. If it ends or crashes, the agent receives its result: at its next step while it works, or by being resumed once its turn is over. After a run that was cancelled or failed, nothing starts on its own: the result waits for the next message, and a crash is shown to the person. A job that was stopped has nothing to deliver.
 
 Job notices use `description` if provided and show the log folder once instead of repeating two full paths.
 
@@ -94,7 +94,7 @@ Job { action: "stop", job_id: "job_..." }
 * **Ownership.** A job is visible and stoppable only to the agent that started it. A frontend sees every job of its session.
 * **Lifetime.** `persistent: false` jobs end with their run (or on run cancellation). `persistent: true` jobs survive the turn that started them and end with the session. A sub-agent's jobs stop when it ends, and no job outlives Bricks.
 * **Bounded capture.** Per stream, 5 000 lines and 1 MiB (`[background] output_buffer_bytes`) are kept in memory; a line longer than 64 KiB is cut and marked. Raw logs are kept up to 50 MiB per stream in the session's directory, and copied there when the job ends.
-* **Events.** `job_started`, `job_output` (throttled counts, never the text) and `job_finished`, carrying `persistent` instead of `is_daemon`.
+* **Events.** `job_started`, `job_output` (throttled counts, never the text) and `job_finished`, carrying `persistent` instead of `is_daemon`. `background_job_update` carries the text delivered to the model. A run opened by a finished job has `woken: true` and an empty `prompt` in its `run_started`.
 * **Without a job registry.** `bricks_tools::shell()` has no registry: `background: true` is refused before anything starts, while ordinary commands run synchronously with `[bash] default_timeout_secs` / `max_timeout_secs`. See [Built-in Tools](/docs/built-in-tools) for the sets.
 
 <Callout>

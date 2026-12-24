@@ -1,6 +1,7 @@
 // The responses of a conversation: what the person copies with « Copier », and where
 // that button goes. A response is the items of one run (or, for a stored history
-// without run ids, the items after one user message). Pure: unit-tested
+// without run ids, the items after one user message). A run that a finished job opens
+// continues the response before it: one button, after the last answer. Pure: unit-tested
 // (tests/unit/responses.test.ts).
 import type { RunRecord } from '$lib/ipc/client'
 import type { RunInfo, TimelineItem } from '$lib/state/conversation'
@@ -28,6 +29,8 @@ export interface ResponseGroup {
 interface Open {
   userItemId: string | null
   runId: string | null
+  /** Opened by a finished job, not by a message. */
+  continues: boolean
   items: TimelineItem[]
   assistants: string[]
   ended: boolean
@@ -48,14 +51,18 @@ export function responseGroups(
   const state: { open: Open | null } = { open: null }
 
   const close = () => {
-    if (state.open) groups.push(finish(state.open, groups.length, runs, records))
+    if (state.open) {
+      const group = finish(state.open, groups.length, runs, records)
+      const before = state.open.continues ? groups.pop() : undefined
+      groups.push(before ? joined(before, group) : group)
+    }
     state.open = null
   }
 
   for (const item of items) {
     if (item.kind === 'user') {
       close()
-      state.open = { userItemId: item.id, runId: item.runId ?? null, items: [], assistants: [], ended: false, endItemId: null }
+      state.open = { userItemId: item.id, runId: item.runId ?? null, continues: false, items: [], assistants: [], ended: false, endItemId: null }
       continue
     }
     if (item.kind === 'run_end') {
@@ -65,9 +72,11 @@ export function responseGroups(
       }
       continue
     }
+    const continues = item.kind === 'jobs' && item.openedRun !== undefined
+    if (continues) close()
     const current = state.open
     if (item.runId && current?.runId && current.runId !== item.runId) close()
-    if (!state.open) state.open = { userItemId: null, runId: item.runId ?? null, items: [], assistants: [], ended: false, endItemId: null }
+    if (!state.open) state.open = { userItemId: null, runId: item.runId ?? null, continues, items: [], assistants: [], ended: false, endItemId: null }
     const group = state.open
     if (item.runId && !group.runId) group.runId = item.runId
     group.items.push(item)
@@ -75,6 +84,18 @@ export function responseGroups(
   }
   close()
   return groups
+}
+
+/** A response and the run that continued it, as one: it ends with the latter. */
+function joined(before: ResponseGroup, after: ResponseGroup): ResponseGroup {
+  return {
+    ...before,
+    assistantItemIds: [...before.assistantItemIds, ...after.assistantItemIds],
+    anchorItemId: after.anchorItemId,
+    complete: after.complete,
+    finishedAt: after.finishedAt,
+    copyText: [before.copyText, after.copyText].filter((text) => text.trim() !== '').join('\n\n'),
+  }
 }
 
 function finish(

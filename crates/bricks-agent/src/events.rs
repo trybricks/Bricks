@@ -73,6 +73,11 @@ pub enum AgentEvent {
         id: String,
         text: String,
     },
+    /// The results of finished background jobs (or their check-ins) were
+    /// delivered to the model, as the text it reads.
+    BackgroundJobUpdate {
+        text: String,
+    },
     TurnComplete {
         turn: u32,
         stop_reason: StopReason,

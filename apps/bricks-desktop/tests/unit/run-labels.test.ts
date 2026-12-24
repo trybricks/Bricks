@@ -132,6 +132,23 @@ function reopen(overrides: Partial<OpenedSession>): Promise<Conversation | null>
 
 // ─── Live: the label and the run, in either order ────────────────────────────
 
+it('keeps one subscription when the app is mounted twice at once', async () => {
+	// React's development mode mounts, unmounts and mounts again before the first answer.
+	const calls: string[] = [];
+	ipc.invoke.mockImplementation((cmd: string, args?: unknown) => {
+		if (cmd.startsWith('events_')) calls.push(cmd);
+		return (answer as (cmd: string, args?: unknown) => unknown)(cmd, args);
+	});
+	await app.dispose();
+	calls.length = 0;
+	const first = app.init();
+	const disposed = app.dispose();
+	const second = app.init();
+	await Promise.all([first, disposed, second]);
+	expect(calls.filter((c) => c === 'events_subscribe')).toHaveLength(2);
+	expect(calls.filter((c) => c === 'events_unsubscribe')).toHaveLength(1);
+});
+
 it('records the actual model of each run for the recent model picker', async () => {
 	const otherModel = 'provider/other-model';
 	app.models = [...app.models, { ...app.models[0], selection: otherModel }];

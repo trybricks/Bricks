@@ -5,7 +5,7 @@
 // without a run (an older history) stay as they are. Pure: unit-tested
 // (tests/unit/run-blocks.test.ts).
 import { t } from '$lib/i18n/i18n'
-import type { AssistantItem, RunInfo, TimelineItem } from '$lib/state/conversation'
+import { openedRun, type AssistantItem, type RunInfo, type TimelineItem } from '$lib/state/conversation'
 import type { IconComponent } from '$lib/layout/types'
 import { formatToolName } from './format'
 import { MESSAGE_ICON, THINKING_ICON, toolIcon } from './timeline/toolIcons'
@@ -125,7 +125,7 @@ export function timelineBlocks(
   }
 
   const isStandalone = (item: TimelineItem) =>
-    item.kind === 'run_end' || (item.kind === 'notice' && item.separator === true)
+    item.kind === 'run_end' || openedRun(item) !== undefined || (item.kind === 'notice' && item.separator === true)
 
   // The steps of each run in the window, segmented around user items (initial or steered)
   // so steps performed after mid-run steering stay below the steered bubble, pre-steer
@@ -201,7 +201,7 @@ export function timelineBlocks(
 
   const blocks: TimelineBlock[] = []
   const segmentCursor = new Map<string, number>()
-  const pushWork = (runId: string, forceInitial: boolean) => {
+  const pushWork = (runId: string, forceInitial: boolean, opened = false) => {
     const segIdx = segmentCursor.get(runId) ?? 0
     const list = segmentsByRun.get(runId) ?? []
     if (segIdx >= list.length) return
@@ -212,8 +212,9 @@ export function timelineBlocks(
     const reasoning =
       seg.hasAnswer && final && final.thinking.trim() && visible.includes(final) ? final : null
     const isLatestActive = runId === runningRunId && segIdx === list.length - 1
-    if (!isLatestActive && seg.items.length === 0 && reasoning === null && (!forceInitial || segmented)) {
-      return
+    if (!isLatestActive && seg.items.length === 0) {
+      // A run opened by a job often only answers: no bar without a step.
+      if (opened || (reasoning === null && (!forceInitial || segmented))) return
     }
     const key = segIdx === 0 ? `work-${runId}` : `work-${runId}-${segIdx}`
     blocks.push({
@@ -237,10 +238,10 @@ export function timelineBlocks(
       blocks.push({ kind: 'item', key: item.id, item })
       continue
     }
-    if (item.kind === 'user') {
+    if (item.kind === 'user' || openedRun(item) !== undefined) {
       blocks.push({ kind: 'item', key: item.id, item })
       const segIdx = segmentCursor.get(runId) ?? 0
-      pushWork(runId, segIdx === 0)
+      pushWork(runId, segIdx === 0, item.kind !== 'user')
       continue
     }
     if (!segmentCursor.has(runId)) {

@@ -1054,7 +1054,7 @@ async fn cancelling_a_run_interrupts_background_wait_and_stops_job() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn persistent_background_jobs_do_not_block_turn_and_emit_notice_only_on_failure() {
+async fn persistent_background_jobs_do_not_block_the_turn_nor_wake_the_model_while_they_run() {
     // 1. Long-running persistent job lets the run complete immediately and stays alive/silent.
     {
         let mut env = open_with(
@@ -1106,18 +1106,51 @@ async fn persistent_background_jobs_do_not_block_turn_and_emit_notice_only_on_fa
         tokio::time::sleep(Duration::from_millis(150)).await;
         assert_eq!(env.script.requests().len(), 2);
     }
+}
 
-    // 2. Persistent job exiting cleanly (exit 0) does not trigger an extra run or failure notice.
-    {
+/// The events of the run that a finished job opens: started without a message.
+#[cfg(unix)]
+async fn woken_run(events: &mut EventStream) -> Vec<Envelope> {
+    let started = tokio::time::timeout(Duration::from_secs(10), until(events, "run_started"))
+        .await
+        .expect("the finished job resumes the model");
+    match &started.event {
+        Event::RunStarted { prompt, woken, .. } => {
+            assert!(*woken, "opened by the job");
+            assert_eq!(prompt, "", "no message of the person");
+        }
+        other => panic!("expected run_started, got {other:?}"),
+    }
+    let mut run = vec![started];
+    run.extend(
+        tokio::time::timeout(Duration::from_secs(15), until_finished(events))
+            .await
+            .expect("the woken run finishes"),
+    );
+    run
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_persistent_job_that_ends_after_the_turn_resumes_the_model_with_its_result() {
+    for (command, marker, code) in [
+        ("sleep 0.8 && echo BG_OK", "BG_OK", "completed (exit 0)"),
+        (
+            "sleep 0.8 && echo BG_CRASH >&2 && exit 2",
+            "BG_CRASH",
+            "failed (exit 2)",
+        ),
+    ] {
         let mut env = open_with(
             vec![
                 Reply::tool(
                     "d2",
                     "Bash",
-                    json!({ "command": "sleep 0.15 && echo BG_OK", "background": true }),
+                    json!({ "command": command, "background": true }),
                 ),
                 Reply::text("Background job started."),
-                Reply::text("unexpected wakeup"),
+                Reply::text("Saw the result."),
+                Reply::text("unexpected second wakeup"),
             ],
             false,
             Some(SessionPolicy::chosen(PermissionMode::Run)),
@@ -1127,101 +1160,139 @@ async fn persistent_background_jobs_do_not_block_turn_and_emit_notice_only_on_fa
         until(&mut env.events, "session_opened").await;
         env.ctl
             .send(Command::Submit {
-                prompt: Prompt::text("start clean persistent job"),
+                prompt: Prompt::text("start persistent job"),
             })
             .unwrap();
-        let evs = tokio::time::timeout(Duration::from_secs(15), until_finished(&mut env.events))
+        let first = tokio::time::timeout(Duration::from_secs(15), until_finished(&mut env.events))
             .await
-            .expect("turn 1 finishes");
-        assert_eq!(outcome(evs.last().unwrap()), RunOutcome::Succeeded);
-        if !evs
+            .expect("turn 1 finishes without waiting for the job");
+        assert_eq!(outcome(first.last().unwrap()), RunOutcome::Succeeded);
+        assert_eq!(env.script.requests().len(), 2);
+
+        let run = woken_run(&mut env.events).await;
+        assert_eq!(outcome(run.last().unwrap()), RunOutcome::Succeeded);
+        let updates: Vec<&String> = run
             .iter()
-            .any(|e| matches!(e.event, Event::JobFinished { .. }))
-        {
-            tokio::time::timeout(
-                Duration::from_secs(10),
-                until(&mut env.events, "job_finished"),
-            )
-            .await
-            .expect("job_finished arrives");
-        }
+            .filter_map(|e| match &e.event {
+                Event::BackgroundJobUpdate { text } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(updates.len(), 1, "{:?}", kinds(&run));
+        assert!(updates[0].contains(marker), "{}", updates[0]);
+        assert!(updates[0].contains(code), "{}", updates[0]);
+        assert!(
+            !run.iter().any(|e| matches!(e.event, Event::Notice { .. })),
+            "the model has the result, no separate notice: {:?}",
+            kinds(&run)
+        );
+
+        // The model read the result, which keeps the id of the run it opened.
+        let reqs = env.script.requests();
+        assert_eq!(reqs.len(), 3);
+        let last = serde_json::to_string(&reqs[2].1.messages).unwrap();
+        assert!(last.contains(marker), "{last}");
+        let history = env.ctl.history().await;
+        let update = history
+            .iter()
+            .find(|m| m.get_all_text().contains("<background_job_update>"))
+            .expect("the update is in the history");
+        assert_eq!(update.role, bricks_types::Role::System);
+        assert_eq!(update.id, run[0].run_id);
+        assert_eq!(
+            history
+                .iter()
+                .filter(|m| m.role == bricks_types::Role::User)
+                .count(),
+            2,
+            "the message and its tool result, no fake user message: {history:#?}"
+        );
+
+        // Delivered once.
         tokio::time::sleep(Duration::from_millis(200)).await;
         while let Some(e) = env.events.try_next() {
             assert!(
-                !matches!(e.event, Event::RunStarted { .. } | Event::Notice { .. }),
-                "clean persistent job exit must stay silent: {:?}",
-                e.event
-            );
-        }
-        assert_eq!(env.script.requests().len(), 2);
-        env.ctl.close().await;
-    }
-
-    // 3. Persistent job failing while idle emits exactly one non-bubble Event::Notice (no fake user RunStarted).
-    {
-        let mut env = open_with(
-            vec![
-                Reply::tool(
-                    "d3",
-                    "Bash",
-                    json!({ "command": "sleep 0.15 && echo BG_CRASH >&2 && exit 2", "background": true }),
-                ),
-                Reply::text("Background job started."),
-            ],
-            false,
-            Some(SessionPolicy::chosen(PermissionMode::Run)),
-            64,
-        )
-        .await;
-        until(&mut env.events, "session_opened").await;
-        env.ctl
-            .send(Command::Submit {
-                prompt: Prompt::text("start failing persistent job"),
-            })
-            .unwrap();
-        let evs1 = tokio::time::timeout(Duration::from_secs(15), until_finished(&mut env.events))
-            .await
-            .expect("turn 1 finishes");
-        assert_eq!(outcome(evs1.last().unwrap()), RunOutcome::Succeeded);
-        let mut notices: Vec<Envelope> = evs1
-            .iter()
-            .filter(|e| matches!(e.event, Event::Notice { .. }))
-            .cloned()
-            .collect();
-        if notices.is_empty() {
-            notices.push(
-                tokio::time::timeout(Duration::from_secs(10), until(&mut env.events, "notice"))
-                    .await
-                    .expect("failed persistent job emits non-chat Notice"),
-            );
-        }
-        match &notices[0].event {
-            Event::Notice { message } => {
-                assert!(message.contains("failed"), "{message}");
-                assert!(message.contains("BG_CRASH"), "{message}");
-            }
-            other => panic!("expected Notice, got {other:?}"),
-        }
-        tokio::time::sleep(Duration::from_millis(150)).await;
-        while let Some(e) = env.events.try_next() {
-            if matches!(e.event, Event::Notice { .. }) {
-                notices.push(e);
-                continue;
-            }
-            assert!(
                 !matches!(e.event, Event::RunStarted { .. }),
-                "failed persistent job must not spawn fake user RunStarted: {:?}",
+                "{:?}",
                 e.event
             );
         }
-        assert_eq!(
-            notices.len(),
-            1,
-            "expected exactly one crash notice: {notices:?}"
-        );
-        assert_eq!(env.script.requests().len(), 2);
         env.ctl.close().await;
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn after_a_cancelled_run_a_job_result_waits_for_the_next_message() {
+    let mut env = open_with(
+        vec![
+            Reply::tool(
+                "s1",
+                "Bash",
+                json!({ "command": "sleep 1.2; echo SERVER_DOWN; exit 3", "background": true }),
+            ),
+            Reply::tool(
+                "s2",
+                "Bash",
+                json!({ "command": "sleep 30", "wait_ms": 10000 }),
+            ),
+            Reply::text("Told of the crash."),
+        ],
+        false,
+        Some(SessionPolicy::chosen(PermissionMode::Run)),
+        64,
+    )
+    .await;
+    until(&mut env.events, "session_opened").await;
+    env.ctl
+        .send(Command::Submit {
+            prompt: Prompt::text("start a server"),
+        })
+        .unwrap();
+    until(&mut env.events, "job_started").await;
+    until(&mut env.events, "tool_finished").await;
+    until(&mut env.events, "tool_started").await;
+    env.ctl.send(Command::Cancel).unwrap();
+    let evs = tokio::time::timeout(Duration::from_secs(10), until_finished(&mut env.events))
+        .await
+        .expect("cancelled run finishes");
+    assert_eq!(outcome(evs.last().unwrap()), RunOutcome::Cancelled);
+
+    // The person stopped the model: the crash is shown, nothing starts.
+    let crash = tokio::time::timeout(
+        Duration::from_secs(10),
+        until(&mut env.events, "background_job_failed"),
+    )
+    .await
+    .expect("the crash is shown");
+    assert!(
+        matches!(&crash.event, Event::BackgroundJobFailed { output, .. } if output.contains("SERVER_DOWN")),
+        "{:?}",
+        crash.event
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    while let Some(e) = env.events.try_next() {
+        assert!(
+            !matches!(e.event, Event::RunStarted { .. }),
+            "{:?}",
+            e.event
+        );
+    }
+    assert_eq!(env.script.requests().len(), 2);
+
+    // The next message brings it.
+    env.ctl
+        .send(Command::Submit {
+            prompt: Prompt::text("go on"),
+        })
+        .unwrap();
+    let evs = tokio::time::timeout(Duration::from_secs(10), until_finished(&mut env.events))
+        .await
+        .expect("next run finishes");
+    assert_eq!(outcome(evs.last().unwrap()), RunOutcome::Succeeded);
+    let last = serde_json::to_string(&env.script.requests()[2].1.messages).unwrap();
+    assert!(last.contains("SERVER_DOWN"), "{last}");
+    env.ctl.close().await;
 }
 
 #[cfg(unix)]

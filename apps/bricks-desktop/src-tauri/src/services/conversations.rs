@@ -30,6 +30,7 @@ pub fn history_message(m: &Message) -> HistoryMessage {
         role,
         blocks,
         attachments: Vec::new(),
+        opened_run: m.id.clone().filter(|_| m.role == Role::System),
     }
 }
 
