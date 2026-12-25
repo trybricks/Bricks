@@ -1530,4 +1530,79 @@ mod tests {
         assert!(!p_skill_md.transformed);
         assert_eq!(p_skill_md.text, skill_md);
     }
+
+    #[test]
+    fn bricks_python_preserves_json_stdout_tracebacks_and_uv_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = compressor(dir.path());
+        let input = json!({ "command": "bricks-python --with openpyxl -" });
+
+        // Machine-readable JSON stdout is returned verbatim with no diagnostic prose header.
+        let json_out = "{\"rows\":42,\"ok\":true}\n";
+        let p_json = c.process(&bash(&input, json_out), CompressionLevel::Aggressive);
+        assert!(!p_json.transformed);
+        assert_eq!(p_json.text, json_out);
+
+        // Long output containing a chained Python traceback keeps the failing line, chain, and final message.
+        let mut trace_log = (0..350)
+            .map(|i| format!("progress row {i}\n"))
+            .collect::<String>();
+        trace_log.push_str(concat!(
+            "Traceback (most recent call last):\n",
+            "  File \"parse.py\", line 14, in load\n",
+            "    return int(val)\n",
+            "ValueError: invalid literal\n",
+            "\n",
+            "The above exception was the direct cause of the following exception:\n",
+            "\n",
+            "Traceback (most recent call last):\n",
+            "  File \"run.py\", line 3, in <module>\n",
+            "    load()\n",
+            "RuntimeError: failed to parse sheet\n",
+        ));
+        let p_trace = c.process(
+            &ToolOutput {
+                tool: "Bash",
+                input: &input,
+                content: &trace_log,
+                is_error: true,
+                call_id: "py_trace",
+                exit_code: Some(1),
+            },
+            CompressionLevel::Minimal,
+        );
+        assert!(p_trace.text.contains("File \"parse.py\", line 14, in load"));
+        assert!(p_trace.text.contains("ValueError: invalid literal"));
+        assert!(
+            p_trace
+                .text
+                .contains("The above exception was the direct cause")
+        );
+        assert!(p_trace.text.contains("RuntimeError: failed to parse sheet"));
+
+        // Long output containing a uv resolution error keeps the `×` line and reason.
+        let mut uv_log = (0..350)
+            .map(|i| format!("log line {i}\n"))
+            .collect::<String>();
+        uv_log.push_str(concat!(
+            "  × No solution found when resolving dependencies:\n",
+            "  ╰─▶ Because nonexistent-pkg was not found in the package registry\n",
+        ));
+        let p_uv = c.process(
+            &ToolOutput {
+                tool: "Bash",
+                input: &input,
+                content: &uv_log,
+                is_error: true,
+                call_id: "py_uv",
+                exit_code: Some(1),
+            },
+            CompressionLevel::Minimal,
+        );
+        assert!(
+            p_uv.text
+                .contains("× No solution found when resolving dependencies:")
+        );
+        assert!(p_uv.text.contains("nonexistent-pkg was not found"));
+    }
 }

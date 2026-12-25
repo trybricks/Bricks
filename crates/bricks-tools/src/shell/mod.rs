@@ -64,6 +64,7 @@ impl Default for BashSettings {
                     "/opt/homebrew/bin".into(),
                     "/usr/local/bin".into(),
                     "~/.cargo/bin".into(),
+                    "~/.local/bin".into(),
                 ]
             } else {
                 Vec::new()
@@ -252,6 +253,13 @@ pub fn session_pwsh_cwd(id: &str) -> Option<PathBuf> {
 /// The starting `PATH` a Bash command runs with under `config` (including
 /// cached login-shell `PATH`, `prepend_path`, and `extra_path`).
 pub fn session_path(_id: &str, config: &ShellConfig) -> Option<OsString> {
+    env::base_path(&config.prepend_path, &config.extra_path)
+}
+
+/// Like [`session_path`], but joins the existing bounded login-shell capture
+/// before composing `PATH`. Returns only `PATH` (never login-shell secrets).
+pub async fn session_path_waiting(_id: &str, config: &ShellConfig) -> Option<OsString> {
+    let _ = init_snapshot::wait_login_shell_env().await;
     env::base_path(&config.prepend_path, &config.extra_path)
 }
 
@@ -676,5 +684,23 @@ mod tests {
         settings.apply_to(&mut config);
         assert_eq!(config.prepend_path, vec![bundled]);
         assert_eq!(config.extra_path, vec![extra]);
+    }
+
+    #[test]
+    fn macos_default_extra_path_includes_local_bin_last() {
+        let defaults = BashSettings::default();
+        if cfg!(target_os = "macos") {
+            assert_eq!(
+                defaults.extra_path,
+                vec![
+                    "/opt/homebrew/bin",
+                    "/usr/local/bin",
+                    "~/.cargo/bin",
+                    "~/.local/bin",
+                ]
+            );
+        } else {
+            assert!(defaults.extra_path.is_empty());
+        }
     }
 }

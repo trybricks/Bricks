@@ -254,6 +254,12 @@ fn short_flag(arg: &str, letters: &str) -> bool {
 
 /// The text of an argument node, quotes removed, and whether it is dynamic.
 fn arg_of(node: &Node, bytes: &[u8]) -> Arg {
+    if node.kind() == "command_name"
+        && node.named_child_count() == 1
+        && let Some(inner) = node.named_child(0)
+    {
+        return arg_of(&inner, bytes);
+    }
     let raw = node.utf8_text(bytes).unwrap_or("");
     let text = match node.kind() {
         "string" | "raw_string" | "ansi_c_string" => strip_quotes(raw),
@@ -315,9 +321,9 @@ fn classify_program(name: &Arg, args: &[Arg], analysis: &mut BashAnalysis, depth
         analysis.commands.push(name.text.clone());
         return;
     }
-    // `\rm` skips aliases, `/bin/rm` is still rm.
+    // `\rm` skips aliases, `/bin/rm` is still rm, `C:\...\bricks-python.exe` is still bricks-python.exe.
     let full = name.text.trim_start_matches('\\');
-    let cmd = full.rsplit('/').next().unwrap_or(full);
+    let cmd = full.rsplit(['/', '\\']).next().unwrap_or(full);
     analysis.commands.push(cmd.to_string());
     if let Some(folder) = full.strip_suffix(cmd)
         && !matches!(
@@ -506,6 +512,9 @@ fn classify_program(name: &Arg, args: &[Arg], analysis: &mut BashAnalysis, depth
             if let Some(script) = script_option(args) {
                 analyze_into(&script, analysis, depth + 1);
             }
+        }
+        c if is_bricks_python_cmd(c) => {
+            acts(analysis, "code execution (bricks-python)");
         }
         "python" | "python2" | "python3" | "perl" | "ruby" | "node" | "deno" | "bun" | "php"
         | "lua" | "osascript" | "Rscript" | "tclsh" | "pwsh" => {
@@ -1309,6 +1318,256 @@ fn is_shell_binary(cmd: &str) -> bool {
             | "tcsh"
             | "posh"
     )
+}
+
+/// Parsed summary of any `bricks-python` invocation found in a shell command.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct BricksPythonCall {
+    /// Whether any invocation reads Python source from stdin (`-`).
+    pub reads_stdin: bool,
+    /// Package specs requested via `--with VALUE` or `--with=VALUE`, in order without duplicates.
+    pub packages: Vec<String>,
+    /// Script paths passed to `bricks-python` (when neither `-` nor `-c` is used).
+    pub scripts: Vec<String>,
+}
+
+/// Whether `cmd` names the `bricks-python` launcher (case-insensitive, allowing `.exe`).
+pub(crate) fn is_bricks_python_cmd(cmd: &str) -> bool {
+    let lower = cmd.to_ascii_lowercase();
+    let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
+    stem == "bricks-python"
+}
+
+/// Collect `--with` packages, stdin mode (`-`), and script path from arguments
+/// following a `bricks-python` executable.
+pub(crate) fn collect_bricks_python_args(args: &[&str], out: &mut BricksPythonCall) {
+    let mut i = 0;
+    let mut after_double_dash = false;
+    while i < args.len() {
+        let a = args[i];
+        if after_double_dash {
+            if a == "-" {
+                out.reads_stdin = true;
+            } else if !a.is_empty() && !out.scripts.iter().any(|s| s == a) {
+                out.scripts.push(a.to_string());
+            }
+            break;
+        }
+        if a == "--" {
+            after_double_dash = true;
+            i += 1;
+            continue;
+        }
+        if a == "--with" {
+            if let Some(pkg) = args.get(i + 1)
+                && !pkg.is_empty()
+                && !out.packages.iter().any(|p| p == pkg)
+            {
+                out.packages.push((*pkg).to_string());
+            }
+            i += 2;
+            continue;
+        }
+        if let Some(pkg) = a.strip_prefix("--with=") {
+            if !pkg.is_empty() && !out.packages.iter().any(|p| p == pkg) {
+                out.packages.push(pkg.to_string());
+            }
+            i += 1;
+            continue;
+        }
+        if a == "-" {
+            out.reads_stdin = true;
+            break;
+        }
+        if a == "-c" || a.starts_with("-c") {
+            break;
+        }
+        if a.starts_with('-') {
+            i += 1;
+            continue;
+        }
+        if !out.scripts.iter().any(|s| s == a) {
+            out.scripts.push(a.to_string());
+        }
+        break;
+    }
+}
+
+/// Inspect a bash command for any `bricks-python` invocation (including through
+/// common wrappers and nested shell strings).
+pub(crate) fn find_bricks_python_call(source: &str) -> Option<BricksPythonCall> {
+    let mut out = BricksPythonCall::default();
+    let mut found = false;
+    find_bricks_python_at(source, 0, &mut out, &mut found);
+    found.then_some(out)
+}
+
+fn find_bricks_python_at(source: &str, depth: usize, out: &mut BricksPythonCall, found: &mut bool) {
+    if depth > MAX_DEPTH {
+        return;
+    }
+    let Some(tree) = parse_bash(source) else {
+        return;
+    };
+    let bytes = source.as_bytes();
+    let mut stack = vec![tree.root_node()];
+    while let Some(node) = stack.pop() {
+        if node.kind() == "command"
+            && let Some(name_node) = node.child_by_field_name("name")
+        {
+            let name = arg_of(&name_node, bytes);
+            let mut cursor = node.walk();
+            let args: Vec<Arg> = node
+                .children_by_field_name("argument", &mut cursor)
+                .map(|a| arg_of(&a, bytes))
+                .collect();
+            collect_bricks_python_program(&name, &args, depth, out, found);
+        }
+        let mut cursor = node.walk();
+        stack.extend(node.children(&mut cursor));
+    }
+}
+
+fn collect_bricks_python_inner(
+    rest: &[Arg],
+    depth: usize,
+    out: &mut BricksPythonCall,
+    found: &mut bool,
+) {
+    if let Some((name, args)) = rest.split_first() {
+        collect_bricks_python_program(name, args, depth + 1, out, found);
+    }
+}
+
+fn collect_bricks_python_program(
+    name: &Arg,
+    args: &[Arg],
+    depth: usize,
+    out: &mut BricksPythonCall,
+    found: &mut bool,
+) {
+    if depth > MAX_DEPTH {
+        return;
+    }
+    let Some(cmd) = command_name_str(name) else {
+        return;
+    };
+    if is_bricks_python_cmd(cmd) {
+        *found = true;
+        let arg_strs: Vec<&str> = args.iter().map(|a| a.text.as_str()).collect();
+        collect_bricks_python_args(&arg_strs, out);
+        return;
+    }
+    match cmd {
+        "sh" | "bash" | "zsh" | "dash" | "ksh" | "fish" | "csh" | "tcsh" => {
+            if let Some(script) = script_option(args) {
+                find_bricks_python_at(&script, depth + 1, out, found);
+            }
+        }
+        "eval" => {
+            let line: Vec<&str> = args.iter().map(|a| a.text.as_str()).collect();
+            find_bricks_python_at(&line.join(" "), depth + 1, out, found);
+        }
+        "sudo" | "doas" | "pkexec" => {
+            let mut rest = skip_options(
+                args,
+                &[
+                    "-u",
+                    "-g",
+                    "-C",
+                    "-D",
+                    "-h",
+                    "-p",
+                    "-U",
+                    "-r",
+                    "-t",
+                    "-R",
+                    "-T",
+                    "--user",
+                    "--group",
+                    "--chdir",
+                    "--chroot",
+                    "--host",
+                    "--prompt",
+                    "--other-user",
+                    "--role",
+                    "--type",
+                    "--close-from",
+                    "--command-timeout",
+                ],
+            );
+            while let Some((first, after)) = rest.split_first()
+                && first.text.contains('=')
+            {
+                rest = after;
+            }
+            if let [line] = rest
+                && line.text.contains(' ')
+            {
+                find_bricks_python_at(&line.text, depth + 1, out, found);
+            } else {
+                collect_bricks_python_inner(rest, depth, out, found);
+            }
+        }
+        "su" => {
+            if let Some(script) = script_option(args) {
+                find_bricks_python_at(&script, depth + 1, out, found);
+            }
+        }
+        "env" => {
+            let mut i = 0;
+            while i < args.len() {
+                let a = &args[i].text;
+                if a == "-u" || a == "-C" {
+                    i += 2;
+                } else if a.starts_with('-') || a.contains('=') {
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            collect_bricks_python_inner(&args[i.min(args.len())..], depth, out, found);
+        }
+        "command" | "builtin" => {
+            if args
+                .iter()
+                .take_while(|a| a.text != "--")
+                .any(|a| a.text == "-v" || a.text == "-V")
+            {
+                return;
+            }
+            collect_bricks_python_inner(skip_options(args, &[]), depth, out, found);
+        }
+        "nice" | "nohup" | "stdbuf" | "time" | "chrt" | "ionice" | "caffeinate" => {
+            let with_value: &[&str] = match cmd {
+                "nice" => &["-n", "--adjustment"],
+                "stdbuf" => &["-i", "-o", "-e"],
+                "time" => &["-f", "-o", "--format", "--output"],
+                "ionice" => &["-c", "-n"],
+                "caffeinate" => &["-t", "-w"],
+                _ => &[],
+            };
+            collect_bricks_python_inner(skip_options(args, with_value), depth, out, found);
+        }
+        "setsid" => collect_bricks_python_inner(skip_options(args, &[]), depth, out, found),
+        "timeout" => {
+            let rest = skip_options(args, &["-s", "-k", "--signal", "--kill-after"]);
+            collect_bricks_python_inner(rest.get(1..).unwrap_or(&[]), depth, out, found);
+        }
+        "exec" | "watch" => {
+            collect_bricks_python_inner(skip_options(args, &["-a", "-n", "-d"]), depth, out, found);
+        }
+        "xargs" => {
+            let rest = skip_options(
+                args,
+                &[
+                    "-I", "-i", "-n", "-P", "-d", "-L", "-l", "-s", "-E", "-e", "-a",
+                ],
+            );
+            collect_bricks_python_inner(rest, depth, out, found);
+        }
+        _ => {}
+    }
 }
 
 /// True if any command executed by `source` invokes a POSIX/Unix shell binary
@@ -2136,5 +2395,69 @@ mod tests {
     #[test]
     fn catastrophic_catches_rm_rf_tilde() {
         assert!(is_catastrophic("rm -rf ~").is_some());
+    }
+
+    #[test]
+    fn bricks_python_is_always_code_execution_and_never_read_only() {
+        for cmd in [
+            "bricks-python -",
+            "bricks-python --with openpyxl -",
+            "bricks-python -c \"print(1)\"",
+            "bricks-python script.py",
+            "/Applications/Bricks.app/Contents/MacOS/bricks-python script.py",
+            r#"C:\Bricks\python-launcher\bin\bricks-python.exe -c "1""#,
+            r#"'C:\Bricks\python-launcher\bin\bricks-python.exe' -c "1""#,
+            "bricks-python --version",
+            "bricks-python --help",
+            "cat script.py | bricks-python -",
+            "env FOO=1 bricks-python --with pandas -",
+        ] {
+            let a = analyze_command(cmd);
+            assert!(!a.is_read_only, "{cmd} must never be read-only");
+            assert!(
+                a.reasons
+                    .iter()
+                    .any(|r| r == "code execution (bricks-python)"),
+                "{cmd}: expected 'code execution (bricks-python)' in {:?}",
+                a.reasons
+            );
+        }
+    }
+
+    #[test]
+    fn find_bricks_python_call_extracts_packages_stdin_and_script() {
+        let stdin_call = find_bricks_python_call("bricks-python --with openpyxl -").unwrap();
+        assert!(stdin_call.reads_stdin);
+        assert_eq!(stdin_call.packages, vec!["openpyxl"]);
+        assert!(stdin_call.scripts.is_empty());
+
+        let multi =
+            find_bricks_python_call("cd dir && bricks-python --with=openpyxl --with 'pandas>=2' -")
+                .unwrap();
+        assert!(multi.reads_stdin);
+        assert_eq!(multi.packages, vec!["openpyxl", "pandas>=2"]);
+
+        let script = find_bricks_python_call(
+            "/Applications/Bricks.app/Contents/MacOS/bricks-python --with openpyxl report.py --flag",
+        )
+        .unwrap();
+        assert!(!script.reads_stdin);
+        assert_eq!(script.packages, vec!["openpyxl"]);
+        assert_eq!(script.scripts, vec!["report.py"]);
+
+        let inline = find_bricks_python_call(
+            r#"C:\Bricks\python-launcher\bin\bricks-python.exe --with openpyxl -c "print('--with fake')""#,
+        )
+        .unwrap();
+        assert!(!inline.reads_stdin);
+        assert_eq!(inline.packages, vec!["openpyxl"]);
+        assert!(inline.scripts.is_empty());
+
+        let double_dash = find_bricks_python_call("bricks-python -- -dash.py").unwrap();
+        assert!(!double_dash.reads_stdin);
+        assert_eq!(double_dash.scripts, vec!["-dash.py"]);
+
+        assert!(find_bricks_python_call("echo bricks-python").is_none());
+        assert!(find_bricks_python_call("grep bricks-python README.md").is_none());
     }
 }

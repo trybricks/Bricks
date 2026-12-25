@@ -227,14 +227,23 @@ impl McpClient {
     /// Connect to the configured server (stdio or Streamable HTTP), within
     /// `limits.connect_timeout_ms`, and list its tools.
     pub async fn connect(config: McpServerConfig) -> Result<Self, McpError> {
+        Self::connect_with_path(config, None).await
+    }
+
+    /// Like [`Self::connect`], supplying a default `PATH` for stdio servers
+    /// that do not explicitly set `PATH` in `config.env`.
+    pub async fn connect_with_path(
+        config: McpServerConfig,
+        default_path: Option<std::ffi::OsString>,
+    ) -> Result<Self, McpError> {
         let cfg = expand_server_config(&config);
         cfg.validate().map_err(McpError::Config)?;
         let timeout = cfg.limits.connect_timeout();
         let fut = async {
             match cfg.transport().map_err(McpError::Config)? {
                 TransportKind::Stdio => {
-                    let (process, pipes) =
-                        crate::stdio::spawn(&cfg).map_err(|e| McpError::Connect {
+                    let (process, pipes) = crate::stdio::spawn(&cfg, default_path.as_deref())
+                        .map_err(|e| McpError::Connect {
                             server: cfg.name.clone(),
                             reason: format!(
                                 "cannot start `{}`: {e}",

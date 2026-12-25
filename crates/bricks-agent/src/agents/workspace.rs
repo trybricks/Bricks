@@ -570,7 +570,33 @@ async fn build_patch_and_files(
     Ok((patch, parse_files(&status, &numstat)))
 }
 
-async fn run_verify_cmd(cwd: &Path, cmd: &str) -> Result<String, WsError> {
+fn verify_path_key(
+    vars: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+    case_insensitive: bool,
+) -> std::ffi::OsString {
+    if !case_insensitive {
+        return std::ffi::OsString::from("PATH");
+    }
+    let mut fallback = None;
+    for (k, _) in vars {
+        let Some(name) = k.to_str() else {
+            continue;
+        };
+        if name == "PATH" {
+            return k;
+        }
+        if name.eq_ignore_ascii_case("PATH") && fallback.is_none() {
+            fallback = Some(k);
+        }
+    }
+    fallback.unwrap_or_else(|| std::ffi::OsString::from("PATH"))
+}
+
+async fn run_verify_cmd(
+    cwd: &Path,
+    cmd: &str,
+    path_env: Option<&std::ffi::OsStr>,
+) -> Result<String, WsError> {
     #[cfg(windows)]
     let mut proc = {
         let mut p = tokio::process::Command::new("cmd");
@@ -583,6 +609,9 @@ async fn run_verify_cmd(cwd: &Path, cmd: &str) -> Result<String, WsError> {
         p.arg("-c").arg(cmd);
         p
     };
+    if let Some(path) = path_env {
+        proc.env(verify_path_key(std::env::vars_os(), cfg!(windows)), path);
+    }
     proc.current_dir(cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -1143,7 +1172,7 @@ impl WorkspaceManager {
         verify_cmd: Option<&str>,
         dry_run: bool,
     ) -> Result<ApplyResult, WsError> {
-        self.apply_with_checkpoints(agent_id, main_dir, verify_cmd, dry_run, None)
+        self.apply_with_checkpoints(agent_id, main_dir, verify_cmd, dry_run, None, None)
             .await
     }
 
@@ -1154,6 +1183,7 @@ impl WorkspaceManager {
         verify_cmd: Option<&str>,
         dry_run: bool,
         checkpoints: Option<&bricks_tools::checkpoint::FileCheckpoints>,
+        verify_path: Option<&std::ffi::OsStr>,
     ) -> Result<ApplyResult, WsError> {
         let wt = self
             .worktree(agent_id)
@@ -1302,7 +1332,7 @@ impl WorkspaceManager {
 
                 // Step 3: Run verify_cmd in the temp worktree if requested.
                 let verify_out = if let Some(cmd) = verify_cmd {
-                    Some(run_verify_cmd(&temp_wt, cmd).await?)
+                    Some(run_verify_cmd(&temp_wt, cmd, verify_path).await?)
                 } else {
                     None
                 };

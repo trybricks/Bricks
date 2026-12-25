@@ -84,6 +84,7 @@ TOOL-CALLING-RELIABILITY.md
 /apps/bricks-desktop/.cua-driver/
 /apps/bricks-desktop/.ripgrep/
 /apps/bricks-desktop/.agent-browser/
+/apps/bricks-desktop/.uv/
 
 # Private sprint notes and walkthroughs stay local.
 /docs/sprint-*.md

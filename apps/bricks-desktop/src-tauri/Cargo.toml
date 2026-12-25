@@ -25,6 +25,7 @@ bricks-provider = { workspace = true }
 bricks-tools = { workspace = true }
 bricks-types = { workspace = true }
 bricks-memory = { workspace = true }
+bricks-python = { workspace = true }
 bricks-web = { workspace = true }
 tokio = { workspace = true }
 serde = { workspace = true }

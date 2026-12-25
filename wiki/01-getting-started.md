@@ -18,6 +18,7 @@ If you want the graphical desktop application instead of the Rust SDK, see `apps
 - A recent stable Rust toolchain for edition 2024 (see `Cargo.toml`).
 - A provider configured in `~/.bricks/providers.toml` (or `$BRICKS_HOME/providers.toml` when `BRICKS_HOME` is set). Start from `docs/providers.example.toml` and see [Providers](02-providers.md).
 - `Bash` uses `bash` on `PATH` (desktop releases bundle `ripgrep 16.0.0` as `rg`), and `PowerShell` uses `pwsh` (or Windows PowerShell).
+- You do not need to install Python beforehand for agent helper scripts. Bricks Desktop bundles `uv 0.14.0` and downloads CPython `3.14.11` on first use for `bricks-python`, which you can manage or remove in Settings (`Bricks Python` and `Package cache`).
 
 ## Your First Agent
 

@@ -286,7 +286,7 @@ pub fn build_system_prompt(opts: &SystemPromptOptions) -> String {
 
     // 14. The request's environment and model.
     if let Some(ctx) = &opts.request {
-        parts.extend(render_request_context(ctx));
+        parts.extend(render_request_context(ctx, &opts.tools_available));
     }
 
     // 15. Git status snapshot
@@ -664,6 +664,10 @@ pub struct ModelIdentity {
     pub reasoning: Option<String>,
 }
 
+const BRICKS_PYTHON_GUIDANCE: &str = "Use bricks-python for your own scripts. Run them directly without probing Python or installing packages first. Put each dependency before the script as --with PACKAGE. Use the project's own environment for project code. Combine related work and verify the result in the script. Print a short answer. Never repeat a pending job or blindly rerun a failed write.";
+const BRICKS_PYTHON_BASH_GUIDANCE: &str = "For one-off multiline code, use bricks-python - with the Bash input field. Put dependency flags before the dash.";
+const BRICKS_PYTHON_POWERSHELL_GUIDANCE: &str = "Use bricks-python -c for short snippets or run a .py file for complex code. Preserve the native exit status.";
+
 /// What a request's dynamic part describes: built for each request from the
 /// data that request uses.
 #[derive(Debug, Clone, Default)]
@@ -684,10 +688,14 @@ pub struct RequestContext {
     /// The persistent shell's current directory (PowerShell), when it differs
     /// from the tools'.
     pub shell_directory: Option<String>,
+    /// Whether a verified `bricks-python` launcher and its paired `uv` binary
+    /// are reachable from the agent shell's `prepend_path` and shell access is
+    /// available.
+    pub bricks_python_available: bool,
     pub model: Option<ModelIdentity>,
 }
 
-fn render_request_context(ctx: &RequestContext) -> Vec<String> {
+fn render_request_context(ctx: &RequestContext, tools_available: &[String]) -> Vec<String> {
     let mut parts = Vec::new();
     let mut env: Vec<String> = Vec::new();
     if let Some(now) = &ctx.now {
@@ -745,6 +753,23 @@ fn render_request_context(ctx: &RequestContext) -> Vec<String> {
                 escape_data(tools_dir),
                 escape_data(tools_dir),
             ));
+        }
+    }
+    if ctx.bricks_python_available {
+        let has = |name: &str| tools_available.iter().any(|t| t == name);
+        let has_bash = has("Bash") && ctx.shell.is_some();
+        let has_powershell = has("PowerShell");
+        if has_bash || has_powershell {
+            let mut line = String::from(BRICKS_PYTHON_GUIDANCE);
+            if has_bash {
+                line.push(' ');
+                line.push_str(BRICKS_PYTHON_BASH_GUIDANCE);
+            }
+            if has_powershell {
+                line.push(' ');
+                line.push_str(BRICKS_PYTHON_POWERSHELL_GUIDANCE);
+            }
+            env.push(line);
         }
     }
     if !env.is_empty() {
@@ -1492,6 +1517,7 @@ mod tests {
             shell_persistent: Some(true),
             tools_directory: Some("/w".into()),
             shell_directory: Some("/w/sub".into()),
+            bricks_python_available: false,
             model: Some(ModelIdentity {
                 selection: Some("local/fast".into()),
                 api_model: Some("vendor-model-2026".into()),
@@ -1671,5 +1697,90 @@ mod tests {
             "{prompt}"
         );
         assert!(!prompt.contains("sandbox"));
+    }
+
+    #[test]
+    fn bricks_python_guidance_is_absent_when_unavailable_or_without_shell() {
+        let mut ctx = context();
+        ctx.shell_persistent = Some(false);
+        ctx.shell_directory = None;
+        let prompt = build_system_prompt(&SystemPromptOptions {
+            tools_available: tools(&["Bash"]),
+            request: Some(ctx.clone()),
+            ..default_opts()
+        });
+        assert!(!prompt.contains("bricks-python"));
+        let env_start = prompt.find("<environment>").unwrap();
+        let env_end = prompt[env_start..].find("</environment>").unwrap()
+            + env_start
+            + "</environment>".len();
+        assert_eq!(
+            &prompt[env_start..env_end],
+            "<environment>\n\
+             Local date: 2026-10-23 (Friday) (UTC+02:00, Europe/Paris)\n\
+             System: macos aarch64\n\
+             File tools directory (relative paths): /w\n\
+             Bash shell: /bin/bash; each command starts fresh in the working directory\n\
+             </environment>"
+        );
+
+        // Even if available is true, no shell tool means no guidance.
+        ctx.bricks_python_available = true;
+        let no_shell = build_system_prompt(&SystemPromptOptions {
+            tools_available: tools(&["Read"]),
+            request: Some(ctx.clone()),
+            ..default_opts()
+        });
+        assert!(!no_shell.contains("bricks-python"));
+
+        // Bash announced but executable missing on the system means no guidance.
+        ctx.shell = None;
+        let missing_bash = build_system_prompt(&SystemPromptOptions {
+            tools_available: tools(&["Bash"]),
+            request: Some(ctx),
+            ..default_opts()
+        });
+        assert!(!missing_bash.contains("bricks-python"));
+    }
+
+    #[test]
+    fn bricks_python_guidance_emits_core_and_bash_sentence_only_for_bash() {
+        let mut ctx = context();
+        ctx.shell_persistent = Some(false);
+        ctx.bricks_python_available = true;
+        let prompt = build_system_prompt(&SystemPromptOptions {
+            tools_available: tools(&["Bash"]),
+            request: Some(ctx),
+            ..default_opts()
+        });
+        let boundary = prompt.find(SYSTEM_PROMPT_DYNAMIC_BOUNDARY).unwrap();
+        let expected = format!("{BRICKS_PYTHON_GUIDANCE} {BRICKS_PYTHON_BASH_GUIDANCE}");
+        let at = prompt
+            .find(&expected)
+            .unwrap_or_else(|| panic!("missing bash guidance:\n{prompt}"));
+        assert!(at > boundary);
+        assert!(!prompt.contains(BRICKS_PYTHON_POWERSHELL_GUIDANCE));
+    }
+
+    #[test]
+    fn bricks_python_guidance_emits_core_and_powershell_sentence_only_for_powershell() {
+        let mut ctx = context();
+        ctx.os = Some("windows x86_64".into());
+        ctx.shell = None;
+        ctx.shell_persistent = None;
+        ctx.shell_directory = None;
+        ctx.bricks_python_available = true;
+        let prompt = build_system_prompt(&SystemPromptOptions {
+            tools_available: tools(&["PowerShell"]),
+            request: Some(ctx),
+            ..default_opts()
+        });
+        let boundary = prompt.find(SYSTEM_PROMPT_DYNAMIC_BOUNDARY).unwrap();
+        let expected = format!("{BRICKS_PYTHON_GUIDANCE} {BRICKS_PYTHON_POWERSHELL_GUIDANCE}");
+        let at = prompt
+            .find(&expected)
+            .unwrap_or_else(|| panic!("missing powershell guidance:\n{prompt}"));
+        assert!(at > boundary);
+        assert!(!prompt.contains(BRICKS_PYTHON_BASH_GUIDANCE));
     }
 }

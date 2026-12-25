@@ -12,6 +12,7 @@ pub mod memory;
 pub mod project_file;
 pub mod projects;
 pub mod providers;
+pub mod python;
 pub mod reader_file;
 pub mod sessions;
 pub mod skills;

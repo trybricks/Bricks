@@ -23,6 +23,7 @@ import type { OpenedSession } from './bindings/OpenedSession'
 import type { OpenSessionRequest } from './bindings/OpenSessionRequest'
 import type { Preferences } from './bindings/Preferences'
 import type { Project } from './bindings/Project'
+import type { PythonStatusInfo } from './bindings/PythonStatusInfo'
 import type { PtyEvent } from './bindings/PtyEvent'
 import type { PtyInfo } from './bindings/PtyInfo'
 import type { PtyOpenRequest } from './bindings/PtyOpenRequest'
@@ -77,6 +78,8 @@ export type * from './bindings/OpenSessionRequest'
 export type * from './bindings/Preferences'
 export type * from './bindings/Project'
 export type * from './bindings/ProviderInfo'
+export type * from './bindings/PythonState'
+export type * from './bindings/PythonStatusInfo'
 export type * from './bindings/PtyEvent'
 export type * from './bindings/PtyInfo'
 export type * from './bindings/PtyOpenRequest'
@@ -153,6 +156,13 @@ export const updateDownload = () => call<UpdateStatus>('update_download')
 export const updateCancel = () => call<UpdateStatus>('update_cancel')
 export const updateIgnore = (version: string) => call<UpdateStatus>('update_ignore', { version })
 export const updateInstall = () => call<void>('update_install')
+
+// ─── Managed Python runtime ──────────────────────────────────────────────────
+
+export const pythonStatus = () => call<PythonStatusInfo>('python_status')
+export const pythonInstall = () => call<PythonStatusInfo>('python_install')
+export const pythonRemove = () => call<PythonStatusInfo>('python_remove')
+export const pythonClearCache = () => call<PythonStatusInfo>('python_clear_cache')
 
 // ─── Extensions: Computer Use ────────────────────────────────────────────────
 

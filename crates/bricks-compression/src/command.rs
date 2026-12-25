@@ -489,8 +489,14 @@ fn unwrap_command(mut words: Vec<String>) -> Result<Option<Invocation>, String> 
                 // A bare wrapper (`time`, `env`): nothing else runs.
                 words.truncate(1);
             }
-            let program = basename(&words[0]);
-            let args = words.split_off(1);
+            let mut program = basename(&words[0]);
+            if is_bricks_python(&program) {
+                program = "bricks-python".to_string();
+            }
+            let mut args = words.split_off(1);
+            if program == "bricks-python" {
+                skip_bricks_python_with_options(&mut args);
+            }
             return Ok(Some(Invocation {
                 program,
                 args,
@@ -550,8 +556,41 @@ fn is_assignment(w: &str) -> bool {
     }
 }
 
+fn is_bricks_python(prog: &str) -> bool {
+    prog.eq_ignore_ascii_case("bricks-python")
+}
+
+/// Drop leading `--with VALUE` and `--with=VALUE` option pairs from
+/// `bricks-python` invocations so package names are never mistaken for the
+/// script or subcommand.
+fn skip_bricks_python_with_options(args: &mut Vec<String>) {
+    let mut i = 0;
+    while let Some(w) = args.get(i) {
+        if w == "--with" {
+            i += if i + 1 < args.len() { 2 } else { 1 };
+        } else if w.starts_with("--with=") {
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    if i > 0 {
+        args.drain(..i);
+    }
+}
+
 fn basename(path: &str) -> String {
-    path.rsplit('/').next().unwrap_or(path).to_string()
+    let base = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    if base.len() > 4
+        && base
+            .as_bytes()
+            .last_chunk::<4>()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case(b".exe"))
+    {
+        base[..base.len() - 4].to_string()
+    } else {
+        base.to_string()
+    }
 }
 
 #[cfg(test)]
@@ -669,5 +708,47 @@ mod tests {
     fn unicode_arguments_survive() {
         let (_, pos, _) = primary("grep -r 'clé' données/").unwrap();
         assert_eq!(pos, vec!["clé", "données/"]);
+    }
+
+    #[test]
+    fn bricks_python_and_windows_paths_are_recognized() {
+        assert_eq!(
+            basename(r"C:\Bricks\python-launcher\bin\bricks-python.exe"),
+            "bricks-python"
+        );
+        assert_eq!(basename(r"C:\Bricks\BRICKS-PYTHON.EXE"), "BRICKS-PYTHON");
+        assert_eq!(basename(".exe"), ".exe");
+
+        let (p, pos, _) = primary("bricks-python --with openpyxl script.py").unwrap();
+        assert_eq!(p, "bricks-python");
+        assert_eq!(pos, vec!["script.py"]);
+
+        let a = analyze("bricks-python --with=openpyxl --with pandas>=2 -c 'print(1)'");
+        let inv = a.primary().unwrap().producer().unwrap();
+        assert_eq!(inv.program, "bricks-python");
+        assert_eq!(inv.args, vec!["-c", "print(1)"]);
+
+        let a = analyze("bricks-python --with openpyxl -");
+        let inv = a.primary().unwrap().producer().unwrap();
+        assert_eq!(inv.program, "bricks-python");
+        assert_eq!(inv.args, vec!["-"]);
+
+        let a = analyze("bricks-python --with openpyxl -- script.py");
+        let inv = a.primary().unwrap().producer().unwrap();
+        assert_eq!(inv.program, "bricks-python");
+        assert_eq!(inv.args, vec!["--", "script.py"]);
+
+        let (p, pos, _) = primary(
+            "/Applications/Bricks.app/Contents/MacOS/bricks-python --with openpyxl report.py",
+        )
+        .unwrap();
+        assert_eq!(p, "bricks-python");
+        assert_eq!(pos, vec!["report.py"]);
+
+        let a =
+            analyze(r#""C:\Bricks\python-launcher\bin\bricks-python.exe" --with openpyxl -c "1""#);
+        let inv = a.primary().unwrap().producer().unwrap();
+        assert_eq!(inv.program, "bricks-python");
+        assert_eq!(inv.args, vec!["-c", "1"]);
     }
 }

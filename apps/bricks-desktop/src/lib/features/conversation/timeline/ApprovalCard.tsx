@@ -10,7 +10,7 @@ import DiffStat from '$lib/layout/DiffStat'
 import { app } from '$lib/state/app'
 import { useConversation, type Conversation } from '$lib/state/conversation'
 import type { ApprovalRequest, Command, DecidedBy, Decision } from '$lib/ipc/engine'
-import { CHANGE_KIND_LABEL, formatToolName, summarizeInput } from '../format'
+import { CHANGE_KIND_LABEL, formatToolName, isRecord, summarizeInput } from '../format'
 import MonoBlock from './MonoBlock'
 import { refusalTrace } from './toolLine'
 import { toolIcon } from './toolIcons'
@@ -89,6 +89,14 @@ export function ApprovalCard({ approval, refusedBy, conversation }: ApprovalCard
   const isCommand =
     /^(bash|sh|shell|exec|command|terminal|run_command|powershell)$/i.test(displayTool) ||
     /^(bash|sh|shell|exec|command|terminal|run_command|powershell)$/i.test(approval.tool)
+  const detailIndex = approval.description.indexOf('\n')
+  const permissionDetails =
+    isCommand && detailIndex >= 0 ? approval.description.slice(detailIndex + 1).trim() : ''
+  const inputCommand =
+    isCommand && isRecord(approval.input) && typeof approval.input.command === 'string'
+      ? approval.input.command
+      : ''
+  const commandDetails = permissionDetails || inputCommand
   const title = agentName ? `${displayTool} · ${t('conversation.agent', { agentName })}` : displayTool
   const description = isCommand
     ? t('conversation.approvalCommandWaiting')
@@ -120,6 +128,13 @@ export function ApprovalCard({ approval, refusedBy, conversation }: ApprovalCard
           }
         }}
       />
+
+      {commandDetails && (
+        <MonoBlock
+          text={commandDetails}
+          label={`${displayTool} · ${t('conversation.approvalRequested2')}`}
+        />
+      )}
 
       {approval.preview && (
         <div className="flex min-w-0 flex-col gap-2 px-1">

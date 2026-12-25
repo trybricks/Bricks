@@ -401,6 +401,46 @@ mod tests {
     }
 
     #[test]
+    fn python_chained_tracebacks_and_uv_errors_are_detected() {
+        let chained = lines(concat!(
+            "Traceback (most recent call last):\n",
+            "  File \"a.py\", line 1, in <module>\n",
+            "    foo()\n",
+            "ValueError: bad input\n",
+            "\n",
+            "The above exception was the direct cause of the following exception:\n",
+            "\n",
+            "Traceback (most recent call last):\n",
+            "  File \"b.py\", line 2, in <module>\n",
+            "    bar()\n",
+            "RuntimeError: pipeline failed",
+        ));
+        let b = detect(&chained, &[]);
+        assert_eq!(b.len(), 2, "{b:?}");
+        assert_eq!(
+            (b[0].start, b[0].end, b[0].kind.as_str()),
+            (0, 3, "python traceback")
+        );
+        assert_eq!(
+            (b[1].start, b[1].end, b[1].kind.as_str()),
+            (7, 10, "python traceback")
+        );
+
+        let uv = lines(concat!(
+            "Downloading cpython\n",
+            "  × No solution found when resolving dependencies:\n",
+            "  ╰─▶ Because nonexistent-pkg was not found in the package registry, requirements are unsatisfiable.\n",
+            "done",
+        ));
+        let b = detect(&uv, &[]);
+        assert_eq!(b.len(), 1, "{b:?}");
+        assert_eq!(
+            (b[0].start, b[0].end, b[0].severity),
+            (1, 2, Severity::Error)
+        );
+    }
+
+    #[test]
     fn terraform_boxes_and_warning_downgrade() {
         let log = lines("╷\n│ Error: Invalid reference\n│ \n╵\n╷\n│ Warning: Deprecated\n╵");
         let b = detect(&log, &[]);

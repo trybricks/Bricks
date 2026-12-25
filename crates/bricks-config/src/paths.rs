@@ -1,17 +1,28 @@
 //! Where Bricks keeps its files.
 
 use parking_lot::Mutex;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-/// `~/.bricks`, or `$BRICKS_HOME`.
-pub fn bricks_home() -> PathBuf {
-    if let Some(h) = std::env::var_os("BRICKS_HOME") {
+fn bricks_home_from_env(value: Option<OsString>) -> PathBuf {
+    if let Some(h) = value.filter(|h| !h.is_empty()) {
         return PathBuf::from(h);
     }
     dirs::home_dir()
         .unwrap_or_else(|| PathBuf::from("."))
         .join(".bricks")
+}
+
+fn providers_file_from_env_value(value: Option<OsString>) -> Option<PathBuf> {
+    value
+        .filter(|h| !h.is_empty())
+        .map(|h| PathBuf::from(h).join("config.json"))
+}
+
+/// `~/.bricks`, or `$BRICKS_HOME` when set and non-empty.
+pub fn bricks_home() -> PathBuf {
+    bricks_home_from_env(std::env::var_os("BRICKS_HOME"))
 }
 
 /// The unified user configuration file: `<bricks_home>/config.json`.
@@ -43,8 +54,37 @@ pub fn sessions_dir() -> PathBuf {
 }
 
 /// The providers file named by `$BRICKS_HOME` (`$BRICKS_HOME/config.json`),
-/// or `None` when `BRICKS_HOME` is not set: the registry then reads its
+/// or `None` when `BRICKS_HOME` is unset or empty: the registry then reads its
 /// default location (`~/.bricks/config.json`).
 pub fn providers_file_from_env() -> Option<PathBuf> {
-    std::env::var_os("BRICKS_HOME").map(|h| PathBuf::from(h).join("config.json"))
+    providers_file_from_env_value(std::env::var_os("BRICKS_HOME"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_bricks_home_is_treated_as_unset() {
+        let default_home = dirs::home_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join(".bricks");
+        assert_eq!(bricks_home_from_env(Some(OsString::new())), default_home);
+        assert_eq!(bricks_home_from_env(None), default_home);
+        assert_eq!(providers_file_from_env_value(Some(OsString::new())), None);
+        assert_eq!(providers_file_from_env_value(None), None);
+    }
+
+    #[test]
+    fn non_empty_bricks_home_is_used() {
+        let custom = PathBuf::from("/tmp/custom-bricks-home");
+        assert_eq!(
+            bricks_home_from_env(Some(custom.clone().into_os_string())),
+            custom
+        );
+        assert_eq!(
+            providers_file_from_env_value(Some(custom.clone().into_os_string())),
+            Some(custom.join("config.json"))
+        );
+    }
 }

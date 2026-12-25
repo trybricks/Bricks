@@ -993,6 +993,63 @@ fn only_reads(input: &Value) -> bool {
         .is_some_and(is_read_only_command)
 }
 
+fn find_bricks_python_in_powershell(command: &str) -> Option<bash_safety::BricksPythonCall> {
+    let mut out = bash_safety::BricksPythonCall::default();
+    let mut found = false;
+    collect_bricks_python_ps(command, 0, &mut out, &mut found);
+    found.then_some(out)
+}
+
+fn collect_bricks_python_ps(
+    command: &str,
+    depth: usize,
+    out: &mut bash_safety::BricksPythonCall,
+    found: &mut bool,
+) {
+    if depth > 4 {
+        return;
+    }
+    let scan = scan_powershell(command);
+    for nested in &scan.nested_scripts {
+        collect_bricks_python_ps(nested, depth + 1, out, found);
+    }
+    for seg in &scan.segments {
+        let Some(tokens) = tokenize_segment(seg) else {
+            continue;
+        };
+        for tok in &tokens {
+            if let PsTokenKind::Brace(inner) | PsTokenKind::Paren(inner) = &tok.kind {
+                collect_bricks_python_ps(inner, depth + 1, out, found);
+            }
+        }
+        let mut idx = 0;
+        while idx < tokens.len() && matches!(tokens[idx].unquoted.as_str(), "&" | ".") {
+            idx += 1;
+        }
+        let Some(first) = tokens.get(idx) else {
+            continue;
+        };
+        let raw_first = first.unquoted.as_str();
+        let stripped = raw_first
+            .strip_prefix('&')
+            .or_else(|| {
+                (first.raw.starts_with(".'") || first.raw.starts_with(".\""))
+                    .then(|| raw_first.strip_prefix('.'))
+                    .flatten()
+            })
+            .unwrap_or(raw_first);
+        let cmd = normalize_ps_cmd(stripped);
+        if cmd == "bricks-python" {
+            *found = true;
+            let arg_strs: Vec<&str> = tokens[idx + 1..]
+                .iter()
+                .map(|t| t.unquoted.as_str())
+                .collect();
+            bash_safety::collect_bricks_python_args(&arg_strs, out);
+        }
+    }
+}
+
 #[async_trait]
 impl Tool for PowerShellTool {
     fn name(&self) -> &str {
@@ -1016,6 +1073,14 @@ impl Tool for PowerShellTool {
     }
     fn category(&self) -> ToolCategory {
         ToolCategory::Shell
+    }
+
+    async fn permission_details(&self, input: &Value, _ctx: &ToolContext) -> Option<String> {
+        let command = input.get("command").and_then(Value::as_str)?;
+        let call = find_bricks_python_in_powershell(command)?;
+        Some(crate::bash::format_bricks_python_permission_details(
+            command, &call, None,
+        ))
     }
 
     fn input_schema(&self) -> Value {
@@ -1687,5 +1752,67 @@ mod tests {
         };
         let r_stderr = report_from_outcome("rg foo", with_stderr, Duration::from_millis(10), None);
         assert_eq!(r_stderr.status, ToolStatus::Failure);
+    }
+
+    #[test]
+    fn bricks_python_is_never_read_only_in_powershell() {
+        let tool = PowerShellTool;
+        let ctx = ToolContext {
+            working_dir: PathBuf::from("."),
+            session_id: "pwsh-bricks-python-ro".into(),
+            permissions: Arc::new(crate::permissions::AllowAll),
+            cost_tracker: Arc::new(CostTracker::new()),
+            mcp_manager: None,
+            extensions: Extensions::default(),
+        };
+        for cmd in [
+            "bricks-python -",
+            "bricks-python --with openpyxl -",
+            "bricks-python -c \"print(1)\"",
+            "bricks-python script.py",
+            "bricks-python.exe script.py",
+            "BRICKS-PYTHON.EXE -c \"1\"",
+            "/Applications/Bricks.app/Contents/MacOS/bricks-python script.py",
+            r#"C:\Bricks\python-launcher\bin\bricks-python.exe -c "1""#,
+            r#"& "C:\Bricks\python-launcher\bin\bricks-python.exe" --with openpyxl -c "print(1)""#,
+        ] {
+            let input = serde_json::json!({ "command": cmd });
+            assert!(!is_read_only_command(cmd), "{cmd} must not be read-only");
+            assert!(!tool.is_read_only(&input, &ctx), "{cmd}");
+            assert!(!tool.is_concurrent_safe(&input), "{cmd}");
+        }
+    }
+
+    #[tokio::test]
+    async fn permission_details_surfaces_bricks_python_in_powershell() {
+        let tool = PowerShellTool;
+        let ctx = ToolContext {
+            working_dir: PathBuf::from("."),
+            session_id: "pwsh-bricks-python-pd".into(),
+            permissions: Arc::new(crate::permissions::AllowAll),
+            cost_tracker: Arc::new(CostTracker::new()),
+            mcp_manager: None,
+            extensions: Extensions::default(),
+        };
+
+        assert!(
+            tool.permission_details(&serde_json::json!({ "command": "Get-Location" }), &ctx)
+                .await
+                .is_none()
+        );
+
+        let details = tool
+            .permission_details(
+                &serde_json::json!({
+                    "command": r#"& "C:\Bricks\python-launcher\bin\bricks-python.exe" --with openpyxl --with=pandas report.py"#
+                }),
+                &ctx,
+            )
+            .await
+            .expect("details for bricks-python.exe");
+        assert!(details.contains(r#"C:\Bricks\python-launcher\bin\bricks-python.exe"#));
+        assert!(details.contains("Packages: openpyxl, pandas"));
+        assert!(details.contains("Script: report.py"));
+        assert!(details.contains("May download Bricks Python on first use."));
     }
 }

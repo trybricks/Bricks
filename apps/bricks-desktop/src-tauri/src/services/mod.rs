@@ -20,6 +20,7 @@ pub mod provider_catalog;
 pub mod provider_keys;
 pub mod providers;
 pub mod providers_json;
+pub mod python;
 pub mod ripgrep;
 pub mod run_labels;
 pub mod run_records;
