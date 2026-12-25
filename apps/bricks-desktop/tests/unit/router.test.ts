@@ -30,7 +30,7 @@ vi.mock('$lib/ipc/client', async (importOriginal) => ({
 const PROJECT: Project = {
 	id: PROJECT_ID,
 	name: 'Alpha',
-	path: '/work/alpha',
+	folders: ['/work/alpha'],
 	added_at: T0,
 	last_opened_at: T0,
 	missing: false,

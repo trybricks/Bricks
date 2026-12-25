@@ -125,6 +125,8 @@ pub struct SystemPromptOptions {
     pub output_style: OutputStyle,
     pub custom_output_style_prompt: Option<String>,
     pub working_directory: Option<String>,
+    /// Additional folders belonging to the same project (require absolute paths).
+    pub additional_directories: Vec<String>,
     pub memory_content: String,
     pub custom_system_prompt: Option<String>,
     pub append_system_prompt: Option<String>,
@@ -268,6 +270,17 @@ pub fn build_system_prompt(opts: &SystemPromptOptions) -> String {
         parts.push(format!(
             "\n<working_directory>{}</working_directory>",
             escape_data(cwd)
+        ));
+    }
+    if !opts.additional_directories.is_empty() {
+        let escaped: Vec<String> = opts
+            .additional_directories
+            .iter()
+            .map(|d| escape_data(d))
+            .collect();
+        parts.push(format!(
+            "\n<additional_directories>\nRelative paths resolve from the working directory; use absolute paths for files in these folders:\n{}\n</additional_directories>",
+            escaped.join("\n")
         ));
     }
 

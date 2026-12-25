@@ -411,29 +411,55 @@ mod tests {
         let left_only = format!("{over_prefix}HIT{exact_suffix}");
         let s_left = target.snippet(&left_only).unwrap();
         assert!(s_left.starts_with('…') && !s_left.ends_with('…'));
-        assert_eq!(s_left.chars().count(), 1 + SNIPPET_CONTEXT + 3 + SNIPPET_CONTEXT);
+        assert_eq!(
+            s_left.chars().count(),
+            1 + SNIPPET_CONTEXT + 3 + SNIPPET_CONTEXT
+        );
 
         let right_only = format!("{exact_prefix}HIT{over_suffix}");
         let s_right = target.snippet(&right_only).unwrap();
         assert!(!s_right.starts_with('…') && s_right.ends_with('…'));
-        assert_eq!(s_right.chars().count(), SNIPPET_CONTEXT + 3 + SNIPPET_CONTEXT + 1);
+        assert_eq!(
+            s_right.chars().count(),
+            SNIPPET_CONTEXT + 3 + SNIPPET_CONTEXT + 1
+        );
 
         let both = format!("{over_prefix}HIT{over_suffix}");
         let s_both = target.snippet(&both).unwrap();
         assert!(s_both.starts_with('…') && s_both.ends_with('…'));
-        assert_eq!(s_both.chars().count(), 1 + SNIPPET_CONTEXT + 3 + SNIPPET_CONTEXT + 1);
+        assert_eq!(
+            s_both.chars().count(),
+            1 + SNIPPET_CONTEXT + 3 + SNIPPET_CONTEXT + 1
+        );
 
         // Multi-byte characters (emojis and accented letters) crossing the window boundary.
-        let emoji_text = format!("{}HIT{}", "😀".repeat(SNIPPET_CONTEXT + 5), "é".repeat(SNIPPET_CONTEXT + 5));
+        let emoji_text = format!(
+            "{}HIT{}",
+            "😀".repeat(SNIPPET_CONTEXT + 5),
+            "é".repeat(SNIPPET_CONTEXT + 5)
+        );
         let s_emoji = target.snippet(&emoji_text).unwrap();
         assert!(s_emoji.starts_with('…') && s_emoji.ends_with('…'));
-        assert_eq!(s_emoji.chars().count(), 1 + SNIPPET_CONTEXT + 3 + SNIPPET_CONTEXT + 1);
+        assert_eq!(
+            s_emoji.chars().count(),
+            1 + SNIPPET_CONTEXT + 3 + SNIPPET_CONTEXT + 1
+        );
         assert!(s_emoji.contains("HIT"));
 
         // Match right at start or end of text.
         assert_eq!(target.snippet("HIT").unwrap(), "HIT");
-        assert!(target.snippet(&format!("HIT{over_suffix}")).unwrap().ends_with('…'));
-        assert!(target.snippet(&format!("{over_prefix}HIT")).unwrap().starts_with('…'));
+        assert!(
+            target
+                .snippet(&format!("HIT{over_suffix}"))
+                .unwrap()
+                .ends_with('…')
+        );
+        assert!(
+            target
+                .snippet(&format!("{over_prefix}HIT"))
+                .unwrap()
+                .starts_with('…')
+        );
     }
 
     #[test]

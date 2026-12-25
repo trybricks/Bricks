@@ -28,7 +28,7 @@ function project(id: string, overrides: Partial<Project> = {}): Project {
 	return {
 		id,
 		name: id,
-		path: `/work/${id}`,
+		folders: [`/work/${id}`],
 		added_at: 0,
 		last_opened_at: 0,
 		missing: false,
@@ -60,7 +60,7 @@ async function answer(cmd: string, args?: Record<string, unknown>): Promise<unkn
 		case 'project_relocate': {
 			if (relocateError) throw relocateError;
 			const { projectId, path } = args as { projectId: string; path: string };
-			return project(projectId, { path, missing: false });
+			return project(projectId, { folders: [path], missing: false });
 		}
 		case 'projects_list':
 			return onDisk;
@@ -175,7 +175,7 @@ describe('chooseFolder: the picker, the relocation, then the waiting action', ()
 		expect(await app.chooseFolder()).toBe(true);
 
 		expect(invokes('project_relocate')).toEqual([{ projectId: GONE, path: MOVED }]);
-		expect(app.projects.find((p) => p.id === GONE)).toMatchObject({ path: MOVED, missing: false });
+		expect(app.projects.find((p) => p.id === GONE)).toMatchObject({ folders: [MOVED], missing: false });
 		expect(app.folderRequest).toBeNull();
 		expect(sessionOpens()).toEqual([SESSION]);
 		expect(app.current?.sessionId).toBe(SESSION);

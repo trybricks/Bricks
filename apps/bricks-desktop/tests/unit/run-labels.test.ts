@@ -66,7 +66,7 @@ async function answer(cmd: string, args: { request?: OpenSessionRequest } | unde
 const project: Project = {
 	id: PROJECT_ID,
 	name: 'Alpha',
-	path: '/work/alpha',
+	folders: ['/work/alpha'],
 	added_at: T0,
 	last_opened_at: T0,
 	missing: false,

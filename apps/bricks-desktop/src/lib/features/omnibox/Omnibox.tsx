@@ -229,7 +229,7 @@ export function Omnibox({ className }: OmniboxProps) {
         label: t('omnibox.newProject'),
         icon: FolderPlusIcon,
         keywords: 'add project folder',
-        run: () => void app.addProject(),
+        run: () => app.openCreateProject(),
       },
     )
 
@@ -242,7 +242,7 @@ export function Omnibox({ className }: OmniboxProps) {
     for (const s of allSessions) {
       const title = s.title.trim() || t('common.untitled')
       const project = s.project_id ? projectsById.get(s.project_id) : undefined
-      const projectName = project && !project.chats ? project.name : t('sessions.chats')
+      const projectName = project && !project.chats ? project.name : t('sessionInfo.noProject')
       if (matchesTerms(`${title} ${projectName} ${s.id}`, terms)) {
         matched.push({
           session: s,
@@ -265,7 +265,7 @@ export function Omnibox({ className }: OmniboxProps) {
 
   const filteredProjects = useMemo(() => {
     if (!open) return []
-    return folders.filter((p) => matchesTerms(`${p.name} ${p.path}`, terms))
+    return folders.filter((p) => matchesTerms(p.name, terms))
   }, [open, folders, terms])
 
   const handleOpenChange = (next: boolean) => {
@@ -531,10 +531,7 @@ export function Omnibox({ className }: OmniboxProps) {
                       onSelect={() => runAction(() => void router.openNewSession(project.id))}
                     >
                       <FolderIcon aria-hidden="true" />
-                      <span className="shrink-0 font-medium">{project.name}</span>
-                      <span className="ml-2 min-w-0 flex-1 truncate text-caption text-muted-foreground">
-                        {project.path}
-                      </span>
+                      <span className="min-w-0 flex-1 truncate font-medium">{project.name}</span>
                     </CommandItem>
                   ))}
                 </CommandGroup>

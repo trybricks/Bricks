@@ -4,6 +4,7 @@ import { useEffect, type CSSProperties } from 'react'
 import { motion, useReducedMotion } from 'motion/react'
 import { CornerDownLeft, Plug } from 'lucide-react'
 import { t, useLanguage } from '$lib/i18n/i18n'
+import { folderBasename } from '$lib/features/projects/CreateProjectDialog'
 import type { ProjectFileEntry } from '$lib/ipc/bindings/ProjectFileEntry'
 import type { MentionStatus } from './mention-files'
 import '$lib/components/react-bits/MentionDeck.css'
@@ -16,6 +17,7 @@ export interface MentionPaletteProps {
   status: MentionStatus
   error?: string
   query: string
+  multiFolder?: boolean
   onPick: (entry: ProjectFileEntry) => void
   onHover: (index: number) => void
   onRefresh: () => void
@@ -24,6 +26,7 @@ export interface MentionPaletteProps {
 export function MentionPalette({
   id,
   activeIndex,
+  multiFolder = false,
   onPick,
   onHover,
 }: MentionPaletteProps) {
@@ -87,6 +90,9 @@ export function MentionPalette({
               <Plug size={13} strokeWidth={1.9} />
             </span>
             <span className="mention-deck__option-name">{entry.path}</span>
+            {multiFolder && entry.root && (
+              <span className="mention-deck__type">{folderBasename(entry.root)}</span>
+            )}
             <span className="mention-deck__type">{t('composer.plugins')}</span>
             {i === activeIndex && <CornerDownLeft size={13} strokeWidth={1.8} aria-hidden="true" />}
           </div>

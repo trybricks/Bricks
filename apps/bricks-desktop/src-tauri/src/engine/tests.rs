@@ -26,7 +26,7 @@ fn state_with_project(home: &Path, wd: &Path) -> (AppState, String) {
     );
     let id = state
         .projects
-        .add(wd.to_str().unwrap())
+        .create(None, &[wd.to_str().unwrap().to_string()])
         .expect("project folder")
         .id;
     (state, id)
@@ -71,6 +71,8 @@ async fn open_scripted_full(
         state.sessions_dir().to_path_buf(),
     );
     cfg.interactive = false;
+    cfg.project_id =
+        (project_id != crate::services::projects::CHATS_PROJECT_ID).then(|| project_id.to_string());
     cfg.skills = home.map(|h| SkillsSetup::with_store(Some(h.join("skills"))));
     let (controller, mut stream) = Controller::open(
         cfg,
@@ -266,7 +268,11 @@ async fn search_finds_titles_and_message_text_of_stored_sessions() {
     // A session of another project is not in this project's results.
     let other_dir = tempfile::tempdir().unwrap();
     let other = std::fs::canonicalize(other_dir.path()).unwrap();
-    let other_id = state.projects.add(other.to_str().unwrap()).unwrap().id;
+    let other_id = state
+        .projects
+        .create(None, &[other.to_str().unwrap().to_string()])
+        .unwrap()
+        .id;
     assert!(
         state
             .sessions_search(Some(&other_id), "postgres")
@@ -1172,21 +1178,6 @@ async fn a_project_whose_folder_is_deleted_still_lists_its_sessions() {
 }
 
 #[tokio::test]
-async fn a_folder_that_is_gone_still_belongs_to_its_project_by_its_exact_path() {
-    let home = tempfile::tempdir().unwrap();
-    let root = tempfile::tempdir().unwrap();
-    let wd = folder(root.path(), "projet");
-    let (state, project) = state_with_project(home.path(), &wd);
-    std::fs::remove_dir_all(&wd).unwrap();
-
-    assert_eq!(
-        state.project_id_of_dir(&wd).as_deref(),
-        Some(project.as_str())
-    );
-    assert_eq!(state.project_id_of_dir(&wd.join("sub")), None);
-}
-
-#[tokio::test]
 async fn relocating_moves_the_stored_sessions_and_keeps_the_project_id() {
     let home = tempfile::tempdir().unwrap();
     let root = tempfile::tempdir().unwrap();
@@ -1202,7 +1193,7 @@ async fn relocating_moves_the_stored_sessions_and_keeps_the_project_id() {
         .unwrap();
 
     assert_eq!(relocated.id, project);
-    assert_eq!(relocated.path, moved.display().to_string());
+    assert_eq!(relocated.folders[0], moved.display().to_string());
     assert!(!relocated.missing);
     let meta = SessionMeta::load(&files_dir(state.sessions_dir(), &id))
         .unwrap()
@@ -1220,25 +1211,105 @@ async fn relocating_moves_the_stored_sessions_and_keeps_the_project_id() {
 }
 
 #[tokio::test]
-async fn relocating_onto_the_folder_of_another_project_is_a_conflict() {
+async fn relocating_onto_the_folder_of_another_project_is_allowed_and_keeps_conversations_separate()
+{
     let home = tempfile::tempdir().unwrap();
     let root = tempfile::tempdir().unwrap();
     let wd_a = folder(root.path(), "a");
     let wd_b = folder(root.path(), "b");
     let (state, project_a) = state_with_project(home.path(), &wd_a);
-    state.projects.add(wd_b.to_str().unwrap()).unwrap();
+    let project_b = state
+        .projects
+        .create(Some("B"), &[wd_b.to_str().unwrap().to_string()])
+        .unwrap()
+        .id;
+    let id_a = stored_session(&state, &project_a, &wd_a).await;
+    let id_b = stored_session(&state, &project_b, &wd_b).await;
 
-    let err = state
+    let moved = state
         .relocate_project(&project_a, wd_b.to_str().unwrap())
         .await
-        .unwrap_err();
-
-    assert_eq!(err.code, IpcErrorCode::Conflict);
-    assert_eq!(
-        state.projects.get(&project_a).unwrap().path,
-        wd_a.display().to_string()
-    );
+        .expect("sharing a folder is allowed");
+    assert_eq!(moved.folders[0], wd_b.display().to_string());
     assert!(!journal_file(home.path(), &project_a).exists());
+
+    // Two projects sharing a folder still list only their own conversations.
+    let list_a = state.sessions_list(&project_a).await.unwrap();
+    let list_b = state.sessions_list(&project_b).await.unwrap();
+    assert_eq!(
+        list_a.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+        vec![id_a.as_str()]
+    );
+    assert_eq!(
+        list_b.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+        vec![id_b.as_str()]
+    );
+
+    // Relocating A away leaves B's conversations untouched.
+    let wd_c = folder(root.path(), "c");
+    state
+        .relocate_project(&project_a, wd_c.to_str().unwrap())
+        .await
+        .unwrap();
+    let meta_a = SessionMeta::load(&files_dir(state.sessions_dir(), &id_a))
+        .unwrap()
+        .unwrap();
+    let meta_b = SessionMeta::load(&files_dir(state.sessions_dir(), &id_b))
+        .unwrap()
+        .unwrap();
+    assert_eq!(meta_a.working_dir, wd_c);
+    assert_eq!(meta_b.working_dir, wd_b);
+}
+
+#[tokio::test]
+async fn deleting_a_project_cascades_its_sessions_and_journal_and_keeps_sibling_and_files() {
+    let home = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let shared = folder(root.path(), "shared");
+    let user_file = shared.join("keep-me.txt");
+    std::fs::write(&user_file, "important").unwrap();
+    let (state, p1) = state_with_project(home.path(), &shared);
+    let p2 = state
+        .projects
+        .create(Some("Sibling"), &[shared.to_str().unwrap().to_string()])
+        .unwrap()
+        .id;
+    let s1 = stored_session(&state, &p1, &shared).await;
+    let s2 = stored_session(&state, &p2, &shared).await;
+    // Also record a change journal entry for p1.
+    state
+        .hub
+        .journal
+        .append(crate::services::changes::NewChange {
+            record: crate::contract::ChangeRecord {
+                id: crate::services::changes::new_record_id(&p1),
+                project_id: p1.clone(),
+                session_id: s1.clone(),
+                run_id: None,
+                agent_id: None,
+                tool: "Write".into(),
+                tool_call_id: "c1".into(),
+                at: 1,
+                files: Vec::new(),
+            },
+            patches: Vec::new(),
+        })
+        .unwrap();
+
+    // Create a checkpoint file inside s1's files dir to verify deletion removes it.
+    let cp_dir = files_dir(state.sessions_dir(), &s1).join("checkpoints");
+    std::fs::create_dir_all(&cp_dir).unwrap();
+    std::fs::write(cp_dir.join("log.jsonl"), "{}\n").unwrap();
+
+    state.delete_project(&p1).await.unwrap();
+    assert!(state.projects.get(&p1).is_err());
+    assert!(!files_dir(state.sessions_dir(), &s1).exists());
+    assert!(!cp_dir.exists());
+    assert!(state.hub.journal.list(&p1, None, 10).unwrap().is_empty());
+    // Sibling project, its conversation, and the user's files remain untouched.
+    assert!(state.projects.get(&p2).is_ok());
+    assert!(files_dir(state.sessions_dir(), &s2).exists());
+    assert_eq!(std::fs::read_to_string(&user_file).unwrap(), "important");
 }
 
 #[tokio::test]
@@ -1301,7 +1372,7 @@ async fn a_leftover_journal_is_undone_when_the_store_still_has_the_old_path() {
         "back in the folder the project still has"
     );
     assert_eq!(
-        state.projects.get(&project).unwrap().path,
+        state.projects.get(&project).unwrap().folders[0],
         from.display().to_string()
     );
     assert!(!journal_file(home.path(), &project).exists());
@@ -1367,9 +1438,12 @@ async fn moving_a_conversation_goes_to_another_project_only_and_never_while_it_w
     let wd = std::fs::canonicalize(wd_dir.path()).unwrap();
     let other_dir = tempfile::tempdir().unwrap();
     let other = std::fs::canonicalize(other_dir.path()).unwrap();
-    let stray_dir = tempfile::tempdir().unwrap();
     let (state, project) = state_with_project(home.path(), &wd);
-    let other_project = state.projects.add(other.to_str().unwrap()).unwrap().id;
+    let other_project = state
+        .projects
+        .create(None, &[other.to_str().unwrap().to_string()])
+        .unwrap()
+        .id;
     let script = Script::new(vec![Reply::text("ok"), Reply::hang()]);
     let entry = open_scripted(&state, &project, &wd, script).await;
     let id = entry.session_id.clone();
@@ -1381,11 +1455,9 @@ async fn moving_a_conversation_goes_to_another_project_only_and_never_while_it_w
         .unwrap();
     entry.controller.wait_idle().await;
 
-    // A folder that is no project is refused, and nothing changes.
-    let refused = state
-        .move_session(&id, stray_dir.path().to_str().unwrap())
-        .await
-        .unwrap_err();
+    let other_name = state.projects.get(&other_project).unwrap().name;
+    // A name that is no project is refused, and nothing changes.
+    let refused = state.move_session(&id, "NoSuchProject").await.unwrap_err();
     assert_eq!(refused.code, IpcErrorCode::Rejected);
     // A working conversation is not moved.
     entry
@@ -1395,10 +1467,7 @@ async fn moving_a_conversation_goes_to_another_project_only_and_never_while_it_w
         })
         .unwrap();
     eventually("the run to start", || entry.is_running()).await;
-    let busy = state
-        .move_session(&id, other.to_str().unwrap())
-        .await
-        .unwrap_err();
+    let busy = state.move_session(&id, &other_name).await.unwrap_err();
     assert_eq!(busy.code, IpcErrorCode::SessionBusy);
     let meta = SessionMeta::load(&files_dir(state.sessions_dir(), &id))
         .unwrap()
@@ -1407,10 +1476,7 @@ async fn moving_a_conversation_goes_to_another_project_only_and_never_while_it_w
 
     entry.controller.send(Command::Cancel).unwrap();
     entry.controller.wait_idle().await;
-    let moved = state
-        .move_session(&id, other.to_str().unwrap())
-        .await
-        .expect("moved");
+    let moved = state.move_session(&id, &other_name).await.expect("moved");
     assert_eq!(moved.project_id.as_deref(), Some(other_project.as_str()));
     assert!(state.open_entry(&id).is_none(), "closed to move");
     let meta = SessionMeta::load(&files_dir(state.sessions_dir(), &id))
@@ -1498,7 +1564,8 @@ async fn a_fork_of_a_fork_names_its_parent_and_the_last_fork_outlives_the_middle
         .await;
     assert!(!read.is_error, "{}", read.content);
     assert!(
-        read.content.contains(&format!("| {} message(s)", expected.len())),
+        read.content
+            .contains(&format!("| {} message(s)", expected.len())),
         "{}",
         read.content
     );
@@ -1526,7 +1593,11 @@ async fn moving_to_a_vanished_folder_or_to_the_chats_folder_is_refused_and_chang
     let wd = folder(root.path(), "projet");
     let gone = folder(root.path(), "disparu");
     let (state, project) = state_with_project(home.path(), &wd);
-    let vanished = state.projects.add(gone.to_str().unwrap()).unwrap().id;
+    let vanished = state
+        .projects
+        .create(None, &[gone.to_str().unwrap().to_string()])
+        .unwrap()
+        .id;
     let id = stored_session(&state, &project, &wd).await;
     std::fs::remove_dir_all(&gone).unwrap();
     assert!(state.projects.get(&vanished).unwrap().missing);
@@ -1543,7 +1614,7 @@ async fn moving_to_a_vanished_folder_or_to_the_chats_folder_is_refused_and_chang
     );
     let chats = state.projects.chats().expect("the chats project");
     let to_chats = state
-        .move_session(&id, &chats.path)
+        .move_session(&id, &chats.folders[0])
         .await
         .expect_err("refused");
     assert_eq!(

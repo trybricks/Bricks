@@ -935,7 +935,9 @@ mod tests {
         let p3 = by_limit.find("msg 3 delta").expect("msg 3 present");
         assert!(p2 < p3, "entries must remain chronological:\n{by_limit}");
         assert!(
-            by_limit.contains("[Showing messages 2..4 of 4; 2 earlier message(s), use offset=0 to read earlier]"),
+            by_limit.contains(
+                "[Showing messages 2..4 of 4; 2 earlier message(s), use offset=0 to read earlier]"
+            ),
             "{by_limit}"
         );
 
@@ -950,7 +952,9 @@ mod tests {
         assert!(by_tokens.contains("recent entry"), "{by_tokens}");
         assert!(!by_tokens.contains("old old"), "{by_tokens}");
         assert!(
-            by_tokens.contains("[Showing messages 2..3 of 3; 2 earlier message(s), use offset=0 to read earlier]"),
+            by_tokens.contains(
+                "[Showing messages 2..3 of 3; 2 earlier message(s), use offset=0 to read earlier]"
+            ),
             "{by_tokens}"
         );
 
@@ -964,7 +968,9 @@ mod tests {
         assert!(clipped.contains("[session #1 Assistant]"), "{clipped}");
         assert!(clipped.contains("[truncated"), "{clipped}");
         assert!(
-            clipped.contains("[Showing messages 1..2 of 2; 1 earlier message(s), use offset=0 to read earlier]"),
+            clipped.contains(
+                "[Showing messages 1..2 of 2; 1 earlier message(s), use offset=0 to read earlier]"
+            ),
             "{clipped}"
         );
     }

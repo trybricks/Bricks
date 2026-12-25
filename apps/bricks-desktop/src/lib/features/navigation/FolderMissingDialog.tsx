@@ -43,8 +43,8 @@ export function FolderMissingDialog() {
         <AlertDialogHeader>
           <AlertDialogTitle>{t('navigation.workingFolderNotFound')}</AlertDialogTitle>
           {project && (
-            <AlertDialogDescription className="break-all">
-              {project.name} · <span className="font-mono text-xs">{project.path}</span>
+            <AlertDialogDescription>
+              {project.name}
             </AlertDialogDescription>
           )}
         </AlertDialogHeader>

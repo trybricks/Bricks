@@ -4,4 +4,8 @@
  * One entry of the project file index behind `@` mentions (paths relative
  * to the project, `/` separated; `.gitignore` respected).
  */
-export type ProjectFileEntry = { path: string, is_dir: boolean, };
+export type ProjectFileEntry = { path: string, is_dir: boolean, 
+/**
+ * Canonical root folder this entry belongs to.
+ */
+root: string, };

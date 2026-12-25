@@ -46,7 +46,7 @@ export function ProjectEnvironment({ project }: ProjectEnvironmentProps) {
 
   const projectId = project.id
   const projectMissing = project.missing
-  const projectPath = project.path
+  const projectPath = project.folders[0] ?? ''
 
   /** Last git result, tagged with the project it describes. */
   const [git, setGit] = useState<{ projectId: string; result: GitResult } | null>(null)

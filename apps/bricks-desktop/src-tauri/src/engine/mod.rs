@@ -213,22 +213,48 @@ impl AppState {
             .map_err(|e| error(IpcErrorCode::Config, e))
     }
 
-    /// Canonical folder of a registered project. Used by the Git and
-    /// terminal services; errors with `NotFound` / `FolderMissing`.
+    /// Main canonical folder of a registered project (`folders[0]`). Used by
+    /// the Git and terminal services; errors with `NotFound` / `FolderMissing`.
     pub fn project_path(&self, project_id: &str) -> IpcResult<PathBuf> {
         let project = self.projects.get(project_id)?;
-        let path = PathBuf::from(&project.path);
+        let main = project
+            .folders
+            .first()
+            .ok_or_else(|| error(IpcErrorCode::FolderMissing, tr!(msg::NO_FOLDER_GIVEN)))?;
+        let path = PathBuf::from(main);
         check_folder(&path).map_err(|e| {
             error(
                 IpcErrorCode::FolderMissing,
-                tr!(
-                    msg::FOLDER_IS_NO_LONGER_ACCESSIBLE,
-                    e = e,
-                    path = project.path
-                ),
+                tr!(msg::FOLDER_IS_NO_LONGER_ACCESSIBLE, e = e, path = main),
             )
         })?;
         Ok(path)
+    }
+
+    /// Every readable folder of a registered project, in the order chosen.
+    /// Missing secondary folders are skipped with a warning on stderr.
+    pub fn project_folders(&self, project_id: &str) -> IpcResult<Vec<PathBuf>> {
+        let project = self.projects.get(project_id)?;
+        let mut readable = Vec::with_capacity(project.folders.len());
+        for (idx, raw) in project.folders.iter().enumerate() {
+            let path = PathBuf::from(raw);
+            match check_folder(&path) {
+                Ok(()) => readable.push(path),
+                Err(e) if idx == 0 => {
+                    return Err(error(
+                        IpcErrorCode::FolderMissing,
+                        tr!(msg::FOLDER_IS_NO_LONGER_ACCESSIBLE, e = e, path = raw),
+                    ));
+                }
+                Err(e) => {
+                    eprintln!(
+                        "bricks-desktop: secondary folder {raw} of project {} skipped: {e}",
+                        project.id
+                    );
+                }
+            }
+        }
+        Ok(readable)
     }
 
     /// The global folder of pasted files of earlier versions.
@@ -253,19 +279,6 @@ impl AppState {
     /// Every open session.
     pub(crate) fn open_entries(&self) -> Vec<Arc<OpenSession>> {
         self.sessions.lock().values().cloned().collect()
-    }
-
-    /// The project whose folder is `dir`: the same folder once canonical, or,
-    /// for a project whose folder vanished, the same path as recorded.
-    pub(crate) fn project_id_of_dir(&self, dir: &Path) -> Option<String> {
-        if self.projects.is_chat_dir(dir) {
-            return Some(crate::services::projects::CHATS_PROJECT_ID.to_string());
-        }
-        self.projects
-            .list()
-            .into_iter()
-            .find(|p| relocate::recorded_in(dir, Path::new(&p.path)))
-            .map(|p| p.id)
     }
 
     pub(crate) fn entries_of_project(&self, project_id: &str) -> Vec<Arc<OpenSession>> {

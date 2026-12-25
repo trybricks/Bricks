@@ -17,14 +17,11 @@ use crate::contract::{
     SessionItem, SessionSearchHit,
 };
 use crate::i18n::{msg, tr};
-use crate::services::conversations::{
-    TextMatcher, item_from_summary, message_text, path_text,
-};
+use crate::services::conversations::{TextMatcher, item_from_summary, message_text, path_text};
 use crate::services::run_labels::normalize_label;
 use crate::services::{invalid, io_error, not_found, now_ms};
 use bricks_agent::control::{
-    Activity, Command, Controller, OpenOptions, SessionChoice, SessionMeta, SessionScope,
-    list_sessions, list_sessions_in,
+    Activity, Command, Controller, OpenOptions, SessionChoice, SessionMeta, list_sessions,
 };
 use bricks_memory::{JsonlMemory, Memory};
 use std::collections::HashSet;
@@ -56,26 +53,36 @@ impl AppState {
             }
         }
         let project = self.projects.get(&request.project_id)?;
+        let main_path = project.folders.first().map(String::as_str).unwrap_or("");
         if project.missing {
             return Err(error(
                 IpcErrorCode::FolderMissing,
-                tr!(msg::FOLDER_IS_NO_LONGER_ACCESSIBLE_2, path = project.path),
+                tr!(msg::FOLDER_IS_NO_LONGER_ACCESSIBLE_2, path = main_path),
             ));
         }
         let registry = self.registry()?;
         // A conversation without a project works in its own folder: a new
         // one gets a fresh folder, a resumed one keeps its recorded folder.
         let working_dir = match (project.chats, request.session_id.as_deref()) {
-            (false, _) => PathBuf::from(&project.path),
+            (false, _) => PathBuf::from(main_path),
             (true, None) => self.projects.new_chat_dir()?,
             (true, Some(id)) => load_meta(self.sessions_dir(), id)
                 .await
                 .map(|m| m.working_dir)
-                .unwrap_or_else(|| PathBuf::from(&project.path)),
+                .unwrap_or_else(|| PathBuf::from(main_path)),
         };
         let fresh_dir =
             (project.chats && request.session_id.is_none()).then(|| working_dir.clone());
         let mut cfg = bricks_config::engine_config(&working_dir, Arc::clone(&registry), true);
+        // Record the project id on new sessions (resumed ones keep their own).
+        cfg.project_id = (!project.chats).then(|| project.id.clone());
+        // Secondary readable folders of the project, re-resolved at each open.
+        if !project.chats {
+            let folders = self.project_folders(&project.id)?;
+            if folders.len() > 1 {
+                cfg.extra_folders = folders[1..].to_vec();
+            }
+        }
         // The catalog is the application's: a change reaches every session,
         // at its next run. New sessions start from this home's default policy.
         cfg.catalog = Arc::clone(&self.catalog) as Arc<dyn bricks_agent::control::ModelCatalog>;
@@ -181,13 +188,17 @@ impl AppState {
         Ok(())
     }
 
-    /// Deletes a stored session. Any open controller's sub-agents are killed
-    /// first (removing their worktrees and private git refs), then the
-    /// controller is closed, and any persisted worktrees are cleaned up before
-    /// deleting session files.
+    /// Deletes a stored session. Acquires the lifecycle lock and delegates to
+    /// [`Self::delete_session_locked`].
     pub async fn delete_session(&self, session_id: &str) -> IpcResult<()> {
         check_session_id(session_id)?;
         let _gate = self.lifecycle.lock().await;
+        self.delete_session_locked(session_id).await
+    }
+
+    /// Deletes a stored session while the caller already holds `self.lifecycle`.
+    pub(super) async fn delete_session_locked(&self, session_id: &str) -> IpcResult<()> {
+        check_session_id(session_id)?;
         if let Some(entry) = self.open_entry(session_id) {
             entry.controller.kill_all_subagents().await;
             self.retire(&entry).await;
@@ -297,35 +308,23 @@ impl AppState {
         Ok(item)
     }
 
-    /// The conversations of a project: its stored sessions (by working
-    /// folder) merged with the ones open now, most recent first.
+    /// The conversations of a project: its stored sessions (by recorded
+    /// `project_id`) merged with the ones open now, most recent first.
+    /// A `project_id` absent from the registry is shown as `No project`.
     pub async fn sessions_list(&self, project_id: &str) -> IpcResult<Vec<SessionItem>> {
         let project = self.projects.get(project_id)?;
-        let stored = if project.chats {
-            let mut all = list_sessions(self.sessions_dir())
-                .await
-                .map_err(|e| io_error(&tr!(msg::CONVERSATIONS), e))?;
-            all.retain(|s| {
-                s.working_dir
-                    .as_deref()
-                    .is_some_and(|d| self.projects.is_chat_dir(d))
+        let registered: HashSet<String> = self.projects.list().into_iter().map(|p| p.id).collect();
+        let mut stored = list_sessions(self.sessions_dir())
+            .await
+            .map_err(|e| io_error(&tr!(msg::CONVERSATIONS), e))?;
+        if project.chats {
+            stored.retain(|s| match s.project_id.as_deref() {
+                None => true,
+                Some(pid) => !registered.contains(pid),
             });
-            all
-        } else if project.missing {
-            // A vanished folder resolves to nothing: its conversations are the
-            // ones recorded under its exact path (listed, to be moved with it).
-            let folder = PathBuf::from(&project.path);
-            let mut all = list_sessions(self.sessions_dir())
-                .await
-                .map_err(|e| io_error(&tr!(msg::CONVERSATIONS), e))?;
-            all.retain(|s| s.working_dir.as_deref() == Some(folder.as_path()));
-            all
         } else {
-            let scope = SessionScope::Workspace(PathBuf::from(&project.path));
-            list_sessions_in(self.sessions_dir(), &scope)
-                .await
-                .map_err(|e| io_error(&tr!(msg::CONVERSATIONS), e))?
-        };
+            stored.retain(|s| s.project_id.as_deref() == Some(project_id));
+        }
         let open = self.entries_of_project(project_id);
         let mut items = Vec::new();
         for summary in &stored {
@@ -355,6 +354,7 @@ impl AppState {
         let stored = list_sessions(self.sessions_dir())
             .await
             .map_err(|e| io_error(&tr!(msg::CONVERSATIONS), e))?;
+        let registered: HashSet<String> = self.projects.list().into_iter().map(|p| p.id).collect();
         let mut seen = HashSet::with_capacity(stored.len());
         let mut out = Vec::with_capacity(stored.len());
         for summary in &stored {
@@ -363,9 +363,11 @@ impl AppState {
                 out.push(session_item(&entry).await);
             } else {
                 let owner = summary
-                    .working_dir
+                    .project_id
                     .as_deref()
-                    .and_then(|d| self.project_id_of_dir(d));
+                    .filter(|pid| registered.contains(*pid))
+                    .map(str::to_string)
+                    .or_else(|| Some(crate::services::projects::CHATS_PROJECT_ID.to_string()));
                 out.push(item_from_summary(summary, owner, false, false));
             }
         }
@@ -390,14 +392,14 @@ impl AppState {
             .await
     }
 
-    /// Search with optional canonical folder filter, state filter, and limit.
+    /// Search with optional project name filter, state filter, and limit.
     /// Searches open sessions (including unsaved ones) directly in memory and
     /// uses `(id, mtime, len)`-keyed active-history text cache for closed
     /// stored sessions.
     pub(super) async fn sessions_search_filtered(
         &self,
         project_id: Option<&str>,
-        folder: Option<&str>,
+        project_name: Option<&str>,
         state_filter: Option<super::session_tool::SessionStateFilter>,
         query: &str,
         limit: usize,
@@ -405,14 +407,31 @@ impl AppState {
         let Some(matcher) = TextMatcher::new(query) else {
             return Ok(Vec::new());
         };
-        if let Some(id) = project_id {
-            self.projects.get(id)?;
-        }
-        let target_folder = folder.map(canonical_folder);
+        let resolved_project_id = match (project_id, project_name) {
+            (Some(id), _) => {
+                self.projects.get(id)?;
+                Some(id.to_string())
+            }
+            (None, Some(name)) => {
+                let needle = name.trim().to_lowercase();
+                let found = self
+                    .projects
+                    .list()
+                    .into_iter()
+                    .find(|p| p.name.trim().to_lowercase() == needle)
+                    .map(|p| p.id);
+                if found.is_none() {
+                    return Ok(Vec::new());
+                }
+                found
+            }
+            (None, None) => None,
+        };
+        let registered: HashSet<String> = self.projects.list().into_iter().map(|p| p.id).collect();
         let stored = list_sessions(self.sessions_dir())
             .await
             .map_err(|e| io_error(&tr!(msg::CONVERSATIONS), e))?;
-        let open: Vec<Arc<OpenSession>> = match project_id {
+        let open: Vec<Arc<OpenSession>> = match resolved_project_id.as_deref() {
             Some(id) => self.entries_of_project(id),
             None => self.open_entries(),
         };
@@ -425,10 +444,15 @@ impl AppState {
                 continue;
             }
             let owner = summary
-                .working_dir
+                .project_id
                 .as_deref()
-                .and_then(|d| self.project_id_of_dir(d));
-            if project_id.is_some_and(|p| owner.as_deref() != Some(p)) {
+                .filter(|pid| registered.contains(*pid))
+                .map(str::to_string)
+                .or_else(|| Some(crate::services::projects::CHATS_PROJECT_ID.to_string()));
+            if resolved_project_id
+                .as_deref()
+                .is_some_and(|p| owner.as_deref() != Some(p))
+            {
                 continue;
             }
             let open_entry = open.iter().find(|e| e.session_id == summary.id).cloned();
@@ -436,11 +460,6 @@ impl AppState {
                 Some(entry) => session_item(entry).await,
                 None => item_from_summary(summary, owner, false, false),
             };
-            if let Some(ref target) = target_folder
-                && !item_in_folder(&item, target)
-            {
-                continue;
-            }
             if let Some(filter) = state_filter
                 && !super::session_tool::matches_state(&item, filter)
             {
@@ -456,11 +475,6 @@ impl AppState {
             if item.side_question {
                 continue;
             }
-            if let Some(ref target) = target_folder
-                && !item_in_folder(&item, target)
-            {
-                continue;
-            }
             if let Some(filter) = state_filter
                 && !super::session_tool::matches_state(&item, filter)
             {
@@ -468,7 +482,7 @@ impl AppState {
             }
             candidates.push((item, Some(entry.clone())));
         }
-        if project_id.is_none() {
+        if resolved_project_id.is_none() {
             self.search_cache.lock().retain(|id, _| seen.contains(id));
         }
         candidates.sort_by_key(|(item, _)| std::cmp::Reverse(item.updated_at));
@@ -547,11 +561,18 @@ impl AppState {
         texts
     }
 
-    /// Forgets a project: its open conversations are closed first (refused
-    /// with `SessionBusy` while one runs). Files and stored sessions are
-    /// untouched.
-    pub async fn forget_project(&self, project_id: &str) -> IpcResult<()> {
+    /// Deletes a project, all conversations recorded with its `project_id`
+    /// (side questions included), and its change journal. User folders and
+    /// files are never deleted; project memory stays in Settings for manual
+    /// removal. Refused with `SessionBusy` if any conversation of the project
+    /// is running.
+    pub async fn delete_project(&self, project_id: &str) -> IpcResult<()> {
         let _gate = self.lifecycle.lock().await;
+        // Validate the project exists (refusing `chats`).
+        let project = self.projects.get(project_id)?;
+        if project.chats {
+            return Err(not_found(tr!(msg::UNKNOWN_PROJECT)));
+        }
         let open = self.entries_of_project(project_id);
         if open.iter().any(|e| e.is_busy()) {
             return Err(error(
@@ -559,9 +580,35 @@ impl AppState {
                 tr!(msg::A_CONVERSATION_OF_THIS_PROJECT_IS),
             ));
         }
+        // Collect every stored session recorded with this project_id (side questions included).
+        let stored_ids: Vec<String> = list_sessions(self.sessions_dir())
+            .await
+            .map_err(|e| io_error(&tr!(msg::CONVERSATIONS), e))?
+            .into_iter()
+            .filter(|s| s.project_id.as_deref() == Some(project_id))
+            .map(|s| s.id)
+            .collect();
         for entry in &open {
+            entry.controller.kill_all_subagents().await;
             self.retire(entry).await;
         }
+        let mut to_delete = stored_ids;
+        for entry in &open {
+            if !to_delete.iter().any(|id| id == &entry.session_id) {
+                to_delete.push(entry.session_id.clone());
+            }
+        }
+        // Delete each conversation while holding `lifecycle`. If one fails,
+        // stop immediately and keep the project in the registry so a retry can
+        // finish the cleanup.
+        for id in &to_delete {
+            self.delete_session_locked(id).await?;
+        }
+        let journal = Arc::clone(&self.hub.journal);
+        let pid = project_id.to_string();
+        tauri::async_runtime::spawn_blocking(move || journal.delete(&pid))
+            .await
+            .map_err(|e| error(IpcErrorCode::Internal, e.to_string()))??;
         self.projects.remove(project_id)
     }
 
@@ -720,9 +767,15 @@ impl AppState {
         open: bool,
         running: bool,
     ) -> SessionItem {
+        let project_id = meta
+            .project_id
+            .as_deref()
+            .filter(|pid| self.projects.get(pid).is_ok_and(|p| !p.chats))
+            .map(str::to_string)
+            .or_else(|| Some(crate::services::projects::CHATS_PROJECT_ID.to_string()));
         SessionItem {
             id: meta.id.clone(),
-            project_id: self.project_id_of_dir(&meta.working_dir),
+            project_id,
             title: meta.title.clone(),
             created_at: meta.created_at,
             updated_at: meta.updated_at,
@@ -758,18 +811,6 @@ async fn settle(controller: &Controller, budget: Duration) -> bool {
             .min(deadline.saturating_duration_since(tokio::time::Instant::now()));
         let _ = tokio::time::timeout(step, controller.wait_idle()).await;
     }
-}
-
-pub(super) fn canonical_folder(folder: &str) -> String {
-    std::fs::canonicalize(folder)
-        .map(|p| path_text(&p))
-        .unwrap_or_else(|_| folder.to_string())
-}
-
-pub(super) fn item_in_folder(item: &SessionItem, target_canon: &str) -> bool {
-    item.working_dir
-        .as_deref()
-        .is_some_and(|wd| canonical_folder(wd) == target_canon)
 }
 
 /// A session id becomes a file name: letters, digits, `-`, `_` and `.`, not

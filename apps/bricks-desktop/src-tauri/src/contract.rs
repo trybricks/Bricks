@@ -71,13 +71,14 @@ pub struct ProviderInfo {
 pub struct Project {
     pub id: String,
     pub name: String,
-    /// Canonical absolute path.
-    pub path: String,
+    /// Canonical absolute paths, at least one, in the order chosen.
+    /// The first entry is the main folder (working directory, Git, terminal).
+    pub folders: Vec<String>,
     #[ts(type = "number")]
     pub added_at: i64,
     #[ts(type = "number")]
     pub last_opened_at: i64,
-    /// The folder is gone or unreadable.
+    /// The main folder is gone or unreadable.
     pub missing: bool,
     /// The built-in project of the conversations that belong to no project.
     pub chats: bool,
@@ -981,6 +982,8 @@ pub struct ConfigEntry {
 pub struct ProjectFileEntry {
     pub path: String,
     pub is_dir: bool,
+    /// Canonical root folder this entry belongs to.
+    pub root: String,
 }
 
 /// A read-only window of a file (`reader_file_read`), returned whole up to the

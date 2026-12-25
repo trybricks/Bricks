@@ -18,20 +18,26 @@ pub async fn projects_list(state: State<'_, AppState>) -> IpcResult<Vec<Project>
     .map_err(join_error)?
 }
 
-/// Registers a folder (chosen with the native dialog on the frontend).
-/// Re-adding a known path returns the existing project.
+/// Creates a project from one or more folders (chosen with the native dialog
+/// on the frontend). When `name` is omitted, a single folder takes its folder
+/// name.
 #[tauri::command]
-pub async fn project_add(state: State<'_, AppState>, path: String) -> IpcResult<Project> {
+pub async fn project_create(
+    state: State<'_, AppState>,
+    name: Option<String>,
+    folders: Vec<String>,
+) -> IpcResult<Project> {
     let store = Arc::clone(&state.projects);
-    tokio::task::spawn_blocking(move || store.add(&path))
+    tokio::task::spawn_blocking(move || store.create(name.as_deref(), &folders))
         .await
         .map_err(join_error)?
 }
 
-/// Forgets the project (files and sessions are left untouched).
+/// Deletes the project, its conversations, and its change journal. User
+/// folders and files are never deleted.
 #[tauri::command]
 pub async fn project_remove(state: State<'_, AppState>, project_id: String) -> IpcResult<()> {
-    state.forget_project(&project_id).await
+    state.delete_project(&project_id).await
 }
 
 #[tauri::command]

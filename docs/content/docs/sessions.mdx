@@ -200,7 +200,14 @@ from inputs up to 20 MiB), and office or PDF documents
 supported documents inside or outside the workspace, and `QueuedMessages` lets
 you queue, send now, edit, or remove steering messages while a run streams. The
 conversation's plan (TodoWrite) is kept in `<session_id>.files/plan.json` too.
-Deleting the session deletes this folder with them.
+Per-session file checkpoints live in `<session_id>.files/checkpoints/`
+(`log.jsonl` plus SHA-256 blobs for files up to 20 MB, recorded by `Write`,
+`Edit`, `apply_patch`, `DocBuild`, and sub-agent workspace merges; shared-folder
+sub-agents share the parent's checkpoints). Revising a message with
+`restore_files_from` restores files whose chain is intact and whose on-disk
+state still matches what Bricks last wrote, leaving all other files in
+`files_kept`. Forking a session skips `checkpoints/`. Deleting the session
+deletes this folder with them.
 See [Multimodal Input](/docs/multimodal#attachments-in-bricks-desktop).
 
 ### Soft Delete (Tombstones)

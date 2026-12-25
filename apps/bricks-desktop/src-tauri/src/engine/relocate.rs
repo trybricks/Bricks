@@ -13,7 +13,7 @@ use crate::contract::{IpcErrorCode, IpcResult, Project};
 use crate::i18n::{msg, tr};
 use crate::services::paths::write_atomic;
 use crate::services::{invalid, io_error, join_error};
-use bricks_agent::control::{SessionMeta, list_sessions, same_workspace};
+use bricks_agent::control::{SessionMeta, list_sessions};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -26,22 +26,15 @@ struct Journal {
     project_id: String,
     from: PathBuf,
     to: PathBuf,
-    /// The conversations recorded in `from` when the move started.
+    /// The conversations recorded with `project_id` when the move started.
     sessions: Vec<String>,
 }
 
-/// Whether a conversation recorded in `recorded` belongs to `folder`: the same
-/// path as recorded (a vanished folder cannot be resolved), or the same
-/// folder once canonical. Used to attribute conversations, never to grant
-/// access to files.
-pub(crate) fn recorded_in(recorded: &Path, folder: &Path) -> bool {
-    recorded == folder || same_workspace(recorded, folder)
-}
-
 impl AppState {
-    /// Moves a project to `path`. Refused while one of its conversations
-    /// runs; its open conversations are closed first: opened again, they work
-    /// in the new folder (with that folder's settings).
+    /// Moves a project's main folder to `path`. Refused while one of its
+    /// conversations runs; its open conversations are closed first: opened
+    /// again, they work in the new folder (with that folder's settings).
+    /// Only conversations whose recorded `project_id` matches are moved.
     pub async fn relocate_project(&self, project_id: &str, path: &str) -> IpcResult<Project> {
         let _gate = self.lifecycle.lock().await;
         let project = self.projects.get(project_id)?;
@@ -49,7 +42,7 @@ impl AppState {
             return Err(invalid(tr!(msg::CONVERSATIONS_WITHOUT_A_PROJECT_HAVE_NO)));
         }
         let to = self.projects.relocation_target(project_id, path)?;
-        let from = PathBuf::from(&project.path);
+        let from = PathBuf::from(project.folders.first().map(String::as_str).unwrap_or(""));
         if to == from {
             return Ok(project);
         }
@@ -67,11 +60,7 @@ impl AppState {
             .await
             .map_err(|e| io_error(&tr!(msg::CONVERSATIONS), e))?
             .into_iter()
-            .filter(|s| {
-                s.working_dir
-                    .as_deref()
-                    .is_some_and(|d| recorded_in(d, &from))
-            })
+            .filter(|s| s.project_id.as_deref() == Some(project_id))
             .map(|s| s.id)
             .collect();
         let journal = Journal {
@@ -89,8 +78,13 @@ impl AppState {
                 .map_err(|e| error(IpcErrorCode::Internal, e.to_string()))?;
             write_atomic(&journal_file, &bytes)
                 .map_err(|e| io_error(&tr!(msg::MOVE_LOG), e))?;
-            let moved = rewrite(&sessions_dir, &journal.sessions, &journal.from, &journal.to)
-                .and_then(|()| projects.relocate(&journal.project_id, &journal.to));
+            let moved = rewrite(
+                &sessions_dir,
+                &journal.project_id,
+                &journal.sessions,
+                &journal.to,
+            )
+            .and_then(|()| projects.relocate(&journal.project_id, &journal.to));
             match moved {
                 Ok(project) => {
                     let _ = std::fs::remove_file(&journal_file);
@@ -98,7 +92,12 @@ impl AppState {
                 }
                 Err(e) => {
                     // Undone: every conversation goes back to the old folder.
-                    match rewrite(&sessions_dir, &journal.sessions, &journal.to, &journal.from) {
+                    match rewrite(
+                        &sessions_dir,
+                        &journal.project_id,
+                        &journal.sessions,
+                        &journal.from,
+                    ) {
                         Ok(()) => {
                             let _ = std::fs::remove_file(&journal_file);
                         }
@@ -154,16 +153,18 @@ impl AppState {
                     continue;
                 }
             };
-            let arrived = self
-                .projects
-                .get(&journal.project_id)
-                .is_ok_and(|p| Path::new(&p.path) == journal.to);
-            let (from, to) = if arrived {
-                (&journal.from, &journal.to)
-            } else {
-                (&journal.to, &journal.from)
-            };
-            match rewrite(self.sessions_dir(), &journal.sessions, from, to) {
+            let arrived = self.projects.get(&journal.project_id).is_ok_and(|p| {
+                p.folders
+                    .first()
+                    .is_some_and(|f| Path::new(f) == journal.to)
+            });
+            let to = if arrived { &journal.to } else { &journal.from };
+            match rewrite(
+                self.sessions_dir(),
+                &journal.project_id,
+                &journal.sessions,
+                to,
+            ) {
                 Ok(()) => {
                     let _ = std::fs::remove_file(&file);
                 }
@@ -180,10 +181,10 @@ fn journal_path(dir: &Path, project_id: &str) -> PathBuf {
     dir.join(format!("{project_id}.json"))
 }
 
-/// Records `to` as the working folder of each listed conversation still
-/// recorded in `from`. Conversations already moved, or recorded elsewhere,
-/// are left as they are, so it can run again after an interruption.
-fn rewrite(sessions_dir: &Path, sessions: &[String], from: &Path, to: &Path) -> IpcResult<()> {
+/// Records `to` as the working folder of each listed conversation whose
+/// `project_id` matches `project_id`. Conversations belonging to another
+/// project (even on the same folder) are left untouched.
+fn rewrite(sessions_dir: &Path, project_id: &str, sessions: &[String], to: &Path) -> IpcResult<()> {
     for id in sessions {
         let dir = files_dir(sessions_dir, id);
         let Some(mut meta) =
@@ -191,7 +192,7 @@ fn rewrite(sessions_dir: &Path, sessions: &[String], from: &Path, to: &Path) -> 
         else {
             continue;
         };
-        if meta.working_dir == to || !recorded_in(&meta.working_dir, from) {
+        if meta.working_dir == to || meta.project_id.as_deref() != Some(project_id) {
             continue;
         }
         meta.working_dir = to.to_path_buf();
@@ -205,10 +206,10 @@ fn rewrite(sessions_dir: &Path, sessions: &[String], from: &Path, to: &Path) -> 
 mod tests {
     use super::*;
 
-    fn meta(sessions: &Path, id: &str, dir: &Path) {
-        SessionMeta::new(id, dir, "p/m", None)
-            .save(&files_dir(sessions, id))
-            .unwrap();
+    fn meta(sessions: &Path, id: &str, project_id: &str, dir: &Path) {
+        let mut m = SessionMeta::new(id, dir, "p/m", None);
+        m.project_id = Some(project_id.to_string());
+        m.save(&files_dir(sessions, id)).unwrap();
     }
 
     fn dir_of(sessions: &Path, id: &str) -> PathBuf {
@@ -219,30 +220,20 @@ mod tests {
     }
 
     #[test]
-    fn rewriting_moves_only_the_conversations_of_the_old_folder_and_can_run_again() {
+    fn rewriting_moves_only_the_conversations_of_that_project_id() {
         let root = tempfile::tempdir().unwrap();
         let sessions = root.path().join("sessions");
-        let from = root.path().join("gone");
+        let shared = root.path().join("shared");
         let to = root.path().join("here");
-        let elsewhere = root.path().join("elsewhere");
-        meta(&sessions, "a", &from);
-        meta(&sessions, "b", &elsewhere);
+        meta(&sessions, "a", "p1", &shared);
+        meta(&sessions, "b", "p2", &shared);
         let ids = vec!["a".to_string(), "b".to_string(), "absent".to_string()];
-        rewrite(&sessions, &ids, &from, &to).unwrap();
+        rewrite(&sessions, "p1", &ids, &to).unwrap();
         assert_eq!(dir_of(&sessions, "a"), to);
-        assert_eq!(dir_of(&sessions, "b"), elsewhere);
-        rewrite(&sessions, &ids, &from, &to).unwrap();
+        assert_eq!(dir_of(&sessions, "b"), shared);
+        rewrite(&sessions, "p1", &ids, &to).unwrap();
         assert_eq!(dir_of(&sessions, "a"), to);
-        rewrite(&sessions, &ids, &to, &from).unwrap();
-        assert_eq!(dir_of(&sessions, "a"), from);
-    }
-
-    #[test]
-    fn a_recorded_folder_belongs_to_a_vanished_folder_only_by_its_exact_path() {
-        let root = tempfile::tempdir().unwrap();
-        let gone = root.path().join("atlas");
-        assert!(recorded_in(&gone, &gone));
-        assert!(!recorded_in(&root.path().join("atlas-old"), &gone));
-        assert!(!recorded_in(&gone.join("sub"), &gone));
+        rewrite(&sessions, "p1", &ids, &shared).unwrap();
+        assert_eq!(dir_of(&sessions, "a"), shared);
     }
 }

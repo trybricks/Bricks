@@ -23,7 +23,7 @@ vi.mock('@tauri-apps/api/dialog', () => ({ open: vi.fn() }));
 const PROJECT: Project = {
 	id: PROJECT_ID,
 	name: 'Alpha Repo',
-	path: '/work/alpha',
+	folders: ['/work/alpha'],
 	added_at: T0,
 	last_opened_at: T0,
 	missing: false,
@@ -33,7 +33,7 @@ const PROJECT: Project = {
 const CHATS_PROJECT: Project = {
 	id: 'proj-chats',
 	name: 'Chats',
-	path: '',
+	folders: [],
 	added_at: T0,
 	last_opened_at: T0,
 	missing: false,

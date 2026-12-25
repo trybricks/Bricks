@@ -2,10 +2,11 @@
 //!
 //! Every HTTP client Bricks builds resolves names with hickory (pure Rust):
 //! a static musl binary has no NSS for `getaddrinfo`, and the system
-//! resolver would fail there without a word. One resolver per process,
-//! from the system's configuration (`/etc/resolv.conf` on Unix), built at
-//! the first lookup. Use [`client_builder`] (or [`client`]) instead of
-//! `reqwest::Client::builder()`.
+//! resolver would fail there without a word. The resolver tracks the current
+//! `/etc/resolv.conf` contents (on Unix) and rebuilds automatically when the
+//! system DNS configuration changes (for example after sleep, Wi-Fi switch, or
+//! VPN reconnect) or after a lookup error. Use [`client_builder`] (or
+//! [`client`]) instead of `reqwest::Client::builder()`.
 //!
 //! reqwest's own `hickory-dns` feature is not used: it pins an older
 //! hickory (RUSTSEC-2026-0118, RUSTSEC-2026-0119).
@@ -17,12 +18,31 @@
 //! error is reported: no public resolver is ever substituted.
 
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
 
-static RESOLVER: tokio::sync::OnceCell<hickory_resolver::TokioResolver> =
-    tokio::sync::OnceCell::const_new();
+struct CachedResolver {
+    fingerprint: Option<String>,
+    resolver: Arc<hickory_resolver::TokioResolver>,
+}
+
+static RESOLVER: Mutex<Option<CachedResolver>> = Mutex::new(None);
+
+fn dns_fingerprint() -> Option<String> {
+    #[cfg(unix)]
+    {
+        std::fs::read_to_string("/etc/resolv.conf").ok()
+    }
+    #[cfg(not(unix))]
+    {
+        None
+    }
+}
+
+fn should_reload(cached: &CachedResolver, current: &Option<String>) -> bool {
+    cached.fingerprint != *current
+}
 
 /// Name servers of a `resolv.conf` text that can be used as they are: IPv4
 /// and IPv6 addresses; a zone (`%en0`) is dropped with its address when the
@@ -79,16 +99,46 @@ fn builder() -> Result<
     }
 }
 
-/// The addresses of `host` (IPv4 and IPv6).
+fn build_resolver() -> Result<Arc<hickory_resolver::TokioResolver>, BoxError> {
+    let mut b = builder()?;
+    b.options_mut().ip_strategy = hickory_resolver::config::LookupIpStrategy::Ipv4AndIpv6;
+    Ok(Arc::new(b.build()?))
+}
+
+fn current_resolver(
+    force_reload: bool,
+) -> Result<(Arc<hickory_resolver::TokioResolver>, Option<String>), BoxError> {
+    let fingerprint = dns_fingerprint();
+    let mut guard = RESOLVER.lock().unwrap_or_else(|e| e.into_inner());
+    if !force_reload
+        && let Some(cached) = guard.as_ref()
+        && !should_reload(cached, &fingerprint)
+    {
+        return Ok((Arc::clone(&cached.resolver), cached.fingerprint.clone()));
+    }
+    let resolver = build_resolver()?;
+    *guard = Some(CachedResolver {
+        fingerprint: fingerprint.clone(),
+        resolver: Arc::clone(&resolver),
+    });
+    Ok((resolver, fingerprint))
+}
+
+/// The addresses of `host` (IPv4 and IPv6). Reloads the resolver when
+/// `/etc/resolv.conf` changes or once after a lookup error so network switches
+/// and wakeups never leave the process pinned to stale DNS servers.
 pub async fn lookup(host: &str) -> Result<Vec<IpAddr>, BoxError> {
-    let resolver = RESOLVER
-        .get_or_try_init(|| async {
-            let mut b = builder()?;
-            b.options_mut().ip_strategy = hickory_resolver::config::LookupIpStrategy::Ipv4AndIpv6;
-            Ok::<_, BoxError>(b.build()?)
-        })
-        .await?;
-    Ok(resolver.lookup_ip(host).await?.iter().collect())
+    let (resolver, _) = current_resolver(false)?;
+    match resolver.lookup_ip(host).await {
+        Ok(found) => Ok(found.iter().collect()),
+        Err(first_err) => {
+            let (fresh, _) = match current_resolver(true) {
+                Ok(pair) => pair,
+                Err(_) => return Err(Box::new(first_err)),
+            };
+            Ok(fresh.lookup_ip(host).await?.iter().collect())
+        }
+    }
 }
 
 /// reqwest's resolver: [`lookup`].
@@ -180,5 +230,23 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(body, "ok");
+    }
+
+    #[test]
+    fn resolver_reloads_when_dns_fingerprint_changes() {
+        let resolver = build_resolver().expect("resolver");
+        let cached = CachedResolver {
+            fingerprint: Some("nameserver 192.168.1.1\n".into()),
+            resolver,
+        };
+        assert!(!should_reload(
+            &cached,
+            &Some("nameserver 192.168.1.1\n".into())
+        ));
+        assert!(should_reload(
+            &cached,
+            &Some("nameserver 10.0.0.1\n".into())
+        ));
+        assert!(should_reload(&cached, &None));
     }
 }

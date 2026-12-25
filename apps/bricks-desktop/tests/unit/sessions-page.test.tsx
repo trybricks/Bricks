@@ -4,9 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushReact, mountReact, tickReact, type MountedComponent } from './react-test-utils';
 import { TooltipProvider } from '../../src/lib/components/ui/tooltip';
 import SessionsPage from '../../src/lib/features/sessions/SessionsPage';
+import { fileManagerRevealLabel, fileManagerRevealTitle } from '../../src/lib/features/file-icons/FileManagerButton';
 import { setLanguage, t } from '../../src/lib/i18n/i18n';
 import type { Project, SessionItem } from '../../src/lib/ipc/client';
 import { app } from '../../src/lib/state/app';
+import { router } from '../../src/lib/state/router';
 import { Conversation, type JobInfo } from '../../src/lib/state/conversation';
 import { T0, openedSession } from './fixtures';
 
@@ -25,7 +27,17 @@ vi.mock('@tauri-apps/api/opener', () => ({ revealItemInDir: opener.revealItemInD
 const ALPHA: Project = {
 	id: 'proj-alpha',
 	name: 'Alpha',
-	path: '/work/alpha',
+	folders: ['/work/alpha'],
+	added_at: T0,
+	last_opened_at: T0,
+	missing: false,
+	chats: false,
+};
+
+const EMPTY_MULTI: Project = {
+	id: 'proj-multi',
+	name: 'Beta Multi',
+	folders: ['/work/api', '/work/web'],
 	added_at: T0,
 	last_opened_at: T0,
 	missing: false,
@@ -35,7 +47,7 @@ const ALPHA: Project = {
 const CHATS: Project = {
 	id: 'proj-chats',
 	name: 'Chats',
-	path: '',
+	folders: [],
 	added_at: T0,
 	last_opened_at: T0,
 	missing: false,
@@ -108,14 +120,21 @@ function mountSessions() {
 	);
 }
 
-function rowTitles() {
-	return Array.from(target.querySelectorAll('tbody tr')).map((row) =>
-		row.querySelector('td:first-child button')?.textContent?.trim() ?? '',
+function sessionRowTitles() {
+	return Array.from(target.querySelectorAll('tbody tr'))
+		.filter((row) => !row.querySelector('td[colspan="4"]'))
+		.map((row) => row.querySelector('td:first-child button')?.textContent?.trim() ?? '');
+}
+
+function groupLabels() {
+	return Array.from(target.querySelectorAll('tbody tr td[colspan="4"]')).map(
+		(cell) => cell.querySelector('span.truncate')?.textContent?.trim() ?? '',
 	);
 }
 
 describe('SessionsPage', () => {
-	it('renders the 4 columns, sorts by last opened descending by default, supports sort changes, and filters locally', async () => {
+	it('renders the 4 columns, defaults to project_asc grouping with empty projects and No project last, supports sort changes and filtering', async () => {
+		app.projects = [EMPTY_MULTI, ALPHA, CHATS];
 		mountSessions();
 
 		const headers = Array.from(target.querySelectorAll('thead th')).map((th) => th.textContent?.trim());
@@ -126,10 +145,55 @@ describe('SessionsPage', () => {
 			t('sessions.columnOpened'),
 		]);
 
-		// Default sort: opened_desc -> 900, 600, 300
-		expect(rowTitles()).toEqual(['Zebra Review', 'Middle Chat', 'Apple Setup']);
+		// Default sort: project_asc -> Alpha, Beta Multi (empty), No project (last).
+		expect(groupLabels()).toEqual(['Alpha', 'Beta Multi', t('sessionInfo.noProject')]);
+		expect(sessionRowTitles()).toEqual(['Zebra Review', 'Apple Setup', 'Middle Chat']);
 
-		// Change sort via Radix Select to Title (A–Z).
+		// No project group has no FolderCogIcon button.
+		expect(
+			target.querySelector(`button[aria-label="${t('sessions.projectActions', { name: 'Alpha' })}"]`),
+		).not.toBeNull();
+		expect(
+			target.querySelector(`button[aria-label="${t('sessions.projectActions', { name: 'Beta Multi' })}"]`),
+		).not.toBeNull();
+		expect(
+			target.querySelector(`button[aria-label="${t('sessions.projectActions', { name: t('sessionInfo.noProject') })}"]`),
+		).toBeNull();
+
+		// Header New project and New chat buttons.
+		const openCreateSpy = vi.spyOn(app, 'openCreateProject').mockImplementation(() => {});
+		const newSessionSpy = vi.spyOn(router, 'openNewSession').mockResolvedValue(undefined);
+		const newProjectBtn = target.querySelector<HTMLButtonElement>(`button[aria-label="${t('sessions.newProject')}"]`)!;
+		const newChatBtn = target.querySelector<HTMLButtonElement>(`button[aria-label="${t('sessions.newChat')}"]`)!;
+		flushReact(() => newProjectBtn.click());
+		expect(openCreateSpy).toHaveBeenCalledTimes(1);
+		flushReact(() => newChatBtn.click());
+		expect(newSessionSpy).toHaveBeenCalledTimes(1);
+
+		// While searching, empty groups are hidden.
+		const filterInput = target.querySelector<HTMLInputElement>(`input[aria-label="${t('sessions.filterPlaceholder')}"]`)!;
+		const setFilter = (value: string) => {
+			flushReact(() => {
+				const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+				setter.call(filterInput, value);
+				filterInput.dispatchEvent(new Event('input', { bubbles: true }));
+			});
+		};
+
+		setFilter('s-chat-mid');
+		expect(groupLabels()).toEqual([t('sessionInfo.noProject')]);
+		expect(sessionRowTitles()).toEqual(['Middle Chat']);
+
+		setFilter('Alpha');
+		expect(groupLabels()).toEqual(['Alpha']);
+		expect(sessionRowTitles()).toEqual(['Zebra Review', 'Apple Setup']);
+
+		setFilter('nonexistent-query');
+		expect(target.querySelectorAll('tbody tr')).toHaveLength(0);
+		expect(target.textContent).toContain(t('sessions.noMatches'));
+
+		// Clear filter and switch sort via Radix Select to Title (A–Z).
+		setFilter('');
 		const selectTrigger = target.querySelector<HTMLButtonElement>(`button[aria-label="${t('sessions.sortBy')}"]`)!;
 		flushReact(() => {
 			selectTrigger.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerType: 'mouse' }));
@@ -143,27 +207,82 @@ describe('SessionsPage', () => {
 		expect(titleOpt).toBeDefined();
 		flushReact(() => titleOpt!.click());
 		await tickReact();
-		expect(rowTitles()).toEqual(['Apple Setup', 'Middle Chat', 'Zebra Review']);
+		expect(sessionRowTitles()).toEqual(['Apple Setup', 'Middle Chat', 'Zebra Review']);
+	});
 
-		// Filter locally by text (project / title / ID).
-		const filterInput = target.querySelector<HTMLInputElement>(`input[aria-label="${t('sessions.filterPlaceholder')}"]`)!;
-		const setFilter = (value: string) => {
-			flushReact(() => {
-				const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
-				setter.call(filterInput, value);
-				filterInput.dispatchEvent(new Event('input', { bubbles: true }));
-			});
-		};
+	it('opens the project cog menu with copy name, copy path, reveal, and delete project confirmation', async () => {
+		const removeSpy = vi.spyOn(app, 'removeProject').mockResolvedValue(true);
+		const writeText = vi.fn(() => Promise.resolve());
+		Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+		app.projects = [EMPTY_MULTI, ALPHA, CHATS];
+		mountSessions();
 
-		setFilter('s-chat-mid');
-		expect(rowTitles()).toEqual(['Middle Chat']);
+		// Multi-folder project shows one copy path and one reveal entry per folder by basename.
+		const multiCog = target.querySelector<HTMLButtonElement>(
+			`button[aria-label="${t('sessions.projectActions', { name: 'Beta Multi' })}"]`,
+		)!;
+		flushReact(() => {
+			multiCog.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerType: 'mouse' }));
+		});
 
-		setFilter('Alpha');
-		expect(rowTitles()).toEqual(['Apple Setup', 'Zebra Review']);
+		await vi.waitFor(() => {
+			const labels = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')).map((el) =>
+				el.textContent?.trim(),
+			);
+			expect(labels).toEqual([
+				t('sessions.copyProjectName'),
+				t('sessions.copyFolderPath', { name: 'api' }),
+				t('sessions.copyFolderPath', { name: 'web' }),
+				fileManagerRevealLabel('api', app.info?.platform),
+				fileManagerRevealLabel('web', app.info?.platform),
+				t('sessions.deleteProject'),
+			]);
+		});
 
-		setFilter('nonexistent-query');
-		expect(target.querySelectorAll('tbody tr')).toHaveLength(0);
-		expect(target.textContent).toContain(t('sessions.noMatches'));
+		// Clicking copy api path copies '/work/api'.
+		const copyApiItem = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
+			(el) => el.textContent?.trim() === t('sessions.copyFolderPath', { name: 'api' }),
+		)!;
+		flushReact(() => copyApiItem.click());
+		await tickReact();
+		expect(writeText).toHaveBeenCalledWith('/work/api');
+
+		// Single-folder project menu shows singular Copy project path + Show in Finder + Delete project.
+		const alphaCog = target.querySelector<HTMLButtonElement>(
+			`button[aria-label="${t('sessions.projectActions', { name: 'Alpha' })}"]`,
+		)!;
+		flushReact(() => {
+			alphaCog.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerType: 'mouse' }));
+		});
+
+		await vi.waitFor(() => {
+			const labels = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')).map((el) =>
+				el.textContent?.trim(),
+			);
+			expect(labels).toEqual([
+				t('sessions.copyProjectName'),
+				t('sessions.copyProjectPath'),
+				fileManagerRevealTitle(app.info?.platform),
+				t('sessions.deleteProject'),
+			]);
+		});
+
+		const deleteItem = Array.from(document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')).find(
+			(el) => el.textContent?.trim() === t('sessions.deleteProject'),
+		)!;
+		flushReact(() => deleteItem.click());
+		await tickReact();
+
+		const dialog = document.body.querySelector('[role="alertdialog"]')!;
+		expect(dialog.textContent).toContain(t('sessions.deleteProjectTitle', { name: 'Alpha' }));
+		expect(dialog.textContent).toContain(t('sessions.deleteProjectDescription'));
+
+		const confirmBtn = Array.from(dialog.querySelectorAll<HTMLButtonElement>('button')).find(
+			(b) => b.textContent?.trim() === t('common.delete'),
+		)!;
+		flushReact(() => confirmBtn.click());
+		await tickReact();
+		expect(removeSpy).toHaveBeenCalledWith('proj-alpha');
 	});
 
 	it('marks the conversation whose background job still runs', () => {
@@ -183,7 +302,10 @@ describe('SessionsPage', () => {
 		const renameSpy = vi.spyOn(app, 'renameSession').mockResolvedValue(undefined);
 		mountSessions();
 
-		const nameBtn = target.querySelector<HTMLButtonElement>('tbody tr:first-child td:first-child button')!;
+		const firstSessionRow = Array.from(target.querySelectorAll('tbody tr')).find(
+			(row) => !row.querySelector('td[colspan="4"]'),
+		)!;
+		const nameBtn = firstSessionRow.querySelector<HTMLButtonElement>('td:first-child button')!;
 		flushReact(() => nameBtn.click());
 
 		let input = target.querySelector<HTMLInputElement>(`input[aria-label="${t('navigation.newConversationTitle')}"]`)!;
@@ -205,7 +327,7 @@ describe('SessionsPage', () => {
 		expect(target.querySelector(`input[aria-label="${t('navigation.newConversationTitle')}"]`)).toBeNull();
 
 		// Re-open inline rename, test IME composing Enter is ignored, then real Enter commits.
-		flushReact(() => target.querySelector<HTMLButtonElement>('tbody tr:first-child td:first-child button')!.click());
+		flushReact(() => firstSessionRow.querySelector<HTMLButtonElement>('td:first-child button')!.click());
 		input = target.querySelector<HTMLInputElement>(`input[aria-label="${t('navigation.newConversationTitle')}"]`)!;
 
 		flushReact(() => {
@@ -230,10 +352,12 @@ describe('SessionsPage', () => {
 		const deleteSpy = vi.spyOn(app, 'deleteSession').mockResolvedValue(true);
 		mountSessions();
 
-		const rows = Array.from(target.querySelectorAll('tbody tr'));
-		// Row 0 (Zebra Review, Alpha project) has a FileManagerButton enabled; Row 1 (Middle Chat, no working_dir) is disabled.
-		const alphaRevealBtn = rows[0].querySelector<HTMLButtonElement>('button[aria-label*="Alpha"]');
-		const chatRevealBtn = rows[1].querySelector<HTMLButtonElement>(`button[title="${t('sessions.openFolder')}"]`);
+		const sessionRows = Array.from(target.querySelectorAll('tbody tr')).filter(
+			(row) => !row.querySelector('td[colspan="4"]'),
+		);
+		// Row 0 (Zebra Review, Alpha project) enabled; Row 2 (Middle Chat, no working_dir) disabled.
+		const alphaRevealBtn = sessionRows[0].querySelector<HTMLButtonElement>('button[aria-label*="Alpha"]');
+		const chatRevealBtn = sessionRows[2].querySelector<HTMLButtonElement>(`button[title="${t('sessions.openFolder')}"]`);
 		expect(alphaRevealBtn).not.toBeNull();
 		expect(alphaRevealBtn!.disabled).toBe(false);
 		expect(chatRevealBtn).not.toBeNull();
@@ -243,7 +367,7 @@ describe('SessionsPage', () => {
 		expect(opener.revealItemInDir).toHaveBeenCalledWith('/work/alpha');
 
 		// Open row actions menu and click Delete -> AlertDialog opens.
-		const actionsBtn = rows[0].querySelector<HTMLButtonElement>(
+		const actionsBtn = sessionRows[0].querySelector<HTMLButtonElement>(
 			`button[aria-label="${t('navigation.actionsForConversation', { title: 'Zebra Review' })}"]`,
 		)!;
 		flushReact(() => {

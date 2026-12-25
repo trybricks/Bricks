@@ -488,7 +488,13 @@ export type Event =
     }
   | { type: 'context_cleared'; messages_removed: number }
   /** A `revise` cut the active context before the user message at `user_index`; its new run follows. */
-  | { type: 'history_revised'; user_index: number; messages_removed: number }
+  | {
+      type: 'history_revised'
+      user_index: number
+      messages_removed: number
+      files_restored?: string[]
+      files_kept?: string[]
+    }
   | { type: 'session_saved' }
   | { type: 'title_changed'; title: string }
   | { type: 'plan_updated'; plan: PlanState }
@@ -630,7 +636,13 @@ export type Command =
    * Replaces the user message at `user_index` (among the user-role messages of the
    * active history; `original` is its text as shown) and runs again from it.
    */
-  | { type: 'revise'; user_index: number; original: string; prompt: Prompt }
+  | {
+      type: 'revise'
+      user_index: number
+      original: string
+      prompt: Prompt
+      restore_files_from?: string | null
+    }
   | { type: 'cancel' }
   | { type: 'set_model'; model?: string; reasoning?: string }
   | { type: 'set_reasoning'; profile: string | null }

@@ -953,6 +953,7 @@ export function Composer({ conversation }: ComposerProps) {
             user_index: pending.userIndex,
             original: pending.item.text,
             prompt,
+            restore_files_from: pending.restoreFiles && pending.runId ? pending.runId : undefined,
           })
         : await app.command(target.sessionId, { type: 'submit', prompt })
       if (error) {
@@ -1544,7 +1545,7 @@ export function Composer({ conversation }: ComposerProps) {
     setMentionIndex(0)
     setDismissedFor(null)
     setMentionDismissedFor(null)
-    const path = projectEntryPath(root.path, entry.path)
+    const path = projectEntryPath(entry.root || root.folders[0], entry.path)
     let found: 'file' | 'folder' | 'missing'
     try {
       found = await pathKind(path)
@@ -1932,6 +1933,7 @@ export function Composer({ conversation }: ComposerProps) {
                 status={filesState.status}
                 error={filesState.error}
                 query={mention?.query ?? ''}
+                multiFolder={Boolean(project && project.folders.length > 1)}
                 onPick={(entry) => void attachEntry(entry)}
                 onHover={setMentionIndex}
                 onRefresh={refreshMentions}

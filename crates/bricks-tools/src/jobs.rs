@@ -224,6 +224,17 @@ impl JobRegistry {
             .count()
     }
 
+    /// True when at least one non-persistent (auto-backgrounded after
+    /// `wait_ms`) job is still running. Persistent jobs started with
+    /// `background: true` are ignored.
+    pub fn has_running_ephemeral(&self) -> bool {
+        self.table
+            .lock()
+            .entries
+            .iter()
+            .any(|e| !e.persistent && !e.task.state().is_finished())
+    }
+
     /// Reserves a place for a job, atomically: the places in use are the
     /// running jobs plus the reservations. Refused beyond `max_jobs`, before
     /// anything is started.

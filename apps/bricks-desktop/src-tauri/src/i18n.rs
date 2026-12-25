@@ -240,6 +240,9 @@ messages! {
     THE_CHARACTER_MUST_BE_WRITTEN_0: "“{pointer}”: the ~ character must be written ~0 or ~1", "« {pointer} » : le caractère ~ doit être écrit ~0 ou ~1";
     THE_NAME_CANT_BE_EMPTY: "the name can’t be empty", "le nom ne peut pas être vide";
     THE_NAME_EXCEEDS_CHARACTERS: "the name exceeds {MAX_NAME_CHARS} characters", "le nom dépasse {MAX_NAME_CHARS} caractères";
+    PROJECT_NAME_ALREADY_EXISTS: "a project named “{name}” already exists", "un projet nommé « {name} » existe déjà";
+    PROJECT_NAME_RESERVED: "this project name is reserved", "ce nom de projet est réservé";
+    NAME_REQUIRED_WITH_SEVERAL_FOLDERS: "a project name is required with several folders", "un nom de projet est requis avec plusieurs dossiers";
     THIS_FILE_HAS_NO_SAVED_PATCH: "this file has no saved patch", "ce fichier n'a pas de correctif enregistré";
     THIS_FOLDER_ALREADY_BELONGS_TO_ANOTHER: "this folder already belongs to another project", "ce dossier est déjà celui d'un autre projet";
     THIS_FOLDER_ALREADY_BELONGS_TO_PROJECT: "this folder already belongs to project “{name}”", "ce dossier est déjà celui du projet « {name} »";

@@ -586,9 +586,16 @@ impl Tool for ManagentTool {
                 Err(e) => e,
                 Ok(id) => {
                     let dry_run = i.dry_run.unwrap_or(false);
+                    let checkpoints = bricks_tools::checkpoint::FileCheckpoints::from_ctx(ctx);
                     match rt
                         .workspaces
-                        .apply(&id, &ctx.working_dir, i.verify_cmd.as_deref(), dry_run)
+                        .apply_with_checkpoints(
+                            &id,
+                            &ctx.working_dir,
+                            i.verify_cmd.as_deref(),
+                            dry_run,
+                            checkpoints.as_deref(),
+                        )
                         .await
                     {
                         Ok(res) => {

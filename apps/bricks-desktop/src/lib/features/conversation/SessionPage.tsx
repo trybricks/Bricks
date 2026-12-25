@@ -25,7 +25,7 @@ export function SessionPage() {
 
   const projectLabel = currentProject
     ? currentProject.chats
-      ? t('sessions.chats')
+      ? t('sessionInfo.noProject')
       : currentProject.name
     : null
   const ProjectIcon = currentProject?.chats ? MessageSquareIcon : FolderIcon

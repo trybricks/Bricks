@@ -49,7 +49,7 @@ function setupComposerApp(conv: Conversation) {
 		{
 			id: PROJECT_ID,
 			name: 'Demo',
-			path: '/work/demo',
+			folders: ['/work/demo'],
 			added_at: T0,
 			last_opened_at: T0,
 			missing: false,

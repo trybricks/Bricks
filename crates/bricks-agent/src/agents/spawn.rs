@@ -711,6 +711,15 @@ fn parent_ctx(ctx: &ToolContext) -> ParentCtx {
             .extensions
             .get::<crate::memory_files::RunLongTermMemory>()
             .and_then(|m| m.0.clone()),
+        checkpoints: ctx
+            .extensions
+            .get::<bricks_tools::checkpoint::CheckpointsHandle>()
+            .map(|c| (*c).clone()),
+        extra_folders: ctx
+            .extensions
+            .get::<ExtraFolders>()
+            .map(|e| e.0.clone())
+            .unwrap_or_default(),
     }
 }
 
@@ -742,7 +751,15 @@ struct ParentCtx {
     skills: Option<bricks_skills::SkillAccess>,
     /// The parent's long-term memory handle for this run, if active.
     long_term_memory: Option<Arc<dyn bricks_memory::LongTermMemory>>,
+    /// The parent's file checkpoint handle (only inserted into shared-folder children).
+    checkpoints: Option<bricks_tools::checkpoint::CheckpointsHandle>,
+    /// Additional folders belonging to the parent's project.
+    extra_folders: Vec<PathBuf>,
 }
+
+/// Extension carrying a project's secondary folders so sub-agents receive them too.
+#[derive(Clone, Default)]
+pub struct ExtraFolders(pub Vec<PathBuf>);
 
 /// The shared spawner of the agent whose tool context this is.
 #[derive(Clone)]
@@ -821,6 +838,12 @@ impl super::runtime::AgentWaker for WeakWaker {
     async fn wake_from_inbox(&self, name: &str) {
         if let Some(sp) = self.0.upgrade() {
             sp.wake_from_inbox_inner(name).await;
+        }
+    }
+
+    async fn wake_for_jobs(&self, name: &str) {
+        if let Some(sp) = self.0.upgrade() {
+            sp.wake_for_jobs_inner(name).await;
         }
     }
 }
@@ -902,6 +925,8 @@ impl AgentSpawner {
         shell: Option<bricks_tools::shell::ShellConfig>,
         skills: Option<bricks_skills::SkillAccess>,
         long_term_memory: Option<Arc<dyn bricks_memory::LongTermMemory>>,
+        checkpoints: Option<bricks_tools::checkpoint::CheckpointsHandle>,
+        extra_folders: Vec<PathBuf>,
     ) {
         if let Some(j) = &jobs {
             self.runtime.set_jobs(j.clone());
@@ -916,6 +941,8 @@ impl AgentSpawner {
             shell,
             skills,
             long_term_memory,
+            checkpoints,
+            extra_folders,
         });
     }
 
@@ -1416,9 +1443,22 @@ impl AgentSpawner {
     }
 
     /// Drain messages left in `agent_inbox[id]` (e.g. arrived right during
-    /// teardown) and start a follow-up turn.
+    /// teardown) or finished background jobs awaiting delivery, and start a
+    /// follow-up turn.
     async fn wake_from_inbox_inner(self: &Arc<Self>, id: &str) {
-        if let Some(claim) = self.runtime.claim_wake_from_inbox(id) {
+        if let Some(claim) = self
+            .runtime
+            .claim_wake_from_inbox(id)
+            .or_else(|| self.runtime.claim_wake_for_jobs(id))
+        {
+            let _ = self.execute_wake_claim(claim).await;
+        }
+    }
+
+    /// Wake `id` when one of its background jobs finished while it was `idle`
+    /// after a completed turn.
+    async fn wake_for_jobs_inner(self: &Arc<Self>, id: &str) {
+        if let Some(claim) = self.runtime.claim_wake_for_jobs(id) {
             let _ = self.execute_wake_claim(claim).await;
         }
     }
@@ -1820,11 +1860,21 @@ impl AgentSpawner {
             ext.insert(j.clone());
         }
         ext.insert(super::runtime::RuntimeHandle(Arc::clone(&self.runtime)));
+        // Shared-folder sub-agents share the parent's checkpoints; worktree
+        // sub-agents must never record until applied.
+        if same_dir(cwd, &pc.working_dir)
+            && let Some(cp) = &pc.checkpoints
+        {
+            ext.insert(cp.clone());
+        }
+        if !pc.extra_folders.is_empty() {
+            ext.insert(ExtraFolders(pc.extra_folders.clone()));
+        }
         // The profile's skills, as validated before the launch: whole, in
         // the system prompt (where compaction never removes them).
         // Assembled for each of its requests, from its own tools, model,
         // directory and plan.
-        let mut prompt = child_prompt_options(profile, cwd);
+        let mut prompt = child_prompt_options_with_extras(profile, cwd, &pc.extra_folders);
         prompt.has_memory = child_memory.is_some();
         let mut skills = Vec::new();
         let mut preloaded = Vec::new();
@@ -2046,10 +2096,22 @@ pub fn child_prompt_options(
     profile: &AgentProfile,
     wd: &Path,
 ) -> crate::system_prompt::SystemPromptOptions {
+    child_prompt_options_with_extras(profile, wd, &[])
+}
+
+pub fn child_prompt_options_with_extras(
+    profile: &AgentProfile,
+    wd: &Path,
+    extra_folders: &[PathBuf],
+) -> crate::system_prompt::SystemPromptOptions {
     crate::system_prompt::SystemPromptOptions {
         prefix: Some(crate::system_prompt::SystemPromptPrefix::SubAgent),
         is_non_interactive: true,
         working_directory: Some(wd.display().to_string()),
+        additional_directories: extra_folders
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect(),
         has_auto_compact: true,
         profile_section: (!subagent::is_blank(&profile.instructions)).then(|| {
             format!(
@@ -2060,6 +2122,16 @@ pub fn child_prompt_options(
             )
         }),
         ..Default::default()
+    }
+}
+
+fn same_dir(a: &Path, b: &Path) -> bool {
+    if a == b {
+        return true;
+    }
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(ca), Ok(cb)) => ca == cb,
+        _ => false,
     }
 }
 
@@ -2988,6 +3060,8 @@ mod tests {
                     shell: None,
                     skills: None,
                     long_term_memory: None,
+                    checkpoints: None,
+                    extra_folders: Vec::new(),
                 };
                 let cancel = CancellationToken::new();
                 let _permit = spawner

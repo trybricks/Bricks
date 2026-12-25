@@ -77,7 +77,7 @@ function deferred<T>() {
 }
 
 function project(id: string, name: string): Project {
-	return { id, name, path: `/work/${name.toLowerCase()}`, added_at: 0, last_opened_at: 0, missing: false, chats: false };
+	return { id, name, folders: [`/work/${name.toLowerCase()}`], added_at: 0, last_opened_at: 0, missing: false, chats: false };
 }
 
 const attachment = (name: string): DraftAttachment => ({

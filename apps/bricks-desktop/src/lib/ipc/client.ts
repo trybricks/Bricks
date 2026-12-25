@@ -177,7 +177,8 @@ export async function subscribeEvents(
 // ─── Projects ────────────────────────────────────────────────────────────────
 
 export const projectsList = () => call<Project[]>('projects_list')
-export const projectAdd = (path: string) => call<Project>('project_add', { path })
+export const projectCreate = (name: string | null, folders: string[]) =>
+  call<Project>('project_create', { name, folders })
 export const projectRemove = (projectId: string) => call<void>('project_remove', { projectId })
 export const projectRename = (projectId: string, name: string) =>
   call<Project>('project_rename', { projectId, name })
@@ -264,6 +265,9 @@ export const sessionToolImage = (sessionId: string, toolCallId: string) =>
 /** The index of the user message a finished run answered (what `revise` names); null while unknown. */
 export const sessionRunUserIndex = (sessionId: string, runId: string) =>
   call<number | null>('session_run_user_index', { sessionId, runId })
+/** Number of files recorded in a run's undo checkpoint. */
+export const sessionUndoCount = (sessionId: string, runId: string) =>
+  call<number>('session_undo_count', { sessionId, runId })
 export const sessionAttachmentPaths = (sessionId: string, attachmentIds: string[]) =>
   call<ResolvedAttachment[]>('session_attachment_paths', { sessionId, attachmentIds })
 /** A copy for display: an image as a data URL, a text as its beginning. */

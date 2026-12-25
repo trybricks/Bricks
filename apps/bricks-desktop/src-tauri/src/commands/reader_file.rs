@@ -26,48 +26,75 @@ use std::path::{Path, PathBuf};
 use tauri::State;
 use tauri::opener::OpenerExt;
 
-/// Resolves the root folder for a file read or reveal:
+/// Resolves all root folders for a file read or reveal:
 /// 1. `session_id` + `agent_id` (both non-empty): the agent's workspace root.
-/// 2. `session_id` (non-empty): the open session's project folder.
-/// 3. `project_id` (non-empty): the registered project folder.
-/// 4. Otherwise: `None` (only validated absolute paths are accepted).
-pub(crate) fn resolve_file_root(
+/// 2. `session_id` (non-empty): all readable folders of the open session's project.
+/// 3. `project_id` (non-empty): all readable folders of the registered project.
+/// 4. Otherwise: empty (only validated absolute paths are accepted).
+pub(crate) fn resolve_file_roots(
     state: &AppState,
     project_id: Option<&str>,
     session_id: Option<&str>,
     agent_id: Option<&str>,
-) -> IpcResult<Option<PathBuf>> {
+) -> IpcResult<Vec<PathBuf>> {
     let session = session_id.filter(|id| !id.is_empty());
     let agent = agent_id.filter(|id| !id.is_empty());
     let project = project_id.filter(|id| !id.is_empty());
     match (session, agent, project) {
-        (Some(sid), Some(aid), _) => Ok(Some(agent_root_of(state, sid, aid)?)),
+        (Some(sid), Some(aid), _) => Ok(vec![agent_root_of(state, sid, aid)?]),
         (Some(sid), None, _) => {
             let entry = open_or_not_found(state, sid)?;
-            Ok(Some(state.project_path(&entry.project_id)?))
+            state.project_folders(&entry.project_id)
         }
-        (None, _, Some(pid)) => Ok(Some(state.project_path(pid)?)),
-        (None, _, None) => Ok(None),
+        (None, _, Some(pid)) => state.project_folders(pid),
+        (None, _, None) => Ok(Vec::new()),
     }
 }
 
-/// Resolves the root folder for `path`: when no session is named and `path` is
-/// already absolute, an unknown or stale `project_id` falls back to `None` so
-/// external absolute paths can still be inspected.
-fn resolve_file_root_for_path(
+/// Resolves the root folders for `path`: when no session is named and `path` is
+/// already absolute, an unknown or stale `project_id` falls back to empty so
+/// external absolute paths can still be inspected read-only.
+fn resolve_file_roots_for_path(
     state: &AppState,
     project_id: Option<&str>,
     session_id: Option<&str>,
     agent_id: Option<&str>,
     path: &str,
-) -> IpcResult<Option<PathBuf>> {
+) -> IpcResult<Vec<PathBuf>> {
     let session = session_id.filter(|id| !id.is_empty());
     if session.is_none() && Path::new(path).is_absolute() {
         return Ok(project_id
             .filter(|id| !id.is_empty())
-            .and_then(|pid| state.project_path(pid).ok()));
+            .and_then(|pid| state.project_folders(pid).ok())
+            .unwrap_or_default());
     }
-    resolve_file_root(state, project_id, session_id, agent_id)
+    resolve_file_roots(state, project_id, session_id, agent_id)
+}
+
+/// Picks the best matching root from `roots` for `path`: for relative paths,
+/// the first root where `path` exists; for absolute paths, the first root that
+/// canonically contains `path` (falling back to the first root).
+fn pick_root<'a>(roots: &'a [PathBuf], path: &str) -> Option<&'a Path> {
+    if roots.is_empty() {
+        return None;
+    }
+    let p = Path::new(path);
+    if p.is_absolute() {
+        if let Ok(canon) = std::fs::canonicalize(p) {
+            if let Some(found) = roots.iter().find(|r| canon.starts_with(r.as_path())) {
+                return Some(found.as_path());
+            }
+        }
+        return Some(roots[0].as_path());
+    }
+    if roots.len() == 1 {
+        return Some(roots[0].as_path());
+    }
+    roots
+        .iter()
+        .find(|r| r.join(p).exists())
+        .or_else(|| roots.first())
+        .map(PathBuf::as_path)
 }
 
 /// Reads a window of `path` relative to `root` (when `Some`) or as a
@@ -79,6 +106,16 @@ pub fn read_in_root(
     end_line: Option<u32>,
 ) -> IpcResult<ProjectFileWindow> {
     read_any_window(root, path, line, end_line)
+}
+
+/// Reads a window of `path` checking all `roots` of a multi-folder project.
+pub fn read_in_roots(
+    roots: &[PathBuf],
+    path: &str,
+    line: Option<u32>,
+    end_line: Option<u32>,
+) -> IpcResult<ProjectFileWindow> {
+    read_in_root(pick_root(roots, path), path, line, end_line)
 }
 
 /// Resolves what to reveal in the file manager for `path`: relative paths stay
@@ -93,8 +130,9 @@ pub fn resolve_reveal_in_root(root: Option<&Path>, path: &str) -> IpcResult<Path
 }
 
 /// Reads a window of a file: in the sub-agent's workspace (`session_id` +
-/// `agent_id`), in the open session's project (`session_id`), in `project_id`,
-/// or as a read-only absolute path when no root applies.
+/// `agent_id`), in any folder of the open session's project (`session_id`), in
+/// any folder of `project_id`, or as a read-only absolute path when no root
+/// applies.
 #[tauri::command]
 pub async fn reader_file_read(
     state: State<'_, AppState>,
@@ -105,14 +143,14 @@ pub async fn reader_file_read(
     line: Option<u32>,
     end_line: Option<u32>,
 ) -> IpcResult<ProjectFileWindow> {
-    let root = resolve_file_root_for_path(
+    let roots = resolve_file_roots_for_path(
         &state,
         project_id.as_deref(),
         session_id.as_deref(),
         agent_id.as_deref(),
         &path,
     )?;
-    tokio::task::spawn_blocking(move || read_in_root(root.as_deref(), &path, line, end_line))
+    tokio::task::spawn_blocking(move || read_in_roots(&roots, &path, line, end_line))
         .await
         .map_err(join_error)?
 }
@@ -128,7 +166,7 @@ pub async fn reader_file_reveal(
     agent_id: Option<String>,
     path: String,
 ) -> IpcResult<()> {
-    let root = resolve_file_root_for_path(
+    let roots = resolve_file_roots_for_path(
         &state,
         project_id.as_deref(),
         session_id.as_deref(),
@@ -136,7 +174,7 @@ pub async fn reader_file_reveal(
         &path,
     )?;
     tokio::task::spawn_blocking(move || {
-        let target = resolve_reveal_in_root(root.as_deref(), &path)?;
+        let target = resolve_reveal_in_root(pick_root(&roots, &path), &path)?;
         app.opener()
             .reveal_item_in_dir(&target)
             .map_err(|e| error(IpcErrorCode::Io, tr!(msg::COULD_NOT_SHOW_IT_IN_THE, e = e)))
@@ -153,6 +191,27 @@ mod tests {
     use crate::contract::{IpcError, IpcErrorCode, OpenSessionRequest};
     use bricks_provider::ProviderRegistry;
     use std::sync::Arc;
+
+    fn resolve_file_root(
+        state: &AppState,
+        project_id: Option<&str>,
+        session_id: Option<&str>,
+        agent_id: Option<&str>,
+    ) -> IpcResult<Option<PathBuf>> {
+        resolve_file_roots(state, project_id, session_id, agent_id)
+            .map(|roots| roots.into_iter().next())
+    }
+
+    fn resolve_file_root_for_path(
+        state: &AppState,
+        project_id: Option<&str>,
+        session_id: Option<&str>,
+        agent_id: Option<&str>,
+        path: &str,
+    ) -> IpcResult<Option<PathBuf>> {
+        resolve_file_roots_for_path(state, project_id, session_id, agent_id, path)
+            .map(|roots| roots.into_iter().next())
+    }
 
     fn folder() -> tempfile::TempDir {
         tempfile::tempdir().expect("temporary folder")
@@ -439,7 +498,7 @@ mod tests {
         );
         let project = state
             .projects
-            .add(work.path().to_str().unwrap())
+            .create(None, &[work.path().to_str().unwrap().to_string()])
             .expect("project folder");
 
         assert_eq!(resolve_file_root(&state, None, None, None).unwrap(), None);
@@ -513,7 +572,11 @@ mod tests {
         )
         .expect("registry");
         let state = AppState::assemble(home.path().to_path_buf(), Ok(Arc::new(registry)));
-        let project_id = state.projects.add(wd.to_str().unwrap()).unwrap().id;
+        let project_id = state
+            .projects
+            .create(None, &[wd.to_str().unwrap().to_string()])
+            .unwrap()
+            .id;
         let opened = state
             .open_session(OpenSessionRequest {
                 project_id,

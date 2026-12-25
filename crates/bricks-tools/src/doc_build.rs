@@ -312,6 +312,12 @@ impl Tool for DocBuildTool {
             }
         };
 
+        let pending_checkpoint = crate::checkpoint::FileCheckpoints::from_ctx(ctx).map(|cp| {
+            (
+                cp.clone(),
+                cp.stage_before_bytes(&target, current.as_deref()),
+            )
+        });
         let file_path = input.file_path.clone();
         let spec = input.into_spec();
         let doc_path = target.clone();
@@ -321,6 +327,9 @@ impl Tool for DocBuildTool {
         .await
         {
             Ok(Ok(summary)) => {
+                if let Some((cp, pending)) = pending_checkpoint {
+                    cp.commit_from_disk(pending);
+                }
                 crate::read_state::ReadFileState::invalidate_in_ctx(ctx, &target);
                 let mode_label = match summary.mode {
                     bricks_docs::DocBuildMode::Create => "created",

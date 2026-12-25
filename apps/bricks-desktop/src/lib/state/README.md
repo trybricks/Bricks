@@ -2,7 +2,7 @@
 
 - `app` (`app.ts`): `info`, `models` (catalog), `prefs` + `setPrefs(patch)`, `projects`,
   `sessions` (of the current project), `currentProject`, `current` (the shown `Conversation`),
-  `rightView`, `lastError`. Actions: `addProject()` (native picker), `selectProject`,
+  `rightView`, `lastError`. Actions: `openCreateProject()` / `createProject()`, `selectProject`,
   `removeProject`, `renameProject`, `newConversation()` (local project draft, no session, bumps
   `composerFocus`), `startConversation(model?, reasoning?)` (the single session creation, shared by
   concurrent callers), `draftFor` / `clearProjectDraft` / `draftModel` / `setDraftModel`, `openSession(id)`,

@@ -2,6 +2,7 @@
 
 pub mod apply_patch;
 pub mod bash;
+pub mod checkpoint;
 pub mod code_stats;
 pub use code_stats::RunCancel;
 pub mod doc_build;

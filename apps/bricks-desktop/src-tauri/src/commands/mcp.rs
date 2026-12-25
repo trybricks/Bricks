@@ -24,7 +24,9 @@ fn project_dir(state: &AppState, project_id: Option<&str>) -> IpcResult<Option<P
         return Ok(None);
     };
     let project = state.projects.get(id)?;
-    Ok((!project.chats).then(|| PathBuf::from(project.path)))
+    Ok((!project.chats)
+        .then(|| project.folders.first().map(PathBuf::from))
+        .flatten())
 }
 
 fn target(config: &McpServerConfig) -> String {

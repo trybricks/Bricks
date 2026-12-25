@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+### Commit 295 (2026/12/25)
+
+- Breaking: replace single-folder projects with multi-folder projects (`folders: Vec<String>` instead of `path`), random `p<32 hex>` IDs without `_`, unique trimmed case-insensitive names, reserved names (`No project` / `Sans projet`) refused, shared folders allowed, and `project_create` replacing `project_add`. Old `projects.json` files are set aside automatically under another name without migration.
+- Breaking: record `project_id` on `SessionMeta` and `SessionSummary` (`None` means no project) instead of inferring ownership from folders. Update `sessions_list`, `sessions_all`, `sessions_search_filtered`, `item_from_meta`, `locate_of`, and `relocate_project` around `project_id`, and delete `project_id_of_dir` and `recorded_in`.
+- Breaking: change the `Session` tool to filter and `move` by `project` name instead of `folder`, and make `fork` / side questions inherit `project_id`.
+- Cascade `delete_project`: refuse when a conversation is busy, kill sub-agents and close open sessions, delete every conversation recorded with that `project_id` (including side questions and checkpoints), delete the project's change journal, stop on first failure, and leave user files and project memory intact.
+- Expose secondary project folders to the agent via `<additional_directories>` in main and sub-agent system prompts, add `root` to `ProjectFileEntry` for the multi-folder `@` index, and extend `reader_file.rs` resolution across all project folders.
+- Add content-addressed file checkpoints (`crates/bricks-tools/src/checkpoint.rs`) backed by `<session>.files/checkpoints/` (SHA-256 blobs capped at 20 MB, recorded in `Edit`, `Write`, `ApplyPatch`, `DocBuild`, and non-dry-run `WorkspaceManager::apply`, shared only with shared-folder sub-agents, skipped by `copy_dir` on fork, deleted with the session). Also resolve `write_target` and add UUIDs to temp filenames in `apply_patch.rs`.
+- Add `restore_files_from` on `Command::Revise`, `files_restored` / `files_kept` on `Event::HistoryRevised`, `has_running_ephemeral` check on `JobRegistry`, and `session_undo_count` IPC. Restore files atomically under file locks only when the checkpoint chain and disk SHA-256 match, refusing undo while sub-agents or non-persistent background commands run, and append `Undo` records in `live.rs`.
+- Desktop UI: default Sessions sort to `project_asc`, show empty project groups, add bare ghost `FolderPlusIcon` / `PlusIcon` header actions and `FolderCogIcon` project menu (`Copy project name`, `FoldersIcon` copy path, native `FileManagerIcon` reveal per folder, destructive `Delete project`), keep `FolderIcon` for projects across `SessionsPage`, `ProjectDock`, and `Omnibox`, add `CreateProjectDialog`, strip the Undo dialog to title + checkbox + buttons (no `files_kept` toast), remove project paths and folder counts from UI labels/tooltips, and replace `sessions.chats` with `sessionInfo.noProject`.
+- Fix: reload the shared `hickory_resolver::TokioResolver` in `crates/bricks-types/src/http.rs` when `/etc/resolv.conf` changes or after a lookup error so sleep, Wi-Fi switches, or VPN reconnects no longer leave Bricks pinned to stale DNS servers (`HTTP error: error sending request`).
+- Fix: wake idle sub-agents when their background jobs finish after a completed turn (`claim_wake_for_jobs`, `AgentWaker::wake_for_jobs`, `install_job_sink`, and `finish_turn` race guard), reporting back to `main` like any task turn.
+- Build: upgrade `reqwest` from `0.12` to `0.13.5` (`rustls` and `rustls-platform-verifier`, `query` on `bricks-web`) to match CTauri and keep a single `reqwest` version in `Cargo.lock`.
+- Docs: update `docs/cli.md`, `docs/content/docs/built-in-tools.mdx`, `docs/content/docs/data-flow.mdx`, and `docs/content/docs/sessions.mdx`.
+
 ### Commit 294 (2026/12/25)
 
 - Docs: rewrite `README.md` as a concise product overview covering the browser-inspired redesign, Engine-Man-Agent (EMA) contract, Bricks Liberal, ARC permissions, reworked `Bash` and background jobs, Concord sub-agents, CTauri/CEF/`agent-browser`, 11 native `models.dev` providers, CodeStats, document handling, MCP/Skills status, and MPL 2.0 rationale. Update repository links to `trybricks/Bricks` and remove developer/SDK sections.

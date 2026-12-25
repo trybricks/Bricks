@@ -179,8 +179,14 @@ impl Tool for FileEditTool {
                 no_change_message(&call.file_path)
             ));
         }
+        let target = pfs::write_target(&absolute).unwrap_or_else(|_| absolute.clone());
+        let pending_checkpoint = crate::checkpoint::FileCheckpoints::from_ctx(ctx)
+            .map(|cp| (cp.clone(), cp.stage_before_bytes(&target, Some(&bytes))));
         if let Err(e) = pfs::write_atomic(&absolute, prepared.content.as_bytes()).await {
             return ToolResult::error(format!("Failed to edit file {}: {}", call.file_path, e));
+        }
+        if let Some((cp, pending)) = pending_checkpoint {
+            cp.commit(pending, Some(prepared.content.as_bytes()));
         }
         crate::read_state::ReadFileState::invalidate_in_ctx(ctx, &absolute);
         ToolResult::success(describe_success(&call, &before, &prepared))
