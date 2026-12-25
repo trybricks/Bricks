@@ -42,6 +42,15 @@ Bricks Desktop has the same list in its settings.
 | `limits` | See below. |
 | `enabled` | `true` by default. |
 
+### `stdio` environment and `PATH`
+
+`stdio` MCP servers receive the resolved shell `PATH` from the same single bounded login-shell capture used by shell tools (5.5s max), without importing other login-shell secrets. The existing parent-app environment inheritance behavior still applies.
+
+* An explicit `PATH` in a server's `env` wins (matched case-insensitively on Windows).
+* Absolute command paths are kept verbatim.
+* On Windows, Bricks resolves `PATHEXT` wrappers (such as `npx.cmd`) directly without invoking an unchecked shell string.
+* `bricks-python` does not supply bare `uvx` for MCP servers.
+
 `${VAR}` and `${VAR:-default}` are replaced in the command, arguments, env, URL and headers. Values are never logged.
 
 In Rust:

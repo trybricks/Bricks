@@ -525,3 +525,39 @@ async fn non_repo_and_no_head_are_refused() {
         Err(WsError::NoHead)
     ));
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn verify_cmd_runs_with_program_from_extra_path() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let r = repo();
+    let (m, _b) = manager();
+    let snap = m.snapshot(r.path()).await.unwrap();
+    let wt = m.create(&snap, "extra-path-verifier").await.unwrap();
+    std::fs::write(wt.root.join("verified.txt"), "ok\n").unwrap();
+
+    let extra_dir = tempfile::tempdir().unwrap();
+    let tool = extra_dir.path().join("bricks-verify-extra-tool");
+    std::fs::write(&tool, "#!/bin/sh\necho verified-from-extra\n").unwrap();
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let shell = bricks_tools::shell::ShellConfig {
+        extra_path: vec![extra_dir.path().to_path_buf()],
+        ..Default::default()
+    };
+    let verify_path = bricks_tools::shell::session_path("test-verify", &shell).unwrap();
+
+    let res = m
+        .apply_with_checkpoints(
+            "extra-path-verifier",
+            r.path(),
+            Some("bricks-verify-extra-tool"),
+            true,
+            None,
+            Some(verify_path.as_os_str()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(res.verify_output.as_deref(), Some("verified-from-extra"));
+}

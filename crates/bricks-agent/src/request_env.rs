@@ -125,6 +125,42 @@ impl RequestEnv {
     }
 }
 
+/// Return `true` only when the first directory in `prepend_path` containing a
+/// `bricks-python` launcher also has its strictly paired `uv` binary at
+/// `<canonical_launcher_bin>/../../uv/bin/uv[.exe]`. Never checks `PATH` for
+/// `uv` and never checks whether a Python interpreter is already downloaded.
+pub(crate) fn bricks_python_available(prepend_path: &[std::path::PathBuf]) -> bool {
+    let launcher_name = if cfg!(windows) {
+        "bricks-python.exe"
+    } else {
+        "bricks-python"
+    };
+    let uv_name = if cfg!(windows) { "uv.exe" } else { "uv" };
+
+    let Some(first_dir) = prepend_path
+        .iter()
+        .find(|dir| dir.join(launcher_name).is_file())
+    else {
+        return false;
+    };
+    let launcher = first_dir.join(launcher_name);
+    let Ok(canonical_launcher) = std::fs::canonicalize(&launcher) else {
+        return false;
+    };
+    let Some(root) = canonical_launcher
+        .parent()
+        .and_then(Path::parent)
+        .and_then(Path::parent)
+    else {
+        return false;
+    };
+    let candidate_uv = root.join("uv").join("bin").join(uv_name);
+    std::fs::canonicalize(&candidate_uv)
+        .ok()
+        .and_then(|p| std::fs::metadata(p).ok())
+        .is_some_and(|m| m.is_file())
+}
+
 /// The request context from its parts (everything else known locally).
 /// `shell_dir` only applies to PowerShell's persistent directory; Bash starts
 /// each command fresh in the working directory.
@@ -133,6 +169,7 @@ pub(crate) fn context(
     tools_dir: &Path,
     shell: Option<(Option<std::path::PathBuf>, bool)>,
     shell_dir: Option<std::path::PathBuf>,
+    bricks_python_available: bool,
     model: ModelIdentity,
 ) -> RequestContext {
     RequestContext {
@@ -152,6 +189,7 @@ pub(crate) fn context(
         shell_directory: shell_dir
             .filter(|d| d != tools_dir)
             .map(|d| d.display().to_string()),
+        bricks_python_available,
         model: Some(model),
     }
 }
@@ -369,10 +407,66 @@ mod tests {
     fn request_context_timestamp_stays_fixed_within_an_instance() {
         let dir = tempfile::tempdir().unwrap();
         let env = RequestEnv::default();
-        let first = context(&env, dir.path(), None, None, ModelIdentity::default());
+        let first = context(
+            &env,
+            dir.path(),
+            None,
+            None,
+            false,
+            ModelIdentity::default(),
+        );
         std::thread::sleep(Duration::from_millis(10));
-        let second = context(&env, dir.path(), None, None, ModelIdentity::default());
+        let second = context(
+            &env,
+            dir.path(),
+            None,
+            None,
+            false,
+            ModelIdentity::default(),
+        );
         assert_eq!(first.now, second.now);
+    }
+
+    #[test]
+    fn bricks_python_available_requires_launcher_and_paired_uv() {
+        let launcher_name = if cfg!(windows) {
+            "bricks-python.exe"
+        } else {
+            "bricks-python"
+        };
+        let uv_name = if cfg!(windows) { "uv.exe" } else { "uv" };
+
+        // Empty prepend_path -> false.
+        assert!(!bricks_python_available(&[]));
+
+        // Launcher only (missing paired uv) -> false.
+        let unpaired = tempfile::tempdir().unwrap();
+        let unpaired_bin = unpaired.path().join("python-launcher").join("bin");
+        std::fs::create_dir_all(&unpaired_bin).unwrap();
+        std::fs::write(unpaired_bin.join(launcher_name), b"").unwrap();
+        assert!(!bricks_python_available(std::slice::from_ref(&unpaired_bin)));
+
+        // Paired uv without launcher -> false.
+        let uv_only = tempfile::tempdir().unwrap();
+        let uv_only_bin = uv_only.path().join("python-launcher").join("bin");
+        let uv_only_uv = uv_only.path().join("uv").join("bin");
+        std::fs::create_dir_all(&uv_only_bin).unwrap();
+        std::fs::create_dir_all(&uv_only_uv).unwrap();
+        std::fs::write(uv_only_uv.join(uv_name), b"").unwrap();
+        assert!(!bricks_python_available(&[uv_only_bin]));
+
+        // Both launcher and paired uv -> true.
+        let paired = tempfile::tempdir().unwrap();
+        let paired_bin = paired.path().join("python-launcher").join("bin");
+        let paired_uv = paired.path().join("uv").join("bin");
+        std::fs::create_dir_all(&paired_bin).unwrap();
+        std::fs::create_dir_all(&paired_uv).unwrap();
+        std::fs::write(paired_bin.join(launcher_name), b"").unwrap();
+        std::fs::write(paired_uv.join(uv_name), b"").unwrap();
+        assert!(bricks_python_available(std::slice::from_ref(&paired_bin)));
+
+        // Earlier unpaired launcher shadows a later paired launcher -> false.
+        assert!(!bricks_python_available(&[unpaired_bin, paired_bin]));
     }
 
     #[tokio::test]

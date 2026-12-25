@@ -47,6 +47,37 @@ describe('ApprovalCard: pending request', () => {
 		expect(shown).not.toContain('Entrée complète');
 		expect(shown).not.toContain('Refusé ·');
 	});
+
+	it('shows permission details for shell approvals including bricks-python source and packages', () => {
+		const shellApproval = {
+			approval_id: 'ap-shell-1',
+			tool_call_id: 'tc-shell-1',
+			tool: 'Bash',
+			is_read_only: false,
+			description: [
+				"Execute tool 'Bash'",
+				'Command:',
+				'bricks-python --with openpyxl -',
+				'Packages: openpyxl',
+				'Note: May download Bricks Python on first use.',
+				'Source (stdin):',
+				"import openpyxl\nprint('ok')",
+			].join('\n'),
+			input: {
+				description: 'Parse workbook',
+				command: 'bricks-python --with openpyxl -',
+				input: "import openpyxl\nprint('ok')",
+			},
+			preview: null,
+			agent_id: null,
+		} as unknown as ApprovalRequest;
+
+		const shown = text(renderHtml(ApprovalCard, { approval: shellApproval, conversation }));
+		expect(shown).toContain('bricks-python --with openpyxl -');
+		expect(shown).toContain('Packages: openpyxl');
+		expect(shown).toContain('May download Bricks Python on first use.');
+		expect(shown).toContain('import openpyxl');
+	});
 });
 
 describe('ApprovalCard: refused request', () => {

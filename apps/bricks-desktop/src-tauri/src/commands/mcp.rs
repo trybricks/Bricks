@@ -218,9 +218,25 @@ fn runnable(state: &AppState, name: &str, project_id: Option<&str>) -> IpcResult
     Ok(server.entry.config)
 }
 
+async fn resolved_shell_path() -> Option<std::ffi::OsString> {
+    let mut shell = bricks_tools::shell::ShellConfig::default();
+    if let Some(rg_bin_dir) = crate::services::ripgrep::locate() {
+        shell.prepend_path.push(rg_bin_dir);
+    }
+    let sources = bricks_compression::RuleSources {
+        user_rules_dir: None,
+        user_config: Some(home().join("config.json")),
+        project_config: None,
+    };
+    let bricks = bricks_agent::BricksConfig::from_sources(&sources);
+    bricks.bash.apply_to(&mut shell);
+    bricks_tools::shell::session_path_waiting("desktop-mcp", &shell).await
+}
+
 /// One connection to `config`, or why it failed.
 async fn connect(config: &McpServerConfig) -> Result<McpManager, String> {
-    let manager = McpManager::connect(std::slice::from_ref(config)).await;
+    let shell_path = resolved_shell_path().await;
+    let manager = McpManager::connect_with_path(std::slice::from_ref(config), shell_path).await;
     match manager
         .statuses()
         .await

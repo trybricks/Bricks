@@ -587,6 +587,24 @@ impl Tool for ManagentTool {
                 Ok(id) => {
                     let dry_run = i.dry_run.unwrap_or(false);
                     let checkpoints = bricks_tools::checkpoint::FileCheckpoints::from_ctx(ctx);
+                    let verify_path = if i
+                        .verify_cmd
+                        .as_deref()
+                        .is_some_and(|s| !s.trim().is_empty())
+                    {
+                        let shell = ctx
+                            .extensions
+                            .get::<bricks_tools::shell::ShellConfig>()
+                            .map(|c| (*c).clone())
+                            .unwrap_or_else(|| {
+                                let mut s = bricks_tools::shell::ShellConfig::default();
+                                bricks_tools::shell::BashSettings::default().apply_to(&mut s);
+                                s
+                            });
+                        bricks_tools::shell::session_path_waiting(&ctx.session_id, &shell).await
+                    } else {
+                        None
+                    };
                     match rt
                         .workspaces
                         .apply_with_checkpoints(
@@ -595,6 +613,7 @@ impl Tool for ManagentTool {
                             i.verify_cmd.as_deref(),
                             dry_run,
                             checkpoints.as_deref(),
+                            verify_path.as_deref(),
                         )
                         .await
                     {

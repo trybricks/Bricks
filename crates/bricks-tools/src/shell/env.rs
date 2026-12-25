@@ -40,6 +40,16 @@ fn build_env_from(
     prepend: &[PathBuf],
     extra: &[PathBuf],
 ) -> Vec<(OsString, OsString)> {
+    build_env_from_with(process_env, login, prepend, extra, cfg!(windows))
+}
+
+fn build_env_from_with(
+    process_env: impl IntoIterator<Item = (OsString, OsString)>,
+    login: Option<&HashMap<String, String>>,
+    prepend: &[PathBuf],
+    extra: &[PathBuf],
+    case_insensitive_path: bool,
+) -> Vec<(OsString, OsString)> {
     let mut exports = BTreeMap::new();
     for (name, value) in process_env {
         let Some(name) = name.to_str().map(str::to_string) else {
@@ -51,12 +61,22 @@ fn build_env_from(
         }
         exports.insert(name, value);
     }
+    let existing_path = take_path_key(&mut exports, case_insensitive_path);
     if let Some(login) = login {
-        merge_login_env(&mut exports, login);
+        merge_login_env_with(&mut exports, login, case_insensitive_path);
     }
-    let current = exports.get("PATH").cloned();
-    if let Some(path) = compose_path(current.as_deref(), prepend, extra) {
-        exports.insert("PATH".to_string(), path);
+    let (path_key, current_path) = match existing_path {
+        Some((key, val)) => (key, Some(val)),
+        None => ("PATH".to_string(), None),
+    };
+    if let Some(path) = compose_with_login(
+        current_path.as_deref(),
+        login,
+        prepend,
+        extra,
+        case_insensitive_path,
+    ) {
+        exports.insert(path_key, path);
     }
     exports
         .entry("PYTHONUNBUFFERED".to_string())
@@ -69,17 +89,113 @@ fn build_env_from(
 
 /// The starting `PATH` for a bash command, including the cached login-shell
 /// `PATH` (when captured) composed with `prepend` and `extra`.
+///
+/// Returns only the composed `PATH` value; no other login-shell variables are
+/// exposed.
 pub fn base_path(prepend: &[PathBuf], extra: &[PathBuf]) -> Option<OsString> {
-    let mut current = std::env::var_os("PATH");
-    if let Some(login) = crate::shell::init_snapshot::cached_login_shell_env()
-        && let Some(login_path) = login.get("PATH")
+    base_path_from(
+        std::env::vars_os(),
+        crate::shell::init_snapshot::cached_login_shell_env(),
+        prepend,
+        extra,
+        cfg!(windows),
+    )
+}
+
+fn base_path_from(
+    process_env: impl IntoIterator<Item = (OsString, OsString)>,
+    login: Option<&HashMap<String, String>>,
+    prepend: &[PathBuf],
+    extra: &[PathBuf],
+    case_insensitive_path: bool,
+) -> Option<OsString> {
+    let mut current: Option<OsString> = None;
+    for (k, v) in process_env {
+        let Some(name) = k.to_str() else {
+            continue;
+        };
+        if !is_path_key(name, case_insensitive_path) {
+            continue;
+        }
+        if name == "PATH" {
+            current = Some(v);
+            break;
+        }
+        if current.is_none() {
+            current = Some(v);
+        }
+    }
+    compose_with_login(
+        current.as_deref(),
+        login,
+        prepend,
+        extra,
+        case_insensitive_path,
+    )
+}
+
+fn is_path_key(name: &str, case_insensitive: bool) -> bool {
+    if case_insensitive {
+        name.eq_ignore_ascii_case("PATH")
+    } else {
+        name == "PATH"
+    }
+}
+
+/// Remove all `PATH` entries (case-insensitively on Windows) from `exports`,
+/// returning the canonical entry (preferring exact `"PATH"` when multiple
+/// casings exist).
+fn take_path_key(
+    exports: &mut BTreeMap<String, OsString>,
+    case_insensitive: bool,
+) -> Option<(String, OsString)> {
+    let keys: Vec<String> = exports
+        .keys()
+        .filter(|k| is_path_key(k, case_insensitive))
+        .cloned()
+        .collect();
+    let mut chosen: Option<(String, OsString)> = None;
+    for key in keys {
+        if let Some(val) = exports.remove(&key)
+            && (key == "PATH" || chosen.is_none())
+        {
+            chosen = Some((key, val));
+        }
+    }
+    chosen
+}
+
+fn find_path_in_login(login: &HashMap<String, String>, case_insensitive: bool) -> Option<&str> {
+    if case_insensitive {
+        login.get("PATH").or_else(|| {
+            login
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("PATH"))
+                .map(|(_, v)| v)
+        })
+    } else {
+        login.get("PATH")
+    }
+    .map(String::as_str)
+}
+
+fn compose_with_login(
+    current: Option<&OsStr>,
+    login: Option<&HashMap<String, String>>,
+    prepend: &[PathBuf],
+    extra: &[PathBuf],
+    case_insensitive_path: bool,
+) -> Option<OsString> {
+    let mut merged = current.map(OsStr::to_os_string);
+    if let Some(login) = login
+        && let Some(login_path) = find_path_in_login(login, case_insensitive_path)
     {
         let extra_login: Vec<PathBuf> = std::env::split_paths(login_path)
             .filter(|p| !p.as_os_str().is_empty())
             .collect();
-        current = extended_path(current.as_deref(), &extra_login);
+        merged = extended_path(merged.as_deref(), &extra_login);
     }
-    compose_path(current.as_deref(), prepend, extra)
+    compose_path(merged.as_deref(), prepend, extra)
 }
 
 /// `prepend` first in order (moving any already present later in `path` to the
@@ -155,19 +271,15 @@ fn valid_name(name: &str) -> bool {
 
 /// Merge captured login-shell environment entries into process exports:
 /// explicit process variables always win, `MANAGED`/`BASH_FUNC_*`/invalid names
-/// are skipped, and login-shell `PATH` entries are appended without duplicates.
-fn merge_login_env(exports: &mut BTreeMap<String, OsString>, login: &HashMap<String, String>) {
-    if let Some(login_path) = login.get("PATH") {
-        let extra: Vec<PathBuf> = std::env::split_paths(login_path)
-            .filter(|p| !p.as_os_str().is_empty())
-            .collect();
-        let current = exports.get("PATH").cloned();
-        if let Some(merged) = extended_path(current.as_deref(), &extra) {
-            exports.insert("PATH".to_string(), merged);
-        }
-    }
+/// are skipped, and login-shell `PATH` entries are handled separately by
+/// [`compose_with_login`].
+fn merge_login_env_with(
+    exports: &mut BTreeMap<String, OsString>,
+    login: &HashMap<String, String>,
+    case_insensitive_path: bool,
+) {
     for (name, value) in login {
-        if name == "PATH"
+        if is_path_key(name, case_insensitive_path)
             || MANAGED.contains(&name.as_str())
             || name.starts_with("BASH_FUNC_")
             || !valid_name(name)
@@ -246,9 +358,16 @@ mod tests {
 
     #[test]
     fn merge_login_env_fills_missing_vars_dedups_path_and_preserves_overrides() {
-        let mut exports = BTreeMap::new();
-        exports.insert("PATH".to_string(), OsString::from("/override/bin:/usr/bin"));
-        exports.insert("CARGO_HOME".to_string(), OsString::from("/explicit/cargo"));
+        let process_env = vec![
+            (
+                OsString::from("PATH"),
+                OsString::from("/override/bin:/usr/bin"),
+            ),
+            (
+                OsString::from("CARGO_HOME"),
+                OsString::from("/explicit/cargo"),
+            ),
+        ];
 
         let mut login = HashMap::new();
         login.insert(
@@ -260,7 +379,11 @@ mod tests {
         login.insert("PWD".to_string(), "/should/be/skipped".to_string());
         login.insert("BASH_FUNC_foo%%".to_string(), "() { :; }".to_string());
 
-        merge_login_env(&mut exports, &login);
+        let exports: BTreeMap<String, OsString> =
+            build_env_from_with(process_env, Some(&login), &[], &[], false)
+                .into_iter()
+                .map(|(k, v)| (k.into_string().unwrap(), v))
+                .collect();
 
         assert_eq!(
             exports.get("CARGO_HOME"),
@@ -277,6 +400,70 @@ mod tests {
             exports.get("PATH"),
             Some(&OsString::from("/override/bin:/usr/bin:/opt/homebrew/bin"))
         );
+    }
+
+    #[test]
+    fn windows_case_insensitive_path_avoids_duplicate_keys_and_base_path_omits_secrets() {
+        let process_env = vec![
+            (OsString::from("Path"), OsString::from("/win/base:/win/bin")),
+            (OsString::from("PATH"), OsString::from("/win/upper")),
+        ];
+        let mut login = HashMap::new();
+        login.insert("path".to_string(), "/win/login:/win/bin".to_string());
+        login.insert("LOGIN_SECRET".to_string(), "super-secret-value".to_string());
+
+        let env = build_env_from_with(
+            process_env.clone(),
+            Some(&login),
+            &[PathBuf::from("/bundled")],
+            &[PathBuf::from("/extra")],
+            true,
+        );
+        let path_entries: Vec<_> = env
+            .iter()
+            .filter(|(k, _)| k.to_string_lossy().eq_ignore_ascii_case("PATH"))
+            .collect();
+        assert_eq!(
+            path_entries.len(),
+            1,
+            "must not emit conflicting PATH/Path keys: {path_entries:?}"
+        );
+        assert_eq!(path_entries[0].0, OsStr::new("PATH"));
+        assert_eq!(
+            path_entries[0].1,
+            std::env::join_paths(["/bundled", "/win/upper", "/win/login", "/win/bin", "/extra"])
+                .unwrap()
+        );
+
+        let only_path_casing = vec![(OsString::from("Path"), OsString::from("/win/base"))];
+        let env_single = build_env_from_with(
+            only_path_casing.clone(),
+            Some(&login),
+            &[PathBuf::from("/bundled")],
+            &[PathBuf::from("/extra")],
+            true,
+        );
+        let single_entries: Vec<_> = env_single
+            .iter()
+            .filter(|(k, _)| k.to_string_lossy().eq_ignore_ascii_case("PATH"))
+            .collect();
+        assert_eq!(single_entries.len(), 1);
+        assert_eq!(single_entries[0].0, OsStr::new("Path"));
+
+        let resolved = base_path_from(
+            only_path_casing,
+            Some(&login),
+            &[PathBuf::from("/bundled")],
+            &[PathBuf::from("/extra")],
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            resolved,
+            std::env::join_paths(["/bundled", "/win/base", "/win/login", "/win/bin", "/extra"])
+                .unwrap()
+        );
+        assert!(!resolved.to_string_lossy().contains("super-secret-value"));
     }
 
     #[test]

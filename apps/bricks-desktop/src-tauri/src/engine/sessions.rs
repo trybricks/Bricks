@@ -120,6 +120,9 @@ impl AppState {
         if let Some(rg_bin_dir) = crate::services::ripgrep::locate() {
             cfg.shell_prepend_path.push(rg_bin_dir);
         }
+        if let Some(py_launcher_dir) = crate::services::python::locate_launcher_dir() {
+            cfg.shell_prepend_path.push(py_launcher_dir);
+        }
         let session = match request.session_id.clone() {
             Some(id) => SessionChoice::Resume(id),
             None => SessionChoice::New,

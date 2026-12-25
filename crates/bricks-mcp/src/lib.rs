@@ -74,6 +74,7 @@ pub enum McpServerStatus {
 /// The MCP servers of an agent.
 pub struct McpManager {
     configs: Vec<McpServerConfig>,
+    default_path: Option<std::ffi::OsString>,
     clients: tokio::sync::RwLock<HashMap<String, Arc<McpClient>>>,
     errors: parking_lot::Mutex<HashMap<String, String>>,
     /// Closed for good ([`Self::close`]): no connection is re-opened.
@@ -87,8 +88,22 @@ impl McpManager {
     /// timeout. A server that fails is reported in [`Self::statuses`]; the
     /// others are usable.
     pub async fn connect(configs: &[McpServerConfig]) -> Self {
-        let results =
-            futures::future::join_all(configs.iter().map(|c| McpClient::connect(c.clone()))).await;
+        Self::connect_with_path(configs, None).await
+    }
+
+    /// Like [`Self::connect`], supplying a default `PATH` for stdio servers
+    /// that do not explicitly set `PATH` in `config.env` (also retained across
+    /// reconnects).
+    pub async fn connect_with_path(
+        configs: &[McpServerConfig],
+        default_path: Option<std::ffi::OsString>,
+    ) -> Self {
+        let results = futures::future::join_all(
+            configs
+                .iter()
+                .map(|c| McpClient::connect_with_path(c.clone(), default_path.clone())),
+        )
+        .await;
         let mut clients = HashMap::new();
         let mut errors = HashMap::new();
         for (c, r) in configs.iter().zip(results) {
@@ -104,6 +119,7 @@ impl McpManager {
         }
         Self {
             configs: configs.to_vec(),
+            default_path,
             clients: tokio::sync::RwLock::new(clients),
             errors: parking_lot::Mutex::new(errors),
             closed: Default::default(),
@@ -115,6 +131,7 @@ impl McpManager {
     pub fn from_clients(clients: Vec<McpClient>) -> Self {
         Self {
             configs: clients.iter().map(|c| c.config.clone()).collect(),
+            default_path: None,
             clients: tokio::sync::RwLock::new(
                 clients
                     .into_iter()
@@ -218,9 +235,13 @@ impl McpManager {
                     .find(|c| c.name == server)
                     .cloned()
                     .ok_or_else(|| McpError::Config(format!("no MCP server named '{server}'")))?;
-                let fresh = Arc::new(McpClient::connect(config).await.inspect_err(|e| {
-                    self.errors.lock().insert(server.to_string(), e.to_string());
-                })?);
+                let fresh = Arc::new(
+                    McpClient::connect_with_path(config, self.default_path.clone())
+                        .await
+                        .inspect_err(|e| {
+                            self.errors.lock().insert(server.to_string(), e.to_string());
+                        })?,
+                );
                 self.errors.lock().remove(server);
                 self.reconnects
                     .fetch_add(1, std::sync::atomic::Ordering::SeqCst);

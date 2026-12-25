@@ -65,6 +65,31 @@ pub struct ProviderInfo {
     pub model_count: u32,
 }
 
+// ─── Managed Python runtime ──────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum PythonState {
+    Absent,
+    Installing,
+    Ready,
+    Failed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct PythonStatusInfo {
+    /// True when both the bundled `bricks-python` launcher and its paired `uv` binary exist.
+    pub available: bool,
+    pub state: PythonState,
+    /// Installed Python version from the receipt when `ready`, or the pinned target version otherwise.
+    pub version: String,
+    /// Redacted failure details when `state` is `failed`.
+    pub reason: Option<String>,
+    /// Total size of the private `uv` package cache in bytes.
+    #[ts(type = "number")]
+    pub cache_bytes: u64,
+}
+
 // ─── Projects ────────────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

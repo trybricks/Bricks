@@ -1110,7 +1110,21 @@ impl Agent {
         let state = self
             .mcp
             .get_or_init(|| async {
-                let manager = Arc::new(bricks_mcp::McpManager::connect(&self.mcp_servers).await);
+                let shell = self
+                    .extensions
+                    .get::<bricks_tools::shell::ShellConfig>()
+                    .map(|c| (*c).clone())
+                    .unwrap_or_else(|| {
+                        let mut s = bricks_tools::shell::ShellConfig::default();
+                        bricks_tools::shell::BashSettings::default().apply_to(&mut s);
+                        s
+                    });
+                let resolved_path =
+                    bricks_tools::shell::session_path_waiting(&self.shell_session_id, &shell).await;
+                let manager = Arc::new(
+                    bricks_mcp::McpManager::connect_with_path(&self.mcp_servers, resolved_path)
+                        .await,
+                );
                 let tools = mcp_tools(&manager).await;
                 let instructions = manager.instructions().await;
                 let seen = manager.tools_generation().await;
@@ -1262,18 +1276,27 @@ impl Agent {
                         self.mcp_instructions().await,
                     );
                     o.git_status = self.request_env.initial_git(&self.working_dir).await;
-                    let shell_config = has("Bash").then(|| {
+                    let shell_config = (has("Bash") || has("PowerShell")).then(|| {
                         self.extensions
                             .get::<bricks_tools::shell::ShellConfig>()
                             .map(|c| (*c).clone())
                             .unwrap_or_default()
                     });
-                    let shell = shell_config
-                        .as_ref()
-                        .and_then(|c| bricks_tools::shell::tool_shell(c, &self.extensions));
+                    let shell = has("Bash")
+                        .then(|| {
+                            shell_config
+                                .as_ref()
+                                .and_then(|c| bricks_tools::shell::tool_shell(c, &self.extensions))
+                        })
+                        .flatten();
                     let shell_dir = has("PowerShell")
                         .then(|| bricks_tools::shell::session_pwsh_cwd(&self.shell_session_id))
                         .flatten();
+                    let has_usable_bash = shell.as_ref().is_some_and(|(p, _)| p.is_some());
+                    let bricks_python_available = (has_usable_bash || has("PowerShell"))
+                        && shell_config
+                            .as_ref()
+                            .is_some_and(|c| request_env::bricks_python_available(&c.prepend_path));
                     let identity = selection.provider.request_identity(options);
                     let model = system_prompt::ModelIdentity {
                         selection: Some(selection.model_label()),
@@ -1287,6 +1310,7 @@ impl Agent {
                         &self.working_dir,
                         shell,
                         shell_dir,
+                        bricks_python_available,
                         model,
                     ));
                 }

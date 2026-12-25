@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+### Commit 298 (2026/12/26)
+
+- Add `bricks-python` (`crates/bricks-python`) for standalone agent Python scripts using bundled `uv 0.14.0` (Apache-2.0 and MIT licenses fetched and SHA-256 verified, `uvx`/`uvw.exe` excluded) and on-demand CPython `3.14.11` under `<bricks_home>/python/runtime` with shared cache under `<bricks_home>/python/cache`, isolated from project `.venv`, `.python-version`, `uv.toml`, `PYTHONPATH`, and `.env` files.
+- Handle dash-prefixed relative filenames (`-- -weird.py`) via `./-weird.py` for `uv run --script`, omit `--isolated` only on PEP 723 script files to avoid redundant warnings, pass `--locked` when `<file>.lock` exists, reject PEP 723 on stdin with bounded 8 KiB lookahead, and treat empty `$BRICKS_HOME` as unset in `bricks-config`.
+- Enforce compile-time lock ordering (`activity.lock` before `install.lock`) and non-blocking `BusyGuard` refusal (`Python is in use. Try again when the running task finishes.`), ignore `uv` cache sentinel files (`CACHEDIR.TAG`, `.gitignore`, `.git`, `.lock`) in `cache_size_bytes` so cleaned caches report `Empty`, and keep `python-launcher/bin` separate from `uv/bin` without shadowing `python`, `python3`, `pip`, `uv`, or `uvx`.
+- Classify `bricks-python` unconditionally as code execution in `bash_safety.rs` and `powershell.rs`, surface command, `--with` packages, script path, stdin source, and first-use download note in Ask-mode approvals (`ApprovalCard.tsx`), recognize `bricks-python` and Windows paths in `bricks-compression`, and emit dynamic `<environment>` prompt guidance only when both launcher and paired `uv` exist alongside shell access.
+- Add Settings controls for `Bricks Python` and `Package cache` (`services/python.rs`, `commands/python.rs`, `ApplicationSettings.tsx`, en/fr i18n, `ts-rs` bindings) and update `prepare_uv.py`, `test_prepare_uv.py`, `package.json`, and `release.yml`.
+- Align `PATH` handling across shells, `verify_cmd`, and `stdio` MCP servers: append `~/.local/bin` to default macOS `extra_path`, pass resolved shell `PATH` (from the single bounded 5.5s login-shell capture, without login-shell secrets) to `stdio` MCP servers while honoring explicit `PATH` overrides, and handle Windows `Path` case-insensitivity and `PATHEXT` wrapper resolution without an unchecked shell string.
+- Verification: tested on macOS ARM64 (`23.0 MiB` CPython `3.14.11` download, `62.29 MiB` on disk, standard GIL enabled), live `ctauri` MCP UI/IPC checks (install, busy refusal toast, delete dialog, remove, clear), and live single-call agent checks for CSV, JSON, Excel, PNG, and non-replayed side-effect failure. Windows x64 runtime smoke tests and the full 32-package matrix remain untested pending CI.
+- Docs: update `docs/shell.md`, `docs/mcp.md`, `docs/content/docs/built-in-tools.mdx`, `docs/content/docs/installation.mdx`, `wiki/01-getting-started.md`, and `wiki/03-tools.md`.
+
 ### Commit 297 (2026/12/25)
 
 - Build: upgrade bundled Cua Driver from `0.79.3` to `0.86.0` in `prepare_cua_driver.py` with verified SHA-256 checksums for `macos-arm64` and `windows-x64`.

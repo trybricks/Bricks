@@ -10,6 +10,9 @@ static WARM_ONCE: Once = Once::new();
 const CAPTURE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 #[cfg(unix)]
 const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(10);
+#[cfg(unix)]
+const WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(5_500);
+const WAIT_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(10);
 
 /// Parse NUL-delimited (`\0`) `KEY=VALUE` environment entries, skipping empty,
 /// malformed, or multiline-key fragments (for example interactive login banners).
@@ -69,6 +72,48 @@ pub fn warm_login_shell_env() {
                 let _ = login_shell_env();
             });
     });
+}
+
+/// Join the single process-wide bounded login-shell snapshot capture without
+/// blocking a Tokio worker thread or serializing multiple waits.
+///
+/// Returns `None` only if the bounded wait elapses before capture finishes.
+pub async fn wait_login_shell_env() -> Option<&'static HashMap<String, String>> {
+    #[cfg(unix)]
+    {
+        wait_for_env_slot(&LOGIN_SHELL_ENV, warm_login_shell_env, WAIT_TIMEOUT).await
+    }
+    #[cfg(not(unix))]
+    {
+        Some(login_shell_env())
+    }
+}
+
+#[cfg(any(unix, test))]
+async fn wait_for_env_slot<F>(
+    slot: &OnceLock<HashMap<String, String>>,
+    start: F,
+    max_wait: std::time::Duration,
+) -> Option<&HashMap<String, String>>
+where
+    F: FnOnce(),
+{
+    if let Some(env) = slot.get() {
+        return Some(env);
+    }
+    start();
+    let deadline = tokio::time::Instant::now() + max_wait;
+    loop {
+        if let Some(env) = slot.get() {
+            return Some(env);
+        }
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return None;
+        }
+        let remaining = deadline.saturating_duration_since(now);
+        tokio::time::sleep(remaining.min(WAIT_POLL_INTERVAL)).await;
+    }
 }
 
 #[cfg(unix)]
@@ -195,5 +240,58 @@ mod tests {
             std::time::Duration::from_secs(1),
         );
         assert!(missing.is_empty());
+    }
+
+    #[tokio::test]
+    async fn wait_for_env_slot_shares_one_capture_and_bounds_timeout() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let slot = Arc::new(OnceLock::<HashMap<String, String>>::new());
+        let starts = Arc::new(AtomicUsize::new(0));
+        let start_once = Arc::new(Once::new());
+
+        let started_at = tokio::time::Instant::now();
+        let mut tasks = Vec::new();
+        for _ in 0..4 {
+            let slot = Arc::clone(&slot);
+            let starts = Arc::clone(&starts);
+            let start_once = Arc::clone(&start_once);
+            tasks.push(tokio::spawn(async move {
+                wait_for_env_slot(
+                    &slot,
+                    || {
+                        start_once.call_once(|| {
+                            starts.fetch_add(1, Ordering::SeqCst);
+                            let slot = Arc::clone(&slot);
+                            std::thread::spawn(move || {
+                                std::thread::sleep(std::time::Duration::from_millis(120));
+                                let mut map = HashMap::new();
+                                map.insert("PATH".to_string(), "/login/bin".to_string());
+                                let _ = slot.set(map);
+                            });
+                        });
+                    },
+                    std::time::Duration::from_secs(2),
+                )
+                .await
+                .and_then(|m| m.get("PATH").cloned())
+            }));
+        }
+        for task in tasks {
+            assert_eq!(task.await.unwrap().as_deref(), Some("/login/bin"));
+        }
+        let elapsed = started_at.elapsed();
+        assert_eq!(starts.load(Ordering::SeqCst), 1);
+        assert!(
+            elapsed < std::time::Duration::from_millis(450),
+            "concurrent waits must share one capture, elapsed={elapsed:?}"
+        );
+
+        let never = OnceLock::<HashMap<String, String>>::new();
+        let timeout_start = tokio::time::Instant::now();
+        let res = wait_for_env_slot(&never, || {}, std::time::Duration::from_millis(60)).await;
+        assert!(res.is_none());
+        assert!(timeout_start.elapsed() < std::time::Duration::from_millis(300));
     }
 }

@@ -327,6 +327,19 @@ Calls return sooner if they finish, never block past `wait_ms` (default 10000 ms
 
 `timeout_secs` and `is_daemon` are removed and refused as unknown fields. Unknown fields and out-of-range values are refused. `background: true` requires the session's job registry; without one (as with `bricks::tools::shell()`), it is refused before anything runs. `[bash] default_timeout_secs` and `max_timeout_secs` remain for `PowerShell` and standalone SDK `Bash` without a job registry. See [Background Tasks](/docs/background-tasks).
 
+### `bricks-python`
+
+Standalone Python helper invoked through `Bash` or `PowerShell`, backed by bundled `uv 0.14.0` and on-demand CPython `3.14.11`.
+
+```text
+bricks-python [--with REQUIREMENT]... [-c CODE | - | FILE.py] [ARG...]
+```
+
+* Supports `--with` for one-off packages, `-c` for inline code, `-` for stdin in `Bash`, and `FILE.py` (including PEP 723 inline script metadata).
+* Runs in isolation from project `.venv`, `.python-version`, `uv.toml`, `PYTHONPATH`, and `.env` files, and never shadows `python`, `python3`, `pip`, `uv`, or `uvx`. Keep project code in the project's own environment.
+* Managed from Settings via `Bricks Python` (runtime under `<bricks_home>/python/runtime`) and `Package cache` (`<bricks_home>/python/cache`).
+* Security note: `bricks-python` provides package isolation only, not a sandbox. Filesystem, process, and network access match normal shell commands.
+
 ### Job
 
 Non-blocking management of the calling agent's background jobs. Auto-backgrounded (`persistent: false`) jobs deliver their full result automatically when they finish, so you usually only need `Job` to inspect running jobs, answer interactive stdin, stop a job, or read logs that were cut. There is no blocking `wait` action.

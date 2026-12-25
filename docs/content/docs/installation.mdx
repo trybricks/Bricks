@@ -34,6 +34,13 @@ npm run tauri dev
 npm run build:app
 ```
 
+### On-demand Python for agents
+
+Bricks Desktop bundles `uv 0.14.0` (with its Apache-2.0 and MIT licenses fetched and SHA-256 verified) and downloads standard CPython `3.14.11` on first use into `<bricks_home>/python/runtime`. No system Python, Homebrew, or developer tools are required to use `bricks-python`.
+
+* On macOS ARM64, the verified CPython `3.14.11` download is `23.0 MiB` (`62.29 MiB` installed on disk, standard GIL enabled).
+* Windows x64 runtime smoke tests are pending CI.
+
 ## Bricks ADK in a Rust project
 
 Add the facade crate, `bricks`, with the Tokio runtime and `anyhow` for the examples.

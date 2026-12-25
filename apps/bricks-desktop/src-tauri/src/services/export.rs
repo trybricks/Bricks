@@ -40,6 +40,8 @@ fn export_bindings() {
         McpAppView,
         McpAppCallResult,
         ProviderInfo,
+        PythonState,
+        PythonStatusInfo,
         Project,
         MemoryScope,
         MemoryStats,

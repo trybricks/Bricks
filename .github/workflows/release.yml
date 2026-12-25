@@ -535,7 +535,16 @@ jobs:
           RG_DIR="${{ runner.temp }}/ripgrep"
           RG_CFG="${{ runner.temp }}/tauri-ripgrep.json"
           AB_DIR="${{ runner.temp }}/agent-browser"
+          AB_CFG="${{ runner.temp }}/tauri-agent-browser.json"
+          UV_DIR="${{ runner.temp }}/uv"
+          LAUNCHER_BIN="${{ github.workspace }}/target/aarch64-apple-darwin/release/bricks-python"
           BUNDLE_CFG="${{ runner.temp }}/tauri-bundle.json"
+
+          cargo build --locked --release \
+            --manifest-path "${{ github.workspace }}/Cargo.toml" \
+            --target aarch64-apple-darwin \
+            -p bricks-python
+
           python3 scripts/prepare_cua_driver.py \
             --platform macos-arm64 \
             --out-dir "$CUA_DIR" \
@@ -551,6 +560,13 @@ jobs:
             --platform macos-arm64 \
             --out-dir "$AB_DIR" \
             --merge-tauri-config "$RG_CFG" \
+            --tauri-config-out "$AB_CFG"
+          python3 scripts/prepare_uv.py \
+            --platform macos-arm64 \
+            --out-dir "$UV_DIR" \
+            --launcher-bin "$LAUNCHER_BIN" \
+            --require-launcher \
+            --merge-tauri-config "$AB_CFG" \
             --tauri-config-out "$BUNDLE_CFG"
 
           # Reuse frontend-dist downloaded from frontend_build without re-running npm run build.
@@ -578,12 +594,28 @@ jobs:
           for LIC in COPYING LICENSE-MIT UNLICENSE; do
             test -f "$RG_LIC_DIR/$LIC"
           done
+          UV_BIN_DIR="$APP_PATH/Contents/Resources/uv/bin"
+          UV_LIC_DIR="$APP_PATH/Contents/Resources/uv/licenses"
+          PY_LAUNCHER_DIR="$APP_PATH/Contents/Resources/python-launcher/bin"
+          test -x "$UV_BIN_DIR/uv"
+          test ! -e "$UV_BIN_DIR/uvx"
+          test "$(find "$UV_BIN_DIR" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')" -eq 1
+          for LIC in LICENSE-APACHE LICENSE-MIT; do
+            test -f "$UV_LIC_DIR/$LIC"
+          done
+          test -x "$PY_LAUNCHER_DIR/bricks-python"
+          test "$(find "$PY_LAUNCHER_DIR" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' ')" -eq 1
+          file "$UV_BIN_DIR/uv" | grep -F "arm64"
+          file "$PY_LAUNCHER_DIR/bricks-python" | grep -F "arm64"
           codesign --verify --strict "$APP_PATH/Contents/Resources/CuaDriver.app"
+          codesign --verify --strict "$UV_BIN_DIR/uv"
+          codesign --verify --strict "$PY_LAUNCHER_DIR/bricks-python"
           codesign --verify --deep --strict "$APP_PATH"
 
           PROBE_DIR="$(mktemp -d)"
           SHADOW_DIR="$(mktemp -d)"
-          trap 'rm -rf "$PROBE_DIR" "$SHADOW_DIR"' EXIT
+          ACCENT_PROBE="$(mktemp -d)/Brïcks Tést App/Contents/Resources"
+          trap 'rm -rf "$PROBE_DIR" "$SHADOW_DIR" "$(dirname "$(dirname "$ACCENT_PROBE")")"' EXIT
           printf 'bricks-ripgrep-probe\n' > "$PROBE_DIR/hello.txt"
           mkdir -p "$PROBE_DIR/sub"
           printf 'other-content\n' > "$PROBE_DIR/sub/other.md"
@@ -592,7 +624,12 @@ jobs:
           env -i PATH="$RG_BIN_DIR:$SHADOW_DIR:/usr/bin:/bin" rg --version | grep -F "ripgrep 16.0.0"
           env -i PATH="$RG_BIN_DIR:$SHADOW_DIR:/usr/bin:/bin" rg --files -g '*.txt' "$PROBE_DIR" | grep -F "hello.txt"
           env -i PATH="$RG_BIN_DIR:$SHADOW_DIR:/usr/bin:/bin" rg --no-heading --line-number 'bricks-ripgrep-probe' "$PROBE_DIR" | grep -F "hello.txt:1:bricks-ripgrep-probe"
-          rm -rf "$PROBE_DIR" "$SHADOW_DIR"
+          "$UV_BIN_DIR/uv" --version | grep -F "uv 0.14.0"
+          "$PY_LAUNCHER_DIR/../../uv/bin/uv" --version | grep -F "uv 0.14.0"
+          mkdir -p "$ACCENT_PROBE"
+          cp -R "$APP_PATH/Contents/Resources/uv" "$APP_PATH/Contents/Resources/python-launcher" "$ACCENT_PROBE/"
+          "$ACCENT_PROBE/python-launcher/bin/../../uv/bin/uv" --version | grep -F "uv 0.14.0"
+          rm -rf "$PROBE_DIR" "$SHADOW_DIR" "$(dirname "$(dirname "$ACCENT_PROBE")")"
           trap - EXIT
 
           cp "$DMG_PATH" "$OUT_DIR/Bricks_${CALVER}_macos-arm64.dmg"
@@ -710,11 +747,18 @@ jobs:
           if ($UpdaterFlag -and [string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
             throw "TAURI_SIGNING_PRIVATE_KEY secret is required for official releases"
           }
+          $Root = "${{ github.workspace }}"
+          $LauncherBin = Join-Path $Root "target\$Target\release\bricks-python.exe"
+          cargo build --locked --release --manifest-path (Join-Path $Root "Cargo.toml") --target $Target -p bricks-python
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
           $CuaDir = Join-Path $env:RUNNER_TEMP "cua-driver"
           $CuaCfgFile = Join-Path $env:RUNNER_TEMP "tauri-cua.json"
           $RgDir = Join-Path $env:RUNNER_TEMP "ripgrep"
           $RgCfgFile = Join-Path $env:RUNNER_TEMP "tauri-ripgrep.json"
           $AbDir = Join-Path $env:RUNNER_TEMP "agent-browser"
+          $AbCfgFile = Join-Path $env:RUNNER_TEMP "tauri-agent-browser.json"
+          $UvDir = Join-Path $env:RUNNER_TEMP "uv"
           $BundleCfgFile = Join-Path $env:RUNNER_TEMP "tauri-bundle.json"
           python scripts\prepare_cua_driver.py `
             --platform windows-x64 `
@@ -735,6 +779,15 @@ jobs:
             --platform windows-x64 `
             --out-dir $AbDir `
             --merge-tauri-config $RgCfgFile `
+            --tauri-config-out $AbCfgFile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          python scripts\prepare_uv.py `
+            --platform windows-x64 `
+            --out-dir $UvDir `
+            --launcher-bin $LauncherBin `
+            --require-launcher `
+            --merge-tauri-config $AbCfgFile `
             --tauri-config-out $BundleCfgFile
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
@@ -749,7 +802,6 @@ jobs:
             -- --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          $Root = "${{ github.workspace }}"
           $OutDir = Join-Path $Root "release-artifacts"
           New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 
@@ -765,11 +817,21 @@ jobs:
             "ripgrep\bin\rg.exe",
             "ripgrep\licenses\COPYING",
             "ripgrep\licenses\LICENSE-MIT",
-            "ripgrep\licenses\UNLICENSE"
+            "ripgrep\licenses\UNLICENSE",
+            "uv\bin\uv.exe",
+            "uv\licenses\LICENSE-APACHE",
+            "uv\licenses\LICENSE-MIT",
+            "python-launcher\bin\bricks-python.exe"
           )) {
             $FwdPath = $RelPath.Replace("\", "/")
             if (-not ($NsisListing.Contains($RelPath) -or $NsisListing.Contains($FwdPath))) {
-              throw "Missing ripgrep resource in NSIS installer: $RelPath"
+              throw "Missing bundled resource in NSIS installer: $RelPath"
+            }
+          }
+          foreach ($ForbiddenRelPath in @("uv\bin\uvx.exe", "uv\bin\uvw.exe")) {
+            $FwdForbidden = $ForbiddenRelPath.Replace("\", "/")
+            if ($NsisListing.Contains($ForbiddenRelPath) -or $NsisListing.Contains($FwdForbidden)) {
+              throw "Unexpected forbidden uv helper in NSIS installer: $ForbiddenRelPath"
             }
           }
           Copy-Item $NsisExe.FullName (Join-Path $OutDir "Bricks_${CalVer}_windows-x64-setup.exe")
@@ -836,6 +898,55 @@ jobs:
             $LicSrc = Join-Path $RgDir "licenses\$Lic"
             if (-not (Test-Path $LicSrc)) { throw "Missing staged ripgrep license notice: $LicSrc" }
             Copy-Item $LicSrc (Join-Path $RgStageLicDir $Lic)
+          }
+
+          $UvStageDir = Join-Path $Stage "uv"
+          $UvStageBinDir = Join-Path $UvStageDir "bin"
+          $UvStageLicDir = Join-Path $UvStageDir "licenses"
+          $PyLauncherStageBinDir = Join-Path $Stage "python-launcher\bin"
+          New-Item -ItemType Directory -Force -Path $UvStageBinDir, $UvStageLicDir, $PyLauncherStageBinDir | Out-Null
+          $UvExeSrc = Join-Path $UvDir "uv\bin\uv.exe"
+          if (-not (Test-Path $UvExeSrc)) { throw "Missing staged uv binary: $UvExeSrc" }
+          Copy-Item $UvExeSrc (Join-Path $UvStageBinDir "uv.exe")
+          foreach ($Lic in @("LICENSE-APACHE", "LICENSE-MIT")) {
+            $LicSrc = Join-Path $UvDir "uv\licenses\$Lic"
+            if (-not (Test-Path $LicSrc)) { throw "Missing staged uv license notice: $LicSrc" }
+            Copy-Item $LicSrc (Join-Path $UvStageLicDir $Lic)
+          }
+          $LauncherExeSrc = Join-Path $UvDir "python-launcher\bin\bricks-python.exe"
+          if (-not (Test-Path $LauncherExeSrc)) { throw "Missing staged bricks-python launcher: $LauncherExeSrc" }
+          Copy-Item $LauncherExeSrc (Join-Path $PyLauncherStageBinDir "bricks-python.exe")
+
+          $UvBinEntries = @(Get-ChildItem -Path $UvStageBinDir -Force | Select-Object -ExpandProperty Name)
+          if ($UvBinEntries.Count -ne 1 -or $UvBinEntries[0] -ne "uv.exe") {
+            throw "Unexpected files in uv\bin: $($UvBinEntries -join ', ')"
+          }
+          $LauncherBinEntries = @(Get-ChildItem -Path $PyLauncherStageBinDir -Force | Select-Object -ExpandProperty Name)
+          if ($LauncherBinEntries.Count -ne 1 -or $LauncherBinEntries[0] -ne "bricks-python.exe") {
+            throw "Unexpected files in python-launcher\bin: $($LauncherBinEntries -join ', ')"
+          }
+          $UvVerOut = (& (Join-Path $UvStageBinDir "uv.exe") --version) -join "`n"
+          if ($LASTEXITCODE -ne 0 -or -not $UvVerOut.Contains("uv 0.14.0")) {
+            throw "Unexpected uv --version output: $UvVerOut"
+          }
+          $PairedUvPath = Join-Path $PyLauncherStageBinDir "..\..\uv\bin\uv.exe"
+          $PairedUvVerOut = (& $PairedUvPath --version) -join "`n"
+          if ($LASTEXITCODE -ne 0 -or -not $PairedUvVerOut.Contains("uv 0.14.0")) {
+            throw "Unexpected paired relative uv --version output: $PairedUvVerOut"
+          }
+          $AccentProbeRoot = Join-Path $env:RUNNER_TEMP ("bricks-uv-probe-" + [System.Guid]::NewGuid().ToString("N"))
+          $AccentProbeBase = Join-Path $AccentProbeRoot "Brïcks Tést App"
+          try {
+            New-Item -ItemType Directory -Force -Path $AccentProbeBase | Out-Null
+            Copy-Item $UvStageDir (Join-Path $AccentProbeBase "uv") -Recurse -Force
+            Copy-Item (Join-Path $Stage "python-launcher") (Join-Path $AccentProbeBase "python-launcher") -Recurse -Force
+            $AccentUv = Join-Path $AccentProbeBase "python-launcher\bin\..\..\uv\bin\uv.exe"
+            $AccentOut = (& $AccentUv --version) -join "`n"
+            if ($LASTEXITCODE -ne 0 -or -not $AccentOut.Contains("uv 0.14.0")) {
+              throw "Unexpected uv --version output from accented path: $AccentOut"
+            }
+          } finally {
+            Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $AccentProbeRoot
           }
 
           $ProbeDir = Join-Path $env:RUNNER_TEMP ("rg-probe-" + [System.Guid]::NewGuid().ToString("N"))

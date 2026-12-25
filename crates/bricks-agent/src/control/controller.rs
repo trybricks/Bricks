@@ -1427,6 +1427,21 @@ impl Controller {
         let rt = sp.runtime();
         let wd = self.agent().working_dir().to_path_buf();
         let checkpoints = self.checkpoints();
+        let verify_path = if verify_cmd.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+            let shell = self
+                .agent()
+                .extensions
+                .get::<bricks_tools::shell::ShellConfig>()
+                .map(|c| (*c).clone())
+                .unwrap_or_else(|| {
+                    let mut s = bricks_tools::shell::ShellConfig::default();
+                    bricks_tools::shell::BashSettings::default().apply_to(&mut s);
+                    s
+                });
+            bricks_tools::shell::session_path_waiting(&self.agent().shell_session_id, &shell).await
+        } else {
+            None
+        };
         match rt
             .workspaces
             .apply_with_checkpoints(
@@ -1435,6 +1450,7 @@ impl Controller {
                 verify_cmd.as_deref(),
                 dry_run,
                 checkpoints.as_deref(),
+                verify_path.as_deref(),
             )
             .await
         {

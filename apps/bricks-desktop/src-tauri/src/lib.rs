@@ -106,6 +106,11 @@ pub fn run() {
             commands::updater::update_cancel,
             commands::updater::update_ignore,
             commands::updater::update_install,
+            // Managed Python runtime
+            commands::python::python_status,
+            commands::python::python_install,
+            commands::python::python_remove,
+            commands::python::python_clear_cache,
             // Extensions: Computer Use (Cua Driver)
             commands::mcp::mcp_servers,
             commands::mcp::mcp_add,

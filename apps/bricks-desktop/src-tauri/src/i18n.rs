@@ -289,6 +289,11 @@ messages! {
     SHUTDOWN_BLOCK_TERM_ONE: "1 active terminal", "1 terminal actif";
     SHUTDOWN_BLOCK_TERMS_MANY: "{count} active terminals", "{count} terminaux actifs";
     NO_API_KEY_SET: "No API key set", "Aucune clé API définie";
+    PYTHON_IN_USE: "Python is in use. Try again when the running task finishes.", "Python est en cours d’utilisation. Réessayez lorsque la tâche en cours sera terminée.";
+    PYTHON_UNAVAILABLE: "Managed Python is unavailable in this build.", "Python géré n’est pas disponible dans cette version.";
+    PYTHON_INSTALL_START_FAILED: "Could not start the Python installation: {e}", "Impossible de démarrer l’installation de Python : {e}";
+    PYTHON_REMOVE_FAILED: "Could not remove Python: {e}", "Impossible de supprimer Python : {e}";
+    PYTHON_CLEAR_CACHE_FAILED: "Could not clear the Python package cache: {e}", "Impossible de vider le cache des paquets Python : {e}";
 }
 
 #[cfg(test)]

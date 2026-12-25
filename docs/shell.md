@@ -11,6 +11,22 @@ How `Bash` and `PowerShell` work, how `Read`, `Edit` and `apply_patch` behave, a
 * the agent's working directory;
 * Bricks' starting environment (the login shell environment, configured `PATH`, and `PYTHONUNBUFFERED=1` if it is not already set).
 
+On macOS, the default `extra_path` includes `~/.local/bin` at the end. `verify_cmd` uses the resolved shell `PATH`. On Windows, `PATH` lookup and overrides match `Path` case-insensitively and resolve `PATHEXT` wrappers.
+
+### `bricks-python`
+
+Bricks exposes `bricks-python` through `Bash` and `PowerShell` for standalone agent Python scripts. It lives in a dedicated `python-launcher/bin` directory that Bricks adds to `shell_prepend_path` only when paired with the bundled `uv 0.14.0`. It never shadows `python`, `python3`, `pip`, `uv`, or `uvx`.
+
+```text
+bricks-python [--with REQUIREMENT]... [-c CODE | - | FILE.py] [ARG...]
+```
+
+* Runs standard CPython `3.14.11`, downloaded on first use into `<bricks_home>/python/runtime`.
+* Shares a package cache under `<bricks_home>/python/cache`.
+* Stays isolated from project `.venv`, `.python-version`, `uv.toml`, `PYTHONPATH`, and `.env` files. Project code should still run inside the project's own environment.
+* Provides package isolation only, not a sandbox. Filesystem, process, and network access match normal shell commands.
+* When Settings removes `Bricks Python` or clears the `Package cache`, active `bricks-python` runs hold a busy lock so files are not deleted while in use.
+
 Bricks' own environment is never changed.
 
 **Nothing persists between `Bash` calls.** Any change a command makes to its shell (`cd`, `export`, shell variables, functions, aliases, or options such as `set` and `shopt`) ends when that process exits. To run in a subdirectory or use a virtual environment, chain it in the same call: `cd sub && pytest` or `.venv/bin/python script.py`.
@@ -47,6 +63,8 @@ The session's permission policy decides before the command runs, from the comman
 The accident guard also checks `input` on `Bash` and `send_input` on `Job` when the command runs a shell (`sh`, `bash`, `zsh`, and similar). Non-shell commands (for example `cat`) are not blocked. Caveat: this is a heuristic on single calls, so dangerous input split across multiple calls is not caught.
 
 `sudo` is not blocked, but it is never read-only, and the command it runs is checked too, like the ones given to `su -c`, `bash -c`, `eval`, `trap` or `pwsh -Command`. This reads the text of the command. It is not a sandbox.
+
+For `bricks-python`, Ask-mode approval details show the command, any `--with` packages, the script path, the stdin source when reading from `-`, and a note that Bricks Python may be downloaded on first use.
 
 ## 2. Running, waiting and cleanup
 

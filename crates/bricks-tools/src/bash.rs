@@ -97,6 +97,49 @@ pub(crate) fn progress_for(ctx: &ToolContext, tool: &'static str) -> Option<shel
     })
 }
 
+/// Max characters of stdin Python source shown inline in Ask-mode approval details.
+const MAX_APPROVAL_SOURCE_CHARS: usize = 8_000;
+
+/// Format Ask-mode approval details for a `bricks-python` invocation so the
+/// user sees the command line, requested packages, first-use download note, and
+/// (for stdin mode) the Python source code.
+pub(crate) fn format_bricks_python_permission_details(
+    command: &str,
+    call: &crate::tool_primitives::bash_safety::BricksPythonCall,
+    stdin_input: Option<&str>,
+) -> String {
+    let mut lines = vec!["Command:".to_string(), command.to_string()];
+    if !call.packages.is_empty() {
+        lines.push(format!("Packages: {}", call.packages.join(", ")));
+    }
+    if !call.scripts.is_empty() {
+        lines.push(format!("Script: {}", call.scripts.join(", ")));
+    }
+    lines.push("Note: May download Bricks Python on first use.".to_string());
+    if call.reads_stdin
+        && let Some(source) = stdin_input
+        && !source.is_empty()
+    {
+        let total = source.chars().count();
+        lines.push("Source (stdin):".to_string());
+        if total > MAX_APPROVAL_SOURCE_CHARS {
+            let cut = source
+                .char_indices()
+                .nth(MAX_APPROVAL_SOURCE_CHARS)
+                .map(|(idx, _)| idx)
+                .unwrap_or(source.len());
+            lines.push(format!(
+                "{}\n... ({} more characters truncated)",
+                &source[..cut],
+                total - MAX_APPROVAL_SOURCE_CHARS
+            ));
+        } else {
+            lines.push(source.to_string());
+        }
+    }
+    lines.join("\n")
+}
+
 /// Whether a call only reads: a non-background command whose programs all only
 /// read. Because every Bash call runs in a fresh isolated shell, there are no
 /// session aliases or functions to check.
@@ -188,6 +231,19 @@ impl Tool for BashTool {
 
     fn on_job_registry(&self, registry: &Arc<crate::jobs::JobRegistry>) -> Option<Box<dyn Tool>> {
         Some(Box::new(BashTool::with_jobs(Arc::clone(registry))))
+    }
+
+    /// Show the full command, requested packages, download note, and stdin source
+    /// when a command invokes `bricks-python`.
+    async fn permission_details(&self, input: &Value, _ctx: &ToolContext) -> Option<String> {
+        let command = input.get("command").and_then(Value::as_str)?;
+        let call = crate::tool_primitives::bash_safety::find_bricks_python_call(command)?;
+        let stdin_input = input.get("input").and_then(Value::as_str);
+        Some(format_bricks_python_permission_details(
+            command,
+            &call,
+            stdin_input,
+        ))
     }
 
     /// A call its own checks refuse is refused before anyone is asked to
@@ -1496,5 +1552,65 @@ mod tests {
         }
 
         crate::shell::close_session(&c.session_id).await;
+    }
+
+    #[tokio::test]
+    async fn permission_details_surfaces_bricks_python_source_packages_and_download_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = ctx(dir.path());
+        let tool = BashTool::default();
+
+        // Non bricks-python commands keep default behavior.
+        assert!(
+            tool.permission_details(&serde_json::json!({ "command": "ls -la" }), &c)
+                .await
+                .is_none()
+        );
+
+        let stdin_details = tool
+            .permission_details(
+                &serde_json::json!({
+                    "description": "Parse spreadsheet",
+                    "command": "bricks-python --with openpyxl --with=pandas -",
+                    "input": "import openpyxl\nprint('ok')"
+                }),
+                &c,
+            )
+            .await
+            .expect("details for bricks-python stdin");
+        assert!(stdin_details.contains("bricks-python --with openpyxl --with=pandas -"));
+        assert!(stdin_details.contains("Packages: openpyxl, pandas"));
+        assert!(stdin_details.contains("May download Bricks Python on first use."));
+        assert!(stdin_details.contains("Source (stdin):\nimport openpyxl\nprint('ok')"));
+
+        let script_details = tool
+            .permission_details(
+                &serde_json::json!({
+                    "description": "Run report script",
+                    "command": "/Applications/Bricks.app/Contents/MacOS/bricks-python report.py"
+                }),
+                &c,
+            )
+            .await
+            .expect("details for bricks-python script");
+        assert!(script_details.contains("report.py"));
+        assert!(script_details.contains("Script: report.py"));
+        assert!(script_details.contains("May download Bricks Python on first use."));
+        assert!(!script_details.contains("Source (stdin):"));
+
+        // Huge stdin source is cleanly bounded with truncation notice.
+        let huge = "é".repeat(MAX_APPROVAL_SOURCE_CHARS + 250);
+        let huge_details = tool
+            .permission_details(
+                &serde_json::json!({
+                    "description": "Run large script",
+                    "command": "bricks-python -",
+                    "input": huge
+                }),
+                &c,
+            )
+            .await
+            .expect("details for huge bricks-python stdin");
+        assert!(huge_details.contains("... (250 more characters truncated)"));
     }
 }
