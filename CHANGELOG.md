@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Commit 296 (2026/12/25)
+
+- Build: upgrade Rust workspace dependencies `base64` (`0.22` to `0.23.1`, unified via `{ workspace = true }` in `bricks-tools` and `bricks-desktop`), `dirs` (`5` to `7.0.0`), `syn` (`2` to `3.0.10`), and `rmcp` (`3.5.0` to `3.17.0`), and run `cargo update` across `Cargo.lock` (215 packages updated, keeping `dirs 6.0.0`, `syn 2.0.119`, and `base64 0.21.7`/`0.22.1` only as transitive dependencies).
+- Build: run `npm update` in `apps/bricks-desktop` with `katex@^0.19.2`, `vega@^6.4.4`, and `vega-interpreter@^2.3.4`, and upgrade major frontend dependencies `mermaid` (`12.1.0` to `13.0.0`), `typescript` (`~6.0.2` to `~7.1.2`), and `happy-dom` (`20.14.5` to `21.0.4`).
+- Desktop: remove `htmlLabels` from `SECURE_KEYS` and `mermaidConfig` in `mermaid.ts` (removed in Mermaid 13), update `markdown-features.test.ts` and `diagram-settings.test.ts`, and migrate `no-hardcoded-text.test.ts` to TypeScript 7's `typescript/sync` and `typescript/ast` API.
+- Fix: pass the missing `checkpoints` and `extra_folders` arguments to `set_session_context` in `crates/bricks-agent/tests/concord_step4.rs` after Commit 295.
+
 ### Commit 295 (2026/12/25)
 
 - Breaking: replace single-folder projects with multi-folder projects (`folders: Vec<String>` instead of `path`), random `p<32 hex>` IDs without `_`, unique trimmed case-insensitive names, reserved names (`No project` / `Sans projet`) refused, shared folders allowed, and `project_create` replacing `project_add`. Old `projects.json` files are set aside automatically under another name without migration.

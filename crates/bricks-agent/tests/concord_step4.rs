@@ -453,6 +453,8 @@ async fn an_agent_lost_in_its_first_turn_goes_on_after_a_restart() {
         None,
         None,
         None,
+        None,
+        Vec::new(),
     );
     write_to(&sp, "worker", "go on now")
         .await

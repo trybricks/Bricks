@@ -4,7 +4,7 @@ import { defaultDiagramSettings, diagramMode, diagramSettings, diagramTheme, MER
 describe('Bricks diagram settings', () => {
   it('follows the app theme by default, and a chosen Mermaid theme replaces it', () => {
     const prefs = defaultDiagramSettings()
-    expect(MERMAID_VERSION).toBe('12.1.0')
+    expect(MERMAID_VERSION).toBe('13.0.0')
     expect(prefs.mermaid).toEqual({ securityLevel: 'sandbox', theme: 'forest', look: 'classic' })
     expect(prefs.diagramViewer.followAppTheme).toBe(true)
     expect(diagramTheme(prefs)).toBe('app')
