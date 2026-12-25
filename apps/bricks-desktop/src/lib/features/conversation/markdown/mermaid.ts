@@ -305,7 +305,6 @@ const SECURE_KEYS = [
   'secure',
   'securityLevel',
   'startOnLoad',
-  'htmlLabels',
   'maxTextSize',
   'maxEdges',
   'suppressErrorRendering',
@@ -331,7 +330,6 @@ function mermaidConfig(settings: RenderSettings): MermaidConfig {
   return {
     startOnLoad: false,
     securityLevel: settings.securityLevel,
-    htmlLabels: false,
     maxTextSize: MAX_SOURCE_LENGTH,
     maxEdges: MAX_EDGES,
     suppressErrorRendering: true,

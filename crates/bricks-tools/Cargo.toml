@@ -41,7 +41,7 @@ chrono = { workspace = true }
 dirs = { workspace = true }
 tree-sitter = "^0.26"
 tree-sitter-bash = "0.23"
-base64 = "0.22"
+base64 = { workspace = true }
 image = { workspace = true }
 ignore = { workspace = true }
 grep = { workspace = true }

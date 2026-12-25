@@ -7,8 +7,21 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import ts from 'typescript';
-import { describe, expect, it } from 'vitest';
+import {
+	ScriptKind,
+	isCallExpression,
+	isIdentifier,
+	isJsxText,
+	isNoSubstitutionTemplateLiteral,
+	isStringLiteral,
+	isTemplateHead,
+	isTemplateMiddle,
+	isTemplateTail,
+	type Node,
+	type SourceFile,
+} from 'typescript/ast';
+import { API } from 'typescript/sync';
+import { afterAll, describe, expect, it } from 'vitest';
 import { en } from '../../src/lib/i18n/messages/en';
 import { fr } from '../../src/lib/i18n/messages/fr';
 
@@ -46,68 +59,77 @@ function walk(dir: string): string[] {
 	});
 }
 
-function parseFile(file: string, source: string): ts.SourceFile {
-	return ts.createSourceFile(
-		file,
-		source,
-		ts.ScriptTarget.Latest,
-		true,
-		file.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
-	);
+const tsApi = new API();
+
+afterAll(() => {
+	tsApi.close();
+});
+
+function withSourceFile<T>(file: string, source: string, fn: (sf: SourceFile) => T): T {
+	const retained = tsApi.createSourceFile(file, source, {
+		scriptKind: file.endsWith('.tsx') ? ScriptKind.TSX : ScriptKind.TS,
+	});
+	try {
+		return fn(retained.sourceFile);
+	} finally {
+		retained.dispose();
+	}
 }
 
 function scanHardcoded(file: string, source: string, base: string): Finding[] {
 	const rel = relative(base, file);
-	const sf = parseFile(file, source);
-	const findings: Finding[] = [];
+	return withSourceFile(file, source, (sf) => {
+		const findings: Finding[] = [];
 
-	const visit = (node: ts.Node) => {
-		if (
-			ts.isStringLiteral(node) ||
-			ts.isNoSubstitutionTemplateLiteral(node) ||
-			ts.isTemplateHead(node) ||
-			ts.isTemplateMiddle(node) ||
-			ts.isTemplateTail(node) ||
-			ts.isJsxText(node)
-		) {
-			if (FRENCH.test(node.text)) {
-				const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
-				findings.push({ file: rel, line, text: node.text.trim().slice(0, 120) });
+		const visit = (node: Node) => {
+			if (
+				isStringLiteral(node) ||
+				isNoSubstitutionTemplateLiteral(node) ||
+				isTemplateHead(node) ||
+				isTemplateMiddle(node) ||
+				isTemplateTail(node) ||
+				isJsxText(node)
+			) {
+				if (FRENCH.test(node.text)) {
+					const line = sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+					findings.push({ file: rel, line, text: node.text.trim().slice(0, 120) });
+				}
 			}
-		}
-		ts.forEachChild(node, visit);
-	};
+			node.forEachChild(visit);
+		};
 
-	visit(sf);
-	return findings;
+		visit(sf);
+		return findings;
+	});
 }
 
 function scanMissingKeys(file: string, source: string, base: string): Finding[] {
 	const rel = relative(base, file);
-	const sf = parseFile(file, source);
-	const findings: Finding[] = [];
+	return withSourceFile(file, source, (sf) => {
+		const findings: Finding[] = [];
 
-	const visit = (node: ts.Node) => {
-		if (
-			ts.isCallExpression(node) &&
-			ts.isIdentifier(node.expression) &&
-			node.expression.text === 't' &&
-			node.arguments.length >= 1
-		) {
-			const arg = node.arguments[0];
-			if (ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg)) {
-				const key = arg.text;
-				if (!(key in en) || !(key in fr)) {
-					const line = sf.getLineAndCharacterOfPosition(arg.getStart(sf)).line + 1;
-					findings.push({ file: rel, line, text: key });
+		const visit = (node: Node) => {
+			if (
+				isCallExpression(node) &&
+				isIdentifier(node.expression) &&
+				node.expression.text === 't' &&
+				node.arguments.length >= 1
+			) {
+				const arg = node.arguments[0];
+				if (isStringLiteral(arg) || isNoSubstitutionTemplateLiteral(arg)) {
+					const key = arg.text;
+					if (!(key in en) || !(key in fr)) {
+						const line = sf.getLineAndCharacterOfPosition(arg.getStart(sf)).line + 1;
+						findings.push({ file: rel, line, text: key });
+					}
 				}
 			}
-		}
-		ts.forEachChild(node, visit);
-	};
+			node.forEachChild(visit);
+		};
 
-	visit(sf);
-	return findings;
+		visit(sf);
+		return findings;
+	});
 }
 
 describe('no French text is written in the source of src/lib', () => {

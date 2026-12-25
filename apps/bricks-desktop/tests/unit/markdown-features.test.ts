@@ -432,7 +432,7 @@ describe('mermaid rendering', () => {
 
   it('uses the selected sandbox theme and style while neutralizing diagram overrides', async () => {
     await renderMermaid('%%{init:{"securityLevel":"loose"}}%%\nflowchart TD\nA-->B\nclick A "https://evil.test"', { theme: 'forest', look: 'handDrawn', fontFamily: 'sans-serif', id: 'm-sandbox-config' })
-    expect(mermaidApi.initialize).toHaveBeenLastCalledWith(expect.objectContaining({ securityLevel: 'sandbox', theme: 'forest', look: 'handDrawn', startOnLoad: false, htmlLabels: false }))
+    expect(mermaidApi.initialize).toHaveBeenLastCalledWith(expect.objectContaining({ securityLevel: 'sandbox', theme: 'forest', look: 'handDrawn', startOnLoad: false }))
     const source = (mermaidApi.render.mock.calls.at(-1) as unknown as [string, string])[1]
     expect(source).not.toMatch(/securityLevel|%%\{/)
     // A web link is the one interaction kept.
