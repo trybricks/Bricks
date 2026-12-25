@@ -3,7 +3,15 @@
 // inline) is never linked. The result is rendered with Svelte markup (text nodes
 // and anchors), never as HTML. Pure: unit-tested (tests/unit/links-message.test.ts).
 
-/** Only these schemes are rendered as links and may be opened. */
+/** Matches Rust's `check_session_id`: 1..=128 ASCII [A-Za-z0-9._-], not starting with `.`. */
+const SESSION_HREF = /^session:\/\/([A-Za-z0-9_-][A-Za-z0-9._-]{0,127})$/i
+
+/** Extracts a valid conversation id from a `session://<id>` link, or null. */
+export function parseSessionHref(href: string): string | null {
+  return SESSION_HREF.exec(href)?.[1] ?? null
+}
+
+/** Only these schemes are rendered as external links and may be opened outside the app. */
 export function isOpenableUrl(href: string): boolean {
   try {
     const { protocol } = new URL(href)

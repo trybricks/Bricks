@@ -320,7 +320,7 @@ const CONVERSATION_TOOLS: &[(&str, ToolGroup)] = &[
     ("Managent", ToolGroup::Execute),
     ("Messagent", ToolGroup::Read),
     ("ReadSessionHistory", ToolGroup::Read),
-    ("Session", ToolGroup::Read),
+    ("Session", ToolGroup::Execute),
     ("Skill", ToolGroup::Read),
     ("browser_use", ToolGroup::Web),
 ];

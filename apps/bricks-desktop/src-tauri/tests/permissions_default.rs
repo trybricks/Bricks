@@ -22,7 +22,10 @@ fn the_default_policy_is_chosen_once_and_read_at_every_start() {
     let home = tempfile::tempdir().unwrap();
     let store = PermissionStore::in_home(home.path());
     assert_eq!(store.default_policy().unwrap(), None, "nothing chosen yet");
-    assert_eq!(store.initial_policy(), SessionPolicy::unchosen());
+    assert_eq!(
+        store.initial_policy(),
+        SessionPolicy::chosen(PermissionMode::Run)
+    );
 
     store
         .set_default(&SessionPolicy::chosen(PermissionMode::Run))

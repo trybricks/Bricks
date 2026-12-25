@@ -6,6 +6,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { openUrl } from '@tauri-apps/api/opener'
 import { app } from '../../src/lib/state/app'
+import { router } from '../../src/lib/state/router'
 import { markdownClicks } from '../../src/lib/features/conversation/markdown/clicks'
 import { MarkdownDocument, renderReference } from '../../src/lib/features/conversation/markdown/document'
 import { slugify } from '../../src/lib/features/conversation/markdown/extensions'
@@ -311,6 +312,40 @@ describe('clicks on a rendered message', () => {
       await vi.waitFor(() => expect(onLinkResult).toHaveBeenCalledWith('ouverture refusée'))
     } finally {
       app.prefs.browser.open_links_in = prev
+    }
+  })
+
+  it('a session:// link opens the conversation through the router and never calls openUrl', async () => {
+    const openSpy = vi.spyOn(router, 'openSession').mockResolvedValue(true)
+    try {
+      const onLinkResult = vi.fn()
+      const { message } = mount('[Previous chat](session://20261225-000827-abf153)', { onLinkResult })
+      const anchor = message.querySelector('a')!
+      expect(anchor.getAttribute('href')).toBe('session://20261225-000827-abf153')
+      expect(anchor.hasAttribute('data-citation')).toBe(false)
+      const event = click(anchor)
+      expect(event.defaultPrevented).toBe(true)
+      expect(openSpy).toHaveBeenCalledWith('20261225-000827-abf153')
+      expect(openUrl).not.toHaveBeenCalled()
+      await vi.waitFor(() => expect(onLinkResult).toHaveBeenCalledWith(null))
+    } finally {
+      openSpy.mockRestore()
+    }
+  })
+
+  it('a session:// link is ignored while streaming and invalid session:// links stay plain text', () => {
+    const openSpy = vi.spyOn(router, 'openSession').mockResolvedValue(true)
+    try {
+      const { message } = mount('[Previous chat](session://20261225-000827-abf153)', { linksEnabled: false })
+      const event = click(message.querySelector('a')!)
+      expect(event.defaultPrevented).toBe(true)
+      expect(openSpy).not.toHaveBeenCalled()
+      expect(openUrl).not.toHaveBeenCalled()
+      const invalid = mount('[bad](session://../escape) [slash](session://a/b) [empty](session://)')
+      expect(invalid.message.querySelector('a')).toBeNull()
+      expect(invalid.message.textContent).toContain('bad')
+    } finally {
+      openSpy.mockRestore()
     }
   })
 

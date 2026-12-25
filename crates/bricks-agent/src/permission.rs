@@ -419,11 +419,12 @@ impl PermissionStore {
         write_atomic(&self.path, &file)
     }
 
-    /// The policy a new session starts with.
+    /// The policy a new session starts with: Run by default when none has
+    /// been saved yet; unchosen (behaves as Ask) when the file cannot be read.
     pub fn initial_policy(&self) -> SessionPolicy {
         match self.default_policy() {
             Ok(Some(p)) => p,
-            Ok(None) => SessionPolicy::unchosen(),
+            Ok(None) => SessionPolicy::chosen(PermissionMode::Run),
             Err(e) => {
                 tracing::warn!("{e}; the session starts with no policy chosen");
                 SessionPolicy::unchosen()
@@ -646,12 +647,15 @@ mod tests {
         let t = tempfile::tempdir().unwrap();
         let store = PermissionStore::in_home(t.path());
         assert_eq!(store.default_policy().unwrap(), None);
-        assert_eq!(store.initial_policy(), SessionPolicy::unchosen());
+        assert_eq!(
+            store.initial_policy(),
+            SessionPolicy::chosen(PermissionMode::Run)
+        );
         store
-            .set_default(&SessionPolicy::chosen(PermissionMode::Run))
+            .set_default(&SessionPolicy::chosen(PermissionMode::Ask))
             .unwrap();
         let p = store.default_policy().unwrap().unwrap();
-        assert!(p.chosen && p.mode == PermissionMode::Run);
+        assert!(p.chosen && p.mode == PermissionMode::Ask);
         std::fs::write(store.path(), "{ broken").unwrap();
         assert!(store.default_policy().is_err());
         assert_eq!(store.initial_policy(), SessionPolicy::unchosen());

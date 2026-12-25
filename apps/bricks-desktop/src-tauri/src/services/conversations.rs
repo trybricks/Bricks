@@ -139,43 +139,147 @@ pub fn message_text(m: &Message) -> String {
     }
 }
 
-/// Case-insensitive, character-wise search. Both sides are mapped to one
-/// lowercase character per character, so offsets stay valid for any text.
+/// Case-insensitive, character-wise folding. Both sides map each character
+/// to its first lowercase character, keeping UTF-8 boundaries exact.
 fn fold(c: char) -> char {
     c.to_lowercase().next().unwrap_or(c)
 }
 
+/// Reusable case-insensitive literal substring matcher compiled once per query.
+#[derive(Debug, Clone)]
+pub struct TextMatcher {
+    first: char,
+    folded: String,
+    is_ascii: bool,
+}
+
+impl TextMatcher {
+    /// Compiles `needle` for case-insensitive literal matching.
+    /// Returns `None` when `needle` is empty or contains only whitespace.
+    pub fn new(needle: &str) -> Option<Self> {
+        if needle.trim().is_empty() {
+            return None;
+        }
+        let mut folded = String::with_capacity(needle.len());
+        for ch in needle.chars() {
+            folded.push(fold(ch));
+        }
+        let first = folded.chars().next()?;
+        let is_ascii = folded.is_ascii();
+        Some(Self {
+            first,
+            folded,
+            is_ascii,
+        })
+    }
+
+    /// Returns whether `haystack` contains a case-insensitive literal match.
+    pub fn is_match(&self, haystack: &str) -> bool {
+        self.find_match(haystack).is_some()
+    }
+
+    /// Returns an excerpt of `text` around the first match, with whitespace
+    /// collapsed and `…` markers when truncated. `None` when unmatched.
+    pub fn snippet(&self, text: &str) -> Option<String> {
+        let (match_start, match_end) = self.find_match(text)?;
+        let snippet_start = text[..match_start]
+            .char_indices()
+            .rev()
+            .nth(SNIPPET_CONTEXT.saturating_sub(1))
+            .map_or(0, |(idx, _)| idx);
+        let truncated_start = snippet_start > 0;
+        let (snippet_end, truncated_end) =
+            match text[match_end..].char_indices().nth(SNIPPET_CONTEXT) {
+                Some((rel_idx, _)) => (match_end + rel_idx, true),
+                None => (text.len(), false),
+            };
+        let window = &text[snippet_start..snippet_end];
+        let mut out = String::with_capacity(
+            window.len() + usize::from(truncated_start) * 3 + usize::from(truncated_end) * 3,
+        );
+        if truncated_start {
+            out.push('…');
+        }
+        let mut words = window.split_whitespace();
+        if let Some(first) = words.next() {
+            out.push_str(first);
+            for word in words {
+                out.push(' ');
+                out.push_str(word);
+            }
+        }
+        if truncated_end {
+            out.push('…');
+        }
+        Some(out)
+    }
+
+    fn find_match(&self, haystack: &str) -> Option<(usize, usize)> {
+        if self.is_ascii && haystack.is_ascii() {
+            self.find_ascii(haystack)
+        } else {
+            self.find_utf8(haystack)
+        }
+    }
+
+    fn find_ascii(&self, haystack: &str) -> Option<(usize, usize)> {
+        let needle = self.folded.as_bytes();
+        let hay = haystack.as_bytes();
+        if needle.len() > hay.len() {
+            return None;
+        }
+        let first = needle[0];
+        let limit = hay.len() - needle.len();
+        let mut i = 0;
+        while i <= limit {
+            if hay[i].to_ascii_lowercase() == first
+                && hay[i + 1..i + needle.len()].eq_ignore_ascii_case(&needle[1..])
+            {
+                return Some((i, i + needle.len()));
+            }
+            i += 1;
+        }
+        None
+    }
+
+    fn find_utf8(&self, haystack: &str) -> Option<(usize, usize)> {
+        let rest = &self.folded[self.first.len_utf8()..];
+        let mut hay_chars = haystack.char_indices();
+        while let Some((start_byte, first_ch)) = hay_chars.next() {
+            if fold(first_ch) != self.first {
+                continue;
+            }
+            let mut end_byte = start_byte + first_ch.len_utf8();
+            let mut rest_hay = hay_chars.clone();
+            let mut matched = true;
+            for need_ch in rest.chars() {
+                match rest_hay.next() {
+                    Some((idx, hay_ch)) if fold(hay_ch) == need_ch => {
+                        end_byte = idx + hay_ch.len_utf8();
+                    }
+                    _ => {
+                        matched = false;
+                        break;
+                    }
+                }
+            }
+            if matched {
+                return Some((start_byte, end_byte));
+            }
+        }
+        None
+    }
+}
+
 /// Whether `haystack` contains `needle` (case-insensitive).
 pub fn contains_folded(haystack: &str, needle: &str) -> bool {
-    let need: Vec<char> = needle.chars().map(fold).collect();
-    if need.is_empty() {
-        return false;
-    }
-    let hay: Vec<char> = haystack.chars().map(fold).collect();
-    hay.windows(need.len()).any(|w| w == need.as_slice())
+    TextMatcher::new(needle).is_some_and(|m| m.is_match(haystack))
 }
 
 /// An excerpt of `text` around the first match of `needle`, with
 /// whitespace collapsed. `None` when there is no match.
 pub fn snippet(text: &str, needle: &str) -> Option<String> {
-    let need: Vec<char> = needle.chars().map(fold).collect();
-    if need.is_empty() {
-        return None;
-    }
-    let chars: Vec<char> = text.chars().collect();
-    let folded: Vec<char> = chars.iter().map(|c| fold(*c)).collect();
-    let at = folded
-        .windows(need.len())
-        .position(|w| w == need.as_slice())?;
-    let start = at.saturating_sub(SNIPPET_CONTEXT);
-    let end = (at + need.len() + SNIPPET_CONTEXT).min(chars.len());
-    let body: String = chars[start..end].iter().collect();
-    let body = body.split_whitespace().collect::<Vec<_>>().join(" ");
-    Some(format!(
-        "{}{body}{}",
-        if start > 0 { "…" } else { "" },
-        if end < chars.len() { "…" } else { "" }
-    ))
+    TextMatcher::new(needle)?.snippet(text)
 }
 
 /// A stored session as an item of the interface.
@@ -227,6 +331,109 @@ mod tests {
         assert!(contains_folded("Atlas Plan", "atlas"));
         assert!(!contains_folded("Atlas", "plan"));
         assert!(!contains_folded("abc", ""));
+        assert!(!contains_folded("abc", "   \t\n"));
+    }
+
+    #[test]
+    fn text_matcher_rejects_empty_and_whitespace_queries() {
+        assert!(TextMatcher::new("").is_none());
+        assert!(TextMatcher::new("   ").is_none());
+        assert!(TextMatcher::new("\t\n ").is_none());
+        assert!(snippet("hello world", "   ").is_none());
+    }
+
+    #[test]
+    fn text_matcher_handles_ascii_and_unicode_case_folding() {
+        let ascii = TextMatcher::new("AtLaS").unwrap();
+        assert!(ascii.is_match("atlas plan"));
+        assert!(ascii.is_match("THE ATLAS"));
+        assert!(!ascii.is_match("atla"));
+
+        let accented = TextMatcher::new("été").unwrap();
+        assert!(accented.is_match("ÉTÉ dernier"));
+        assert!(accented.is_match("Un été doux"));
+        assert!(!accented.is_match("ete dernier"));
+
+        let ligature = TextMatcher::new("œ").unwrap();
+        assert!(ligature.is_match("Œuvre"));
+        assert!(ligature.is_match("cœur"));
+
+        let sharp_s = TextMatcher::new("ß").unwrap();
+        assert!(sharp_s.is_match("Straße"));
+        assert!(sharp_s.is_match("STRAẞE"));
+
+        let emoji = TextMatcher::new("café").unwrap();
+        assert!(emoji.is_match("🚀🔥 CAFÉ 🎯"));
+        let emoji_q = TextMatcher::new("🔥").unwrap();
+        assert!(emoji_q.is_match("cold 🔥 hot"));
+        assert_eq!(emoji_q.snippet("cold 🔥 hot").unwrap(), "cold 🔥 hot");
+
+        // Kelvin sign (non-ASCII) folding to ASCII 'k' stays on the UTF-8 path.
+        let k = TextMatcher::new("k").unwrap();
+        assert!(k.is_match("\u{212A}elvin"));
+        assert!(k.is_match("kelvin"));
+    }
+
+    #[test]
+    fn text_matcher_treats_regex_metacharacters_literally() {
+        let brackets = TextMatcher::new("[a+b]").unwrap();
+        assert!(brackets.is_match("sum is [A+B] here"));
+        assert!(!brackets.is_match("sum is aab here"));
+        assert!(!brackets.is_match("sum is a here"));
+
+        let parens = TextMatcher::new("(foo)").unwrap();
+        assert!(parens.is_match("call (FOO) now"));
+        assert!(!parens.is_match("call foo now"));
+
+        let wild = TextMatcher::new("a.*b?$").unwrap();
+        assert!(wild.is_match("match A.*B?$ end"));
+        assert!(!wild.is_match("match axxxb end"));
+    }
+
+    #[test]
+    fn text_matcher_snippet_collapses_whitespace_and_respects_truncation_boundaries() {
+        let target = TextMatcher::new("hit").unwrap();
+        assert_eq!(
+            target.snippet("  one\n\n  two\t  HIT   three  ").unwrap(),
+            "one two HIT three"
+        );
+
+        let exact_prefix = "a".repeat(SNIPPET_CONTEXT);
+        let exact_suffix = "b".repeat(SNIPPET_CONTEXT);
+        let exact_text = format!("{exact_prefix}HIT{exact_suffix}");
+        let exact_snippet = target.snippet(&exact_text).unwrap();
+        assert_eq!(exact_snippet, exact_text);
+        assert!(!exact_snippet.starts_with('…'));
+        assert!(!exact_snippet.ends_with('…'));
+
+        let over_prefix = "a".repeat(SNIPPET_CONTEXT + 1);
+        let over_suffix = "b".repeat(SNIPPET_CONTEXT + 1);
+        let left_only = format!("{over_prefix}HIT{exact_suffix}");
+        let s_left = target.snippet(&left_only).unwrap();
+        assert!(s_left.starts_with('…') && !s_left.ends_with('…'));
+        assert_eq!(s_left.chars().count(), 1 + SNIPPET_CONTEXT + 3 + SNIPPET_CONTEXT);
+
+        let right_only = format!("{exact_prefix}HIT{over_suffix}");
+        let s_right = target.snippet(&right_only).unwrap();
+        assert!(!s_right.starts_with('…') && s_right.ends_with('…'));
+        assert_eq!(s_right.chars().count(), SNIPPET_CONTEXT + 3 + SNIPPET_CONTEXT + 1);
+
+        let both = format!("{over_prefix}HIT{over_suffix}");
+        let s_both = target.snippet(&both).unwrap();
+        assert!(s_both.starts_with('…') && s_both.ends_with('…'));
+        assert_eq!(s_both.chars().count(), 1 + SNIPPET_CONTEXT + 3 + SNIPPET_CONTEXT + 1);
+
+        // Multi-byte characters (emojis and accented letters) crossing the window boundary.
+        let emoji_text = format!("{}HIT{}", "😀".repeat(SNIPPET_CONTEXT + 5), "é".repeat(SNIPPET_CONTEXT + 5));
+        let s_emoji = target.snippet(&emoji_text).unwrap();
+        assert!(s_emoji.starts_with('…') && s_emoji.ends_with('…'));
+        assert_eq!(s_emoji.chars().count(), 1 + SNIPPET_CONTEXT + 3 + SNIPPET_CONTEXT + 1);
+        assert!(s_emoji.contains("HIT"));
+
+        // Match right at start or end of text.
+        assert_eq!(target.snippet("HIT").unwrap(), "HIT");
+        assert!(target.snippet(&format!("HIT{over_suffix}")).unwrap().ends_with('…'));
+        assert!(target.snippet(&format!("{over_prefix}HIT")).unwrap().starts_with('…'));
     }
 
     #[test]

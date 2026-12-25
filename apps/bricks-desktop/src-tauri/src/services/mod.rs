@@ -12,7 +12,6 @@ pub mod computer_use;
 pub mod conversations;
 pub mod file_manager_icon;
 pub mod keep_awake;
-pub mod mail;
 pub mod notifications;
 pub mod paths;
 pub mod prefs;
