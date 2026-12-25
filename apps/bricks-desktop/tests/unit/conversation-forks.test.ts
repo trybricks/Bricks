@@ -23,7 +23,7 @@ vi.mock('@tauri-apps/api/opener', () => ({ revealItemInDir: vi.fn(() => Promise.
 const PROJECT: Project = {
 	id: 'proj-forks-1',
 	name: 'Forks Project',
-	path: '/work/forks',
+	folders: ['/work/forks'],
 	added_at: 1_000,
 	last_opened_at: 1_000,
 	missing: false,

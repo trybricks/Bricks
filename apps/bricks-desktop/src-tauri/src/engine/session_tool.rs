@@ -3,11 +3,9 @@
 //! [`AppState`]; [`SessionTool`] is the single agent tool exposing them.
 
 use super::live::{files_dir, load_meta};
-use super::sessions::{canonical_folder, check_session_id, item_in_folder};
+use super::sessions::check_session_id;
 use super::{AppState, error};
-use crate::contract::{
-    IpcErrorCode, IpcResult, SearchMatch, SessionItem, SessionSearchHit,
-};
+use crate::contract::{IpcErrorCode, IpcResult, SearchMatch, SessionItem, SessionSearchHit};
 use crate::services::{not_found, now_ms};
 use bricks_agent::control::SessionMeta;
 use bricks_agent::session_history_tool::{
@@ -128,9 +126,12 @@ impl AppState {
         let working_dir = if !snap.working_dir.as_os_str().is_empty() {
             snap.working_dir.clone()
         } else {
-            PathBuf::from(self.projects.get(&entry.project_id)?.path)
+            let p = self.projects.get(&entry.project_id)?;
+            PathBuf::from(p.folders.first().map(String::as_str).unwrap_or(""))
         };
         let mut meta = SessionMeta::new(&new_id, &working_dir, &snap.model, snap.reasoning.clone());
+        meta.project_id = (entry.project_id != crate::services::projects::CHATS_PROJECT_ID)
+            .then(|| entry.project_id.clone());
         meta.title = clean_title;
         meta.parent = Some(parent_id.to_string());
         meta.side_question = true;
@@ -221,21 +222,20 @@ impl AppState {
         Ok((forked, active_count))
     }
 
-    /// Moves one conversation to the folder of another project. Refused while
-    /// it works; an idle open one is closed first. Only the folder of a
-    /// project of Bricks is accepted. On failure nothing changes.
-    pub async fn move_session(&self, id: &str, folder: &str) -> IpcResult<SessionItem> {
+    /// Moves one conversation to another project (by project name, trimmed and
+    /// case-insensitive). Refused while it works; an idle open one is closed
+    /// first. On failure nothing changes.
+    pub async fn move_session(&self, id: &str, project_name: &str) -> IpcResult<SessionItem> {
         check_session_id(id)?;
-        let wanted = std::fs::canonicalize(folder)
-            .map_err(|_| rejected(format!("{folder} is not a readable folder")))?;
+        let needle = project_name.trim().to_lowercase();
         let project = self
             .projects
             .list()
             .into_iter()
-            .find(|p| !p.chats && !p.missing && Path::new(&p.path) == wanted)
+            .find(|p| !p.chats && p.name.trim().to_lowercase() == needle)
             .ok_or_else(|| {
                 rejected(format!(
-                    "{folder} is not the folder of a project of Bricks: add it as a project first"
+                    "no project named \"{project_name}\" in Bricks: create it first"
                 ))
             })?;
         let _gate = self.lifecycle.lock().await;
@@ -251,7 +251,8 @@ impl AppState {
             }
             self.retire(&entry).await;
         }
-        meta.working_dir = PathBuf::from(&project.path);
+        meta.project_id = Some(project.id.clone());
+        meta.working_dir = PathBuf::from(project.folders.first().map(String::as_str).unwrap_or(""));
         meta.touch();
         meta.save(&files_dir(self.sessions_dir(), id))
             .map_err(|e| error(IpcErrorCode::Io, e))?;
@@ -278,10 +279,7 @@ impl AppState {
             } else {
                 "open"
             };
-            let waiting = waiting_label(
-                snap.pending_approvals.len(),
-                snap.pending_questions.len(),
-            );
+            let waiting = waiting_label(snap.pending_approvals.len(), snap.pending_questions.len());
             return Ok((snap.title, state, waiting, messages));
         }
         let meta = load_meta(self.sessions_dir(), id)
@@ -317,6 +315,9 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
         let entry = entry?;
         let (src, dst) = (entry.path(), to.join(entry.file_name()));
         if entry.file_type()?.is_dir() {
+            if entry.file_name() == "checkpoints" {
+                continue;
+            }
             copy_dir(&src, &dst)?;
         } else if entry.file_name() != "session.json" {
             std::fs::copy(&src, &dst)?;
@@ -355,11 +356,22 @@ impl SessionTool {
         let result = match parsed.action {
             SessionAction::List => {
                 let limit = parsed.limit.unwrap_or(DEFAULT_LIST_LIMIT);
+                let project_filter = parsed.project.as_deref().map(|p| p.trim().to_lowercase());
                 match state.sessions_all().await {
                     Ok(mut items) => {
-                        if let Some(ref folder) = parsed.folder {
-                            let target = canonical_folder(folder.trim());
-                            items.retain(|i| item_in_folder(i, &target));
+                        if let Some(ref target) = project_filter {
+                            let projects_by_id: std::collections::HashMap<String, String> = state
+                                .projects
+                                .list()
+                                .into_iter()
+                                .map(|p| (p.id, p.name.trim().to_lowercase()))
+                                .collect();
+                            items.retain(|i| {
+                                i.project_id
+                                    .as_deref()
+                                    .and_then(|pid| projects_by_id.get(pid))
+                                    .is_some_and(|name| name == target)
+                            });
                         }
                         if let Some(filter) = parsed.state {
                             items.retain(|i| matches_state(i, filter));
@@ -375,7 +387,7 @@ impl SessionTool {
                 state
                     .sessions_search_filtered(
                         None,
-                        parsed.folder.as_deref().map(str::trim),
+                        parsed.project.as_deref().map(str::trim),
                         parsed.state,
                         query,
                         limit,
@@ -393,13 +405,8 @@ impl SessionTool {
                     .clamp(MIN_MAX_TOKENS, MAX_MAX_TOKENS);
                 match state.read_session_data(id).await {
                     Ok((title, conv_state, waiting, messages)) => {
-                        let entries = build_entries(
-                            &messages,
-                            "msg",
-                            0,
-                            parsed.role,
-                            include_tool_results,
-                        );
+                        let entries =
+                            build_entries(&messages, "msg", 0, parsed.role, include_tool_results);
                         let body = if let Some(ref q) = parsed.query {
                             match Matcher::build(q, false, false) {
                                 Ok(matcher) => format_search_results(
@@ -453,19 +460,21 @@ impl SessionTool {
             }
             SessionAction::Move => {
                 let id = parsed.id.as_deref().unwrap_or("").trim();
-                let folder = parsed.folder.as_deref().unwrap_or("").trim();
+                let project = parsed.project.as_deref().unwrap_or("").trim();
                 if id == me {
                     Err("a conversation cannot move itself while it works".into())
                 } else {
                     state
-                        .move_session(id, folder)
+                        .move_session(id, project)
                         .await
                         .map(|item| {
-                            format!(
-                                "\"{}\" now works in {}.",
-                                item.title,
-                                item.working_dir.unwrap_or_default()
-                            )
+                            let label = item
+                                .project_id
+                                .as_deref()
+                                .and_then(|pid| state.projects.get(pid).ok())
+                                .map(|p| p.name)
+                                .unwrap_or_else(|| "No project".into());
+                            format!("\"{}\" moved to project \"{label}\".", item.title)
                         })
                         .map_err(|e| e.message)
                 }
@@ -513,9 +522,9 @@ impl bricks_agent::ToolLender for Lenders {
 }
 
 const DESCRIPTION: &str = "Work with other Bricks conversations when the user asks for it. \
-Actions: `list` (optional `folder`, `state`, `limit`), `search` (`query`, optional `folder`, \
+Actions: `list` (optional `project`, `state`, `limit`), `search` (`query`, optional `project`, \
 `state`, `limit`), `read` (`id`, optional `offset`, `limit`, `tail`, `query`, `role`, \
-`include_tool_results`, `max_tokens`), `fork` (`id`), `move` (`id`, `folder`: refused while \
+`include_tool_results`, `max_tokens`), `fork` (`id`), `move` (`id`, `project`: refused while \
 working), `rename` (`id`, `title`). When referencing a conversation in your reply, you can \
 link it as `[Title](session://<id>)`. Use Agent for sub-agents, not this tool.";
 
@@ -536,7 +545,7 @@ struct SessionInput {
     action: SessionAction,
     id: Option<String>,
     query: Option<String>,
-    folder: Option<String>,
+    project: Option<String>,
     state: Option<SessionStateFilter>,
     title: Option<String>,
     offset: Option<usize>,
@@ -603,7 +612,7 @@ fn validate_action_fields(input: &SessionInput) -> Result<(), String> {
                     ("max_tokens", input.max_tokens.is_some()),
                 ],
             )?;
-            check_optional_non_empty("folder", input.folder.as_deref())?;
+            check_optional_non_empty("project", input.project.as_deref())?;
             check_limit(input.limit)
         }
         SessionAction::Search => {
@@ -620,14 +629,14 @@ fn validate_action_fields(input: &SessionInput) -> Result<(), String> {
                 ],
             )?;
             require_non_empty("query", input.query.as_deref())?;
-            check_optional_non_empty("folder", input.folder.as_deref())?;
+            check_optional_non_empty("project", input.project.as_deref())?;
             check_limit(input.limit)
         }
         SessionAction::Read => {
             reject_fields(
                 "read",
                 &[
-                    ("folder", input.folder.is_some()),
+                    ("project", input.project.is_some()),
                     ("state", input.state.is_some()),
                     ("title", input.title.is_some()),
                 ],
@@ -647,7 +656,7 @@ fn validate_action_fields(input: &SessionInput) -> Result<(), String> {
                 "fork",
                 &[
                     ("query", input.query.is_some()),
-                    ("folder", input.folder.is_some()),
+                    ("project", input.project.is_some()),
                     ("state", input.state.is_some()),
                     ("title", input.title.is_some()),
                     ("offset", input.offset.is_some()),
@@ -676,14 +685,14 @@ fn validate_action_fields(input: &SessionInput) -> Result<(), String> {
                 ],
             )?;
             require_non_empty("id", input.id.as_deref())?;
-            require_non_empty("folder", input.folder.as_deref())
+            require_non_empty("project", input.project.as_deref())
         }
         SessionAction::Rename => {
             reject_fields(
                 "rename",
                 &[
                     ("query", input.query.is_some()),
-                    ("folder", input.folder.is_some()),
+                    ("project", input.project.is_some()),
                     ("state", input.state.is_some()),
                     ("offset", input.offset.is_some()),
                     ("limit", input.limit.is_some()),
@@ -743,10 +752,10 @@ impl Tool for SessionTool {
                     "minLength": 1,
                     "description": "Search text (search) or keyword filter within a conversation (read)"
                 },
-                "folder": {
+                "project": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "Project folder path (filter for list/search, destination for move)"
+                    "description": "Project name (filter for list/search, destination for move)"
                 },
                 "state": {
                     "type": "string",
@@ -879,7 +888,13 @@ fn format_session_line(state: &AppState, item: &SessionItem, me: &str, now: i64)
     )
 }
 
-fn format_list(state: &AppState, items: &[SessionItem], me: &str, limit: usize, now: i64) -> String {
+fn format_list(
+    state: &AppState,
+    items: &[SessionItem],
+    me: &str,
+    limit: usize,
+    now: i64,
+) -> String {
     if items.is_empty() {
         return "No conversation.".into();
     }
@@ -921,7 +936,9 @@ mod tests {
     use crate::engine::live::{OpenSession, ingest, spawn_consumer};
     use bricks_agent::BricksConfig;
     use bricks_agent::control::scripted::{Reply, Script, ScriptedCatalog};
-    use bricks_agent::control::{Command, Controller, EngineConfig, OpenOptions, Prompt, SessionChoice};
+    use bricks_agent::control::{
+        Command, Controller, EngineConfig, OpenOptions, Prompt, SessionChoice,
+    };
     use bricks_types::{ContentBlock, Message, ToolResultContent};
 
     fn test_ctx(session_id: &str) -> ToolContext {
@@ -937,7 +954,11 @@ mod tests {
 
     fn state_with_project(home: &Path, wd: &Path) -> (AppState, String) {
         let state = AppState::assemble(home.to_path_buf(), Err("no registry in test".into()));
-        let id = state.projects.add(wd.to_str().unwrap()).unwrap().id;
+        let id = state
+            .projects
+            .create(None, &[wd.to_str().unwrap().to_string()])
+            .unwrap()
+            .id;
         (state, id)
     }
 
@@ -954,6 +975,8 @@ mod tests {
             state.sessions_dir().to_path_buf(),
         );
         cfg.interactive = false;
+        cfg.project_id = (project_id != crate::services::projects::CHATS_PROJECT_ID)
+            .then(|| project_id.to_string());
         let (controller, mut stream) = Controller::open(
             cfg,
             OpenOptions {
@@ -1047,7 +1070,11 @@ mod tests {
 
         for input in cases {
             let res = tool.execute_with_state(&state, input.clone(), &ctx).await;
-            assert!(res.is_error, "expected error for {input}, got: {}", res.content);
+            assert!(
+                res.is_error,
+                "expected error for {input}, got: {}",
+                res.content
+            );
         }
     }
 
@@ -1059,7 +1086,11 @@ mod tests {
         let w1 = std::fs::canonicalize(d1.path()).unwrap();
         let w2 = std::fs::canonicalize(d2.path()).unwrap();
         let (state, p1) = state_with_project(home.path(), &w1);
-        let p2 = state.projects.add(w2.to_str().unwrap()).unwrap().id;
+        let p2 = state
+            .projects
+            .create(None, &[w2.to_str().unwrap().to_string()])
+            .unwrap()
+            .id;
 
         let e1 = open_scripted(&state, &p1, &w1, Script::new(vec![Reply::text("one")])).await;
         let id1 = e1.session_id.clone();
@@ -1100,19 +1131,20 @@ mod tests {
             .await;
         assert!(!open_only.is_error, "{}", open_only.content);
         assert!(open_only.content.contains(&id2), "{}", open_only.content);
-        assert!(open_only.content.contains("(this one)"), "{}", open_only.content);
+        assert!(
+            open_only.content.contains("(this one)"),
+            "{}",
+            open_only.content
+        );
         assert!(!open_only.content.contains(&id1), "{}", open_only.content);
 
-        let by_folder = tool
-            .execute_with_state(
-                &state,
-                json!({"action": "list", "folder": w1.to_str().unwrap()}),
-                &ctx,
-            )
+        let p1_name = state.projects.get(&p1).unwrap().name;
+        let by_project = tool
+            .execute_with_state(&state, json!({"action": "list", "project": p1_name}), &ctx)
             .await;
-        assert!(!by_folder.is_error, "{}", by_folder.content);
-        assert!(by_folder.content.contains(&id1), "{}", by_folder.content);
-        assert!(!by_folder.content.contains(&id2), "{}", by_folder.content);
+        assert!(!by_project.is_error, "{}", by_project.content);
+        assert!(by_project.content.contains(&id1), "{}", by_project.content);
+        assert!(!by_project.content.contains(&id2), "{}", by_project.content);
 
         assert_eq!(waiting_label(1, 0), "waiting_approval");
         assert_eq!(waiting_label(0, 2), "waiting_question");
@@ -1145,38 +1177,71 @@ mod tests {
         open.controller.wait_idle().await;
 
         let hit_open = tool
-            .execute_with_state(&state, json!({"action": "search", "query": "zebra-open"}), &ctx)
+            .execute_with_state(
+                &state,
+                json!({"action": "search", "query": "zebra-open"}),
+                &ctx,
+            )
             .await;
         assert!(!hit_open.is_error, "{}", hit_open.content);
         assert!(hit_open.content.contains(&open_id), "{}", hit_open.content);
-        assert!(hit_open.content.contains("[matched: message]"), "{}", hit_open.content);
-        assert!(hit_open.content.contains("snippet:"), "{}", hit_open.content);
-        assert!(hit_open.content.contains("zebra-open"), "{}", hit_open.content);
+        assert!(
+            hit_open.content.contains("[matched: message]"),
+            "{}",
+            hit_open.content
+        );
+        assert!(
+            hit_open.content.contains("snippet:"),
+            "{}",
+            hit_open.content
+        );
+        assert!(
+            hit_open.content.contains("zebra-open"),
+            "{}",
+            hit_open.content
+        );
 
         // Close it so subsequent searches go through the (id, mtime, len) cache.
         state.close_session(&open_id, false).await.unwrap();
         let hit_cached = tool
-            .execute_with_state(&state, json!({"action": "search", "query": "zebra-open"}), &ctx)
+            .execute_with_state(
+                &state,
+                json!({"action": "search", "query": "zebra-open"}),
+                &ctx,
+            )
             .await;
-        assert!(hit_cached.content.contains("zebra-open"), "{}", hit_cached.content);
+        assert!(
+            hit_cached.content.contains("zebra-open"),
+            "{}",
+            hit_cached.content
+        );
         assert!(state.search_cache.lock().contains_key(&open_id));
 
         // Overwrite the stored transcript with new content (different length).
         let store = JsonlMemory::new(state.sessions_dir());
         store
-            .store(
-                &open_id,
-                &[Message::user("Updated content with mango-new")],
-            )
+            .store(&open_id, &[Message::user("Updated content with mango-new")])
             .await
             .unwrap();
 
         let hit_stale = tool
-            .execute_with_state(&state, json!({"action": "search", "query": "zebra-open"}), &ctx)
+            .execute_with_state(
+                &state,
+                json!({"action": "search", "query": "zebra-open"}),
+                &ctx,
+            )
             .await;
-        assert!(hit_stale.content.contains("No matching"), "{}", hit_stale.content);
+        assert!(
+            hit_stale.content.contains("No matching"),
+            "{}",
+            hit_stale.content
+        );
         let hit_new = tool
-            .execute_with_state(&state, json!({"action": "search", "query": "mango-new"}), &ctx)
+            .execute_with_state(
+                &state,
+                json!({"action": "search", "query": "mango-new"}),
+                &ctx,
+            )
             .await;
         assert!(hit_new.content.contains(&open_id), "{}", hit_new.content);
         assert!(hit_new.content.contains("mango-new"), "{}", hit_new.content);
@@ -1222,8 +1287,16 @@ mod tests {
             .execute_with_state(&state, json!({"action": "read", "id": id}), &ctx)
             .await;
         assert!(!default_read.is_error, "{}", default_read.content);
-        assert!(default_read.content.contains("Conversation \"Read test\""), "{}", default_read.content);
-        assert!(default_read.content.contains("state: closed"), "{}", default_read.content);
+        assert!(
+            default_read.content.contains("Conversation \"Read test\""),
+            "{}",
+            default_read.content
+        );
+        assert!(
+            default_read.content.contains("state: closed"),
+            "{}",
+            default_read.content
+        );
         assert!(!default_read.content.contains("SECRET_TOOL_OUTPUT_MARKER"));
         assert!(default_read.content.contains("[omitted]"));
 
@@ -1239,7 +1312,11 @@ mod tests {
 
         // tail: true returns last messages chronologically.
         let tail = tool
-            .execute_with_state(&state, json!({"action": "read", "id": id, "tail": true, "limit": 2}), &ctx)
+            .execute_with_state(
+                &state,
+                json!({"action": "read", "id": id, "tail": true, "limit": 2}),
+                &ctx,
+            )
             .await;
         let beta_pos = tail.content.find("beta answer").unwrap();
         let final_pos = tail.content.find("final prompt").unwrap();
@@ -1248,28 +1325,48 @@ mod tests {
 
         // offset + limit
         let page = tool
-            .execute_with_state(&state, json!({"action": "read", "id": id, "offset": 1, "limit": 1}), &ctx)
+            .execute_with_state(
+                &state,
+                json!({"action": "read", "id": id, "offset": 1, "limit": 1}),
+                &ctx,
+            )
             .await;
         assert!(page.content.contains("alpha answer"), "{}", page.content);
         assert!(!page.content.contains("alpha prompt"));
 
         // query search inside conversation
         let q = tool
-            .execute_with_state(&state, json!({"action": "read", "id": id, "query": "keyword"}), &ctx)
+            .execute_with_state(
+                &state,
+                json!({"action": "read", "id": id, "query": "keyword"}),
+                &ctx,
+            )
             .await;
-        assert!(q.content.contains("beta answer with keyword"), "{}", q.content);
+        assert!(
+            q.content.contains("beta answer with keyword"),
+            "{}",
+            q.content
+        );
         assert!(!q.content.contains("alpha prompt"));
 
         // role filter
         let assistant_only = tool
-            .execute_with_state(&state, json!({"action": "read", "id": id, "role": "assistant"}), &ctx)
+            .execute_with_state(
+                &state,
+                json!({"action": "read", "id": id, "role": "assistant"}),
+                &ctx,
+            )
             .await;
         assert!(assistant_only.content.contains("alpha answer"));
         assert!(!assistant_only.content.contains("final prompt"));
 
         // max_tokens limits output
         let tiny = tool
-            .execute_with_state(&state, json!({"action": "read", "id": id, "max_tokens": 100}), &ctx)
+            .execute_with_state(
+                &state,
+                json!({"action": "read", "id": id, "max_tokens": 100}),
+                &ctx,
+            )
             .await;
         assert!(!tiny.is_error, "{}", tiny.content);
         assert!(tiny.content.len() < default_read.content.len());
@@ -1283,7 +1380,11 @@ mod tests {
         let w1 = std::fs::canonicalize(d1.path()).unwrap();
         let w2 = std::fs::canonicalize(d2.path()).unwrap();
         let (state, p1) = state_with_project(home.path(), &w1);
-        let _p2 = state.projects.add(w2.to_str().unwrap()).unwrap().id;
+        let _p2 = state
+            .projects
+            .create(None, &[w2.to_str().unwrap().to_string()])
+            .unwrap()
+            .id;
 
         let entry = open_scripted(&state, &p1, &w1, Script::new(vec![Reply::text("ok")])).await;
         let id = entry.session_id.clone();
@@ -1329,23 +1430,28 @@ mod tests {
             .execute_with_state(&state, json!({"action": "fork", "id": id}), &other_ctx)
             .await;
         assert!(!fork.is_error, "{}", fork.content);
-        assert!(fork.content.contains("Renamed Closed (fork)"), "{}", fork.content);
+        assert!(
+            fork.content.contains("Renamed Closed (fork)"),
+            "{}",
+            fork.content
+        );
 
+        let p2_name = state.projects.get(&_p2).unwrap().name;
         // Refuse moving self.
         let self_move = tool
             .execute_with_state(
                 &state,
-                json!({"action": "move", "id": id, "folder": w2.to_str().unwrap()}),
+                json!({"action": "move", "id": id, "project": p2_name}),
                 &test_ctx(&id),
             )
             .await;
         assert!(self_move.is_error);
 
-        // Move to second project.
+        // Move to second project by name.
         let moved = tool
             .execute_with_state(
                 &state,
-                json!({"action": "move", "id": id, "folder": w2.to_str().unwrap()}),
+                json!({"action": "move", "id": id, "project": p2_name}),
                 &other_ctx,
             )
             .await;
@@ -1353,6 +1459,7 @@ mod tests {
         let moved_meta = SessionMeta::load(&files_dir(state.sessions_dir(), &id))
             .unwrap()
             .unwrap();
+        assert_eq!(moved_meta.project_id.as_deref(), Some(_p2.as_str()));
         assert_eq!(moved_meta.working_dir, w2);
     }
 }

@@ -48,11 +48,13 @@ impl MemoryResolver for DesktopMemory {
             .get(&self.project_id)
             .ok()
             .filter(|p| !p.chats);
-        self.service.for_run_in_project(
-            project
-                .as_ref()
-                .map(|p| (p.id.as_str(), p.name.as_str(), Some(Path::new(&p.path)))),
-        )
+        self.service.for_run_in_project(project.as_ref().map(|p| {
+            (
+                p.id.as_str(),
+                p.name.as_str(),
+                p.folders.first().map(Path::new),
+            )
+        }))
     }
 }
 
@@ -198,7 +200,7 @@ mod tests {
         let state = AppState::assemble(home.to_path_buf(), Err("no registry in test".into()));
         let project = state
             .projects
-            .add(project_dir.to_str().unwrap())
+            .create(None, &[project_dir.to_str().unwrap().to_string()])
             .expect("add project");
         (state, project.id)
     }

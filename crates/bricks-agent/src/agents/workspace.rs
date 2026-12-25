@@ -1143,6 +1143,18 @@ impl WorkspaceManager {
         verify_cmd: Option<&str>,
         dry_run: bool,
     ) -> Result<ApplyResult, WsError> {
+        self.apply_with_checkpoints(agent_id, main_dir, verify_cmd, dry_run, None)
+            .await
+    }
+
+    pub async fn apply_with_checkpoints(
+        &self,
+        agent_id: &str,
+        main_dir: &Path,
+        verify_cmd: Option<&str>,
+        dry_run: bool,
+        checkpoints: Option<&bricks_tools::checkpoint::FileCheckpoints>,
+    ) -> Result<ApplyResult, WsError> {
         let wt = self
             .worktree(agent_id)
             .ok_or_else(|| WsError::InheritWorkspace(agent_id.into()))?;
@@ -1375,12 +1387,34 @@ impl WorkspaceManager {
                     detail,
                 });
             }
+            let staged_checkpoints = if let Some(cp) = checkpoints {
+                let mut paths = Vec::new();
+                for f in &delta_files {
+                    paths.push(main_top.join(&f.path));
+                    if let Some(ref from) = f.from {
+                        paths.push(main_top.join(from));
+                    }
+                }
+                let locks = bricks_tools::file_lock::lock_paths(&paths).await;
+                let mut staged = Vec::with_capacity(paths.len());
+                for p in &paths {
+                    staged.push(cp.stage_before_file(p));
+                }
+                Some((locks, staged))
+            } else {
+                None
+            };
             git(
                 &main_top,
                 &["apply", "--binary", "--whitespace=nowarn", &dp_s],
                 &[],
             )
             .await?;
+            if let (Some(cp), Some((_locks, staged))) = (checkpoints, staged_checkpoints) {
+                for pending in staged {
+                    cp.commit_from_disk(pending);
+                }
+            }
         }
 
         // Step 6: Advance the private git ref to the applied worktree tree

@@ -145,6 +145,27 @@ impl ChangeJournal {
         })
     }
 
+    /// Removes a project's change journal (`<id>.jsonl` and `<id>/`) and
+    /// clears its in-memory dedupe key cache.
+    pub fn delete(&self, project_id: &str) -> IpcResult<()> {
+        check_id(project_id)?;
+        let mut keys = self.keys.lock();
+        let jsonl = self.journal_path(project_id);
+        match std::fs::remove_file(&jsonl) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(io_error(&tr!(msg::CHANGE_LOG), e)),
+        }
+        let patches_dir = self.dir.join(project_id);
+        match std::fs::remove_dir_all(&patches_dir) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(io_error(&tr!(msg::CHANGE_LOG_PATCHES), e)),
+        }
+        keys.remove(project_id);
+        Ok(())
+    }
+
     fn journal_path(&self, project_id: &str) -> PathBuf {
         self.dir.join(format!("{project_id}.jsonl"))
     }

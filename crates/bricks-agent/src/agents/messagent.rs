@@ -700,6 +700,8 @@ mod tests {
         }
 
         async fn wake_from_inbox(&self, _name: &str) {}
+
+        async fn wake_for_jobs(&self, _name: &str) {}
     }
 
     fn info_of(name: &str) -> SpawnInfo {

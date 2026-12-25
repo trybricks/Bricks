@@ -120,7 +120,7 @@ Events (`type`):
 | `model_changed` | `model, reasoning?, effective_reasoning?, applies` | `next_turn` during a run, `next_run` otherwise |
 | `reasoning_changed` | `model, requested?, previous?, previous_label?, effective?, effective_label?, applies` | answer to `set_reasoning`: the effective profile before and after (ids and configured labels); `requested` absent = the model's default |
 | `context_cleared` | `messages_removed` | |
-| `history_revised` | `user_index, messages_removed` | answer to `revise`: the active context was cut before the user message at `user_index` (its index among the user-role messages); the new run's `run_started` follows. The removed context is kept as a snapshot and in the raw history |
+| `history_revised` | `user_index, messages_removed, files_restored?, files_kept?` | answer to `revise`: the active context was cut before the user message at `user_index` (its index among the user-role messages); the new run's `run_started` follows. The removed context is kept as a snapshot and in the raw history. When `restore_files_from` was set, `files_restored` lists restored files and `files_kept` lists files left as-is (omitted when empty) |
 | `session_saved` | | |
 | `title_changed` | `title` | the model named the session from its first prompt (the first title is that prompt, shortened); only when the frontend enables generated titles, and never over a rename |
 | `plan_updated` | `plan{version, revision, todos[{content, status}], updated_at}` | the conversation's plan (TodoWrite) was saved: the complete state, whose `revision` orders it against the session state and other updates; `status`: `pending`, `in_progress`, `completed`, `skipped`, `failed`; the envelope's `run_id` is the run whose tool call made the update, and the event comes before that call's `tool_finished`; never sent for a refused update |
@@ -171,7 +171,7 @@ The state a frontend reads on demand (`Controller::snapshot`) has a `plan` field
 
 ```json
 {"type":"submit","prompt":{"blocks":[{"kind":"text","text":"…"},{"kind":"file","path":"src/a b.rs"}]}}
-{"type":"revise","user_index":1,"original":"Fix the parser","prompt":{"blocks":[{"kind":"text","text":"Fix the lexer"}]}}
+{"type":"revise","user_index":1,"original":"Fix the parser","prompt":{"blocks":[{"kind":"text","text":"Fix the lexer"}]},"restore_files_from":"run_…"}
 {"type":"cancel"}
 {"type":"set_model","model":"p/m","reasoning":"deep"}
 {"type":"set_reasoning","profile":"medium"}
@@ -218,18 +218,24 @@ Rules during a run:
 * `submit`, `resume`, `compact` and `clear_context` are refused
   (`command_rejected`). A second prompt never starts silently in
   parallel.
-* `revise {user_index, original, prompt}` replaces a past user message and
-  runs again from it. `user_index` is the message's index among the
-  user-role messages of the active history; `original` is its text, as the
-  person saw it (compared trimmed). The active context is cut before that
+* `revise {user_index, original, prompt, restore_files_from?}` replaces a past
+  user message and runs again from it. `user_index` is the message's index
+  among the user-role messages of the active history; `original` is its text,
+  as the person saw it (compared trimmed). The active context is cut before that
   message: the context as it was is kept as a snapshot, and stays in the
-  raw history. Then `history_revised` is sent and the run follows as for a
-  `submit`. A skill activated only in the removed part is dropped from the
-  session's ledger (a sub-agent profile's skills stay).
+  raw history. When `restore_files_from` is set to a `run_id`, Bricks restores
+  every file it changed starting at that run from `<session>.files/checkpoints/`
+  before the replacement run begins (files modified outside Bricks, over 20 MB,
+  or with an incomplete chain are left untouched and reported in `files_kept`).
+  Then `history_revised` is sent and the run follows as for a `submit`. A skill
+  activated only in the removed part is dropped from the session's ledger (a
+  sub-agent profile's skills stay).
   Refused (`command_rejected`, nothing changed) while anything runs; when
   that message is not in the active history with that text (the history
   changed, or the message was compacted or cleared away, or it is a tool
-  result); and for the reasons of `submit`.
+  result); when `restore_files_from` is set while sub-agents or ephemeral
+  background commands are running, when checkpoints are unavailable, or when
+  that run is not recorded in checkpoints; and for the reasons of `submit`.
 * `list_agent_profiles`, `reload_agent_profiles`, `agent_control`, and the six
   agent commands are accepted at any time; a reload does not change a running
   sub-agent. `cancel` stops `main` only and never stops sub-agents or
@@ -406,8 +412,8 @@ The interactive interface is the desktop application, `apps/bricks-desktop` (CTa
 * **Memory view.** `/memory` opens the direct `MEMORY.md` Markdown editor for the `Project` or `Global` scope (see `docs/memory.md`).
 * **Context breakdown.** `/context` shows how the context window is used (see below).
 * **Search.** The magnifier in the sidebar searches the titles and messages of every project. It is not the `/search` command, which searches the text of the workspace.
-* **Editing a sent message.** You can edit a message you sent and run again from it (not for typed commands such as `/skill ...`, and not while a run works). This sends a `revise` command. The replaced run records are moved to `.revised.jsonl` files, not deleted.
-* **Projects with a missing folder.** The project stays in the list with a red icon. Opening it asks you to choose the new folder, and its conversations follow. The move is refused while one of its conversations runs, and when the folder belongs to another project.
+* **Editing a sent message.** You can edit a message you sent and run again from it (not for typed commands such as `/skill ...`, and not while a run works). This sends a `revise` command. When Bricks changed files from that run onward, it can restore them via `restore_files_from` using per-session checkpoints (leaving files untouched if modified outside Bricks, over 20 MB, or unrecoverable). The replaced run records are moved to `.revised.jsonl` files, not deleted.
+* **Projects.** Each project has a unique name (trimmed, case-insensitive) and one or more canonical folders; the first folder is the main folder (working directory, Git, terminal), and additional readable folders are listed under `<additional_directories>` in the system prompt so the model uses absolute paths for them. Two projects may share a folder. Deleting a project deletes its conversations and change journal while leaving user folders and files untouched (project memory stays in Settings for manual removal); it is refused while any conversation of the project is running. If a project's main folder is missing, it stays in the list with a red icon; relocating it moves only the main folder, keeps its additional folders, and its conversations follow (refused while one of its conversations runs).
 
 ### Commands
 
@@ -475,8 +481,9 @@ commands: processes, background tasks and shell variables of the old one are
 not restored.
 
 Deleting a session (`Memory::delete`) removes its history, raw history,
-snapshots, saved tool outputs, `session.json` (its settings) and its files
-folder, which holds the plan (`plan.json`).
+snapshots, saved tool outputs, `session.json` (its settings, including
+`project_id`) and its files folder, which holds the plan (`plan.json`) and
+file checkpoints (`checkpoints/`).
 
 ## Long-term memory
 

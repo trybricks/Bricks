@@ -162,6 +162,10 @@ pub trait AgentWaker: Send + Sync {
     /// Drain pending inbox messages for `name` (e.g. arrived right during turn
     /// teardown) and start a follow-up turn.
     async fn wake_from_inbox(&self, name: &str);
+
+    /// Wake `name` when one of its background jobs finished while it was `idle`
+    /// after a completed turn.
+    async fn wake_for_jobs(&self, name: &str);
 }
 
 // ─── Instances ───────────────────────────────────────────────────────────────
@@ -934,6 +938,36 @@ impl AgentRuntime {
         })
     }
 
+    /// Claim waking `id` for finished background jobs awaiting delivery.
+    /// Matches `main`'s policy: only wakes when `idle` after a `Completed`
+    /// turn so a stopped or failed sub-agent stays paused until prompted.
+    pub(crate) fn claim_wake_for_jobs(&self, id: &str) -> Option<WakeClaim> {
+        let recs = self.records.lock();
+        let _live = self.live.lock();
+        let mut mail = self.mail.lock();
+        let r = recs.iter().find(|r| r.info.agent_id == id)?;
+        if r.state != InstanceState::Idle || r.last_outcome != Some(LastOutcome::Completed) {
+            return None;
+        }
+        if mail.waking.contains(id) {
+            return None;
+        }
+        let has_jobs = self
+            .jobs
+            .lock()
+            .as_ref()
+            .is_some_and(|j| j.0.has_unnotified_finished(id));
+        if !has_jobs {
+            return None;
+        }
+        mail.waking.insert(id.to_string());
+        Some(WakeClaim {
+            id: id.to_string(),
+            claimed_seq: None,
+            armed: true,
+        })
+    }
+
     /// Release a failed wake claim, removing only the message pushed by that
     /// claim so other queued messages are not silently discarded.
     pub(crate) fn abort_wake(&self, claim: &mut WakeClaim) {
@@ -981,7 +1015,13 @@ impl AgentRuntime {
                 return Err(DeliveryError::AlreadyRunning);
             }
             let entries = mail.agent_inbox.remove(&claim.id).unwrap_or_default();
-            let reports_to_main = entries.iter().any(|e| e.origin.reports_to_main());
+            // A message-less wake is triggered by finished background jobs of
+            // this sub-agent; report its result back to `main` like any task turn.
+            let reports_to_main = if entries.is_empty() {
+                true
+            } else {
+                entries.iter().any(|e| e.origin.reports_to_main())
+            };
             let messages = entries.into_iter().map(|e| e.message).collect();
             let now = now_ms();
             r.execution += 1;
@@ -1119,7 +1159,15 @@ impl AgentRuntime {
                 r.state = InstanceState::Idle;
                 r.last_outcome = Some(final_outcome);
                 r.reason = final_reason.clone();
-                let more = !stop_req && mail.agent_inbox.get(id).is_some_and(|q| !q.is_empty());
+                let has_finished_jobs = !stop_req
+                    && final_outcome == LastOutcome::Completed
+                    && self
+                        .jobs
+                        .lock()
+                        .as_ref()
+                        .is_some_and(|j| j.0.has_unnotified_finished(id));
+                let more = (!stop_req && mail.agent_inbox.get(id).is_some_and(|q| !q.is_empty()))
+                    || has_finished_jobs;
                 if reports {
                     self.pending_reports.fetch_add(1, Ordering::SeqCst);
                 }
@@ -1932,5 +1980,84 @@ mod tests {
         );
         assert!(!l.get("i1").unwrap().cancel.is_cancelled());
         assert!(!l.get("k1").unwrap().cancel.is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn claim_wake_for_jobs_wakes_only_completed_idle_subagent_with_finished_job() {
+        let rt = runtime(None);
+        let jobs = bricks_tools::jobs::JobRegistry::new(Default::default(), None);
+        rt.set_jobs(bricks_tools::jobs::JobsHandle(jobs.clone()));
+
+        rt.register(info_of("a1"), CancellationToken::new(), TurnOrigin::Main);
+        rt.set_state_for_test(
+            "a1",
+            InstanceState::Idle,
+            Some(LastOutcome::Completed),
+            None,
+        );
+        rt.register(info_of("a2"), CancellationToken::new(), TurnOrigin::Main);
+        rt.set_state_for_test(
+            "a2",
+            InstanceState::Idle,
+            Some(LastOutcome::Interrupted),
+            Some("stopped".into()),
+        );
+
+        // No finished jobs yet.
+        assert!(rt.claim_wake_for_jobs("a1").is_none());
+
+        // Launch a short ephemeral job owned by a1 and a2 and wait for exit.
+        let tmp = tempfile::tempdir().unwrap();
+        let bash_bin = std::path::Path::new("/bin/bash");
+        for agent_id in ["a1", "a2"] {
+            let slot = jobs.reserve().unwrap();
+            let task = bricks_tools::shell::background::Task::start(
+                bricks_tools::shell::background::TaskSpec {
+                    id: format!("t_{agent_id}"),
+                    command: "echo done",
+                    description: Some("echo"),
+                    cwd: tmp.path(),
+                    notes: &[],
+                    env: &[],
+                    stdin: None,
+                    ready_pattern: None,
+                    dir: tmp.path().join(agent_id),
+                    bash: bash_bin,
+                    limits: Default::default(),
+                    pipeline_capture: false,
+                    ordinary: None,
+                },
+            )
+            .await
+            .unwrap();
+            let owner = bricks_tools::jobs::JobOwner {
+                agent_id: agent_id.into(),
+                root_run_id: "run_1".into(),
+                workspace: tmp.path().to_path_buf(),
+            };
+            jobs.register(slot, owner, task, tmp.path(), false);
+        }
+        for _ in 0..100 {
+            if jobs.has_unnotified_finished("a1") && jobs.has_unnotified_finished("a2") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(jobs.has_unnotified_finished("a1"));
+        assert!(jobs.has_unnotified_finished("a2"));
+
+        // Stopped/interrupted sub-agent must NOT auto-wake.
+        assert!(rt.claim_wake_for_jobs("a2").is_none());
+
+        // Completed idle sub-agent wakes once and reports back to main.
+        let mut claim = rt.claim_wake_for_jobs("a1").expect("should wake a1");
+        assert!(
+            rt.claim_wake_for_jobs("a1").is_none(),
+            "coalesced while waking"
+        );
+        let start = rt.commit_wake(&mut claim).unwrap();
+        assert_eq!(start.execution, 2);
+        assert!(start.messages.is_empty());
+        assert!(start.reports_to_main);
     }
 }

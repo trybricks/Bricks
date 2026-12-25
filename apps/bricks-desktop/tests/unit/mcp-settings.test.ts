@@ -50,7 +50,7 @@ function view(servers: McpServerItem[], project: string | null = null, errors: s
 const PROJECT: Project = {
 	id: 'p-demo',
 	name: 'Demo',
-	path: '/work/demo',
+	folders: ['/work/demo'],
 	added_at: 0,
 	last_opened_at: 0,
 	missing: false,
@@ -149,7 +149,7 @@ describe('the servers a project declares', () => {
 
 	it('waits for « Autoriser » or « Refuser », and runs nothing before the person decides', async () => {
 		const pending = server({ name: 'repo', source: 'project', target: 'node server.js', decision: 'pending', active: false });
-		await open(view([pending], PROJECT.path));
+		await open(view([pending], PROJECT.folders[0]));
 
 		const row = target.querySelector<HTMLElement>('[data-testid="mcp-server-repo"]');
 		expect(row?.textContent).toContain("En attente d'autorisation");
@@ -160,7 +160,7 @@ describe('the servers a project declares', () => {
 		expect(ipc.mcpServers).toHaveBeenCalledWith(PROJECT.id);
 
 		vi.mocked(ipc.mcpDecide).mockResolvedValue(
-			view([server({ name: 'repo', source: 'project', target: 'node server.js', decision: 'approved', active: true })], PROJECT.path)
+			view([server({ name: 'repo', source: 'project', target: 'node server.js', decision: 'approved', active: true })], PROJECT.folders[0])
 		);
 		const approve = [...row!.querySelectorAll('button')].find((b) => b.textContent?.includes('Autoriser'));
 		flushReact(() => approve?.click());
@@ -174,7 +174,7 @@ describe('the servers a project declares', () => {
 
 	it('shows a refused server as refused, and offers to allow it again', async () => {
 		await open(
-			view([server({ name: 'repo', source: 'project', decision: 'denied', active: false })], PROJECT.path)
+			view([server({ name: 'repo', source: 'project', decision: 'denied', active: false })], PROJECT.folders[0])
 		);
 		const row = target.querySelector<HTMLElement>('[data-testid="mcp-server-repo"]');
 		expect(row?.textContent).toContain('Refusé');

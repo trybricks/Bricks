@@ -598,6 +598,70 @@ Activates an [Agent Skill](https://agentskills.io/specification) (reads its full
 
 See `docs/skills.md` in the repository for sources, the store, activation, withdrawal and limits.
 
+### Session
+
+Manage other Bricks conversations in Bricks Desktop (not part of `bricks::tools::all()`). Projects are matched by unique project name (trimmed, case-insensitive) via the `project` parameter, not by folder path.
+
+**Permission:** Read for `list`, `search`, and `read`; Execute for `fork`, `move`, and `rename`.
+
+<TypeTable
+  type={{
+    action: {
+      type: '"list" | "search" | "read" | "fork" | "move" | "rename"',
+      description: 'Action to perform on conversations.',
+      required: true,
+    },
+    id: {
+      type: 'string',
+      description: 'Conversation id (required for read, fork, move, and rename).',
+    },
+    query: {
+      type: 'string',
+      description: 'Search text (search) or keyword filter within a conversation (read).',
+    },
+    project: {
+      type: 'string',
+      description: 'Project name (filter for list/search, destination for move). Replaces the removed folder parameter.',
+    },
+    state: {
+      type: '"working" | "open" | "closed"',
+      description: 'Filter by conversation state (list, search).',
+    },
+    title: {
+      type: 'string',
+      description: 'New conversation title (rename).',
+    },
+    offset: {
+      type: 'integer',
+      description: '0-based message or match offset (read).',
+    },
+    limit: {
+      type: 'integer',
+      description: 'Maximum conversations (list/search, default 30) or messages/hits (read).',
+    },
+    tail: {
+      type: 'boolean',
+      description: 'Read the most recent messages in chronological order (read; cannot combine with offset).',
+    },
+    role: {
+      type: '"user" | "assistant" | "system"',
+      description: 'Filter messages by role (read).',
+    },
+    include_tool_results: {
+      type: 'boolean',
+      description: 'Include tool result bodies in read output.',
+      default: 'false',
+    },
+    max_tokens: {
+      type: 'integer',
+      description: 'Approximate token budget for read output (100 to 16000).',
+      default: '4000',
+    },
+  }}
+/>
+
+`fork` inherits the source conversation's `project_id` and skips `checkpoints/` so a fork cannot undo its parent's file changes. `move` updates the conversation's `project_id` and main working directory, and is refused while the conversation is running.
+
 ### ReadSessionHistory
 
 Search or paginate through the session's unreduced `raw_history` and pre-compaction `snapshots` without making secondary LLM calls. Mounted automatically by `Agent::builder().build()` unless already present in the tool list.

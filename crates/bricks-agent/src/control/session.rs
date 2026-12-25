@@ -29,6 +29,9 @@ pub struct SessionMeta {
     /// Long-term memory space, when one was attached.
     #[serde(default)]
     pub memory_space: Option<String>,
+    /// The project this conversation belongs to (`None` means no project).
+    #[serde(default)]
+    pub project_id: Option<String>,
     /// The conversation this one was forked from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
@@ -50,6 +53,7 @@ impl SessionMeta {
             model: model.to_string(),
             reasoning,
             memory_space: None,
+            project_id: None,
             parent: None,
             side_question: false,
         }
@@ -109,6 +113,8 @@ pub struct SessionSummary {
     pub updated_at: i64,
     pub message_count: usize,
     pub working_dir: Option<PathBuf>,
+    #[serde(default)]
+    pub project_id: Option<String>,
     pub model: Option<String>,
     #[serde(default)]
     pub reasoning: Option<String>,

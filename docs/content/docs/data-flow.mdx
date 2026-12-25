@@ -135,8 +135,9 @@ In Bricks Desktop, sessions are stored under `~/.bricks/sessions`. A session kee
 * the conversation: the active history, the raw history and the compaction
   snapshots;
 * the saved outputs of tool calls that were too long to keep in the history;
-* its settings, in `session.json`: the working directory, the model, the
-  reasoning profile and the long-term memory space.
+* its settings, in `session.json`: the working directory, the recorded
+  `project_id` (when assigned to a project; never inferred from the folder),
+  the model, the reasoning profile and the long-term memory space.
 
 Resuming a session restores these. The working directory must still exist,
 and the model must still be in the providers file; if either is missing, the
@@ -147,8 +148,10 @@ carried over.
 Deleting a session removes all of these files. See [Sessions](/docs/sessions) for the file layout.
 
 In Bricks Desktop, the copies of the files sent in a session are kept in
-`<session>.files/` beside its `.jsonl` file. The copies are moved there when
-the message is sent, and the folder is removed with the session. See
+`<session>.files/` beside its `.jsonl` file, together with `plan.json` and
+`checkpoints/` (content-addressed snapshots used by undo/revise via
+`restore_files_from`). The copies are moved there when the message is sent, and
+the folder is removed with the session. See
 [Multimodal Input](/docs/multimodal#attachments-in-bricks-desktop).
 
 ## Run records (Bricks Desktop)

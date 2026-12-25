@@ -140,6 +140,10 @@ pub type ToolFactory = Arc<dyn Fn() -> Vec<Box<dyn Tool>> + Send + Sync>;
 pub struct EngineConfig {
     /// Working directory of new sessions (resumed sessions keep theirs).
     pub working_dir: PathBuf,
+    /// Project identifier recorded on new sessions (`None` means no project).
+    pub project_id: Option<String>,
+    /// Additional folders belonging to the same project (re-resolved on open).
+    pub extra_folders: Vec<PathBuf>,
     pub catalog: Arc<dyn ModelCatalog>,
     pub bricks: BricksConfig,
     /// Session store directory (`JsonlMemory`).
@@ -322,6 +326,8 @@ impl EngineConfig {
     ) -> Self {
         Self {
             working_dir: working_dir.into(),
+            project_id: None,
+            extra_folders: Vec::new(),
             catalog,
             bricks,
             sessions_dir: sessions_dir.into(),
@@ -537,6 +543,7 @@ pub async fn list_sessions(sessions_dir: &Path) -> Result<Vec<SessionSummary>, S
                 .unwrap_or_else(|| s.created_at.timestamp_millis()),
             message_count: s.message_count,
             working_dir: meta.as_ref().map(|m| m.working_dir.clone()),
+            project_id: meta.as_ref().and_then(|m| m.project_id.clone()),
             model: meta.as_ref().map(|m| m.model.clone()),
             reasoning: meta.as_ref().and_then(|m| m.reasoning.clone()),
             parent: meta.as_ref().and_then(|m| m.parent.clone()),
@@ -641,6 +648,16 @@ fn build_agent(
     ext.insert(bricks_tools::todo_write::PlanHandle(
         bricks_tools::todo_write::PlanService::in_dir(&files_dir(cfg, &meta.id)),
     ));
+    // Content-addressed file checkpoints for undo that restores files.
+    let checkpoints = bricks_tools::checkpoint::CheckpointsHandle(Arc::new(
+        bricks_tools::checkpoint::FileCheckpoints::in_dir(&files_dir(cfg, &meta.id)),
+    ));
+    ext.insert(checkpoints.clone());
+    if !cfg.extra_folders.is_empty() {
+        ext.insert(crate::agents::spawn::ExtraFolders(
+            cfg.extra_folders.clone(),
+        ));
+    }
     // The `[bash]` settings of the project (`extra_path`) shape the shell of
     // the Bash tool, while `shell_prepend_path` keeps priority at the front.
     let mut shell = bricks_tools::shell::ShellConfig {
@@ -674,7 +691,15 @@ fn build_agent(
         b = b.max_tokens(t);
     }
     if let Some(o) = &project.prompt_options {
-        b = b.system_prompt_options(o.clone());
+        let mut opts = o.clone();
+        if !cfg.extra_folders.is_empty() {
+            opts.additional_directories = cfg
+                .extra_folders
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect();
+        }
+        b = b.system_prompt_options(opts);
     } else if let Some(s) = &project.system_prompt {
         b = b.system_prompt(s.clone());
     }
@@ -721,6 +746,8 @@ fn build_agent(
                 .map(|c| (*c).clone()),
             agent.skill_session().map(|s| s.access.clone()),
             agent.long_term_memory(),
+            Some(checkpoints),
+            cfg.extra_folders.clone(),
         );
     }
     Ok((agent, spawner))
@@ -772,6 +799,7 @@ fn prepare(
                 .map_err(|e| format!("{e} ({})", model_list(cfg)))?;
             let mut meta = SessionMeta::new(&new_session_id(), base_dir, &model, reasoning);
             meta.memory_space = project.memory_space.clone();
+            meta.project_id = cfg.project_id.clone();
             Ok(Prepared {
                 meta,
                 provider,
@@ -1023,6 +1051,14 @@ impl Controller {
 
     pub fn models(&self) -> Vec<ModelChoice> {
         self.inner.cfg.catalog.models()
+    }
+
+    /// File checkpoint store of this session, if enabled.
+    pub fn checkpoints(&self) -> Option<Arc<bricks_tools::checkpoint::FileCheckpoints>> {
+        self.agent()
+            .extensions
+            .get::<bricks_tools::checkpoint::CheckpointsHandle>()
+            .map(|h| Arc::clone(&h.0))
     }
 
     pub fn tools(&self) -> Vec<ToolInfo> {
@@ -1390,9 +1426,16 @@ impl Controller {
     ) -> (bool, String) {
         let rt = sp.runtime();
         let wd = self.agent().working_dir().to_path_buf();
+        let checkpoints = self.checkpoints();
         match rt
             .workspaces
-            .apply(name, &wd, verify_cmd.as_deref(), dry_run)
+            .apply_with_checkpoints(
+                name,
+                &wd,
+                verify_cmd.as_deref(),
+                dry_run,
+                checkpoints.as_deref(),
+            )
             .await
         {
             Ok(done) => {
@@ -2066,14 +2109,59 @@ impl Controller {
                     Command::Revise {
                         user_index,
                         original,
+                        restore_files_from,
                         ..
-                    } => match self.agent().revision_point(*user_index, original) {
-                        Ok(position) => Some((*user_index, position)),
-                        Err(e) => {
-                            self.set_activity(Activity::Idle);
-                            return self.reject(&cmd, e);
+                    } => {
+                        let position = match self.agent().revision_point(*user_index, original) {
+                            Ok(position) => position,
+                            Err(e) => {
+                                self.set_activity(Activity::Idle);
+                                return self.reject(&cmd, e);
+                            }
+                        };
+                        if let Some(from_run_id) = restore_files_from {
+                            if self
+                                .agent()
+                                .extensions
+                                .get::<crate::agents::RuntimeHandle>()
+                                .is_some_and(|rt| rt.0.has_running_subagents())
+                            {
+                                self.set_activity(Activity::Idle);
+                                return self.reject(
+                                    &cmd,
+                                    "cannot restore files while a sub-agent is still running"
+                                        .into(),
+                                );
+                            }
+                            if self
+                                .agent()
+                                .extensions
+                                .get::<bricks_tools::jobs::JobsHandle>()
+                                .is_some_and(|j| j.0.has_running_ephemeral())
+                            {
+                                self.set_activity(Activity::Idle);
+                                return self.reject(
+                                    &cmd,
+                                    "cannot restore files while a background command is still running".into(),
+                                );
+                            }
+                            let Some(cp) = self.checkpoints() else {
+                                self.set_activity(Activity::Idle);
+                                return self.reject(
+                                    &cmd,
+                                    "file checkpoints are not available for this session".into(),
+                                );
+                            };
+                            if !cp.has_run(from_run_id) {
+                                self.set_activity(Activity::Idle);
+                                return self.reject(
+                                    &cmd,
+                                    format!("run {from_run_id} is not recorded in checkpoints"),
+                                );
+                            }
                         }
-                    },
+                        Some((*user_index, position, restore_files_from.clone()))
+                    }
                     _ => None,
                 };
                 // The question timer of this message, kept for its whole run:
@@ -2133,11 +2221,20 @@ impl Controller {
                     }
                 }
                 let this = self.clone();
+                let cp_for_run = self.checkpoints();
                 tokio::spawn(async move {
-                    if let Some((user_index, position)) = revision
-                        && !this.revise(&cmd, user_index, position).await
+                    if let Some((user_index, position, restore_files_from)) = revision {
+                        if !this
+                            .revise(&cmd, user_index, position, restore_files_from)
+                            .await
+                        {
+                            return;
+                        }
+                    }
+                    if let Some(cp) = cp_for_run
+                        && let Err(e) = cp.record_message(&run_id)
                     {
-                        return;
+                        tracing::warn!("checkpoint message record failed for {run_id}: {e}");
                     }
                     this.run_with_kind(run_id, Some(converted), token).await
                 });
@@ -2210,15 +2307,36 @@ impl Controller {
     /// Cuts the active context before the revised message, then announces
     /// it. On failure the context is unchanged, the command is rejected and
     /// the session is idle again: `false`.
-    async fn revise(&self, cmd: &Command, user_index: usize, position: usize) -> bool {
+    async fn revise(
+        &self,
+        cmd: &Command,
+        user_index: usize,
+        position: usize,
+        restore_files_from: Option<String>,
+    ) -> bool {
         let q = self.inner.queue.clone();
         match self.agent().revise_context(position).await {
             Ok(messages_removed) => {
+                let (files_restored, files_kept) = match restore_files_from {
+                    Some(from_run_id) => match self.checkpoints() {
+                        Some(cp) => match cp.restore_from(&from_run_id).await {
+                            Ok(outcome) => (outcome.restored, outcome.kept),
+                            Err(e) => {
+                                tracing::warn!("checkpoint restore failed for {from_run_id}: {e}");
+                                (Vec::new(), Vec::new())
+                            }
+                        },
+                        None => (Vec::new(), Vec::new()),
+                    },
+                    None => (Vec::new(), Vec::new()),
+                };
                 q.push(
                     None,
                     Event::HistoryRevised {
                         user_index,
                         messages_removed,
+                        files_restored,
+                        files_kept,
                     },
                     None,
                 )
@@ -3386,6 +3504,26 @@ impl Controller {
         });
     }
 
+    /// A background job belonging to a sub-agent ended. Wake it if it is `idle`
+    /// after a completed turn (same policy as `main`).
+    fn on_subagent_job_finished(&self, agent_id: String) {
+        let this = self.clone();
+        tokio::spawn(async move {
+            if this.inner.closed.load(Ordering::SeqCst) {
+                return;
+            }
+            let waker = this
+                .inner
+                .spawner
+                .read()
+                .as_ref()
+                .and_then(|sp| sp.runtime().waker());
+            if let Some(waker) = waker {
+                waker.wake_for_jobs(&agent_id).await;
+            }
+        });
+    }
+
     /// A sub-agent report or Messagent message landed in `main`'s backlog.
     /// When `last_run_succeeded`, resume `main`; after Stop or failure, show
     /// the line and leave the message for the next user turn.
@@ -3486,16 +3624,24 @@ fn install_job_sink(q: &Arc<EventQueue>, agent: &Arc<Agent>, controller: std::sy
                     agent_id,
                     state,
                     ..
-                } if owner.as_ref() == Some(agent_id) && state != "stopped" => {
-                    Some((job_id.clone(), agent_id.clone(), state == "failed"))
-                }
+                } if state != "stopped" => Some((
+                    job_id.clone(),
+                    agent_id.clone(),
+                    state == "failed",
+                    owner.as_ref() == Some(agent_id),
+                )),
                 _ => None,
             };
             q.push(None, job_event(ev), None).await;
-            if let Some((job_id, agent_id, failed)) = finished
+            if let Some((job_id, agent_id, failed, is_main)) = finished
                 && let Some(inner) = controller.upgrade()
             {
-                Controller { inner }.on_job_finished(job_id, agent_id, failed);
+                let ctl = Controller { inner };
+                if is_main {
+                    ctl.on_job_finished(job_id, agent_id, failed);
+                } else {
+                    ctl.on_subagent_job_finished(agent_id);
+                }
             }
         }
     });

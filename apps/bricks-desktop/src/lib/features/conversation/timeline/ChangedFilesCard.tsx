@@ -99,7 +99,7 @@ export function ChangedFilesCard({ runIds, conversation }: ChangedFilesCardProps
   useLanguage()
   const projectPath = useApp((s) => {
     const project = s.projects.find((p) => p.id === conversation.projectId) ?? s.currentProject
-    return project && !project.chats ? project.path : null
+    return project && !project.chats ? (project.folders[0] ?? null) : null
   })
   const liveConversation =
     conversation && typeof conversation.subscribe === 'function' ? conversation : null

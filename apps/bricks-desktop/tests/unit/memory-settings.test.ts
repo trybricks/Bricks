@@ -37,7 +37,7 @@ const KEPT = 'L’historique des conversations est conservé.';
 const PROJECT: Project = {
 	id: 'p-alpha',
 	name: 'Alpha',
-	path: '/work/alpha',
+	folders: ['/work/alpha'],
 	added_at: 0,
 	last_opened_at: 0,
 	missing: false,

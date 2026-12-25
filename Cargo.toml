@@ -40,10 +40,10 @@ async-trait = "0.1"
 
 # HTTP
 # DNS: every client resolves through hickory (pure Rust), set by
-# `bricks_types::http` — static musl binaries have no NSS for getaddrinfo.
-# reqwest's own `hickory-dns` feature is not used: it pins hickory 0.25
-# (RUSTSEC-2026-0118/0119); the shared resolver uses 0.26.
-reqwest = { version = "0.12", features = ["json", "stream", "rustls-tls", "rustls-tls-webpki-roots"], default-features = false }
+# `bricks_types::http` (static musl binaries have no NSS for getaddrinfo, and
+# `bricks-web` filters resolved IPs before connecting).
+# Uses reqwest 0.13.5 to match CTauri and keep a single reqwest version in Cargo.lock.
+reqwest = { version = "0.13.5", features = ["json", "stream", "rustls"], default-features = false }
 hickory-resolver = { version = "0.26.3", default-features = false, features = ["tokio", "system-config"] }
 
 # Serialization

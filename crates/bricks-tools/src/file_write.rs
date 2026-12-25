@@ -108,8 +108,17 @@ impl Tool for FileWriteTool {
         {
             return ToolResult::error(format!("Failed to write file: {}", e));
         }
+        let pending_checkpoint = crate::checkpoint::FileCheckpoints::from_ctx(ctx).map(|cp| {
+            (
+                cp.clone(),
+                cp.stage_before_bytes(&target, current.as_deref()),
+            )
+        });
         match pfs::write_atomic(&target, input.content.as_bytes()).await {
             Ok(()) => {
+                if let Some((cp, pending)) = pending_checkpoint {
+                    cp.commit(pending, Some(input.content.as_bytes()));
+                }
                 crate::read_state::ReadFileState::invalidate_in_ctx(ctx, &target);
                 if target != absolute {
                     crate::read_state::ReadFileState::invalidate_in_ctx(ctx, &absolute);

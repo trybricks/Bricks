@@ -32,9 +32,11 @@ const MAX_LIMIT: u32 = 500;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Entry {
-    /// Relative to the project root, `/` separated.
+    /// Relative to `root`, `/` separated.
     path: String,
     is_dir: bool,
+    /// Canonical root folder containing this entry.
+    root: String,
 }
 
 impl AsRef<str> for Entry {
@@ -44,7 +46,7 @@ impl AsRef<str> for Entry {
 }
 
 struct Index {
-    root: PathBuf,
+    roots: Vec<PathBuf>,
     entries: Vec<Entry>,
     built: Option<Instant>,
     stale: bool,
@@ -55,9 +57,9 @@ struct Index {
 }
 
 impl Index {
-    fn new(root: &Path, max_entries: usize, max_age: Duration) -> Self {
+    fn new(roots: Vec<PathBuf>, max_entries: usize, max_age: Duration) -> Self {
         Self {
-            root: root.to_path_buf(),
+            roots,
             entries: Vec::new(),
             built: None,
             stale: true,
@@ -83,31 +85,35 @@ impl Index {
     fn rebuild(&mut self) {
         let mut entries = Vec::new();
         self.truncated = false;
-        let walker = ignore::WalkBuilder::new(&self.root)
-            .hidden(true)
-            .git_ignore(true)
-            .git_exclude(true)
-            .require_git(false)
-            .sort_by_file_path(|a, b| a.cmp(b))
-            .build();
-        for e in walker.flatten() {
-            if e.depth() == 0 {
-                continue;
+        'outer: for root in &self.roots {
+            let root_str = root.display().to_string();
+            let walker = ignore::WalkBuilder::new(root)
+                .hidden(true)
+                .git_ignore(true)
+                .git_exclude(true)
+                .require_git(false)
+                .sort_by_file_path(|a, b| a.cmp(b))
+                .build();
+            for e in walker.flatten() {
+                if e.depth() == 0 {
+                    continue;
+                }
+                if entries.len() >= self.max_entries {
+                    self.truncated = true;
+                    break 'outer;
+                }
+                let rel = e.path().strip_prefix(root).unwrap_or(e.path());
+                let path = rel
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                entries.push(Entry {
+                    path,
+                    is_dir: e.file_type().is_some_and(|t| t.is_dir()),
+                    root: root_str.clone(),
+                });
             }
-            if entries.len() >= self.max_entries {
-                self.truncated = true;
-                break;
-            }
-            let rel = e.path().strip_prefix(&self.root).unwrap_or(e.path());
-            let path = rel
-                .components()
-                .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                .collect::<Vec<_>>()
-                .join("/");
-            entries.push(Entry {
-                path,
-                is_dir: e.file_type().is_some_and(|t| t.is_dir()),
-            });
         }
         self.entries = entries;
         self.built = Some(Instant::now());
@@ -144,22 +150,19 @@ impl Index {
 /// built or searched: a project's walk does not block the others.
 type Shared = Arc<Mutex<Index>>;
 
-fn cache() -> &'static Mutex<HashMap<String, (PathBuf, Shared)>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, (PathBuf, Shared)>>> = OnceLock::new();
+fn cache() -> &'static Mutex<HashMap<String, (Vec<PathBuf>, Shared)>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, (Vec<PathBuf>, Shared)>>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// The index of `project_id` for `root`; a new one when the folder moved.
-fn index_of(project_id: &str, root: &Path) -> Shared {
+/// The index of `project_id` for `roots`; a new one when the folder list changed.
+fn index_of(project_id: &str, roots: &[PathBuf]) -> Shared {
     let mut map = cache().lock();
     match map.get(project_id) {
-        Some((known, index)) if known == root => Arc::clone(index),
+        Some((known, index)) if known.as_slice() == roots => Arc::clone(index),
         _ => {
-            let index = Arc::new(Mutex::new(Index::new(root, MAX_ENTRIES, MAX_AGE)));
-            map.insert(
-                project_id.to_string(),
-                (root.to_path_buf(), Arc::clone(&index)),
-            );
+            let index = Arc::new(Mutex::new(Index::new(roots.to_vec(), MAX_ENTRIES, MAX_AGE)));
+            map.insert(project_id.to_string(), (roots.to_vec(), Arc::clone(&index)));
             index
         }
     }
@@ -173,16 +176,16 @@ pub fn invalidate(project_id: &str) {
     }
 }
 
-/// The entries matching `query` in the project at `root` (blocking: call it
-/// from `spawn_blocking`).
-pub fn search(
+/// The entries matching `query` across `roots` (blocking: call it from
+/// `spawn_blocking`).
+pub fn search_roots(
     project_id: &str,
-    root: &Path,
+    roots: &[PathBuf],
     query: &str,
     limit: usize,
     refresh: bool,
 ) -> Vec<ProjectFileEntry> {
-    let index = index_of(project_id, root);
+    let index = index_of(project_id, roots);
     let mut idx = index.lock();
     if refresh {
         idx.rebuild();
@@ -194,12 +197,24 @@ pub fn search(
         .map(|e| ProjectFileEntry {
             path: e.path,
             is_dir: e.is_dir,
+            root: e.root,
         })
         .collect()
 }
 
+/// The entries matching `query` in a single project root (blocking helper).
+pub fn search(
+    project_id: &str,
+    root: &Path,
+    query: &str,
+    limit: usize,
+    refresh: bool,
+) -> Vec<ProjectFileEntry> {
+    search_roots(project_id, &[root.to_path_buf()], query, limit, refresh)
+}
+
 /// Checks on disk that a listed entry still exists as it was listed. The
-/// absolute path when it does; otherwise the reason, in French.
+/// absolute path when it does; otherwise the reason.
 pub fn check_entry(root: &Path, path: &str, is_dir: bool) -> Result<PathBuf, String> {
     let p = root.join(path);
     match std::fs::metadata(&p) {
@@ -209,8 +224,9 @@ pub fn check_entry(root: &Path, path: &str, is_dir: bool) -> Result<PathBuf, Str
     }
 }
 
-/// Fuzzy-matched entries of the project (best first, at most `limit`).
-/// `refresh` rebuilds the index now. An empty query lists the first entries.
+/// Fuzzy-matched entries of the project across every readable folder (best
+/// first, at most `limit`). `refresh` rebuilds the index now. An empty query
+/// lists the first entries.
 #[tauri::command]
 pub async fn project_files(
     state: State<'_, AppState>,
@@ -219,9 +235,9 @@ pub async fn project_files(
     limit: u32,
     refresh: bool,
 ) -> IpcResult<Vec<ProjectFileEntry>> {
-    let root = state.project_path(&project_id)?;
+    let roots = state.project_folders(&project_id)?;
     let limit = limit.clamp(1, MAX_LIMIT) as usize;
-    tokio::task::spawn_blocking(move || search(&project_id, &root, &query, limit, refresh))
+    tokio::task::spawn_blocking(move || search_roots(&project_id, &roots, &query, limit, refresh))
         .await
         .map_err(join_error)
 }
@@ -231,7 +247,7 @@ mod tests {
     use super::*;
 
     fn index(root: &Path) -> Index {
-        Index::new(root, MAX_ENTRIES, MAX_AGE)
+        Index::new(vec![root.to_path_buf()], MAX_ENTRIES, MAX_AGE)
     }
 
     fn fixture() -> tempfile::TempDir {
@@ -296,7 +312,7 @@ mod tests {
     #[test]
     fn a_bounded_index_says_it_is_truncated() {
         let dir = fixture();
-        let mut small = Index::new(dir.path(), 2, MAX_AGE);
+        let mut small = Index::new(vec![dir.path().to_path_buf()], 2, MAX_AGE);
         small.rebuild();
         assert!(small.truncated && small.entries.len() == 2);
         let mut all = index(dir.path());
@@ -307,7 +323,7 @@ mod tests {
     #[test]
     fn an_index_older_than_max_age_is_rebuilt_at_the_next_query() {
         let dir = fixture();
-        let mut idx = Index::new(dir.path(), MAX_ENTRIES, Duration::ZERO);
+        let mut idx = Index::new(vec![dir.path().to_path_buf()], MAX_ENTRIES, Duration::ZERO);
         idx.ensure_fresh();
         std::fs::write(dir.path().join("late.txt"), "").unwrap();
         idx.ensure_fresh();

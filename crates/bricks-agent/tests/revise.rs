@@ -149,6 +149,7 @@ async fn a_revision_cuts_the_history_before_the_message_and_runs_again_from_it()
             user_index: 0,
             original: "Premier".into(),
             prompt: Prompt::text("Premier corrigé"),
+            restore_files_from: None,
         })
         .unwrap();
     let evs = until_finished(&mut env.events).await;
@@ -160,6 +161,7 @@ async fn a_revision_cuts_the_history_before_the_message_and_runs_again_from_it()
     let Event::HistoryRevised {
         user_index,
         messages_removed,
+        ..
     } = evs[0].event
     else {
         unreachable!()
@@ -200,6 +202,7 @@ async fn the_cut_context_is_kept_as_a_snapshot_and_the_raw_history_keeps_it() {
             user_index: 1,
             original: "Second".into(),
             prompt: Prompt::text("Second bis"),
+            restore_files_from: None,
         })
         .unwrap();
     until_finished(&mut env.events).await;
@@ -234,6 +237,7 @@ async fn a_revision_whose_original_text_differs_is_refused_and_nothing_changes()
             user_index: 0,
             original: "Une autre question".into(),
             prompt: Prompt::text("Nouveau"),
+            restore_files_from: None,
         })
         .unwrap_err();
     assert!(err.contains("changed since it was shown"), "{err}");
@@ -270,6 +274,7 @@ async fn a_revision_with_an_index_past_the_history_is_refused() {
             user_index: 7,
             original: "Premier".into(),
             prompt: Prompt::text("Nouveau"),
+            restore_files_from: None,
         })
         .unwrap_err();
     assert!(err.contains("no longer in the active context"), "{err}");
@@ -303,6 +308,7 @@ async fn a_revision_during_a_run_is_refused_and_the_run_goes_on() {
             user_index: 0,
             original: "long".into(),
             prompt: Prompt::text("court"),
+            restore_files_from: None,
         })
         .unwrap_err();
     assert!(err.contains("in progress"), "{err}");
@@ -354,6 +360,7 @@ async fn a_tool_result_is_not_a_message_to_revise() {
             user_index: 1,
             original: "A".into(),
             prompt: Prompt::text("Nouveau"),
+            restore_files_from: None,
         })
         .unwrap_err();
     assert!(err.contains("changed since it was shown"), "{err}");
@@ -375,6 +382,7 @@ async fn the_revise_command_the_desktop_sends_is_read_by_the_engine() {
         user_index,
         original,
         prompt,
+        restore_files_from,
     } = command
     else {
         unreachable!()
@@ -382,4 +390,195 @@ async fn the_revise_command_the_desktop_sends_is_read_by_the_engine() {
     assert_eq!(user_index, 2);
     assert_eq!(original, "Bonjour");
     assert_eq!(prompt, Prompt::text("Salut"));
+    assert_eq!(restore_files_from, None);
+}
+
+#[tokio::test]
+async fn revise_restores_modified_created_and_deleted_files_and_keeps_manual_edits() {
+    let mut env = open(vec![
+        // Run 1: modify existing.txt, create created.txt, delete manual_edited.txt?
+        // First read existing.txt and manual.txt so Write allows overwriting them.
+        Reply::tool("r1", "Read", json!({"file_path": "existing.txt"})),
+        Reply::tool("r2", "Read", json!({"file_path": "manual.txt"})),
+        Reply::tool(
+            "w1",
+            "Write",
+            json!({"file_path": "existing.txt", "content": "after-1"}),
+        ),
+        Reply::tool(
+            "w2",
+            "Write",
+            json!({"file_path": "created.txt", "content": "new-1"}),
+        ),
+        Reply::tool(
+            "w3",
+            "Write",
+            json!({"file_path": "manual.txt", "content": "agent-1"}),
+        ),
+        Reply::text("done 1"),
+        // Run 2 (after revise): just reply.
+        Reply::text("done 2"),
+    ])
+    .await;
+    let existing = env.dir.path().join("existing.txt");
+    let created = env.dir.path().join("created.txt");
+    let manual = env.dir.path().join("manual.txt");
+    std::fs::write(&existing, "before-1").unwrap();
+    std::fs::write(&manual, "orig-manual").unwrap();
+    until(&mut env.events, "session_opened").await;
+
+    env.ctl
+        .send(Command::Submit {
+            prompt: Prompt::text("Edit files"),
+        })
+        .unwrap();
+    let evs1 = until_finished(&mut env.events).await;
+    let run1 = evs1
+        .iter()
+        .find_map(|e| e.run_id.clone())
+        .expect("run 1 id");
+    env.ctl.wait_idle().await;
+    assert_eq!(std::fs::read_to_string(&existing).unwrap(), "after-1");
+    assert_eq!(std::fs::read_to_string(&created).unwrap(), "new-1");
+    assert_eq!(std::fs::read_to_string(&manual).unwrap(), "agent-1");
+
+    // Edit manual.txt outside Bricks after run 1 finished.
+    std::fs::write(&manual, "hand-edited").unwrap();
+
+    // A refused revise must change neither history nor files.
+    let err = env
+        .ctl
+        .send(Command::Revise {
+            user_index: 0,
+            original: "wrong text".into(),
+            prompt: Prompt::text("retry"),
+            restore_files_from: Some(run1.clone()),
+        })
+        .unwrap_err();
+    assert!(err.contains("changed since it was shown"), "{err}");
+    until(&mut env.events, "command_rejected").await;
+    env.ctl.wait_idle().await;
+    assert_eq!(std::fs::read_to_string(&existing).unwrap(), "after-1");
+    assert!(created.exists());
+
+    // Now revise with restore_files_from: existing & created are restored, manual is kept.
+    env.ctl
+        .send(Command::Revise {
+            user_index: 0,
+            original: "Edit files".into(),
+            prompt: Prompt::text("Edit again"),
+            restore_files_from: Some(run1),
+        })
+        .unwrap();
+    let evs2 = until_finished(&mut env.events).await;
+    env.ctl.wait_idle().await;
+    let Event::HistoryRevised {
+        files_restored,
+        files_kept,
+        ..
+    } = &evs2[0].event
+    else {
+        panic!("expected history_revised, got {:?}", evs2[0].event);
+    };
+    assert_eq!(files_restored.len(), 2, "{files_restored:?}");
+    assert_eq!(files_kept.len(), 1, "{files_kept:?}");
+    assert_eq!(std::fs::read_to_string(&existing).unwrap(), "before-1");
+    assert!(!created.exists());
+    assert_eq!(std::fs::read_to_string(&manual).unwrap(), "hand-edited");
+}
+
+#[tokio::test]
+async fn undo_without_restore_then_earlier_undo_with_restore_restores_all() {
+    let mut env = open(vec![
+        // Run 1
+        Reply::tool("r1", "Read", json!({"file_path": "a.txt"})),
+        Reply::tool(
+            "w1",
+            "Write",
+            json!({"file_path": "a.txt", "content": "v1"}),
+        ),
+        Reply::text("ok 1"),
+        // Run 2
+        Reply::tool(
+            "w2",
+            "Write",
+            json!({"file_path": "a.txt", "content": "v2"}),
+        ),
+        Reply::text("ok 2"),
+        // Run 3 (after undoing msg 1 without restore)
+        Reply::tool(
+            "w3",
+            "Write",
+            json!({"file_path": "a.txt", "content": "v3"}),
+        ),
+        Reply::text("ok 3"),
+        // Run 4 (after undoing msg 0 with restore)
+        Reply::text("ok 4"),
+    ])
+    .await;
+    let file = env.dir.path().join("a.txt");
+    std::fs::write(&file, "v0").unwrap();
+    until(&mut env.events, "session_opened").await;
+
+    env.ctl
+        .send(Command::Submit {
+            prompt: Prompt::text("m0"),
+        })
+        .unwrap();
+    let run0 = until_finished(&mut env.events)
+        .await
+        .iter()
+        .find_map(|e| e.run_id.clone())
+        .unwrap();
+    env.ctl.wait_idle().await;
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "v1");
+
+    env.ctl
+        .send(Command::Submit {
+            prompt: Prompt::text("m1"),
+        })
+        .unwrap();
+    until_finished(&mut env.events).await;
+    env.ctl.wait_idle().await;
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "v2");
+
+    // Find m1's user-role index (after m0 and the Read/Write tool results).
+    let m1_user_index = env
+        .ctl
+        .history()
+        .await
+        .iter()
+        .filter(|m| m.role == bricks_types::Role::User)
+        .position(|m| match &m.content {
+            bricks_types::MessageContent::Text(t) => t == "m1",
+            bricks_types::MessageContent::Blocks(blocks) => blocks
+                .iter()
+                .any(|b| matches!(b, ContentBlock::Text { text } if text == "m1")),
+        })
+        .expect("m1 in history");
+    // Undo m1 WITHOUT restoring files -> file stays v2 and log stays intact.
+    env.ctl
+        .send(Command::Revise {
+            user_index: m1_user_index,
+            original: "m1".into(),
+            prompt: Prompt::text("m1-bis"),
+            restore_files_from: None,
+        })
+        .unwrap();
+    until_finished(&mut env.events).await;
+    env.ctl.wait_idle().await;
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "v3");
+
+    // Undo m0 WITH restoring files -> restores all the way back to v0!
+    env.ctl
+        .send(Command::Revise {
+            user_index: 0,
+            original: "m0".into(),
+            prompt: Prompt::text("m0-bis"),
+            restore_files_from: Some(run0),
+        })
+        .unwrap();
+    until_finished(&mut env.events).await;
+    env.ctl.wait_idle().await;
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "v0");
 }

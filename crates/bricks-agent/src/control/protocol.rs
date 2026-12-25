@@ -359,6 +359,10 @@ pub enum Event {
     HistoryRevised {
         user_index: usize,
         messages_removed: usize,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files_restored: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files_kept: Vec<String>,
     },
     SessionSaved,
     /// The model named the session (its first title was the shortened
@@ -824,6 +828,10 @@ pub enum Command {
         user_index: usize,
         original: String,
         prompt: Prompt,
+        /// When set, restores every file Bricks changed starting at this run
+        /// before the replacement run begins.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        restore_files_from: Option<String>,
     },
     /// Cancel the active run, or else the memory maintenance in progress.
     /// Always accepted immediately.

@@ -110,13 +110,31 @@ pub(crate) async fn locate_of(state: &AppState, session_id: &str) -> IpcResult<S
         .find(|s| s.id == session_id)
         .ok_or_else(|| not_found(tr!(msg::UNKNOWN_CONVERSATION)))?;
     let owner = summary
-        .working_dir
+        .project_id
         .as_deref()
-        .and_then(|dir| state.project_id_of_dir(dir));
+        .filter(|pid| state.projects.get(pid).is_ok_and(|p| !p.chats))
+        .map(str::to_string)
+        .or_else(|| Some(crate::services::projects::CHATS_PROJECT_ID.to_string()));
     Ok(item_from_summary(summary, owner, false, false))
 }
 
 // ─── Tauri commands ──────────────────────────────────────────────────────────
+
+/// Number of files modified by Bricks after `run_id` that can be restored on undo.
+#[tauri::command]
+pub async fn session_undo_count(
+    state: State<'_, AppState>,
+    session_id: String,
+    run_id: String,
+) -> IpcResult<u32> {
+    let entry = open_or_not_found(&state, &session_id)?;
+    let count = entry
+        .controller
+        .checkpoints()
+        .map(|cp| cp.count_files_since(&run_id))
+        .unwrap_or(0);
+    Ok(u32::try_from(count).unwrap_or(u32::MAX))
+}
 
 /// Tools available to an open session, with their group and decision.
 #[tauri::command]
@@ -380,6 +398,16 @@ mod tests {
         script: Arc<Script>,
         interactive: bool,
     ) -> Controller {
+        scripted_in(fx, config_json, script, interactive, None).await
+    }
+
+    async fn scripted_in(
+        fx: &Fixture,
+        config_json: &str,
+        script: Arc<Script>,
+        interactive: bool,
+        project_id: Option<&str>,
+    ) -> Controller {
         let bricks = if config_json.trim().is_empty() {
             BricksConfig::default()
         } else {
@@ -392,6 +420,7 @@ mod tests {
             fx.sessions.clone(),
         );
         cfg.interactive = interactive;
+        cfg.project_id = project_id.map(str::to_string);
         let (controller, mut stream) = Controller::open(
             cfg,
             OpenOptions {
@@ -558,7 +587,11 @@ mod tests {
         let registry = ProviderRegistry::load(Some(&providers)).expect("providers file");
         let origin = registry.origin().to_string();
         let state = AppState::assemble(fx.home.clone(), Ok(Arc::new(registry)));
-        let project = state.projects.add(fx.wd.to_str().unwrap()).unwrap().id;
+        let project = state
+            .projects
+            .create(None, &[fx.wd.to_str().unwrap().to_string()])
+            .unwrap()
+            .id;
         let opened = state
             .open_session(OpenSessionRequest {
                 project_id: project,
@@ -652,10 +685,21 @@ mod tests {
     async fn a_stored_session_is_located_with_its_project() {
         let fx = fixture();
         let state = state_of(&fx);
-        let project = state.projects.add(fx.wd.to_str().unwrap()).unwrap().id;
+        let project = state
+            .projects
+            .create(None, &[fx.wd.to_str().unwrap().to_string()])
+            .unwrap()
+            .id;
 
         // A finished run stores the session in the sessions folder.
-        let ctl = scripted(&fx, "", Script::new(vec![Reply::text("ok")]), false).await;
+        let ctl = scripted_in(
+            &fx,
+            "",
+            Script::new(vec![Reply::text("ok")]),
+            false,
+            Some(&project),
+        )
+        .await;
         ctl.send(Command::Submit {
             prompt: Prompt::text("bonjour"),
         })
@@ -677,10 +721,11 @@ mod tests {
             Some(fx.wd.display().to_string().as_str())
         );
 
-        // Once its folder is no longer a registered project, it has none.
-        state.forget_project(&project).await.unwrap();
-        let located = locate_of(&state, &id).await.unwrap();
-        assert_eq!(located.project_id, None);
+        // Deleting the project deletes its conversations too (leaving user files intact).
+        state.delete_project(&project).await.unwrap();
+        let err = locate_of(&state, &id).await.unwrap_err();
+        assert_eq!(err.code, IpcErrorCode::NotFound);
+        assert!(fx.wd.exists(), "user folder stays intact");
     }
 
     #[tokio::test]
@@ -711,7 +756,11 @@ mod tests {
         )
         .expect("registry");
         let state = AppState::assemble(fx.home.clone(), Ok(Arc::new(registry)));
-        let project = state.projects.add(fx.wd.to_str().unwrap()).unwrap().id;
+        let project = state
+            .projects
+            .create(None, &[fx.wd.to_str().unwrap().to_string()])
+            .unwrap()
+            .id;
         let opened = state
             .open_session(OpenSessionRequest {
                 project_id: project.clone(),

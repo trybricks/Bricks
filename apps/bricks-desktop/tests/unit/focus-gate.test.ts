@@ -165,7 +165,7 @@ describe('ProjectEnvironment focus gating', () => {
 		const project: Project = {
 			id: 'proj-1',
 			name: 'Demo',
-			path: 'C:\\Users\\demo\\project',
+			folders: ['C:\\Users\\demo\\project'],
 			added_at: 1,
 			last_opened_at: 1,
 			missing: false,

@@ -34,7 +34,7 @@ const view = src(VIEW);
 const PROJECT: Project = {
 	id: 'p-demo',
 	name: 'Demo',
-	path: '/work/demo',
+	folders: ['/work/demo'],
 	added_at: 0,
 	last_opened_at: 0,
 	missing: false,
@@ -44,7 +44,7 @@ const PROJECT: Project = {
 const CHATS_PROJECT: Project = {
 	id: 'chats',
 	name: 'Conversations',
-	path: '',
+	folders: [],
 	added_at: 0,
 	last_opened_at: 0,
 	missing: false,

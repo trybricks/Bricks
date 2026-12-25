@@ -455,10 +455,38 @@ pub fn ingest(hub: &Arc<Hub>, entry: &Arc<OpenSession>, env: Envelope) {
             Event::CommandRejected { .. } => {
                 activity_settled = true;
             }
-            Event::HistoryRevised { user_index, .. } => {
+            Event::HistoryRevised {
+                user_index,
+                files_restored,
+                ..
+            } => {
                 revised = Some(u32::try_from(*user_index).unwrap_or(u32::MAX));
                 count_messages = true;
                 activity_settled = true;
+                if !files_restored.is_empty() {
+                    crate::commands::files::invalidate(&entry.project_id);
+                    let undo_files: Vec<WrittenFile> = files_restored
+                        .iter()
+                        .map(|path| WrittenFile {
+                            path: path.clone(),
+                            kind: ChangeKind::Modify,
+                            added: 0,
+                            removed: 0,
+                            binary: false,
+                            absolute: Some(path.clone()),
+                            patch: None,
+                            patch_truncated: false,
+                        })
+                        .collect();
+                    change = Some(journal_entry(
+                        entry,
+                        &env,
+                        "Undo",
+                        &format!("undo_{}", uuid::Uuid::new_v4().simple()),
+                        None,
+                        &undo_files,
+                    ));
+                }
             }
             Event::Compaction { .. } => {
                 activity_settled = true;
@@ -846,7 +874,7 @@ mod tests {
     fn project_ids_match_the_record_convention() {
         // A record id is `<project id>_<random>`: the project part never
         // contains an underscore.
-        assert!(!crate::services::projects::project_id("/x").contains('_'));
+        assert!(!crate::services::projects::new_project_id().contains('_'));
     }
 
     #[test]

@@ -824,6 +824,8 @@ export class Conversation extends ObservableStore {
   pendingRevision: {
     item: UserItem
     userIndex: number
+    restoreFiles: boolean
+    runId: string | null
     removedItems: TimelineItem[]
     removedRuns: Array<[string, RunInfo]>
     removedRecordedRuns: string[]
@@ -1005,7 +1007,7 @@ export class Conversation extends ObservableStore {
    * `rawText` back into the composer. Returns `false` (leaving timeline intact)
    * if the engine cannot resolve `item`'s `user_index`.
    */
-  async rewindToDraft(item: UserItem, rawText: string): Promise<boolean> {
+  async rewindToDraft(item: UserItem, rawText: string, restoreFiles = false): Promise<boolean> {
     let userIndex: number | null = null
     try {
       userIndex = await this.userIndexOf(item)
@@ -1045,6 +1047,8 @@ export class Conversation extends ObservableStore {
     this.pendingRevision = {
       item,
       userIndex,
+      restoreFiles,
+      runId: item.runId ?? null,
       removedItems,
       removedRuns,
       removedRecordedRuns,

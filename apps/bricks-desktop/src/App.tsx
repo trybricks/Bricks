@@ -34,6 +34,7 @@ import RightSidebar from '$lib/features/sidepanel/RightSidebar'
 import PlusMenu from '$lib/features/context/PlusMenu'
 import UpdateDialog from '$lib/features/updates/UpdateDialog'
 import FolderMissingDialog from '$lib/features/navigation/FolderMissingDialog'
+import CreateProjectDialog from '$lib/features/projects/CreateProjectDialog'
 import QuitDialog from '$lib/features/commands/QuitDialog'
 import InspectorHost from '$lib/features/commands/InspectorHost'
 
@@ -325,6 +326,7 @@ export function App() {
       )}
       <UpdateDialog open={updateDialogOpen} onOpenChange={(open) => ui.setUpdateDialogOpen(open)} />
       <FolderMissingDialog />
+      <CreateProjectDialog />
       <QuitDialog prompt={quitPrompt} onClose={() => app.clearQuitPrompt()} />
       <InspectorHost />
       <Toaster richColors />

@@ -142,6 +142,8 @@ class AppStore extends ObservableStore {
 
   /** Set while the folder of a project must be found again before an action goes on. */
   folderRequest: FolderRequest | null = null
+  /** State of the create-project dialog mounted at the root. */
+  createProjectDialog: { open: boolean; initialFolders: string[] } = { open: false, initialFolders: [] }
   /** Pending quit confirmation when runs or open terminals are active. */
   quitPrompt: QuitPrompt | null = null
 
@@ -644,18 +646,34 @@ class AppStore extends ObservableStore {
 
   // ─── Projects ─────────────────────────────────────────────────────────────
 
-  /** Native folder picker, then registers the folder. */
-  async addProject(): Promise<Project | null> {
-    const picked = await openDialog({ directory: true, multiple: false, title: t('app.chooseTheProjectFolder') })
-    if (!picked || Array.isArray(picked)) return null
+  /** Opens the Create Project dialog, optionally pre-filled with folders picked on disk. */
+  openCreateProject(initialFolders: string[] = []) {
+    const unique: string[] = []
+    for (const folder of initialFolders) {
+      const trimmed = folder.trim()
+      if (trimmed && !unique.includes(trimmed)) unique.push(trimmed)
+    }
+    this.createProjectDialog = { open: true, initialFolders: unique }
+    this.emit()
+  }
+
+  closeCreateProject() {
+    if (!this.createProjectDialog.open && this.createProjectDialog.initialFolders.length === 0) return
+    this.createProjectDialog = { open: false, initialFolders: [] }
+    this.emit()
+  }
+
+  /** Creates a project with one or more folders and registers it locally. */
+  async createProject(name: string | null, folders: string[]): Promise<Project | null> {
     try {
-      const project = await ipc.projectAdd(picked)
+      const project = await ipc.projectCreate(name, folders)
       this.projects = [project, ...this.projects.filter((p) => p.id !== project.id)]
+      this.ensureDraft(project.id)
       const nextCollapsed = new Set(this.collapsedProjects)
       nextCollapsed.delete(project.id)
       this.collapsedProjects = nextCollapsed
+      this.createProjectDialog = { open: false, initialFolders: [] }
       this.emit()
-      await this.newConversation(project.id)
       return project
     } catch (e) {
       this.fail(e)
@@ -666,15 +684,42 @@ class AppStore extends ObservableStore {
   async removeProject(projectId: string): Promise<boolean> {
     try {
       await ipc.projectRemove(projectId)
+      const removedSessionIds = new Set<string>()
+      for (const s of this.sessionsByProject.get(projectId) ?? []) {
+        removedSessionIds.add(s.id)
+      }
+      const nextConversations = new Map(this.conversations)
+      for (const [sid, conv] of nextConversations) {
+        if (conv.projectId === projectId || removedSessionIds.has(sid)) {
+          removedSessionIds.add(sid)
+          nextConversations.delete(sid)
+        }
+      }
+      this.conversations = nextConversations
+      if (removedSessionIds.size > 0) {
+        const pinned = this.prefs.pinned_sessions ?? []
+        const nextPinned = pinned.filter((id) => !removedSessionIds.has(id))
+        if (nextPinned.length !== pinned.length) {
+          this.setPrefs({ pinned_sessions: nextPinned })
+        }
+      }
       this.projects = this.projects.filter((p) => p.id !== projectId)
       const nextSessions = new Map(this.sessionsByProject)
       nextSessions.delete(projectId)
       this.sessionsByProject = nextSessions
+      const nextCollapsed = new Set(this.collapsedProjects)
+      nextCollapsed.delete(projectId)
+      this.collapsedProjects = nextCollapsed
       this.drafts.delete(projectId)
       this.draftChoices.delete(projectId)
       if (this.currentProjectId === projectId) {
         this.currentProjectId = this.chatsProject?.id ?? null
         this.setCurrentSessionId(null)
+      } else if (this.currentSessionId && removedSessionIds.has(this.currentSessionId)) {
+        this.setCurrentSessionId(null)
+      }
+      if (this.prefs.last_session_id && removedSessionIds.has(this.prefs.last_session_id)) {
+        this.setPrefs({ last_session_id: null })
       }
       this.emit()
       return true

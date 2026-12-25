@@ -135,7 +135,12 @@ impl Tool for ApplyPatchTool {
                 return stale;
             }
         }
-        match apply_unified_patch(&input.patch, &ctx.working_dir) {
+        let checkpoints = crate::checkpoint::FileCheckpoints::from_ctx(ctx);
+        match apply_unified_patch_with_checkpoints(
+            &input.patch,
+            &ctx.working_dir,
+            checkpoints.as_deref(),
+        ) {
             Ok(changes) if changes.is_empty() => ToolResult::error(NO_FILE_CHANGES),
             Ok(changes) => {
                 for (path, _) in &targets {
@@ -1029,9 +1034,24 @@ pub fn apply_unified_patch(
     patch: &str,
     working_dir: &Path,
 ) -> std::result::Result<Vec<String>, String> {
+    apply_unified_patch_with_checkpoints(patch, working_dir, None)
+}
+
+fn apply_unified_patch_with_checkpoints(
+    patch: &str,
+    working_dir: &Path,
+    checkpoints: Option<&crate::checkpoint::FileCheckpoints>,
+) -> std::result::Result<Vec<String>, String> {
     let actions = plan(patch, working_dir)?;
-    // Write phase, with what is needed to undo each step.
-    let mut done: Vec<(PathBuf, Option<Vec<u8>>)> = Vec::new();
+    // Write phase, with what is needed to undo each step and checkpoint it
+    // only once it remains applied.
+    struct DoneStep {
+        target: PathBuf,
+        before: Option<Vec<u8>>,
+        after: Option<Vec<u8>>,
+        pending: Option<crate::checkpoint::PendingChange>,
+    }
+    let mut done: Vec<DoneStep> = Vec::new();
     let mut summaries = Vec::new();
     for a in &actions {
         let res = match a {
@@ -1041,39 +1061,57 @@ pub fn apply_unified_patch(
                 created,
                 summary,
             } => {
+                let target =
+                    crate::tool_primitives::fs::write_target(path).unwrap_or_else(|_| path.clone());
                 let before = if *created {
                     None
                 } else {
-                    std::fs::read(path).ok()
+                    std::fs::read(&target).ok()
                 };
+                let pending =
+                    checkpoints.map(|cp| cp.stage_before_bytes(&target, before.as_deref()));
                 let r = (|| -> std::io::Result<()> {
-                    if let Some(parent) = path.parent() {
+                    if let Some(parent) = target.parent() {
                         std::fs::create_dir_all(parent)?;
                     }
-                    write_atomic_sync(path, content)
+                    write_atomic_sync(&target, content)
                 })();
                 r.map(|_| {
-                    done.push((path.clone(), before));
+                    done.push(DoneStep {
+                        target,
+                        before,
+                        after: Some(content.clone()),
+                        pending,
+                    });
                     summaries.push(summary.clone());
                 })
             }
             Action::Delete { path, summary } => {
                 let before = std::fs::read(path).ok();
+                let pending = checkpoints.map(|cp| cp.stage_before_bytes(path, before.as_deref()));
                 std::fs::remove_file(path).map(|_| {
-                    done.push((path.clone(), before));
+                    done.push(DoneStep {
+                        target: path.clone(),
+                        before,
+                        after: None,
+                        pending,
+                    });
                     summaries.push(summary.clone());
                 })
             }
         };
         if let Err(e) = res {
             let mut failed_restores = Vec::new();
-            for (p, before) in done.iter().rev() {
-                let r = match before {
-                    Some(b) => write_atomic_sync(p, b),
-                    None => std::fs::remove_file(p),
+            for step in done.iter().rev() {
+                let r = match &step.before {
+                    Some(b) => write_atomic_sync(&step.target, b),
+                    None => std::fs::remove_file(&step.target),
                 };
                 if r.is_err() {
-                    failed_restores.push(p.display().to_string());
+                    if let (Some(cp), Some(pending)) = (checkpoints, &step.pending) {
+                        cp.commit(pending.clone(), step.after.as_deref());
+                    }
+                    failed_restores.push(step.target.display().to_string());
                 }
             }
             return Err(if failed_restores.is_empty() {
@@ -1089,22 +1127,38 @@ pub fn apply_unified_patch(
             });
         }
     }
+    if let Some(cp) = checkpoints {
+        for step in done {
+            if let Some(pending) = step.pending {
+                cp.commit(pending, step.after.as_deref());
+            }
+        }
+    }
     Ok(summaries)
 }
 
 fn write_atomic_sync(path: &Path, content: &[u8]) -> std::io::Result<()> {
-    let dir = path
+    let target =
+        crate::tool_primitives::fs::write_target(path).unwrap_or_else(|_| path.to_path_buf());
+    let dir = target
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
-    let tmp = dir.join(format!(".{name}.bricks-{}.tmp", std::process::id()));
-    let perms = std::fs::metadata(path).ok().map(|m| m.permissions());
+    let name = target
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("file");
+    let tmp = dir.join(format!(
+        ".{name}.bricks-{}-{}.tmp",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    let perms = std::fs::metadata(&target).ok().map(|m| m.permissions());
     std::fs::write(&tmp, content)?;
     if let Some(p) = perms {
         let _ = std::fs::set_permissions(&tmp, p);
     }
-    std::fs::rename(&tmp, path).inspect_err(|_| {
+    std::fs::rename(&tmp, &target).inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
     })
 }

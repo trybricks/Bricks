@@ -1,8 +1,9 @@
-//! Registered project folders, kept in `<bricks_home>/desktop/projects.json`.
+//! Registered projects, kept in `<bricks_home>/desktop/projects.json`.
 //!
-//! A project's id is derived from its canonical path, so forgetting a
-//! project and adding it again gives the same id, and its change journal
-//! is found again. The file is only ever rewritten whole, atomically.
+//! A project is a unique name (compared trimmed and lowercased) and one or
+//! more canonical folders in the order chosen. Its id is random (`p` followed
+//! by 32 hex digits, never containing `_`). Two projects may share a folder.
+//! The file is only ever rewritten whole, atomically.
 //!
 //! The conversations that belong to no project live in a built-in project,
 //! [`CHATS_PROJECT_ID`], never written in the file: its folder
@@ -17,6 +18,7 @@ use std::path::{Path, PathBuf};
 
 const SCHEMA: u32 = 1;
 const MAX_NAME_CHARS: usize = 120;
+const RESERVED_NAMES: [&str; 2] = ["no project", "sans projet"];
 /// The built-in project of the conversations that belong to no project.
 pub const CHATS_PROJECT_ID: &str = "chats";
 const CHATS_NAME: &str = "Conversations";
@@ -31,8 +33,8 @@ struct FileDoc {
 struct StoredProject {
     id: String,
     name: String,
-    /// Canonical absolute path.
-    path: String,
+    /// Canonical absolute paths, at least one, no duplicates, in chosen order.
+    folders: Vec<String>,
     added_at: i64,
     last_opened_at: i64,
 }
@@ -153,33 +155,64 @@ impl ProjectStore {
             .ok_or_else(|| not_found(tr!(msg::UNKNOWN_PROJECT)))
     }
 
-    /// Registers a folder. The folder must exist and be readable; it is never
-    /// created. Re-adding a known folder returns the existing project.
-    pub fn add(&self, path: &str) -> IpcResult<Project> {
-        let given = PathBuf::from(path.trim());
-        if path.trim().is_empty() {
+    /// Creates a project from one or more folders. Every folder must exist and
+    /// be readable; duplicates are removed preserving the chosen order. Two
+    /// projects may share a folder, but never a name (trimmed, case-insensitive).
+    /// When `name` is `None`, a single folder uses its folder name; multiple
+    /// folders require an explicit name.
+    pub fn create(&self, name: Option<&str>, folders: &[String]) -> IpcResult<Project> {
+        if folders.is_empty() {
             return Err(invalid(tr!(msg::NO_FOLDER_GIVEN)));
         }
-        let canonical = std::fs::canonicalize(&given).map_err(|e| folder_missing(&given, e))?;
-        check_folder(&canonical).map_err(|e| {
-            error(
-                IpcErrorCode::FolderMissing,
-                format!("{} : {e}", canonical.display()),
-            )
-        })?;
-        let key = canonical.display().to_string();
+        let mut canonical_folders: Vec<String> = Vec::with_capacity(folders.len());
+        let mut first_dir_name: Option<String> = None;
+        for raw in folders {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err(invalid(tr!(msg::NO_FOLDER_GIVEN)));
+            }
+            let given = PathBuf::from(trimmed);
+            let canonical = std::fs::canonicalize(&given).map_err(|e| folder_missing(&given, e))?;
+            check_folder(&canonical).map_err(|e| {
+                error(
+                    IpcErrorCode::FolderMissing,
+                    format!("{} : {e}", canonical.display()),
+                )
+            })?;
+            let key = canonical.display().to_string();
+            if first_dir_name.is_none() {
+                first_dir_name = Some(
+                    canonical
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| key.clone()),
+                );
+            }
+            if !canonical_folders.contains(&key) {
+                canonical_folders.push(key);
+            }
+        }
+        let resolved_name = match name {
+            Some(explicit) => normalize_name(explicit)?,
+            None => {
+                if canonical_folders.len() != 1 {
+                    return Err(invalid(tr!(msg::NAME_REQUIRED_WITH_SEVERAL_FOLDERS)));
+                }
+                normalize_name(first_dir_name.as_deref().unwrap_or(""))?
+            }
+        };
         let mut state = self.state.lock();
-        if let Some(existing) = state.projects.iter().find(|p| p.path == key) {
-            return Ok(view(existing));
+        if name_taken(&state.projects, &resolved_name, None) {
+            return Err(error(
+                IpcErrorCode::Conflict,
+                tr!(msg::PROJECT_NAME_ALREADY_EXISTS, name = resolved_name),
+            ));
         }
         let now = now_ms();
         let stored = StoredProject {
-            id: project_id(&key),
-            name: canonical
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| key.clone()),
-            path: key,
+            id: new_project_id(),
+            name: resolved_name,
+            folders: canonical_folders,
             added_at: now,
             last_opened_at: now,
         };
@@ -191,9 +224,9 @@ impl ProjectStore {
         Ok(view(&stored))
     }
 
-    /// The canonical folder a project may move to: it exists, can be read,
-    /// and is no other project's folder.
-    pub fn relocation_target(&self, id: &str, path: &str) -> IpcResult<PathBuf> {
+    /// The canonical folder a project's main folder may move to: it exists and
+    /// can be read. Two projects may share the same folder.
+    pub fn relocation_target(&self, _id: &str, path: &str) -> IpcResult<PathBuf> {
         if path.trim().is_empty() {
             return Err(invalid(tr!(msg::NO_FOLDER_GIVEN)));
         }
@@ -205,43 +238,39 @@ impl ProjectStore {
                 format!("{} : {e}", canonical.display()),
             )
         })?;
-        let key = canonical.display().to_string();
-        let state = self.state.lock();
-        if let Some(other) = state.projects.iter().find(|p| p.path == key && p.id != id) {
-            return Err(error(
-                IpcErrorCode::Conflict,
-                tr!(
-                    msg::THIS_FOLDER_ALREADY_BELONGS_TO_PROJECT,
-                    name = other.name
-                ),
-            ));
-        }
         Ok(canonical)
     }
 
-    /// Moves a project to another folder, keeping its id (its change
-    /// journal and its place in the list follow it).
+    /// Moves a project's main folder (`folders[0]`), keeping its id and any
+    /// additional folders.
     pub fn relocate(&self, id: &str, canonical: &Path) -> IpcResult<Project> {
         let key = canonical.display().to_string();
         let mut state = self.state.lock();
-        if state.projects.iter().any(|p| p.path == key && p.id != id) {
-            return Err(error(
-                IpcErrorCode::Conflict,
-                tr!(msg::THIS_FOLDER_ALREADY_BELONGS_TO_ANOTHER),
-            ));
-        }
         let Some(index) = state.projects.iter().position(|p| p.id == id) else {
             return Err(not_found(tr!(msg::UNKNOWN_PROJECT)));
         };
-        let previous = std::mem::replace(&mut state.projects[index].path, key);
+        let previous = state.projects[index].folders.clone();
+        if state.projects[index].folders.is_empty() {
+            state.projects[index].folders.push(key);
+        } else {
+            state.projects[index].folders[0] = key.clone();
+            // Keep duplicates out if the new main folder matched a secondary one.
+            let mut seen = vec![key];
+            for extra in state.projects[index].folders.drain(1..).collect::<Vec<_>>() {
+                if !seen.contains(&extra) {
+                    seen.push(extra);
+                }
+            }
+            state.projects[index].folders = seen;
+        }
         if let Err(e) = self.save(&state) {
-            state.projects[index].path = previous;
+            state.projects[index].folders = previous;
             return Err(e);
         }
         Ok(view(&state.projects[index]))
     }
 
-    /// Forgets a project. Its files and sessions are left untouched.
+    /// Forgets a project. Its files and sessions are handled by the caller.
     pub fn remove(&self, id: &str) -> IpcResult<()> {
         let mut state = self.state.lock();
         let Some(index) = state.projects.iter().position(|p| p.id == id) else {
@@ -256,21 +285,18 @@ impl ProjectStore {
     }
 
     pub fn rename(&self, id: &str, name: &str) -> IpcResult<Project> {
-        let name = name.trim();
-        if name.is_empty() {
-            return Err(invalid(tr!(msg::THE_NAME_CANT_BE_EMPTY)));
-        }
-        if name.chars().count() > MAX_NAME_CHARS {
-            return Err(invalid(tr!(
-                msg::THE_NAME_EXCEEDS_CHARACTERS,
-                MAX_NAME_CHARS = MAX_NAME_CHARS
-            )));
-        }
+        let name = normalize_name(name)?;
         let mut state = self.state.lock();
         let Some(index) = state.projects.iter().position(|p| p.id == id) else {
             return Err(not_found(tr!(msg::UNKNOWN_PROJECT)));
         };
-        let previous = std::mem::replace(&mut state.projects[index].name, name.to_string());
+        if name_taken(&state.projects, &name, Some(id)) {
+            return Err(error(
+                IpcErrorCode::Conflict,
+                tr!(msg::PROJECT_NAME_ALREADY_EXISTS, name = name),
+            ));
+        }
+        let previous = std::mem::replace(&mut state.projects[index].name, name);
         if let Err(e) = self.save(&state) {
             state.projects[index].name = previous;
             return Err(e);
@@ -297,7 +323,7 @@ impl ProjectStore {
         Ok(Project {
             id: CHATS_PROJECT_ID.to_string(),
             name: CHATS_NAME.to_string(),
-            path: path.display().to_string(),
+            folders: vec![path.display().to_string()],
             added_at: 0,
             last_opened_at: 0,
             missing: check_folder(&path).is_err(),
@@ -307,7 +333,7 @@ impl ProjectStore {
 
     /// A new, empty folder for a conversation without a project.
     pub fn new_chat_dir(&self) -> IpcResult<PathBuf> {
-        let root = PathBuf::from(self.chats()?.path);
+        let root = PathBuf::from(self.chats()?.folders.into_iter().next().unwrap_or_default());
         let stamp = now_ms();
         for n in 0..100 {
             let dir = root.join(if n == 0 {
@@ -360,35 +386,51 @@ fn folder_missing(path: &Path, e: std::io::Error) -> IpcError {
     )
 }
 
+fn normalize_name(raw: &str) -> IpcResult<String> {
+    let name = raw.trim();
+    if name.is_empty() {
+        return Err(invalid(tr!(msg::THE_NAME_CANT_BE_EMPTY)));
+    }
+    if name.chars().count() > MAX_NAME_CHARS {
+        return Err(invalid(tr!(
+            msg::THE_NAME_EXCEEDS_CHARACTERS,
+            MAX_NAME_CHARS = MAX_NAME_CHARS
+        )));
+    }
+    let lowered = name.to_lowercase();
+    if RESERVED_NAMES.iter().any(|reserved| *reserved == lowered) {
+        return Err(invalid(tr!(msg::PROJECT_NAME_RESERVED)));
+    }
+    Ok(name.to_string())
+}
+
+fn name_taken(projects: &[StoredProject], name: &str, except_id: Option<&str>) -> bool {
+    let needle = name.trim().to_lowercase();
+    projects
+        .iter()
+        .any(|p| except_id != Some(p.id.as_str()) && p.name.trim().to_lowercase() == needle)
+}
+
 fn view(p: &StoredProject) -> Project {
+    let missing = p
+        .folders
+        .first()
+        .is_none_or(|f| check_folder(Path::new(f)).is_err());
     Project {
         id: p.id.clone(),
         name: p.name.clone(),
-        path: p.path.clone(),
+        folders: p.folders.clone(),
         added_at: p.added_at,
         last_opened_at: p.last_opened_at,
-        missing: check_folder(Path::new(&p.path)).is_err(),
+        missing,
         chats: false,
     }
 }
 
-/// `p` followed by 32 hex digits: two 64-bit FNV-1a hashes of the canonical
-/// path. An identifier, not a security measure, stable across builds.
-pub(crate) fn project_id(canonical: &str) -> String {
-    fn fnv(bytes: &[u8], seed: u64) -> u64 {
-        let mut h = seed;
-        for b in bytes {
-            h ^= u64::from(*b);
-            h = h.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-        h
-    }
-    let bytes = canonical.as_bytes();
-    format!(
-        "p{:016x}{:016x}",
-        fnv(bytes, 0xcbf2_9ce4_8422_2325),
-        fnv(bytes, 0x8422_2325_cbf2_9ce4)
-    )
+/// `p` followed by 32 hex digits (random UUID without hyphens). Never
+/// contains `_`, since journal record ids split on `_`.
+pub(crate) fn new_project_id() -> String {
+    format!("p{}", uuid::Uuid::new_v4().simple())
 }
 
 #[cfg(test)]
@@ -400,19 +442,107 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_is_added_once_by_its_canonical_path() {
+    fn same_folder_can_belong_to_two_projects_with_different_names() {
         let root = tempfile::tempdir().unwrap();
         let folder = root.path().join("atlas");
         std::fs::create_dir(&folder).unwrap();
         let s = store(root.path());
-        let first = s.add(folder.to_str().unwrap()).unwrap();
-        // The same folder, named differently (a `.` segment), is the same project.
-        let alias = format!("{}/./", folder.display());
-        let second = s.add(&alias).unwrap();
-        assert_eq!(first.id, second.id);
-        assert_eq!(s.list().len(), 1);
-        assert!(!first.missing);
+        let first = s
+            .create(None, &[folder.to_str().unwrap().to_string()])
+            .unwrap();
+        let second = s
+            .create(Some("Atlas Audit"), &[folder.to_str().unwrap().to_string()])
+            .unwrap();
+        assert_ne!(first.id, second.id);
+        assert_eq!(first.folders, second.folders);
         assert_eq!(first.name, "atlas");
+        assert_eq!(second.name, "Atlas Audit");
+        assert!(!first.id.contains('_'));
+        assert_eq!(first.id.len(), 33);
+        assert_eq!(s.list().len(), 2);
+    }
+
+    #[test]
+    fn duplicate_and_reserved_names_are_refused() {
+        let root = tempfile::tempdir().unwrap();
+        let a = root.path().join("alpha");
+        let b = root.path().join("beta");
+        std::fs::create_dir(&a).unwrap();
+        std::fs::create_dir(&b).unwrap();
+        let s = store(root.path());
+        let first = s
+            .create(Some("Alpha"), &[a.to_str().unwrap().to_string()])
+            .unwrap();
+        let err = s
+            .create(Some("  alpha  "), &[b.to_str().unwrap().to_string()])
+            .unwrap_err();
+        assert_eq!(err.code, IpcErrorCode::Conflict);
+
+        let second = s
+            .create(Some("Beta"), &[b.to_str().unwrap().to_string()])
+            .unwrap();
+        assert_eq!(
+            s.rename(&second.id, " ALPHA ").unwrap_err().code,
+            IpcErrorCode::Conflict
+        );
+        assert_eq!(
+            s.rename(&first.id, "alpha").unwrap().name,
+            "alpha",
+            "renaming a project to itself with another case is allowed"
+        );
+        for reserved in ["No project", " no PROJECT ", "Sans projet", "SANS PROJET"] {
+            assert_eq!(
+                s.create(Some(reserved), &[b.to_str().unwrap().to_string()])
+                    .unwrap_err()
+                    .code,
+                IpcErrorCode::Invalid
+            );
+            assert_eq!(
+                s.rename(&second.id, reserved).unwrap_err().code,
+                IpcErrorCode::Invalid
+            );
+        }
+    }
+
+    #[test]
+    fn multiple_folders_keep_order_and_deduplicate() {
+        let root = tempfile::tempdir().unwrap();
+        let a = root.path().join("a");
+        let b = root.path().join("b");
+        std::fs::create_dir(&a).unwrap();
+        std::fs::create_dir(&b).unwrap();
+        let s = store(root.path());
+        let alias = format!("{}/./", a.display());
+        assert_eq!(
+            s.create(
+                None,
+                &[
+                    a.to_str().unwrap().to_string(),
+                    b.to_str().unwrap().to_string()
+                ]
+            )
+            .unwrap_err()
+            .code,
+            IpcErrorCode::Invalid,
+            "name is required with multiple folders"
+        );
+        let p = s
+            .create(
+                Some("Pair"),
+                &[
+                    b.to_str().unwrap().to_string(),
+                    a.to_str().unwrap().to_string(),
+                    alias,
+                ],
+            )
+            .unwrap();
+        assert_eq!(
+            p.folders,
+            vec![
+                b.canonicalize().unwrap().display().to_string(),
+                a.canonicalize().unwrap().display().to_string(),
+            ]
+        );
     }
 
     #[test]
@@ -420,27 +550,34 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let s = store(root.path());
         let absent = root.path().join("absent");
-        let err = s.add(absent.to_str().unwrap()).unwrap_err();
+        let err = s
+            .create(None, &[absent.to_str().unwrap().to_string()])
+            .unwrap_err();
         assert_eq!(err.code, IpcErrorCode::FolderMissing);
         assert!(!absent.exists());
         let file = root.path().join("f.txt");
         std::fs::write(&file, "x").unwrap();
         assert_eq!(
-            s.add(file.to_str().unwrap()).unwrap_err().code,
+            s.create(None, &[file.to_str().unwrap().to_string()])
+                .unwrap_err()
+                .code,
             IpcErrorCode::FolderMissing
         );
-        assert_eq!(s.add("  ").unwrap_err().code, IpcErrorCode::Invalid);
+        assert_eq!(s.create(None, &[]).unwrap_err().code, IpcErrorCode::Invalid);
     }
 
     #[test]
-    fn projects_survive_a_restart_and_report_a_vanished_folder() {
+    fn projects_survive_a_restart_and_report_a_vanished_main_folder() {
         let root = tempfile::tempdir().unwrap();
         let folder = root.path().join("atlas");
         std::fs::create_dir(&folder).unwrap();
-        let id = store(root.path()).add(folder.to_str().unwrap()).unwrap().id;
+        let id = store(root.path())
+            .create(None, &[folder.to_str().unwrap().to_string()])
+            .unwrap()
+            .id;
         let reopened = store(root.path());
         assert_eq!(
-            reopened.get(&id).unwrap().path,
+            reopened.get(&id).unwrap().folders[0],
             folder.canonicalize().unwrap().display().to_string()
         );
         std::fs::remove_dir(&folder).unwrap();
@@ -453,7 +590,10 @@ mod tests {
         let folder = root.path().join("atlas");
         std::fs::create_dir(&folder).unwrap();
         let s = store(root.path());
-        let id = s.add(folder.to_str().unwrap()).unwrap().id;
+        let id = s
+            .create(None, &[folder.to_str().unwrap().to_string()])
+            .unwrap()
+            .id;
         assert_eq!(s.rename(&id, "  Nouveau  ").unwrap().name, "Nouveau");
         assert_eq!(s.rename(&id, " ").unwrap_err().code, IpcErrorCode::Invalid);
         assert_eq!(
@@ -466,16 +606,26 @@ mod tests {
     }
 
     #[test]
-    fn a_corrupt_registry_is_kept_aside_and_reported() {
+    fn an_old_projects_json_is_set_aside_and_store_stays_writable() {
         let root = tempfile::tempdir().unwrap();
         let file = root.path().join("desktop").join("projects.json");
+        let folder = root.path().join("atlas");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(&file, "{ not json").unwrap();
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(
+            &file,
+            r#"{"schema":1,"projects":[{"id":"p1","name":"Old","path":"/tmp/old","added_at":1,"last_opened_at":2}]}"#,
+        )
+        .unwrap();
         let s = ProjectStore::load(file.clone());
         assert_eq!(s.notes().len(), 1);
         assert!(s.notes()[0].contains("kept as"), "{:?}", s.notes());
-        assert!(!file.exists());
         assert!(s.list().is_empty());
+        let created = s
+            .create(None, &[folder.to_str().unwrap().to_string()])
+            .unwrap();
+        assert_eq!(created.name, "atlas");
+        assert!(file.exists());
     }
 
     #[test]
@@ -492,7 +642,7 @@ mod tests {
         let b = s.new_chat_dir().unwrap();
         assert_ne!(a, b);
         assert!(s.is_chat_dir(&a) && s.is_chat_dir(&b));
-        assert!(!s.is_chat_dir(Path::new(&chats.path)));
+        assert!(!s.is_chat_dir(Path::new(&chats.folders[0])));
         assert!(!s.is_chat_dir(root.path()));
         assert_eq!(
             s.remove(CHATS_PROJECT_ID).unwrap_err().code,
@@ -501,26 +651,33 @@ mod tests {
     }
 
     #[test]
-    fn a_relocated_project_keeps_its_id_and_refuses_another_projects_folder() {
+    fn a_relocated_project_keeps_its_id_and_extra_folders_and_shares_folders() {
         let root = tempfile::tempdir().unwrap();
         let old = root.path().join("atlas");
+        let extra = root.path().join("extra");
         let new = root.path().join("atlas-moved");
         let other = root.path().join("other");
-        for d in [&old, &new, &other] {
+        for d in [&old, &extra, &new, &other] {
             std::fs::create_dir(d).unwrap();
         }
         let s = store(root.path());
-        let id = s.add(old.to_str().unwrap()).unwrap().id;
-        s.add(other.to_str().unwrap()).unwrap();
+        let id = s
+            .create(
+                Some("Atlas"),
+                &[
+                    old.to_str().unwrap().to_string(),
+                    extra.to_str().unwrap().to_string(),
+                ],
+            )
+            .unwrap()
+            .id;
+        s.create(Some("Other"), &[other.to_str().unwrap().to_string()])
+            .unwrap();
         std::fs::remove_dir(&old).unwrap();
         assert!(s.get(&id).unwrap().missing);
 
-        assert_eq!(
-            s.relocation_target(&id, other.to_str().unwrap())
-                .unwrap_err()
-                .code,
-            IpcErrorCode::Conflict
-        );
+        // Moving onto another project's folder is now allowed.
+        assert!(s.relocation_target(&id, other.to_str().unwrap()).is_ok());
         assert_eq!(
             s.relocation_target(&id, old.to_str().unwrap())
                 .unwrap_err()
@@ -532,18 +689,12 @@ mod tests {
         assert_eq!(moved.id, id);
         assert!(!moved.missing);
         assert_eq!(
-            moved.path,
-            new.canonicalize().unwrap().display().to_string()
+            moved.folders,
+            vec![
+                new.canonicalize().unwrap().display().to_string(),
+                extra.canonicalize().unwrap().display().to_string(),
+            ]
         );
-        // Re-adding the new folder finds the same project.
-        assert_eq!(s.add(new.to_str().unwrap()).unwrap().id, id);
-        assert_eq!(store(root.path()).get(&id).unwrap().path, moved.path);
-    }
-
-    #[test]
-    fn ids_are_stable_and_distinct_per_path() {
-        assert_eq!(project_id("/a"), project_id("/a"));
-        assert_ne!(project_id("/a"), project_id("/b"));
-        assert_eq!(project_id("/a").len(), 33);
+        assert_eq!(store(root.path()).get(&id).unwrap().folders, moved.folders);
     }
 }

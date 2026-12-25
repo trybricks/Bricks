@@ -120,7 +120,7 @@ pub fn run() {
             commands::computer_use::computer_use_request_permission,
             // Projects (Haiku 1)
             commands::projects::projects_list,
-            commands::projects::project_add,
+            commands::projects::project_create,
             commands::projects::project_remove,
             commands::projects::project_rename,
             commands::projects::project_relocate,
@@ -172,6 +172,7 @@ pub fn run() {
             commands::slash::slash_parse,
             // Session inspection
             commands::inspect::session_tools,
+            commands::inspect::session_undo_count,
             commands::inspect::session_mcp,
             commands::inspect::session_config,
             commands::inspect::session_locate,

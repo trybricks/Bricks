@@ -6,6 +6,7 @@ import { localeTag, t, useLanguage } from '$lib/i18n/i18n'
 import { useClock } from '$lib/features/navigation/clock'
 import { shortRelativeDate } from '$lib/features/navigation/format'
 import FileIcon from '$lib/features/file-icons/FileIcon'
+import { Checkbox } from '$lib/components/ui/checkbox'
 import { Dialog, DialogContent, DialogTitle } from '$lib/components/ui/dialog'
 import * as Attachment from '$lib/components/ui/attachment'
 import * as Bubble from '$lib/components/ui/bubble'
@@ -17,7 +18,7 @@ import { browserMessageTask, displayedUserText } from '$lib/features/browser/com
 import { openExternalLink } from '$lib/features/browser/openLink'
 import { useConversation, type Conversation, type UserItem } from '$lib/state/conversation'
 import type { AttachmentInfo } from '$lib/ipc/engine'
-import { attachmentPreview } from '$lib/ipc/client'
+import { attachmentPreview, sessionUndoCount } from '$lib/ipc/client'
 import { attachmentKind, basename, formatBytes } from '../format'
 import { isOpenableUrl, messageParts } from '../links'
 import { messageFormat, type MessageInline } from '../markdown/message-format'
@@ -125,7 +126,31 @@ export function UserMessage({ item, conversation = null }: UserMessageProps) {
   const [undoOpen, setUndoOpen] = useState(false)
   const [undoError, setUndoError] = useState<string | null>(null)
   const [rewinding, setRewinding] = useState(false)
+  const [undoCount, setUndoCount] = useState(0)
+  const [revertFiles, setRevertFiles] = useState(true)
   const editButtonRef = useRef<HTMLButtonElement | null>(null)
+
+  useEffect(() => {
+    if (!undoOpen) return
+    setRevertFiles(true)
+    const runId = item.runId
+    if (!sessionId || !runId) {
+      setUndoCount(0)
+      return
+    }
+    let cancelled = false
+    setUndoCount(0)
+    sessionUndoCount(sessionId, runId)
+      .then((count) => {
+        if (!cancelled) setUndoCount(count > 0 ? count : 0)
+      })
+      .catch(() => {
+        if (!cancelled) setUndoCount(0)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [undoOpen, sessionId, item.runId])
 
   function startEdit() {
     setUndoError(null)
@@ -135,8 +160,9 @@ export function UserMessage({ item, conversation = null }: UserMessageProps) {
   async function confirmUndoToComposer() {
     if (!conversation || running || rewinding) return
     const rawText = displayedUserText(item)
+    const shouldRestore = Boolean(item.runId && undoCount > 0 && revertFiles)
     setRewinding(true)
-    const ok = await conversation.rewindToDraft(item, rawText)
+    const ok = await conversation.rewindToDraft(item, rawText, shouldRestore)
     setRewinding(false)
     if (!ok) {
       setUndoError(t('app.thisMessageCantBeEditedReopen'))
@@ -217,26 +243,6 @@ export function UserMessage({ item, conversation = null }: UserMessageProps) {
     }
     return body
   }
-
-  const subscribedItems = useConversation(liveConversation, (c) => c.items)
-  const timelineItems = liveConversation ? (subscribedItems ?? []) : (conversation?.items ?? [])
-  const hasFileChanges = useMemo(() => {
-    const idx = timelineItems.findIndex((entry) => entry.kind === 'user' && entry.id === item.id)
-    if (idx < 0) return false
-    for (let i = idx + 1; i < timelineItems.length; i += 1) {
-      const entry = timelineItems[i]
-      if (entry.kind === 'user') break
-      if (
-        entry.kind === 'tool' &&
-        /^(edit|multiedit|write|applypatch|patch|create|delete|docbuild|notebookedit|str_replace)/i.test(
-          entry.name,
-        )
-      ) {
-        return true
-      }
-    }
-    return false
-  }, [timelineItems, item.id])
 
   return (
     <div className="flex flex-col items-end gap-1.5">
@@ -411,11 +417,15 @@ export function UserMessage({ item, conversation = null }: UserMessageProps) {
           <DialogTitle className="pr-6 text-[15px] font-semibold tracking-tight text-foreground">
             {t('conversation.confirmUndoTitle')}
           </DialogTitle>
-          <p className="mt-2.5 text-[13.5px] leading-snug text-muted-foreground">
-            {hasFileChanges
-              ? t('conversation.confirmUndoHasCodeChanges')
-              : t('conversation.confirmUndoNoCodeChanges')}
-          </p>
+          {undoCount > 0 && (
+            <label className="mt-4 flex cursor-pointer items-center gap-2.5 text-[13.5px] leading-snug text-foreground select-none">
+              <Checkbox
+                checked={revertFiles}
+                onCheckedChange={(checked) => setRevertFiles(checked === true)}
+              />
+              <span>{t('conversation.confirmUndoRevertFiles')}</span>
+            </label>
+          )}
           {undoError && (
             <p role="alert" className="mt-2.5 text-xs break-words text-destructive">
               {undoError}

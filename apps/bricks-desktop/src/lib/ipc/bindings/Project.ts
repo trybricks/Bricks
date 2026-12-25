@@ -2,11 +2,12 @@
 
 export type Project = { id: string, name: string, 
 /**
- * Canonical absolute path.
+ * Canonical absolute paths, at least one, in the order chosen.
+ * The first entry is the main folder (working directory, Git, terminal).
  */
-path: string, added_at: number, last_opened_at: number, 
+folders: Array<string>, added_at: number, last_opened_at: number, 
 /**
- * The folder is gone or unreadable.
+ * The main folder is gone or unreadable.
  */
 missing: boolean, 
 /**
