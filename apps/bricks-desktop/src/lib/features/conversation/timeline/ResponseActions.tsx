@@ -52,7 +52,7 @@ export function ResponseActions({ text, sessionId, finishedAt = null }: Response
 
   return (
     <TooltipProvider delayDuration={400}>
-      <MessageFooter className="mt-1 gap-0.5 px-0 py-0.5">
+      <MessageFooter className="gap-0.5 px-0">
         <MessageAction
           label={t('common.copy')}
           onclick={() => void copy()}

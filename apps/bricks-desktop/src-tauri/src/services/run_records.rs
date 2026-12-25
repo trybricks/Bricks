@@ -1040,6 +1040,7 @@ mod tests {
                 job_id: "job_1".into(),
                 agent_id: "root".into(),
                 root_run_id: "run-1".into(),
+                label: "Local server".into(),
                 command: "serve".into(),
                 cwd: "/w".into(),
                 pid: 7,

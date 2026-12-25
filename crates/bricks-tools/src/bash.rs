@@ -66,9 +66,9 @@ const NO_REGISTRY: &str = "this Bash has no job registry, so `background: true` 
 struct RunInput {
     #[cfg_attr(not(unix), allow(dead_code))]
     command: String,
-    /// Optional short label shown in job lists and job notices instead of the command.
+    /// What the command does, in a few words: shown instead of the command.
     #[cfg_attr(not(unix), allow(dead_code))]
-    description: Option<String>,
+    description: String,
     /// Sync-before-background window in milliseconds (1..=10_000, default 10_000).
     wait_ms: Option<u64>,
     /// `true`: start immediately as a long-lived background process (servers only).
@@ -110,6 +110,31 @@ fn only_reads(input: &Value) -> bool {
     crate::tool_primitives::bash_safety::analyze_command(command).is_read_only
 }
 
+impl BashTool {
+    /// The input of a call, or why it is refused.
+    fn checked(&self, input: &Value) -> std::result::Result<RunInput, ToolResult> {
+        let parsed: RunInput = crate::tool_feedback::parse_input(self, input)?;
+        let refuse = |why: String| Err(crate::tool_feedback::invalid_input(self, input, why));
+        if parsed.description.trim().is_empty() {
+            return refuse("`description` is empty: name what the command does.".into());
+        }
+        if let Some(ms) = parsed.wait_ms
+            && !(1..=MAX_WAIT_MS).contains(&ms)
+        {
+            return refuse(format!(
+                "`wait_ms` must be between 1 and {MAX_WAIT_MS} (got {ms})."
+            ));
+        }
+        if parsed.background == Some(true) && parsed.wait_ms.is_some() {
+            return refuse("`wait_ms` cannot be used with `background: true`.".into());
+        }
+        if parsed.ready_pattern.is_some() && parsed.background != Some(true) {
+            return refuse("`ready_pattern` only applies with `background: true`.".into());
+        }
+        Ok(parsed)
+    }
+}
+
 #[async_trait]
 impl Tool for BashTool {
     fn name(&self) -> &str {
@@ -123,7 +148,8 @@ impl Tool for BashTool {
          its result then reaches you automatically, so never launch a duplicate or run `sleep` to \
          wait for it. Use `background: true` only for \
          long-lived servers that must stay up (with optional `ready_pattern`, which waits up to \
-         10s). Pass `description` for a short label in job lists and notices."
+         10s). `description` names what the command does in 2 to 5 words: the person reads it \
+         instead of the command."
     }
 
     fn is_read_only(&self, input: &Value, _ctx: &ToolContext) -> bool {
@@ -164,15 +190,30 @@ impl Tool for BashTool {
         Some(Box::new(BashTool::with_jobs(Arc::clone(registry))))
     }
 
+    /// A call its own checks refuse is refused before anyone is asked to
+    /// approve it.
+    async fn preview(
+        &self,
+        input: &Value,
+        _ctx: &ToolContext,
+    ) -> Option<crate::preview::ChangePreview> {
+        let refused = self.checked(input).err()?;
+        Some(crate::preview::ChangePreview::refused(refused.content))
+    }
+
+    fn strict_schema(&self) -> bool {
+        true
+    }
+
     fn input_schema(&self) -> Value {
         serde_json::json!({
             "type": "object",
             "properties": {
-                "command": { "type": "string", "description": "The bash command to execute" },
                 "description": {
                     "type": "string",
-                    "description": "Optional short label shown in job lists and notices instead of the command"
+                    "description": "Noun phrase of 2 to 5 words naming what the command does, in the user's language (e.g. \"Git status check\"). Shown instead of the command."
                 },
+                "command": { "type": "string", "description": "The bash command to execute" },
                 "wait_ms": {
                     "type": "integer",
                     "minimum": 1,
@@ -192,39 +233,16 @@ impl Tool for BashTool {
                     "description": "For background runs: regex on output lines meaning the server is ready (waits up to 10s)"
                 }
             },
-            "required": ["command"],
+            "required": ["description", "command"],
             "additionalProperties": false
         })
     }
 
     async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
-        let parsed: RunInput = match crate::tool_feedback::parse_input(self, &input) {
+        let parsed = match self.checked(&input) {
             Ok(i) => i,
             Err(e) => return e,
         };
-        if let Some(ms) = parsed.wait_ms
-            && !(1..=MAX_WAIT_MS).contains(&ms)
-        {
-            return crate::tool_feedback::invalid_input(
-                self,
-                &input,
-                format!("`wait_ms` must be between 1 and {MAX_WAIT_MS} (got {ms})."),
-            );
-        }
-        if parsed.background == Some(true) && parsed.wait_ms.is_some() {
-            return crate::tool_feedback::invalid_input(
-                self,
-                &input,
-                "`wait_ms` cannot be used with `background: true`.",
-            );
-        }
-        if parsed.ready_pattern.is_some() && parsed.background != Some(true) {
-            return crate::tool_feedback::invalid_input(
-                self,
-                &input,
-                "`ready_pattern` only applies with `background: true`.",
-            );
-        }
 
         let config = shell_config(ctx);
         let want_background = parsed.background == Some(true);
@@ -305,7 +323,7 @@ async fn run_auto_background(
     let promotable = match sessions
         .spawn_promotable(
             &input.command,
-            input.description.as_deref(),
+            Some(&input.description),
             input.input.as_deref(),
             &ctx.working_dir,
             &cfg,
@@ -774,7 +792,7 @@ async fn start_background(
     let task = match sessions
         .start_task(
             &input.command,
-            input.description.as_deref(),
+            Some(&input.description),
             input.input.as_deref(),
             pattern,
             &ctx.working_dir,
@@ -962,11 +980,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (bash, _reg, c) = with_jobs(dir.path());
         let big = "seq 1 20000";
-        bash.execute(serde_json::json!({ "command": "true" }), &c)
-            .await;
+        bash.execute(
+            serde_json::json!({ "description": "Test command", "command": "true" }),
+            &c,
+        )
+        .await;
         let start = std::time::Instant::now();
         let r = bash
-            .execute(serde_json::json!({ "command": big }), &c)
+            .execute(
+                serde_json::json!({ "description": "Test command", "command": big }),
+                &c,
+            )
             .await;
         let took = start.elapsed();
         let Some(ToolBody::Streams { stdout, .. }) = r.report.map(|r| r.body) else {
@@ -987,7 +1011,7 @@ mod tests {
         let (bash, _reg, c) = with_jobs(dir.path());
         let r = bash
             .execute(
-                serde_json::json!({ "command": "echo out; echo err >&2; sh -c 'exit 3'" }),
+                serde_json::json!({ "description": "Test command", "command": "echo out; echo err >&2; sh -c 'exit 3'" }),
                 &c,
             )
             .await;
@@ -1019,11 +1043,14 @@ mod tests {
     async fn background_commands_are_jobs_with_ids() {
         let dir = tempfile::tempdir().unwrap();
         let (bash, reg, c) = with_jobs(dir.path());
-        bash.execute(serde_json::json!({ "command": "true" }), &c)
-            .await;
+        bash.execute(
+            serde_json::json!({ "description": "Test command", "command": "true" }),
+            &c,
+        )
+        .await;
         let bg = bash
             .execute(
-                serde_json::json!({ "command": "sleep 5", "background": true }),
+                serde_json::json!({ "description": "Test command", "command": "sleep 5", "background": true }),
                 &c,
             )
             .await;
@@ -1049,13 +1076,19 @@ mod tests {
             ..ShellConfig::default()
         });
         let r = BashTool::default()
-            .execute(serde_json::json!({ "command": "echo hello" }), &c)
+            .execute(
+                serde_json::json!({ "description": "Test command", "command": "echo hello" }),
+                &c,
+            )
             .await;
         assert!(!r.is_error, "{}", r.content);
         assert!(r.content.contains("hello"), "{}", r.content);
 
         let timed = BashTool::default()
-            .execute(serde_json::json!({ "command": "sleep 30" }), &c)
+            .execute(
+                serde_json::json!({ "description": "Test command", "command": "sleep 30" }),
+                &c,
+            )
             .await;
         let rep = timed.report.clone().unwrap();
         assert_eq!(rep.status, ToolStatus::TimedOut, "{}", timed.content);
@@ -1074,7 +1107,7 @@ mod tests {
         let r = bash
             .execute(
                 serde_json::json!({
-                    "command": "echo READY_NOW; sleep 30",
+                    "description": "Test command", "command": "echo READY_NOW; sleep 30",
                     "background": true,
                     "ready_pattern": "READY_NOW"
                 }),
@@ -1103,7 +1136,10 @@ mod tests {
             ..ShellConfig::default()
         });
         let r = bash
-            .execute(serde_json::json!({ "command": "sleep 0.9" }), &c)
+            .execute(
+                serde_json::json!({ "description": "Test command", "command": "sleep 0.9" }),
+                &c,
+            )
             .await;
         assert!(!r.is_error, "{}", r.content);
         let seen: Vec<String> = seen.lock().clone();
@@ -1118,7 +1154,7 @@ mod tests {
         let (bash, _reg, c) = with_jobs(dir.path());
         let r = bash
             .execute(
-                serde_json::json!({ "command": "true", "ready_pattern": "x" }),
+                serde_json::json!({ "description": "Test command", "command": "true", "ready_pattern": "x" }),
                 &c,
             )
             .await;
@@ -1137,7 +1173,7 @@ mod tests {
             "action",
         ] {
             let r = bash
-                .execute(serde_json::json!({ "command": "true", legacy: 100 }), &c)
+                .execute(serde_json::json!({ "description": "Test command", "command": "true", legacy: 100 }), &c)
                 .await;
             assert!(r.is_error, "{legacy}: {}", r.content);
             assert!(r.content.contains(legacy), "{legacy}: {}", r.content);
@@ -1149,7 +1185,7 @@ mod tests {
         }
         let over_cap = bash
             .execute(
-                serde_json::json!({ "command": "true", "wait_ms": 10_001 }),
+                serde_json::json!({ "description": "Test command", "command": "true", "wait_ms": 10_001 }),
                 &c,
             )
             .await;
@@ -1173,8 +1209,36 @@ mod tests {
         assert!(schema["properties"].get("is_daemon").is_none());
         assert!(schema["properties"].get("timeout").is_none());
         assert!(schema["properties"].get("action").is_none());
-        assert!(schema["properties"].get("description").is_some());
+        assert_eq!(
+            schema["required"],
+            serde_json::json!(["description", "command"])
+        );
+        assert_eq!(schema["additionalProperties"], false);
+        assert!(tool.strict_schema());
         assert_eq!(schema["properties"]["wait_ms"]["maximum"], 10_000);
+    }
+
+    #[tokio::test]
+    async fn a_call_without_a_description_is_refused_before_anyone_approves_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (tool, c) = (BashTool::default(), ctx(dir.path()));
+        for input in [
+            serde_json::json!({ "command": "touch ran" }),
+            serde_json::json!({ "command": "touch ran", "description": "  " }),
+            serde_json::json!({ "command": "touch ran", "description": "File creation", "timeout": 3 }),
+        ] {
+            let refusal = tool.preview(&input, &c).await.and_then(|p| p.refusal);
+            assert!(refusal.is_some(), "{input}");
+            assert!(tool.execute(input, &c).await.is_error);
+        }
+        assert!(!dir.path().join("ran").exists());
+
+        // What strict providers send for the optional fields left out.
+        let nulls = serde_json::json!({
+            "command": "true", "description": "Quiet success", "wait_ms": null,
+            "background": null, "input": null, "ready_pattern": null,
+        });
+        assert!(tool.preview(&nulls, &c).await.is_none());
     }
 
     #[cfg(unix)]
@@ -1188,7 +1252,7 @@ mod tests {
 
         // Quick command completes synchronously; `cd` does NOT leak to the next call.
         let quick = bash
-            .execute(serde_json::json!({ "command": "cd sub && echo fast" }), &c)
+            .execute(serde_json::json!({ "description": "Test command", "command": "cd sub && echo fast" }), &c)
             .await;
         assert!(!quick.is_error, "{}", quick.content);
         assert_eq!(quick.report.as_ref().unwrap().status, ToolStatus::Success);
@@ -1266,7 +1330,7 @@ mod tests {
         let r = bash
             .execute(
                 serde_json::json!({
-                    "command": "sleep 2.2; echo SURVIVED_MAX_TIMEOUT",
+                    "description": "Test command", "command": "sleep 2.2; echo SURVIVED_MAX_TIMEOUT",
                     "wait_ms": 200
                 }),
                 &c,
@@ -1321,7 +1385,10 @@ mod tests {
 
         let started = std::time::Instant::now();
         let r = BashTool::default()
-            .execute(serde_json::json!({ "command": "sleep 30" }), &c)
+            .execute(
+                serde_json::json!({ "description": "Test command", "command": "sleep 30" }),
+                &c,
+            )
             .await;
         cancel_task.await.unwrap();
         let rep = r.report.expect("report");
@@ -1371,7 +1438,7 @@ mod tests {
         // 1. Single `rg` with exit 1 -> Success, exit_code: Some(1), clear note.
         let no_match = bash
             .execute(
-                serde_json::json!({ "command": "rg -n -- 'NOMATCH' \"dir with spaces\"" }),
+                serde_json::json!({ "description": "Test command", "command": "rg -n -- 'NOMATCH' \"dir with spaces\"" }),
                 &c,
             )
             .await;
@@ -1390,7 +1457,7 @@ mod tests {
         // 2. `cd dir && rg` with exit 1 -> Success.
         let cd_rg = bash
             .execute(
-                serde_json::json!({ "command": "cd \"dir with spaces\" && rg NOMATCH" }),
+                serde_json::json!({ "description": "Test command", "command": "cd \"dir with spaces\" && rg NOMATCH" }),
                 &c,
             )
             .await;
@@ -1399,7 +1466,7 @@ mod tests {
 
         // 3. `rg` with exit 2 -> Failure.
         let err2 = bash
-            .execute(serde_json::json!({ "command": "rg --bad-flag foo" }), &c)
+            .execute(serde_json::json!({ "description": "Test command", "command": "rg --bad-flag foo" }), &c)
             .await;
         assert!(err2.is_error, "{}", err2.content);
         let rep2 = err2.report.as_ref().unwrap();
@@ -1415,7 +1482,10 @@ mod tests {
             "cd /definitely-missing-dir-xyz && rg NOMATCH",
         ] {
             let r = bash
-                .execute(serde_json::json!({ "command": cmd }), &c)
+                .execute(
+                    serde_json::json!({ "description": "Test command", "command": cmd }),
+                    &c,
+                )
                 .await;
             assert!(r.is_error, "expected Failure for {cmd:?}: {}", r.content);
             assert_eq!(

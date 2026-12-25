@@ -110,7 +110,7 @@ describe('a run opened by a finished job', () => {
 			...feed.next({ type: 'run_finished', outcome: 'succeeded', text: 'They pass.', turns: 1 }),
 			seq: 30,
 		});
-		expect(shape(conv).slice(-3)).toEqual(['opening', 'answer', 'run_end']);
+		expect(shape(conv).slice(-3)).toEqual(['work', 'answer', 'run_end']);
 		expect(conv.items.filter((i) => conv.responseByAnchor(i.id)).map((i) => i.id)).toEqual([conv.items[5].id]);
 	});
 
@@ -163,7 +163,7 @@ describe('the jobs still running', () => {
 		job_id,
 		agent_id,
 		root_run_id: FIRST,
-		command: 'npm run dev',
+		label: 'Dev server', command: 'npm run dev',
 		cwd: '/tmp',
 		pid: 1,
 	});

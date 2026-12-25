@@ -223,7 +223,7 @@ describe('AgentBranch: interactive composer and Stop button', () => {
 		expect(textarea.value).toBe('');
 	});
 
-	const working = () => /Travaille depuis/.test(text());
+	const working = () => /Réfléchit/.test(text());
 	const state = (feed: EnvelopeFeed, value: 'running' | 'idle', last_outcome: 'completed' | null) =>
 		feed.next({ type: 'agent_state', name: AGENT, state: value, last_outcome, has_unapplied_changes: false });
 	const says = (feed: EnvelopeFeed, value: string) =>
@@ -366,7 +366,8 @@ describe('AgentBranch: live thinking, text deltas, and stream retry', () => {
 			props: { conversation: conv, agent: conv.agents.get(AGENT)! },
 		}) as MountedComponent<object>;
 
-		const thinkingNode = target.querySelector<HTMLElement>('[data-slot="trace-collapsible"]');
+		// Inside the steps of the turn, which are shown while it works.
+		const thinkingNode = target.querySelector<HTMLElement>('[data-slot="trace-collapsible"] [data-slot="trace-collapsible"]');
 		expect(thinkingNode).not.toBeNull();
 		expect(thinkingNode!.getAttribute('data-state')).toBe('closed');
 		expect(text()).not.toContain('First thought');

@@ -90,6 +90,33 @@ export function extractPartialFilePath(rawJson: string): string | null {
 	return normalized === '' ? null : normalized;
 }
 
+const PARTIAL_DESCRIPTION_RE = /(?:^|[{,])\s*"description"\s*:\s*("(?:[^"\\]|\\.)*")/;
+
+/**
+ * What a command does: its description, readable as soon as it has streamed. A call without one
+ * (PowerShell, an older conversation) shows the first line of the command.
+ */
+export function commandTitle(input: unknown, streamingInput?: string): string | null {
+	const described = field(input, ['description']);
+	if (described) return described;
+	const streamed = streamingInput ? PARTIAL_DESCRIPTION_RE.exec(streamingInput)?.[1] : undefined;
+	if (streamed) {
+		const partial = field({ description: parsedString(streamed) }, ['description']);
+		if (partial) return partial;
+	}
+	const command = (input as { command?: unknown } | null)?.command;
+	if (typeof command !== 'string') return null;
+	return command.trim().split('\n')[0].trim() || null;
+}
+
+function parsedString(json: string): string {
+	try {
+		return JSON.parse(json) as string;
+	} catch {
+		return '';
+	}
+}
+
 function verbFor(name: string, input: unknown): Verb | null {
 	const base = VERB_OF[name] ?? null;
 	if (base !== 'run') return base;

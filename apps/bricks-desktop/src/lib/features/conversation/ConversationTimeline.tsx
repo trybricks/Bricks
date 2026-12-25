@@ -12,9 +12,8 @@ import QuestionCard from './timeline/QuestionCard'
 import SkillsTrustBanner from './timeline/SkillsTrustBanner'
 import TimelineEntry from './timeline/TimelineEntry'
 import WorkBlock from './timeline/WorkBlock'
-import WorkPlanPopover from './timeline/WorkPlanPopover'
 import MessageRail from './MessageRail'
-import { timelineBlocks, turnWindow, turnsRequiredForKey } from './runBlocks'
+import { planPlace, timelineBlocks, turnWindow, turnsRequiredForKey } from './runBlocks'
 
 export interface ConversationTimelineProps {
   conversation: Conversation
@@ -131,14 +130,17 @@ export function ConversationTimeline({ conversation }: ConversationTimelineProps
     conversation.runningRunId !== null &&
     !blocks.some((block) => block.kind === 'work' && block.runId === conversation.runningRunId)
 
-  const planWorkRunId = (() => {
-    if (runningWithoutBlock && conversation.runningRunId) return conversation.runningRunId
-    for (let i = blocks.length - 1; i >= 0; i--) {
-      const block = blocks[i]
-      if (block.kind === 'work') return block.runId
-    }
-    return null
-  })()
+  const plan = useMemo(
+    () =>
+      planPlace(
+        conversation.plan,
+        blocks,
+        items,
+        conversation.responses ?? [],
+        conversation.runningRunId,
+      ),
+    [conversation, blocks, items, convVersion],
+  )
 
   /** Waiting approvals with no card in the timeline (e.g. after a reload). */
   const orphanApprovals = useMemo(
@@ -520,7 +522,7 @@ export function ConversationTimeline({ conversation }: ConversationTimelineProps
           role="log"
           aria-live="off"
           aria-label={t('conversation.conversationMessages')}
-          className="mx-auto flex w-full max-w-[var(--conversation-max-width)] flex-col gap-6 px-4 pt-6 pb-10"
+          className="mx-auto flex w-full max-w-[var(--conversation-max-width)] flex-col gap-3 px-4 pt-6 pb-10"
         >
           {hiddenTurns > 0 && (
             <div ref={topSentinelRef} className="flex justify-center">
@@ -539,11 +541,6 @@ export function ConversationTimeline({ conversation }: ConversationTimelineProps
 
           {blocks.map((block, index) => {
             const isUser = block.kind === 'item' && block.item.kind === 'user'
-            const followsWork =
-              index > 0 &&
-              blocks[index - 1]?.kind === 'work' &&
-              block.kind === 'item' &&
-              (block.answer || block.item.kind === 'run_end')
             const isRunningBlock =
               conversation.runningRunId !== null &&
               (block.kind === 'work'
@@ -557,8 +554,9 @@ export function ConversationTimeline({ conversation }: ConversationTimelineProps
                 data-turn={isUser ? block.key : undefined}
                 className={cn(
                   'flex flex-col gap-3 empty:hidden',
-                  followsWork && '-mt-4',
-                  isUser && 'scroll-mt-8',
+                  // One gap inside a response; more air above what the person wrote (below it, its
+                  // own hidden actions leave that air).
+                  isUser && 'mt-5 scroll-mt-8 first:mt-0',
                   deferred && 'timeline-block-deferred',
                 )}
               >
@@ -568,7 +566,8 @@ export function ConversationTimeline({ conversation }: ConversationTimelineProps
                     runId={block.runId}
                     items={block.items}
                     answerReasoning={block.answerReasoning}
-                    showPlan={block.runId === planWorkRunId}
+                    plan={plan?.blockKey === block.key ? plan.as : null}
+                    hidePlanCalls={plan?.runIds.includes(block.runId) ?? false}
                     active={block.active}
                     segmented={block.segmented}
                     startedAt={block.startedAt}
@@ -589,20 +588,9 @@ export function ConversationTimeline({ conversation }: ConversationTimelineProps
             <QuestionCard key={question.question_id} question={question} conversation={conversation} />
           ))}
 
-          {/* A running run with nothing in the view (it started elsewhere): its bar goes last. */}
+          {/* A running run with nothing in the view (it started elsewhere): its live line goes last. */}
           {runningWithoutBlock && conversation.runningRunId && (
-            <WorkBlock
-              conversation={conversation}
-              runId={conversation.runningRunId}
-              items={[]}
-              showPlan={conversation.runningRunId === planWorkRunId}
-            />
-          )}
-
-          {planWorkRunId === null && conversation.plan && conversation.plan.todos.length > 0 && (
-            <div className="flex items-center">
-              <WorkPlanPopover plan={conversation.plan} running={running} />
-            </div>
+            <WorkBlock conversation={conversation} runId={conversation.runningRunId} items={[]} />
           )}
 
           {conversation.skillsTrust && (

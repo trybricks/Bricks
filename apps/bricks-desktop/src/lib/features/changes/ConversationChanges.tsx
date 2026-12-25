@@ -39,7 +39,7 @@ export function ConversationChanges() {
     }
   }, [journal])
 
-  const focusedRunId = changesFocus?.runId ?? null
+  const focusedRunIds = changesFocus?.runIds ?? null
   const focusedFilePath = changesFocus?.filePath ?? null
   const focusSeq = changesFocus?.seq ?? 0
 
@@ -48,7 +48,7 @@ export function ConversationChanges() {
         conv.items,
         journal?.records ?? [],
         (runId) => conv.runs.get(runId)?.startedAt,
-        focusedRunId ? { runId: focusedRunId, excludeSubagents: true } : undefined,
+        focusedRunIds ? { runIds: focusedRunIds, excludeSubagents: true } : undefined,
       )
     : []
 
@@ -114,14 +114,14 @@ export function ConversationChanges() {
     <div className="flex flex-col gap-4">
       <div className="flex items-center justify-between gap-2">
         <p className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-          {focusedRunId && (
+          {focusedRunIds && (
             <Badge variant="secondary" className="h-5 shrink-0 px-1.5 text-[11px] font-normal">
               {t('changes.thisTurn')}
             </Badge>
           )}
           <span className="truncate">{t('common.filesChanged', { count: fileCount })}</span>
         </p>
-        {focusedRunId && (
+        {focusedRunIds && (
           <Button
             type="button"
             variant="ghost"

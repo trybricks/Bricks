@@ -76,7 +76,7 @@ function expectActivity(entry: ReturnType<typeof groupActivities>[number]): Acti
 }
 
 describe('groupActivities', () => {
-  it('groups consecutive exploration tools including exploration shell commands', () => {
+  it('groups consecutive exploration tools and leaves commands on their own lines', () => {
     const items: TimelineItem[] = [
       tool('t1', 'Read', { file_path: 'src/a.ts' }),
       tool('t2', 'Search', { pattern: 'foo' }),
@@ -87,18 +87,16 @@ describe('groupActivities', () => {
     ]
 
     const grouped = groupActivities(items)
-    expect(grouped).toHaveLength(1)
+    expect(grouped).toHaveLength(4)
     const group = expectActivity(grouped[0])
     expect(group.category).toBe('exploration')
     expect(group.key).toBe('activity-exploration-call-t1')
-    expect(group.summary.toolCount).toBe(6)
-    expect(group.summary.readCount).toBe(2)
-    expect(group.summary.searchCount).toBe(2)
-    expect(group.summary.listCount).toBe(1)
+    expect(group.summary.toolCount).toBe(3)
+    expect(group.summary.readCount).toBe(1)
+    expect(group.summary.searchCount).toBe(1)
     expect(group.summary.inspectCount).toBe(1)
     expect(group.summary.state).toBe('ok')
     expect(group.summary.editSummary).toBeNull()
-    expect(group.summary.testCounts).toBeNull()
     expect(group.summary.hasImages).toBe(false)
     expect(group.summary.failedCount).toBe(0)
     expect(group.summary.interruptedCount).toBe(0)
@@ -309,47 +307,6 @@ describe('groupActivities', () => {
       'single',
       'activity',
     ])
-  })
-
-  it('aggregates testCounts on verify groups', () => {
-    const items: TimelineItem[] = [
-      tool('v1', 'Bash', { command: 'cargo test -p a' }, {
-        output: 'test result: ok. 12 passed; 0 failed; 0 ignored',
-      }),
-      tool('v2', 'Bash', { command: 'cargo test -p b' }, {
-        output: 'test result: FAILED. 8 passed; 2 failed; 0 ignored',
-        status: 'error',
-      }),
-    ]
-
-    const group = expectActivity(groupActivities(items)[0])
-    expect(group.category).toBe('verify')
-    expect(group.summary.verifyCount).toBe(2)
-    expect(group.summary.failedCount).toBe(1)
-    expect(group.summary.state).toBe('error')
-    expect(group.summary.testCounts).toEqual({
-      framework: 'cargo test',
-      passed: 20,
-      failed: 2,
-    })
-  })
-
-  it('keeps the latest testCounts when verify outputs mix frameworks', () => {
-    const items: TimelineItem[] = [
-      tool('v1', 'Bash', { command: 'cargo test' }, {
-        output: 'test result: ok. 5 passed; 0 failed; 0 ignored',
-      }),
-      tool('v2', 'Bash', { command: 'npx vitest run' }, {
-        output: ' Tests  14 passed (14)\n',
-      }),
-    ]
-
-    const group = expectActivity(groupActivities(items)[0])
-    expect(group.summary.testCounts).toEqual({
-      framework: 'vitest',
-      passed: 14,
-      failed: 0,
-    })
   })
 
   it('keeps group key stable while streaming appends another compatible tool', () => {

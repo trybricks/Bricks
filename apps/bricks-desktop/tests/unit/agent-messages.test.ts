@@ -122,7 +122,7 @@ describe('a run opened by an agent message', () => {
 			}),
 			seq: 23,
 		});
-		expect(shape(conv).slice(-3)).toEqual(['opening', 'answer', 'run_end']);
+		expect(shape(conv).slice(-3)).toEqual(['work', 'answer', 'run_end']);
 		const anchors = conv.items.filter((i) => conv.responseByAnchor(i.id));
 		expect(anchors.map((i) => i.id)).toEqual([conv.items[5].id]);
 		expect(conv.responseByAnchor(anchors[0].id)?.copyText).toBe(

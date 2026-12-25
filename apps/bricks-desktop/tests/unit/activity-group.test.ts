@@ -319,65 +319,20 @@ describe('ActivityGroup rendering', () => {
 		expect(visibleText()).toContain('2 interactions');
 	});
 
-	it('renders verify group with and without parsed testCounts', () => {
-		const withCounts: TimelineItem[] = [
-			makeTool({
-				id: 'v1',
-				name: 'Bash',
-				input: { command: 'cargo test' },
-				output: 'test result: ok. 12 passed; 0 failed; 0 ignored',
-				durationMs: 9100,
-			}),
-			makeTool({
-				id: 'v2',
-				name: 'Bash',
-				input: { command: 'cargo test --lib' },
-				output: 'test result: FAILED. 5 passed; 2 failed; 0 ignored',
-				durationMs: 4200,
-			}),
-		];
-		mountGroup(requireGroup(withCounts), makeConversation(withCounts));
-		const withCountsText = visibleText();
-		expect(withCountsText).toContain('Vérification');
-		expect(withCountsText).toContain('17 réussis, 2 échoués');
-		expect(withCountsText).not.toMatch(/\d+\s*(ms|s)\b/);
-
-		mountedGroup?.unmount();
-		mountedGroup = null;
-
-		const withoutCounts: TimelineItem[] = [
-			makeTool({
-				id: 'v3',
-				name: 'Bash',
-				input: { command: 'cargo check' },
-				output: 'Finished dev profile',
-			}),
-			makeTool({
-				id: 'v4',
-				name: 'Bash',
-				input: { command: 'npm run test:types' },
-				output: 'ok',
-			}),
-		];
-		mountGroup(requireGroup(withoutCounts), makeConversation(withoutCounts));
-		expect(visibleText()).toContain('Vérification');
-		expect(visibleText()).toContain('2 commandes');
-	});
-
 	it('keeps groups with failed tools folded, neutral, and uncontaminated without durations', () => {
 		const items: TimelineItem[] = [
 			makeTool({
 				id: 't1',
-				name: 'Bash',
-				input: { command: 'cargo check' },
+				name: 'Read',
+				input: { file_path: 'a.rs' },
 				status: 'error',
 				output: 'error[E0425]',
 				durationMs: 18500,
 			}),
 			makeTool({
 				id: 't2',
-				name: 'Bash',
-				input: { command: 'cargo test' },
+				name: 'Read',
+				input: { file_path: 'b.rs' },
 				status: 'ok',
 				output: 'ok',
 				durationMs: 6200,
@@ -398,32 +353,6 @@ describe('ActivityGroup rendering', () => {
 		expect(target.querySelector('[data-status="error"]')).toBeNull();
 		expect(target.querySelector('[data-variant="destructive"]')).toBeNull();
 		expect(visibleText()).toMatch(/Failed|Échec/);
-	});
-
-	it('keeps verify groups folded and neutral while preserving parsed test counts', () => {
-		const items: TimelineItem[] = [
-			makeTool({
-				id: 'v1',
-				name: 'Bash',
-				input: { command: 'cargo test -p a' },
-				output: 'test result: ok. 12 passed; 0 failed; 0 ignored',
-				status: 'ok',
-			}),
-			makeTool({
-				id: 'v2',
-				name: 'Bash',
-				input: { command: 'cargo test -p b' },
-				output: 'test result: FAILED. 8 passed; 2 failed; 0 ignored',
-				status: 'error',
-			}),
-		];
-		mountGroup(requireGroup(items), makeConversation(items));
-
-		expect(firstTrigger().getAttribute('aria-expanded')).toBe('false');
-		expect(target.querySelector('[data-status="error"]')).toBeNull();
-		const text = visibleText();
-		expect(text).toContain('20 réussis, 2 échoués');
-		expect(text).not.toContain('1 échec');
 	});
 
 	it('renders interrupted groups folded by default with the interrupted label', () => {
@@ -455,72 +384,6 @@ describe('ActivityGroup rendering', () => {
 		expect(contentInner).not.toBeNull();
 		expect(contentInner!.className).not.toMatch(/\bml-2\b/);
 		expect(contentInner!.className).not.toContain('border-border/60');
-	});
-
-	it('keeps verify groups folded without failed command badge when a test command exits in error', () => {
-		const items: TimelineItem[] = [
-			makeTool({
-				id: 'v1',
-				name: 'Bash',
-				input: { command: 'npx vitest run tests/unit/classify-tool.test.ts' },
-				output: 'Tests 33 passed (33)',
-				status: 'error',
-			}),
-			makeTool({
-				id: 'v2',
-				name: 'Bash',
-				input: { command: 'npx vitest run tests/unit/group-activities.test.ts' },
-				output: 'Tests 16 passed (16)',
-				status: 'ok',
-			}),
-		];
-		mountGroup(requireGroup(items), makeConversation(items));
-
-		expect(firstTrigger().getAttribute('aria-expanded')).toBe('false');
-		expect(target.querySelector('[data-status="error"]')).toBeNull();
-		const text = visibleText();
-		expect(text).toContain('49 réussis');
-		expect(text).not.toContain('1 commande échouée');
-		expect(text).not.toContain('1 échec');
-	});
-
-	it('shows raw tool name collapsed and full command plus output when expanding a ToolRow', () => {
-		const items: TimelineItem[] = [
-			makeTool({
-				id: 'v1',
-				name: 'Bash',
-				input: { command: 'cd apps/bricks-desktop && pwd && npx vitest run tests/unit/classify-shell.test.ts' },
-				output: '101 passed',
-				status: 'ok',
-			}),
-			makeTool({
-				id: 'v2',
-				name: 'Bash',
-				input: { command: 'cargo check -p bricks-agent' },
-				output: 'Finished dev',
-				status: 'ok',
-			}),
-		];
-		mountGroup(requireGroup(items), makeConversation(items));
-		flushReact(() => {
-			firstTrigger().click();
-		});
-		// Collapsed ToolRow shows only raw tool name, never the full command.
-		expect(visibleText()).toContain('Bash');
-		expect(visibleText()).not.toContain('pwd && npx vitest');
-
-		const toolTriggers = Array.from(
-			target.querySelectorAll<HTMLButtonElement>('[data-slot="trace-collapsible-content-inner"] [data-slot="trace-collapsible-trigger"]'),
-		);
-		expect(toolTriggers.length).toBe(2);
-		flushReact(() => {
-			toolTriggers[0].click();
-		});
-		const expanded = visibleText();
-		expect(expanded).toContain('Commande');
-		expect(expanded).toContain('cd apps/bricks-desktop && pwd && npx vitest run tests/unit/classify-shell.test.ts');
-		expect(expanded).toContain('Sortie');
-		expect(expanded).toContain('101 passed');
 	});
 });
 
@@ -564,13 +427,11 @@ describe('WorkBlock activity grouping integration', () => {
 		expect(openText).toContain('Agent');
 		expect(openText).toContain('Une commande attend votre approbation.');
 
-		// Fold the WorkBlock: pending approval stays visible, activity group hides.
-		const workTrigger = target.querySelector<HTMLButtonElement>('button');
-		expect(workTrigger).not.toBeNull();
+		// Once the run has ended its steps fold: the pending approval stays visible, the group hides.
 		flushReact(() => {
-			workTrigger!.click();
+			conv.apply(feed.next({ type: 'run_finished', outcome: 'cancelled', text: '', turns: 1 }, { at: T0 + 2_000 }));
 		});
-		expect(workTrigger!.getAttribute('aria-expanded')).toBe('false');
+		expect(target.querySelector('button')!.getAttribute('aria-expanded')).toBe('false');
 		const foldedText = visibleText();
 		expect(foldedText).toContain('Une commande attend votre approbation.');
 		expect(foldedText).not.toContain('Exploration du projet');

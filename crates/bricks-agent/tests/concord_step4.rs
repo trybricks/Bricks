@@ -568,7 +568,10 @@ async fn stop_keeps_background_jobs_while_kill_stops_them_and_keeps_transcript()
         extensions: job_ext,
     };
     let started = bricks_tools::bash::BashTool::with_jobs(Arc::clone(&jobs.0))
-        .execute(json!({"command": "sleep 30", "background": true}), &job_ctx)
+        .execute(
+            json!({"description": "Test command", "command": "sleep 30", "background": true}),
+            &job_ctx,
+        )
         .await;
     assert!(!started.is_error, "{}", started.content);
     let job_id = jobs.0.list(None)[0].0.clone();

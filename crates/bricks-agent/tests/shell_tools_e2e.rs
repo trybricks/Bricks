@@ -141,17 +141,17 @@ async fn commands_start_fresh_and_results_are_rendered_uniformly() {
         tool_call(
             "c1",
             "Bash",
-            json!({ "command": "export MA_VAR=Bricks42; cd 'sub dir'" }),
+            json!({ "description": "Test command", "command": "export MA_VAR=Bricks42; cd 'sub dir'" }),
         ),
         tool_call(
             "c2",
             "Bash",
-            json!({ "command": "echo \"[$MA_VAR]\"; basename \"$PWD\"" }),
+            json!({ "description": "Test command", "command": "echo \"[$MA_VAR]\"; basename \"$PWD\"" }),
         ),
         tool_call(
             "c3",
             "Bash",
-            json!({ "command": "foobar_missing_cmd_bricks" }),
+            json!({ "description": "Test command", "command": "foobar_missing_cmd_bricks" }),
         ),
         text("finished"),
     ]);
@@ -202,7 +202,7 @@ async fn background_jobs_through_the_agent() {
                 "b1",
                 "Bash",
                 json!({
-                    "command": server,
+                    "description": "Test command", "command": server,
                     "background": true,
                     "ready_pattern": "port \\d+"
                 }),
@@ -259,7 +259,7 @@ async fn closing_or_dropping_an_agent_stops_its_processes() {
         serve(vec![tool_call(
             "k",
             "Bash",
-            json!({ "command": "sleep 300", "background": true }),
+            json!({ "description": "Test command", "command": "sleep 300", "background": true }),
         )])
     };
     let pid_of = |a: &Agent| -> u32 {
@@ -294,11 +294,19 @@ async fn closing_or_dropping_an_agent_stops_its_processes() {
 async fn agents_do_not_share_shells() {
     let work = tempfile::tempdir().unwrap();
     let url_a = serve(vec![
-        tool_call("a1", "Bash", json!({ "command": "export ONLY_A=1" })),
+        tool_call(
+            "a1",
+            "Bash",
+            json!({ "description": "Test command", "command": "export ONLY_A=1" }),
+        ),
         text("ok"),
     ]);
     let url_b = serve(vec![
-        tool_call("b1", "Bash", json!({ "command": "echo \"[$ONLY_A]\"" })),
+        tool_call(
+            "b1",
+            "Bash",
+            json!({ "description": "Test command", "command": "echo \"[$ONLY_A]\"" }),
+        ),
         text("ok"),
     ]);
     let a = agent(&url_a, work.path()).build().unwrap();
@@ -317,7 +325,11 @@ async fn agents_do_not_share_shells() {
 async fn long_commands_report_progress() {
     let work = tempfile::tempdir().unwrap();
     let url = serve(vec![
-        tool_call("p1", "Bash", json!({ "command": "sleep 0.8" })),
+        tool_call(
+            "p1",
+            "Bash",
+            json!({ "description": "Test command", "command": "sleep 0.8" }),
+        ),
         text("ok"),
     ]);
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -344,7 +356,11 @@ async fn a_reduced_bash_output_is_readable_after_restore() {
     let mem = tempfile::tempdir().unwrap();
     let cmd = "for i in $(seq 1 3000); do echo \"   Compiling crate$i v0.1.0\"; [ $i = 1500 ] && echo 'error[E0425]: cannot find value `zz`' >&2; done; exit 101";
     let url = serve(vec![
-        tool_call("r1", "Bash", json!({ "command": cmd })),
+        tool_call(
+            "r1",
+            "Bash",
+            json!({ "description": "Test command", "command": cmd }),
+        ),
         text("seen"),
         text("seen"),
         text("restored"),
@@ -409,7 +425,11 @@ async fn cancelling_a_turn_stops_the_running_command() {
         pidfile.display()
     );
     let url = serve(vec![
-        tool_call("z1", "Bash", json!({ "command": cmd })),
+        tool_call(
+            "z1",
+            "Bash",
+            json!({ "description": "Test command", "command": cmd }),
+        ),
         text("ok"),
     ]);
     let token = tokio_util::sync::CancellationToken::new();
@@ -464,8 +484,16 @@ async fn a_safe_command_runs_readonly_while_mutative_asks_and_catastrophic_is_de
     {
         let work = tempfile::tempdir().unwrap();
         let url = serve(vec![
-            tool_call("s1", "Bash", json!({ "command": safe_cmd })),
-            tool_call("s2", "Bash", json!({ "command": "touch ran" })),
+            tool_call(
+                "s1",
+                "Bash",
+                json!({ "description": "Test command", "command": safe_cmd }),
+            ),
+            tool_call(
+                "s2",
+                "Bash",
+                json!({ "description": "Test command", "command": "touch ran" }),
+            ),
             text("ok"),
         ]);
         let broker = ApprovalBroker::new(false);
@@ -504,7 +532,11 @@ async fn a_safe_command_runs_readonly_while_mutative_asks_and_catastrophic_is_de
             .insert("bash".into(), RuleEffect::Cannot);
         let work = tempfile::tempdir().unwrap();
         let url = serve(vec![
-            tool_call("s1", "Bash", json!({ "command": safe_cmd })),
+            tool_call(
+                "s1",
+                "Bash",
+                json!({ "description": "Test command", "command": safe_cmd }),
+            ),
             text("ok"),
         ]);
         let broker = ApprovalBroker::new(false);
@@ -526,7 +558,11 @@ async fn a_safe_command_runs_readonly_while_mutative_asks_and_catastrophic_is_de
     {
         let work = tempfile::tempdir().unwrap();
         let url = serve(vec![
-            tool_call("s1", "Bash", json!({ "command": catastrophic_cmd })),
+            tool_call(
+                "s1",
+                "Bash",
+                json!({ "description": "Test command", "command": catastrophic_cmd }),
+            ),
             text("ok"),
         ]);
         let broker = ApprovalBroker::new(false);

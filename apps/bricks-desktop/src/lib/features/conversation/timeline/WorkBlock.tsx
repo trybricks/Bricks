@@ -1,14 +1,11 @@
-// The steps of one run under a thin bar. While the run works, the bar reads
-// « Travaille depuis 1m 32s » and the steps are shown; folded, the bar names the
-// current step. Once the run has ended the bar says how long it worked (or how it
-// ended, when it did not succeed) and folds by itself: the answer follows it.
-// What asks the person something stays shown folded.
-import { memo, useEffect, useMemo, useState } from 'react'
-import { ChevronRightIcon } from 'lucide-react'
+// The steps of one run. While it works they are simply there, the live one shimmering, with no
+// bar and no clock. Once it has ended they fold under one quiet line that says how long it worked
+// (or how it ended, when it did not succeed): the answer follows it. What asks the person something
+// stays shown folded. The plan is a card among the live steps, then a counter beside that line.
+import { memo, useMemo, useState } from 'react'
 import { t, useLanguage } from '$lib/i18n/i18n'
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '$lib/components/ui/collapsible'
-import { BrainIcon } from '$lib/components/icons'
-import { Separator } from '$lib/components/ui/separator'
+import { CollapsibleContent } from '$lib/components/ui/collapsible'
+import * as Trace from '$lib/components/ui/trace'
 import { cn } from '$lib/utils'
 import {
   useConversation,
@@ -18,12 +15,13 @@ import {
 } from '$lib/state/conversation'
 import type { RunOutcome } from '$lib/ipc/engine'
 import { OUTCOME_LABEL, formatElapsed } from '../format'
-import { currentStep, needsAttention } from '../runBlocks'
-import { THINKING_ICON } from './toolIcons'
+import { isPlanCall, needsAttention } from '../runBlocks'
 import ActivityGroup from './ActivityGroup'
 import AssistantMessage from './AssistantMessage'
-import { groupActivities } from './groupActivities'
+import { groupActivities, type GroupedTimelineEntry } from './groupActivities'
+import PlanCard from './PlanCard'
 import TimelineEntry from './TimelineEntry'
+import { toolLineState } from './toolLine'
 import WorkPlanPopover from './WorkPlanPopover'
 
 export interface WorkBlockProps {
@@ -31,7 +29,10 @@ export interface WorkBlockProps {
   runId: string
   items: TimelineItem[]
   answerReasoning?: AssistantItem | null
-  showPlan?: boolean
+  /** The plan, when this block shows it: a card among its steps, or beside its line. */
+  plan?: 'card' | 'line' | null
+  /** The plan stands for the calls that updated it: they have no line. */
+  hidePlanCalls?: boolean
   /** True only for the latest segment when its run is actively working. */
   active?: boolean
   /** True when the run was segmented by mid-run steering messages. */
@@ -49,16 +50,25 @@ const TONE: Record<RunOutcome, string> = {
   cancelled: '',
 }
 
+/** Whether the last step already shows that the run is at work, or waits for the person. */
+function showsLife(items: readonly TimelineItem[]): boolean {
+  if (items.some(needsAttention)) return true
+  const last = items.at(-1)
+  if (last?.kind === 'tool') return toolLineState(last, false) === 'running'
+  return last?.kind === 'assistant' && last.streaming && (last.text + last.thinking).trim() !== ''
+}
+
 function WorkBlockComponent({
   conversation,
   runId,
   items,
   answerReasoning = null,
-  showPlan = false,
+  plan: planAs = null,
+  hidePlanCalls = false,
   active,
   segmented = false,
-  startedAt: segmentStartedAt = null,
-  finishedAt: segmentFinishedAt = null,
+  startedAt = null,
+  finishedAt = null,
 }: WorkBlockProps) {
   useLanguage()
   const liveConversation =
@@ -72,7 +82,7 @@ function WorkBlockComponent({
     liveConversation,
     (c) => c.runs.get(runId)?.workedMs ?? null,
   )
-  const subscribedPlan = useConversation(liveConversation, (c) => (showPlan ? (c.plan ?? null) : null))
+  const subscribedPlan = useConversation(liveConversation, (c) => (planAs ? (c.plan ?? null) : null))
   const subscribedOwnAgentId = useConversation(liveConversation, (c) => c.ownAgentId ?? null)
 
   const runRunning = liveConversation
@@ -82,7 +92,7 @@ function WorkBlockComponent({
   const outcome: RunOutcome | null = liveConversation
     ? (subscribedOutcome ?? null)
     : (conversation?.runs?.get(runId)?.outcome ?? null)
-  const plan = showPlan
+  const plan = planAs
     ? liveConversation
       ? (subscribedPlan ?? null)
       : (conversation?.plan ?? null)
@@ -91,41 +101,32 @@ function WorkBlockComponent({
     ? (subscribedOwnAgentId ?? null)
     : (conversation?.ownAgentId ?? null)
 
-  const runStartedAt = conversation?.runs?.get(runId)?.startedAt ?? null
-  const startedAt = segmentStartedAt ?? runStartedAt
   const runWorkedMs = liveConversation
     ? (subscribedWorked ?? null)
     : (conversation?.runs?.get(runId)?.workedMs ?? null)
   const segmentWorkedMs =
-    segmentStartedAt !== null && segmentFinishedAt !== null && segmentFinishedAt >= segmentStartedAt
-      ? segmentFinishedAt - segmentStartedAt
+    startedAt !== null && finishedAt !== null && finishedAt >= startedAt
+      ? finishedAt - startedAt
       : null
   const workedMs = segmented ? segmentWorkedMs : runWorkedMs
 
-  // The clock of the bar: ticks every second while the run works.
-  const [now, setNow] = useState(() => Date.now())
-  useEffect(() => {
-    if (!running) return
-    setNow(Date.now())
-    const timer = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(timer)
-  }, [running])
-
-  const hasSteps = items.length > 0 || answerReasoning !== null
-  const step = running ? currentStep(items) : null
-  const attention = items.filter(needsAttention)
-  const grouped = useMemo(
-    () =>
-      groupActivities(items, {
-        ownAgentId: effectiveOwnAgentId,
-        interrupted: outcome === 'cancelled',
-      }),
-    [items, effectiveOwnAgentId, outcome],
+  const steps = useMemo(
+    () => (hidePlanCalls ? items.filter((item) => !isPlanCall(item)) : items),
+    [items, hidePlanCalls],
   )
+  const hasSteps = steps.length > 0 || answerReasoning !== null
+  const attention = items.filter(needsAttention)
+  /** The steps before the card of the plan (it stands where the run first wrote it), and after it. */
+  const [before, after] = useMemo(() => {
+    const options = { ownAgentId: effectiveOwnAgentId, interrupted: outcome === 'cancelled' }
+    const firstCall = planAs === 'card' ? items.findIndex(isPlanCall) : -1
+    const head = firstCall < 0 ? [] : items.slice(0, firstCall)
+    return [groupActivities(head, options), groupActivities(steps.slice(head.length), options)]
+  }, [items, steps, planAs, effectiveOwnAgentId, outcome])
 
-  // Shown while the run works, folded once it ends; the person's own toggle holds until then.
-  const [override, setOverride] = useState<{ forRunning: boolean; open: boolean } | null>(null)
-  const open = override && override.forRunning === running ? override.open : running
+  // Folded once the run has ended, until the person opens it.
+  const [unfolded, setUnfolded] = useState(false)
+  const open = running || unfolded
 
   const ended = outcome ?? 'succeeded'
   const endLabel =
@@ -135,68 +136,53 @@ function WorkBlockComponent({
         ? t('conversation.workedFor', { duration: formatElapsed(workedMs) })
         : t('conversation.endedAfter', { outcome: OUTCOME_LABEL[ended], duration: formatElapsed(workedMs) })
 
-  const bar = running ? (
-    <span className="shimmer motion-reduce:shimmer-none">
-      {t('conversation.workingFor', {
-        duration: formatElapsed(startedAt === null ? 0 : now - startedAt),
-      })}
-    </span>
-  ) : (
-    <span className={cn(outcome && TONE[outcome])}>{endLabel}</span>
+  const line = (
+    <Trace.Line>
+      <Trace.Title className={cn(outcome && TONE[outcome])}>{endLabel}</Trace.Title>
+    </Trace.Line>
   )
 
-  const StepIcon = step?.icon
+  const renderEntry = (entry: GroupedTimelineEntry) =>
+    entry.kind === 'activity' ? (
+      <ActivityGroup key={entry.key} group={entry} conversation={conversation} />
+    ) : entry.item.kind === 'assistant' && entry.item.text.trim() ? (
+      <div key={entry.key} data-step-text className="my-1.5 [[data-step-text]+&]:mt-0">
+        <TimelineEntry item={entry.item} conversation={conversation} />
+      </div>
+    ) : (
+      <TimelineEntry key={entry.key} item={entry.item} conversation={conversation} />
+    )
 
   return (
-    <Collapsible
-      open={open}
-      onOpenChange={(next) => setOverride({ forRunning: running, open: next })}
-      className="flex flex-col gap-2"
-    >
-      <div className="flex min-w-0 flex-wrap items-center gap-3 text-sm text-muted-foreground">
-        {hasSteps ? (
-          <CollapsibleTrigger className="group inline-flex shrink-0 items-center gap-1.5 rounded-md hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none">
-            {bar}
-            <ChevronRightIcon
-              className="size-3.5 transition-transform group-data-[state=open]:rotate-90"
-              aria-hidden="true"
-            />
-          </CollapsibleTrigger>
-        ) : (
-          <div className="inline-flex shrink-0 items-center gap-1.5">{bar}</div>
-        )}
-        {plan && plan.todos.length > 0 && <WorkPlanPopover plan={plan} running={running} />}
-        {step && !open && StepIcon && (
-          <span className="inline-flex min-w-0 items-center gap-1.5 text-xs">
-            {StepIcon === THINKING_ICON ? (
-              <BrainIcon animating className="size-3.5 shrink-0" aria-hidden="true" />
-            ) : (
-              <StepIcon className="size-3.5 shrink-0" aria-hidden="true" />
-            )}
-            <span className="min-w-0 truncate shimmer motion-reduce:shimmer-none">{step.label}</span>
-          </span>
-        )}
-      </div>
-      <Separator decorative />
+    <Trace.Collapsible open={open} onOpenChange={setUnfolded} className="gap-1.5">
+      {!running && (
+        <div className="flex min-w-0 items-center gap-3">
+          {hasSteps ? <Trace.CollapsibleTrigger>{line}</Trace.CollapsibleTrigger> : line}
+          {plan && planAs === 'line' && <WorkPlanPopover plan={plan} />}
+        </div>
+      )}
 
       {!open &&
         attention.map((item) => (
           <TimelineEntry key={item.id} item={item} conversation={conversation} />
         ))}
 
-      <CollapsibleContent className="flex flex-col gap-2">
-        {grouped.map((entry) =>
-          entry.kind === 'activity' ? (
-            <ActivityGroup key={entry.key} group={entry} conversation={conversation} />
-          ) : (
-            <TimelineEntry key={entry.key} item={entry.item} conversation={conversation} />
-          ),
-        )}
+      <CollapsibleContent
+        className={cn('flex min-w-0 flex-col gap-1.5', !running && 'ml-[calc(--spacing(2)-1px)] border-l pl-4')}
+      >
+        {before.map(renderEntry)}
+        {plan && planAs === 'card' && <PlanCard plan={plan} />}
+        {after.map(renderEntry)}
         {answerReasoning && (
           <AssistantMessage item={answerReasoning} conversation={conversation} part="reasoning" />
         )}
+        {running && !showsLife(steps) && (
+          <Trace.Line status="running">
+            <Trace.Title>{t('conversation.thinking')}</Trace.Title>
+          </Trace.Line>
+        )}
       </CollapsibleContent>
-    </Collapsible>
+    </Trace.Collapsible>
   )
 }
 
@@ -214,7 +200,8 @@ function areWorkBlockPropsEqual(prev: WorkBlockProps, next: WorkBlockProps): boo
     prev.conversation === next.conversation &&
     prev.runId === next.runId &&
     prev.answerReasoning === next.answerReasoning &&
-    Boolean(prev.showPlan) === Boolean(next.showPlan) &&
+    prev.plan === next.plan &&
+    prev.hidePlanCalls === next.hidePlanCalls &&
     prev.active === next.active &&
     Boolean(prev.segmented) === Boolean(next.segmented) &&
     prev.startedAt === next.startedAt &&

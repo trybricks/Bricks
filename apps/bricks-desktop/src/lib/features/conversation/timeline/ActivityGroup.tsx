@@ -2,8 +2,7 @@
 // thinking-only items) as one collapsible Trace row. Durations are intentionally
 // never shown on activity group headers.
 import { useState } from 'react'
-import { CheckCheckIcon, GlobeIcon, MonitorIcon, PenLineIcon, SearchIcon } from 'lucide-react'
-import { Dotm3x3_20 } from '$lib/components/ui/dotm-3x3-20'
+import { GlobeIcon, MonitorIcon, PenLineIcon, SearchIcon } from 'lucide-react'
 import * as Trace from '$lib/components/ui/trace'
 import { t, useLanguage } from '$lib/i18n/i18n'
 import DiffStat from '$lib/layout/DiffStat'
@@ -27,8 +26,6 @@ function groupIcon(group: ActivityGroupData) {
       return group.summary.computerCount === 0 && group.summary.browserCount > 0
         ? GlobeIcon
         : MonitorIcon
-    case 'verify':
-      return CheckCheckIcon
   }
 }
 
@@ -45,16 +42,7 @@ function groupTitle(group: ActivityGroupData): string {
       return summary.computerCount === 0 && summary.browserCount > 0
         ? t('conversation.activityBrowserUse')
         : t('conversation.activityComputerUse')
-    case 'verify':
-      return t('conversation.activityVerification')
   }
-}
-
-function testSummary(passed: number, failed: number): string | null {
-  const parts: string[] = []
-  if (passed > 0) parts.push(t('conversation.activityTestsPassed', { count: passed }))
-  if (failed > 0) parts.push(t('conversation.activityTestsFailed', { count: failed }))
-  return parts.length > 0 ? parts.join(', ') : null
 }
 
 function groupDescription(group: ActivityGroupData): string | null {
@@ -78,13 +66,6 @@ function groupDescription(group: ActivityGroupData): string | null {
     }
     case 'computer':
       return t('conversation.activityInteractions', { count: summary.toolCount })
-    case 'verify': {
-      if (summary.testCounts) {
-        const formatted = testSummary(summary.testCounts.passed, summary.testCounts.failed)
-        if (formatted) return formatted
-      }
-      return t('conversation.activityCommands', { count: summary.toolCount })
-    }
   }
 }
 
@@ -122,9 +103,6 @@ export function ActivityGroup({ group, conversation }: ActivityGroupProps) {
               <DiffStat additions={editSummary.additions!} deletions={editSummary.deletions!} />
             )}
             {description && <Trace.Description>{description}</Trace.Description>}
-            {summary.state === 'running' && (
-              <Dotm3x3_20 dotSize={2.5} cellPadding={1} ariaLabel="" className="shrink-0 text-info" />
-            )}
             {summary.state === 'interrupted' && (
               <Trace.Description>{t('common.interrupted')}</Trace.Description>
             )}

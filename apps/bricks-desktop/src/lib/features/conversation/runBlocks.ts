@@ -1,14 +1,12 @@
 // The timeline as the person reads it: each run's steps (reasoning, tools,
-// sub-agents, intermediate messages) are gathered in one work block under the
+// sub-agents and their messages, finished jobs, intermediate messages) are gathered in one work block under the
 // message that started the run; once the run has ended, its last message with
 // text is the answer and follows the block, then the run's end summary. Items
 // without a run (an older history) stay as they are. Pure: unit-tested
 // (tests/unit/run-blocks.test.ts).
-import { t } from '$lib/i18n/i18n'
+import type { PlanState } from '$lib/ipc/engine'
 import { openedRun, type AssistantItem, type RunInfo, type TimelineItem } from '$lib/state/conversation'
-import type { IconComponent } from '$lib/layout/types'
-import { formatToolName } from './format'
-import { MESSAGE_ICON, THINKING_ICON, toolIcon } from './timeline/toolIcons'
+import type { ResponseGroup } from './responses'
 
 export interface WorkBlock {
   kind: 'work'
@@ -126,9 +124,8 @@ export function timelineBlocks(
 
   const isStandalone = (item: TimelineItem) =>
     item.kind === 'run_end' ||
-    item.kind === 'agent' ||
-    item.kind === 'agent_message' ||
-    openedRun(item) !== undefined ||
+    // On the page of a sub-agent, what `main` writes is the request, not a step.
+    (item.kind === 'agent_message' && item.sender === 'main') ||
     (item.kind === 'notice' && item.separator === true)
 
   // The steps of each run in the window, segmented around user items (initial or steered)
@@ -205,7 +202,7 @@ export function timelineBlocks(
 
   const blocks: TimelineBlock[] = []
   const segmentCursor = new Map<string, number>()
-  const pushWork = (runId: string, forceInitial: boolean, opened = false) => {
+  const pushWork = (runId: string, forceInitial: boolean) => {
     const segIdx = segmentCursor.get(runId) ?? 0
     const list = segmentsByRun.get(runId) ?? []
     if (segIdx >= list.length) return
@@ -216,9 +213,10 @@ export function timelineBlocks(
     const reasoning =
       seg.hasAnswer && final && final.thinking.trim() && visible.includes(final) ? final : null
     const isLatestActive = runId === runningRunId && segIdx === list.length - 1
-    if (!isLatestActive && seg.items.length === 0) {
-      // A run opened by a job often only answers: no bar without a step.
-      if (opened || (reasoning === null && (!forceInitial || segmented))) return
+    if (!isLatestActive && seg.items.length === 0 && reasoning === null) {
+      // A run that only answered has no line. One that was stopped or failed still says so.
+      const outcome = runs.get(runId)?.outcome ?? 'succeeded'
+      if (outcome === 'succeeded' || !forceInitial || segmented) return
     }
     const key = segIdx === 0 ? `work-${runId}` : `work-${runId}-${segIdx}`
     blocks.push({
@@ -242,10 +240,10 @@ export function timelineBlocks(
       blocks.push({ kind: 'item', key: item.id, item })
       continue
     }
-    if (item.kind === 'user' || openedRun(item) !== undefined) {
+    if (item.kind === 'user' || (openedRun(item) !== undefined && isStandalone(item))) {
       blocks.push({ kind: 'item', key: item.id, item })
       const segIdx = segmentCursor.get(runId) ?? 0
-      pushWork(runId, segIdx === 0, item.kind !== 'user')
+      pushWork(runId, segIdx === 0)
       continue
     }
     if (!segmentCursor.has(runId)) {
@@ -264,21 +262,45 @@ export function needsAttention(item: TimelineItem): boolean {
   return (item.kind === 'approval' && !item.refusedBy) || (item.kind === 'question' && !item.outcome)
 }
 
-export interface CurrentStep {
-  icon: IconComponent
-  label: string
+/** A call that updated the plan. A refused one keeps its own line. */
+export function isPlanCall(item: TimelineItem): boolean {
+  return item.kind === 'tool' && item.name === 'TodoWrite' && item.status !== 'error'
 }
 
-/** What the run is doing now: its last step that is a tool, a sub-agent or a message. */
-export function currentStep(items: readonly TimelineItem[]): CurrentStep | null {
-  for (let i = items.length - 1; i >= 0; i--) {
-    const item = items[i]
-    if (item.kind === 'tool') return { icon: toolIcon(item.name), label: formatToolName(item.name) }
-    if (item.kind === 'agent') return { icon: toolIcon('Agent'), label: t('common.agent2') }
-    if (item.kind === 'assistant') {
-      if (item.text.trim()) return { icon: MESSAGE_ICON, label: t('conversation.writing') }
-      if (item.thinking.trim() || item.streaming) return { icon: THINKING_ICON, label: t('conversation.thinking') }
-    }
+/** Where the plan shows. */
+export interface PlanPlace {
+  /** `card`: among the steps at work. `line`: folded beside the line of the first work. */
+  as: 'card' | 'line'
+  /** The work block that shows it. */
+  blockKey: string
+  /** The runs of its response: the plan stands for their calls, which have no line of their own. */
+  runIds: readonly string[]
+}
+
+/**
+ * The plan belongs to the response that updated it last. While that response is at work it is a
+ * card in the current run, if this run updated it or has steps left to do; otherwise it folds
+ * beside the first work line of the response.
+ */
+export function planPlace(
+  plan: PlanState | null,
+  blocks: readonly TimelineBlock[],
+  items: readonly TimelineItem[],
+  responses: readonly ResponseGroup[],
+  runningRunId: string | null,
+): PlanPlace | null {
+  if (!plan || plan.todos.length === 0) return null
+  const lastCall = items.findLast((item) => isPlanCall(item) && item.runId !== undefined)
+  const response = lastCall && responses.find((r) => r.runIds.includes(lastCall.runId!))
+  if (!response) return null
+  const works = blocks.filter(
+    (block): block is WorkBlock => block.kind === 'work' && response.runIds.includes(block.runId),
+  )
+  const live = works.find((block) => block.active)
+  const unfinished = plan.todos.some((s) => s.status === 'pending' || s.status === 'in_progress')
+  if (live && (unfinished || lastCall.runId === runningRunId)) {
+    return { as: 'card', blockKey: live.key, runIds: response.runIds }
   }
-  return null
+  const first = works[0]
+  return first ? { as: 'line', blockKey: first.key, runIds: response.runIds } : null
 }

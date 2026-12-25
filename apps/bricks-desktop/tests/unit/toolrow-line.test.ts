@@ -9,6 +9,7 @@ import {
 	refusalTrace,
 	formatToolDuration,
 	toolLineState,
+	commandTitle,
 	toolTitle
 } from '../../src/lib/features/conversation/timeline/toolLine';
 import { EnvelopeFeed, PROJECT_ID, T0, openedSession } from './fixtures';
@@ -210,5 +211,18 @@ describe('DocBuild in summarizeInput and toolTitle', () => {
 		expect(attachmentKind('document', 'report.pdf')).toBe('PDF');
 		expect(attachmentKind('document', 'budget.xlsx')).toBe('XLSX');
 		expect(attachmentKind('document', 'deck.pptx')).toBe('PPTX');
+	});
+});
+
+describe('commandTitle', () => {
+	it('is the description, as soon as it has streamed', () => {
+		expect(commandTitle({ description: 'Git status check', command: 'git status' })).toBe('Git status check');
+		expect(commandTitle({}, '{"description":"Lecture des \\"carnets\\"","command":"cat')).toBe('Lecture des "carnets"');
+		expect(commandTitle({}, '{"description":"Lecture d')).toBeNull();
+	});
+
+	it('is the first line of the command when a call has no description', () => {
+		expect(commandTitle({ command: '\nGet-ChildItem src\nexit' })).toBe('Get-ChildItem src');
+		expect(commandTitle({})).toBeNull();
 	});
 });

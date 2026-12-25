@@ -53,13 +53,15 @@ The accident guard also checks `input` on `Bash` and `send_input` on `Job` when 
 | `Bash` input | Default | Meaning |
 |---|---|---|
 | `command` | required | The bash command to execute. |
-| `description` | none | Short label shown in job lists and notices instead of repeating the command. |
+| `description` | required | Noun phrase of 2 to 5 words naming what the command does (`Git status check`). Shown instead of the command in the conversation, job lists and notices. |
 | `input` | none | Text for stdin. Prompts are never answered for you. |
 | `wait_ms` | `10000` | 1 to 10000 ms. Returns sooner if the command finishes; never blocks past 10 seconds. Commands still running after `wait_ms` move to the background automatically (`persistent: false`). |
 | `background` | `false` | `true` starts a long-lived server or daemon process immediately (`persistent: true`) that is never awaited by the run. `false` behaves like omitting `background` (auto-backgrounds after `wait_ms`). |
 | `ready_pattern` | none | With `background: true` only. A regex on output lines that means "ready", checked with a fixed 10 second readiness wait. |
 
 `timeout_secs` and `is_daemon` are removed from `Bash` and refused as unknown fields.
+
+The input is locked. A call without `description`, with an unknown field, or with a value out of range is refused before anyone is asked to approve it, and the model gets the reason. `Bash` also uses strict schemas on providers that support them (OpenAI and Anthropic by default, or `strict_tools = true`).
 
 A background command (`background: true`) and auto-backgrounding after `wait_ms` need the session's job registry. Without one (for example standalone SDK `bricks_tools::shell()`), `background: true` is refused before it starts, while ordinary commands run synchronously with the configured timeout.
 

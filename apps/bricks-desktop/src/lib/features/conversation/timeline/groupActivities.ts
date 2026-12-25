@@ -3,11 +3,11 @@
 // input timeline items and never computes or exposes durations. No React or i18n imports.
 
 import type { AssistantItem, EditItem, TimelineItem, ToolItem } from '$lib/state/conversation'
-import { basename, parseTestCounts, type TestCounts } from '../format'
+import { basename } from '../format'
 import { classifyTool, type ToolClassification } from './classifyTool'
 import { toolLineState } from './toolLine'
 
-export type GroupableCategory = 'exploration' | 'edit' | 'computer' | 'verify'
+export type GroupableCategory = 'exploration' | 'edit' | 'computer'
 
 export type ActivityStep =
   | {
@@ -35,14 +35,11 @@ export interface ActivitySummary {
   toolCount: number
   readCount: number
   searchCount: number
-  listCount: number
   fetchCount: number
   inspectCount: number
-  verifyCount: number
   computerCount: number
   browserCount: number
   editSummary: ActivityEditSummary | null
-  testCounts: TestCounts | null
   hasImages: boolean
   failedCount: number
   interruptedCount: number
@@ -75,8 +72,7 @@ function isGroupableCategory(category: ToolClassification['category']): category
   return (
     category === 'exploration' ||
     category === 'edit' ||
-    category === 'computer' ||
-    category === 'verify'
+    category === 'computer'
   )
 }
 
@@ -142,25 +138,6 @@ function computeEditSummary(
   }
 }
 
-function aggregateTestCounts(toolItems: ToolItem[]): TestCounts | null {
-  const parsed: TestCounts[] = []
-  for (const item of toolItems) {
-    if (!item.output) continue
-    const counts = parseTestCounts(item.output)
-    if (counts) parsed.push(counts)
-  }
-  if (parsed.length === 0) return null
-  const firstFramework = parsed[0].framework
-  if (parsed.every((p) => p.framework === firstFramework)) {
-    return {
-      framework: firstFramework,
-      passed: parsed.reduce((sum, p) => sum + p.passed, 0),
-      failed: parsed.reduce((sum, p) => sum + p.failed, 0),
-    }
-  }
-  return parsed[parsed.length - 1]
-}
-
 function buildGroup(
   category: GroupableCategory,
   steps: ActivityStep[],
@@ -174,10 +151,8 @@ function buildGroup(
 
   let readCount = 0
   let searchCount = 0
-  let listCount = 0
   let fetchCount = 0
   let inspectCount = 0
-  let verifyCount = 0
   let computerCount = 0
   let browserCount = 0
 
@@ -189,17 +164,11 @@ function buildGroup(
       case 'search':
         searchCount += 1
         break
-      case 'list':
-        listCount += 1
-        break
       case 'fetch':
         fetchCount += 1
         break
       case 'inspect':
         inspectCount += 1
-        break
-      case 'verify':
-        verifyCount += 1
         break
       case 'computer':
         computerCount += 1
@@ -238,14 +207,11 @@ function buildGroup(
       toolCount: toolItems.length,
       readCount,
       searchCount,
-      listCount,
       fetchCount,
       inspectCount,
-      verifyCount,
       computerCount,
       browserCount,
       editSummary: category === 'edit' ? computeEditSummary(toolSteps, edits) : null,
-      testCounts: category === 'verify' ? aggregateTestCounts(toolItems) : null,
       hasImages: toolItems.some(toolHasImage),
       failedCount,
       interruptedCount,

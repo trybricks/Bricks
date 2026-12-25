@@ -44,7 +44,12 @@ fn ctx(dir: &Path, reg: &Arc<JobRegistry>, agent: &str) -> ToolContext {
     }
 }
 
-async fn bash(reg: &Arc<JobRegistry>, c: &ToolContext, input: Value) -> ToolResult {
+async fn bash(reg: &Arc<JobRegistry>, c: &ToolContext, mut input: Value) -> ToolResult {
+    if let Some(fields) = input.as_object_mut() {
+        fields
+            .entry("description")
+            .or_insert_with(|| json!("Test command"));
+    }
     BashTool::with_jobs(Arc::clone(reg)).execute(input, c).await
 }
 
@@ -379,10 +384,7 @@ async fn status_shows_live_raw_logs_then_durable_copies_never_before_they_exist(
         first.contains(&format!("cwd {}", work.display())),
         "{first}"
     );
-    assert!(
-        first.ends_with("echo one; echo oops >&2; sleep 30"),
-        "{first}"
-    );
+    assert!(first.ends_with("Test command"), "{first}");
 
     let logs = status_now.lines().nth(1).unwrap();
     assert!(logs.starts_with("raw logs: "), "{logs}");
@@ -699,7 +701,7 @@ async fn a_short_wait_leaves_the_job_running_and_stop_is_idempotent_for_the_grou
         &reg,
         &a,
         json!({
-            "command": "sleep 300 & echo $! > child.pid; wait",
+            "description": "Test command", "command": "sleep 300 & echo $! > child.pid; wait",
             "wait_ms": 200
         }),
     )
@@ -789,7 +791,7 @@ async fn bash_from_shell_runs_foreground_and_refuses_background_before_anything_
 
     let bg = bash
         .execute(
-            json!({ "command": format!("touch {}; sleep 1", marker.display()), "background": true }),
+            json!({ "description": "Test command", "command": format!("touch {}; sleep 1", marker.display()), "background": true }),
             &c,
         )
         .await;
@@ -837,10 +839,20 @@ async fn bash_from_shell_runs_foreground_and_refuses_background_before_anything_
         default_timeout: Duration::from_millis(300),
         ..Default::default()
     });
-    let quick = bash.execute(json!({ "command": "echo quick" }), &c).await;
+    let quick = bash
+        .execute(
+            json!({ "description": "Test command", "command": "echo quick" }),
+            &c,
+        )
+        .await;
     assert!(!quick.is_error, "{}", quick.content);
     assert!(quick.content.contains("quick"), "{}", quick.content);
-    let slow = bash.execute(json!({ "command": "sleep 30" }), &c).await;
+    let slow = bash
+        .execute(
+            json!({ "description": "Test command", "command": "sleep 30" }),
+            &c,
+        )
+        .await;
     assert_eq!(
         slow.report.as_ref().unwrap().status,
         ToolStatus::TimedOut,
@@ -859,7 +871,7 @@ async fn a_registry_without_an_owner_refuses_background_before_anything_starts()
     let bash = BashTool::with_jobs(Arc::clone(&reg));
     let r = bash
         .execute(
-            json!({ "command": format!("touch {}; sleep 1", marker.display()), "background": true }),
+            json!({ "description": "Test command", "command": format!("touch {}; sleep 1", marker.display()), "background": true }),
             &c,
         )
         .await;
@@ -880,7 +892,12 @@ async fn a_registry_without_an_owner_refuses_background_before_anything_starts()
     );
 
     // Foreground commands do not need an owner.
-    let fg = bash.execute(json!({ "command": "echo ok" }), &c).await;
+    let fg = bash
+        .execute(
+            json!({ "description": "Test command", "command": "echo ok" }),
+            &c,
+        )
+        .await;
     assert!(!fg.is_error, "{}", fg.content);
     assert!(fg.content.contains("ok"), "{}", fg.content);
     bricks_tools::shell::close_session(&c.session_id).await;
@@ -931,7 +948,7 @@ async fn a_started_job_that_ended_or_is_not_ready_shows_its_last_lines() {
 
     let waiting = BashTool::with_jobs(Arc::clone(&reg))
         .execute(
-            json!({ "command": "echo booting; sleep 30", "background": true,
+            json!({ "description": "Test command", "command": "echo booting; sleep 30", "background": true,
                     "ready_pattern": "listening" }),
             &c,
         )
@@ -1106,7 +1123,7 @@ async fn full_bash_job_lifecycle_run_wait_output_tail_stop() {
 
     let started = bash
         .execute(
-            json!({ "command": "echo first; echo second; echo third", "background": true }),
+            json!({ "description": "Test command", "command": "echo first; echo second; echo third", "background": true }),
             &c,
         )
         .await;

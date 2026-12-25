@@ -18,6 +18,13 @@ export const OUTCOME_LABEL: Record<RunOutcome, string> = {
   get cancelled() { return t('common.cancelled') },
 }
 
+/** What still runs, on one line: the sub-agents, the background jobs, or both together. */
+export function runningLabel(agents: number, jobs: number): string {
+  if (jobs === 0) return t('conversation.agentsRunning', { count: agents })
+  if (agents === 0) return t('conversation.jobsRunning', { count: jobs })
+  return t('conversation.agentsAndJobsRunning', { count: agents + jobs })
+}
+
 export const DECIDED_BY_LABEL: Record<DecidedBy, string> = {
   get user() { return t('conversation.byYou') },
   get non_interactive() { return t('conversation.nonInteractiveMode') },
@@ -360,52 +367,3 @@ export function terminationLabel(termination: Termination | undefined): string |
       return t('common.interruptedEndOldSession')
   }
 }
-
-export interface TestCounts {
-  framework: string
-  passed: number
-  failed: number
-}
-
-function count(text: string, word: string): number | null {
-  const m = text.match(new RegExp(`(\\d+) ${word}\\b`))
-  return m ? Number(m[1]) : null
-}
-
-/**
- * Reads pass/fail totals from a test runner's own report. Returns null when
- * the output is not a recognised report, so no count is shown.
- */
-export function parseTestCounts(output: string): TestCounts | null {
-  const cargo = [...output.matchAll(/test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed/g)]
-  if (cargo.length > 0) {
-    return {
-      framework: 'cargo test',
-      passed: cargo.reduce((sum, m) => sum + Number(m[1]), 0),
-      failed: cargo.reduce((sum, m) => sum + Number(m[2]), 0),
-    }
-  }
-  const pytest = output.match(/^=+ (.*\b(?:passed|failed|errors?)\b.*) in [\d.]+s.*=+\s*$/m)
-  if (pytest) {
-    const passed = count(pytest[1], 'passed')
-    const failed = count(pytest[1], 'failed')
-    if (passed !== null || failed !== null) {
-      return { framework: 'pytest', passed: passed ?? 0, failed: failed ?? 0 }
-    }
-  }
-  const vitest = output.match(/^\s*Tests\s+(.+?)\s*$/m)
-  if (vitest) {
-    const passed = count(vitest[1], 'passed')
-    const failed = count(vitest[1], 'failed')
-    if (passed !== null || failed !== null) {
-      return { framework: 'vitest', passed: passed ?? 0, failed: failed ?? 0 }
-    }
-  }
-  const mocha = output.match(/^\s*(\d+) passing\b/m)
-  if (mocha) {
-    const failing = output.match(/^\s*(\d+) failing\b/m)
-    return { framework: 'mocha', passed: Number(mocha[1]), failed: failing ? Number(failing[1]) : 0 }
-  }
-  return null
-}
-

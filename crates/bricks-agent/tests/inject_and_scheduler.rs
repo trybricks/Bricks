@@ -113,8 +113,8 @@ async fn catastrophic_bash_calls_are_denied_without_asking_in_engine_and_control
     // Harmless should the guard ever let them run: `rm` itself refuses `/`,
     // and this `dd` copies nothing.
     let catastrophic_inputs = [
-        json!({ "command": "rm -rf /" }),
-        json!({ "command": "dd if=/dev/null of=/dev/null" }),
+        json!({ "description": "Test command", "command": "rm -rf /" }),
+        json!({ "description": "Test command", "command": "dd if=/dev/null of=/dev/null" }),
     ];
 
     let policies = [
@@ -185,11 +185,11 @@ async fn catastrophic_bash_calls_are_denied_without_asking_in_engine_and_control
             &dir,
             vec![
                 Reply::tools(vec![
-                    ("b1", "Bash", json!({ "command": "rm -rf /" })),
+                    ("b1", "Bash", json!({ "description": "Test command", "command": "rm -rf /" })),
                     (
                         "b2",
                         "Bash",
-                        json!({ "command": "dd if=/dev/null of=/dev/null" }),
+                        json!({ "description": "Test command", "command": "dd if=/dev/null of=/dev/null" }),
                     ),
                 ]),
                 Reply::text("done"),
@@ -707,11 +707,15 @@ async fn non_concurrent_safe_tools_execute_strictly_sequentially() {
     let bash_dir = tempfile::tempdir().unwrap();
     let bash_script = Script::new(vec![
         Reply::tools(vec![
-            ("b1", "Bash", json!({ "command": "echo hi > a.txt" })),
+            (
+                "b1",
+                "Bash",
+                json!({ "description": "Test command", "command": "echo hi > a.txt" }),
+            ),
             (
                 "b2",
                 "Bash",
-                json!({ "command": "cat a.txt > b.txt && echo bye >> b.txt" }),
+                json!({ "description": "Test command", "command": "cat a.txt > b.txt && echo bye >> b.txt" }),
             ),
         ]),
         Reply::text("done"),

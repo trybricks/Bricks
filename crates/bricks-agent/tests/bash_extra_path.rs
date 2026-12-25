@@ -194,7 +194,11 @@ async fn the_session_bash_has_the_extra_directory_and_no_detected_executables_li
     let requests = run(
         extra.path(),
         vec![
-            Reply::tool("c1", "Bash", json!({ "command": "bricks-main-tool" })),
+            Reply::tool(
+                "c1",
+                "Bash",
+                json!({ "description": "Test command", "command": "bricks-main-tool" }),
+            ),
             Reply::text("done"),
         ],
     )
@@ -230,7 +234,7 @@ async fn a_sub_agent_has_the_extra_directory() {
             Reply::text("done"),
         ],
         vec![
-            Reply::tool("c2", "Bash", json!({ "command": "bricks-fake-tool" })),
+            Reply::tool("c2", "Bash", json!({ "description": "Test command", "command": "bricks-fake-tool" })),
             Reply::text("child result"),
         ],
         1,

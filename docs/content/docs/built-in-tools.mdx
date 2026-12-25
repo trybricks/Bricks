@@ -301,7 +301,8 @@ Calls return sooner if they finish, never block past `wait_ms` (default 10000 ms
     },
     description: {
       type: 'string',
-      description: 'Optional short label shown in job lists and notices instead of repeating the command.',
+      description: 'Noun phrase of 2 to 5 words naming what the command does. Shown instead of the command in the conversation, job lists and notices. A call without it is refused.',
+      required: true,
     },
     input: {
       type: 'string',
