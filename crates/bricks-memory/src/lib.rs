@@ -425,6 +425,42 @@ fn parse_stored(path: &std::path::Path, content: &str) -> Result<Stored> {
     Ok(Stored::Messages(messages))
 }
 
+fn parse_active(path: &std::path::Path, content: &str) -> Result<Vec<Message>> {
+    let mut lines = content.lines().filter(|l| !l.trim().is_empty());
+    let first = lines.clone().next();
+    if let Some(header) = first.and_then(checkpoint_header) {
+        lines.next();
+        let body_start = content.find('\n').map(|i| i + 1).unwrap_or(content.len());
+        if fnv1a(&content.as_bytes()[body_start..])
+            != u64::from_str_radix(&header.digest, 16).unwrap_or(0)
+        {
+            return Err(corrupt(path, "checkpoint digest mismatch"));
+        }
+        let mut active = Vec::with_capacity(header.active);
+        let mut raw_count = 0usize;
+        for (i, line) in lines.enumerate() {
+            if i < header.active {
+                active.push(serde_json::from_str(line)?);
+            } else {
+                // Skip deserializing raw history payloads; only verify line count.
+                raw_count += 1;
+            }
+        }
+        if active.len() != header.active || raw_count != header.raw {
+            return Err(corrupt(path, "incomplete checkpoint"));
+        }
+        return Ok(active);
+    }
+    let mut messages = Vec::new();
+    for line in content.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        messages.push(serde_json::from_str(line)?);
+    }
+    Ok(messages)
+}
+
 fn jsonl_lines(out: &mut Vec<u8>, messages: &[Message]) -> Result<()> {
     for msg in messages {
         serde_json::to_writer(&mut *out, msg)?;
@@ -476,6 +512,17 @@ impl JsonlMemory {
         match tokio::fs::read_to_string(&path).await {
             Ok(content) => Ok(Some(parse_stored(&path, &content)?)),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Load only a session's active history without deserializing the `raw`
+    /// history payload stored in a compacted checkpoint.
+    pub async fn load_active(&self, session_id: &str) -> Result<Vec<Message>> {
+        let path = self.session_path(session_id);
+        match tokio::fs::read_to_string(&path).await {
+            Ok(content) => parse_active(&path, &content),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
             Err(e) => Err(e.into()),
         }
     }
@@ -1181,5 +1228,62 @@ mod checkpoint_tests {
         let h = e.load_histories("s").await.unwrap();
         assert_eq!((h.active.len(), h.raw.len()), (2, 5));
         assert!(JsonlMemory::new("/nonexistent").histories_are_atomic());
+    }
+
+    #[tokio::test]
+    async fn load_active_reads_plain_and_checkpoint_without_deserializing_raw() {
+        let dir = tempfile::tempdir().unwrap();
+        let m = JsonlMemory::new(dir.path());
+
+        // Missing session returns empty vec.
+        assert!(m.load_active("missing").await.unwrap().is_empty());
+
+        // Plain Messages file.
+        let plain = msgs("plain", 3);
+        m.store("plain", &plain).await.unwrap();
+        assert_eq!(texts(&m.load_active("plain").await.unwrap()), texts(&plain));
+
+        // Checkpoint file.
+        let saved = pair("ckpt", 4);
+        m.store_histories("ckpt", saved.clone(), rev(1))
+            .await
+            .unwrap();
+        assert_eq!(
+            texts(&m.load_active("ckpt").await.unwrap()),
+            texts(&saved.active)
+        );
+
+        // Checkpoint whose raw line is not a valid Message JSON still succeeds in
+        // load_active (proving raw payloads are not deserialized), while load fails.
+        let active = msgs("only-active", 2);
+        let mut body = Vec::new();
+        jsonl_lines(&mut body, &active).unwrap();
+        body.extend_from_slice(br#"{"not_a_message":true}"#);
+        body.push(b'\n');
+        let digest = fnv1a(&body);
+        let header = serde_json::json!({ CHECKPOINT_KEY: CheckpointHeader {
+            version: 1,
+            generation: 1,
+            active: active.len(),
+            raw: 1,
+            digest: format!("{digest:016x}"),
+        }});
+        let mut file = serde_json::to_vec(&header).unwrap();
+        file.push(b'\n');
+        file.extend_from_slice(&body);
+        std::fs::write(dir.path().join("raw-skip.jsonl"), &file).unwrap();
+
+        assert_eq!(
+            texts(&m.load_active("raw-skip").await.unwrap()),
+            texts(&active)
+        );
+        assert!(m.load("raw-skip").await.is_err());
+
+        // Corrupted digest is still rejected.
+        let bad_file = String::from_utf8(file)
+            .unwrap()
+            .replace("only-active 0", "only-active X");
+        std::fs::write(dir.path().join("bad.jsonl"), bad_file).unwrap();
+        assert!(m.load_active("bad").await.is_err());
     }
 }

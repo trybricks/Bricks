@@ -4,7 +4,7 @@
 import { t } from '$lib/i18n/i18n'
 import { canHighlightText, highlightedLines, isHighlightable } from '$lib/code-highlight'
 import { Lexer, Marked, Renderer, type Parser, type Token, type Tokens } from 'marked'
-import { isOpenableUrl } from '../links'
+import { isOpenableUrl, parseSessionHref } from '../links'
 import { buttonVariants } from '$lib/components/ui/button'
 import { citationHost, isCitable } from './citations'
 import { parseFileReference, safeDecode } from './fileref-parse'
@@ -250,6 +250,10 @@ const renderer = {
     }
     const file = parseFileReference(href, 'href')
     if (file) return fileButton(file, label)
+    const sessionId = parseSessionHref(href)
+    if (sessionId) {
+      return `<a href="session://${escapeHtml(sessionId)}" class="${LINK_CLASS}">${label}</a>`
+    }
     if (!isOpenableUrl(href)) return label
     const address = escapeHtml(href)
     if (!isCitable(href)) {

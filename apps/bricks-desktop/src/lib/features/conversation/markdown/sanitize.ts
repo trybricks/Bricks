@@ -4,7 +4,7 @@
 // hook. Every function fails closed: without a DOM, the result is empty.
 //
 //   sanitizeMarkdown  Markdown output: no style, no media, no form; http(s),
-//                     mailto and in-page fragments only.
+//                     mailto, in-page fragments and strict session:// ids only.
 //   sanitizeKatex     KaTeX output (HTML, MathML and the inline SVG KaTeX draws
 //                     its radicals and rules with): `style` kept, but only the
 //                     declarations KaTeX 0.19 emits, with plain values; no link,
@@ -38,8 +38,9 @@ const MARKDOWN_CONFIG: Config = {
   ADD_URI_SAFE_ATTR: ['type', 'align'],
   FORBID_TAGS: ['style', 'img', 'form', 'input', 'select', 'textarea', 'iframe', 'object', 'embed', 'link', 'meta', 'base'],
   FORBID_ATTR: ['style'],
-  // Fragments of the same page (heading and footnote ids) are the only relative links.
-  ALLOWED_URI_REGEXP: /^(?:https?:|mailto:|#)/i,
+  // Fragments of the same page and strict session://<id> links (matching Rust's check_session_id)
+  // are the only non-external links.
+  ALLOWED_URI_REGEXP: /^(?:https?:|mailto:|#|session:\/\/[A-Za-z0-9_-][A-Za-z0-9._-]{0,127}$)/i,
   ALLOW_DATA_ATTR: true,
 }
 

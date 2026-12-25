@@ -250,7 +250,7 @@ fn session_permissions(cfg: &EngineConfig, id: &str) -> Result<PolicyCell, Strin
         .permissions
         .as_ref()
         .map(PermissionStore::initial_policy)
-        .unwrap_or_else(SessionPolicy::unchosen);
+        .unwrap_or_else(|| SessionPolicy::chosen(crate::permission::PermissionMode::Run));
     crate::permission::save_session_policy(&dir, &policy, 0)?;
     Ok(PolicyCell::new(policy, 0))
 }

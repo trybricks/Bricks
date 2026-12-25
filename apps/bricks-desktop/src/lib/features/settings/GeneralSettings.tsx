@@ -4,7 +4,7 @@ import { useEffect, useId, useState } from 'react'
 import { Select, SelectContent, SelectItem, SelectTrigger } from '$lib/components/ui/select'
 import { Switch } from '$lib/components/ui/switch'
 import PolicyEditor from '$lib/features/permissions/PolicyEditor'
-import { unchosenPolicy, type PolicyTool } from '$lib/features/permissions/policy'
+import { unchosenPolicy, withMode, type PolicyTool } from '$lib/features/permissions/policy'
 import { LANGUAGES, isLanguage, setLanguage, t, useLanguage } from '$lib/i18n/i18n'
 import {
   type CompressionLevel,
@@ -73,7 +73,7 @@ export function GeneralSettings() {
     void permissionsDefaultGet()
       .then((read) => {
         if (cancelled) return
-        setPolicy(read.policy ?? unchosenPolicy())
+        setPolicy(read.policy ?? (read.error ? unchosenPolicy() : withMode(unchosenPolicy(), 'run')))
         setLoadError(read.error)
       })
       .catch((e) => {

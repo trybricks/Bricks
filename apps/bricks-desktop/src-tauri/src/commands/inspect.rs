@@ -458,12 +458,12 @@ mod tests {
         let edit = tool(&tools, "Edit");
         assert_eq!(
             (edit.group, edit.decision),
-            (ToolGroup::Write, RuleEffect::Request)
+            (ToolGroup::Write, RuleEffect::Can)
         );
         let bash = tool(&tools, "Bash");
         assert_eq!(
             (bash.group, bash.decision),
-            (ToolGroup::Execute, RuleEffect::Request)
+            (ToolGroup::Execute, RuleEffect::Can)
         );
         assert!(
             tools.iter().all(|t| !t.reason.is_empty()),
@@ -474,7 +474,10 @@ mod tests {
             "one line each"
         );
         let info = config_of(&ctl, None).await.unwrap();
-        assert!(!info.permission_policy.chosen);
+        assert_eq!(
+            info.permission_policy,
+            SessionPolicy::chosen(PermissionMode::Run)
+        );
 
         // Choose: writes run, Bash is refused by its own rule.
         let mut policy = SessionPolicy::chosen(PermissionMode::Choose);
@@ -624,8 +627,11 @@ mod tests {
         assert_eq!(setting(&info, "Configuration warnings"), "1");
         let text = serde_json::to_string(&info).unwrap();
         assert!(!text.contains(SECRET), "a value of config.json was quoted");
-        // The session's policy: not chosen yet, writes are asked.
-        assert_eq!(info.permission_policy, SessionPolicy::unchosen());
+        // The session's default policy when none was saved: Run.
+        assert_eq!(
+            info.permission_policy,
+            SessionPolicy::chosen(PermissionMode::Run)
+        );
         assert!(!info.interactive);
         ctl.close().await;
     }

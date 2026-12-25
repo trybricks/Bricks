@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Commit 293 (2026/12/25)
+
+- Breaking: simplify `Session` to six strict actions (`list`, `search`, `read`, `fork`, `move`, `rename`) with `strict_schema`, `additionalProperties: false`, and strict per-action field validation. Reject `tail: true` combined with `offset` or `query`. Move `Session` to `ToolGroup::Execute`.
+- Breaking: remove inter-session messaging (`send`, `wait`, `messages`), `status`, and `context` from `Session`, delete `services/mail.rs` (`Mailbox`), and drop `RunNotice` / `send_tagged` / `notices` from `engine/live.rs`.
+- Speed up `Session`: scan `list_sessions()` once with `HashSet` deduplication, add `JsonlMemory::load_active` (skips deserializing `raw` on checkpoints), reuse `session_history_tool` helpers (`tail`, `query`, `role`, `include_tool_results: false` default, `max_tokens`), replace `Vec<char>` search with `TextMatcher` (zero-dependency ASCII/UTF-8), cache closed session texts by `(mtime, len)` with orphan pruning, include open unsaved sessions and snippets in `search`, and avoid reloading copied history in `fork`.
+- Support clickable `session://<id>` links in assistant Markdown (strictly validated against `check_session_id` in `links.ts`, `sanitize.ts`, `render.ts`, and `clicks.ts`, routed via `router.openSession`, ignored while streaming) and mention `[Title](session://<id>)` in `SessionTool`'s description.
+- Default new installs and sessions without a saved `permissions.json` to `PermissionMode::Run` (`chosen: true`), keeping the `unchosen` (`Ask`) fallback only when a stored file is corrupt or unreadable. Update `GeneralSettings.tsx` and permission tests to match.
+
 ### Commit 292 (2026/12/25)
 
 - Desktop: remove the `Working for <duration>` bar. The steps of a run show directly while it works, the live one shimmering (`Thinking` between two steps), then fold under one line, `Worked for <duration>`. A run that only answered has no line. `Started <name>`, `Message from <name>`, and finished jobs are steps too.

@@ -100,7 +100,7 @@ describe('sanitizeMarkdown', () => {
 		expect(out).toContain('<p>a</p>');
 	});
 
-	it('keeps http(s), mailto and in-page links only', () => {
+	it('keeps http(s), mailto, in-page and strict session:// links only', () => {
 		const out = parse(
 			sanitizeMarkdown(
 				[
@@ -110,6 +110,13 @@ describe('sanitizeMarkdown', () => {
 					'<a href="https://example.com/a">ok</a>',
 					'<a href="mailto:a@b.c">m</a>',
 					'<a href="#intro">frag</a>',
+					'<a href="session://20261225-000827-abf153">sess</a>',
+					'<a href="session://">empty</a>',
+					'<a href="session://.hidden">dot</a>',
+					'<a href="session://../x">traversal</a>',
+					'<a href="session://a/b">slash</a>',
+					'<a href="session://a?x=1">query</a>',
+					`<a href="session://${'a'.repeat(129)}">toolong</a>`,
 					'<a href="notes/a.md">rel</a>',
 					'<a href="java&#x09;script:alert(1)">tab</a>'
 				].join('')
@@ -118,7 +125,12 @@ describe('sanitizeMarkdown', () => {
 		const hrefs = [...out.querySelectorAll('a')]
 			.map((a) => a.getAttribute('href'))
 			.filter((href) => href !== null);
-		expect(hrefs).toEqual(['https://example.com/a', 'mailto:a@b.c', '#intro']);
+		expect(hrefs).toEqual([
+			'https://example.com/a',
+			'mailto:a@b.c',
+			'#intro',
+			'session://20261225-000827-abf153'
+		]);
 	});
 
 	it('drops style attributes and style elements', () => {

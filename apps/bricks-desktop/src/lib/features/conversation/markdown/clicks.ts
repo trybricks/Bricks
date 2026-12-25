@@ -1,9 +1,11 @@
 // Delegated clicks of a rendered message. Copies code, opens external links through the
-// system (never while streaming), jumps to in-page anchors (headings, footnotes) inside the
-// conversation, and reports file references. Nothing here executes content.
+// system (never while streaming), navigates session:// links inside the app, jumps to
+// in-page anchors (headings, footnotes) inside the conversation, and reports file
+// references. Nothing here executes content.
 import { t } from '$lib/i18n/i18n'
 import { openExternalLink } from '$lib/features/browser/openLink'
-import { isOpenableUrl } from '../links'
+import { router } from '$lib/state/router'
+import { isOpenableUrl, parseSessionHref } from '../links'
 import type { FileReference } from './types'
 
 export interface MarkdownClickOptions {
@@ -94,7 +96,18 @@ export function markdownClicks(
         jumpTo(node, href)
         return
       }
-      if (current?.linksEnabled === false || !isOpenableUrl(href)) return
+      if (current?.linksEnabled === false) return
+      const sessionId = parseSessionHref(href)
+      if (sessionId) {
+        router.openSession(sessionId).then(
+          (opened) => {
+            if (opened) current?.onLinkResult?.(null)
+          },
+          (error: unknown) => current?.onLinkResult?.(errorText(error)),
+        )
+        return
+      }
+      if (!isOpenableUrl(href)) return
       openExternalLink(href).then(
         () => current?.onLinkResult?.(null),
         (error: unknown) => current?.onLinkResult?.(errorText(error)),

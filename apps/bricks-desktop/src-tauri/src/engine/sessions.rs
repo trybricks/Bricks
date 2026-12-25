@@ -18,7 +18,7 @@ use crate::contract::{
 };
 use crate::i18n::{msg, tr};
 use crate::services::conversations::{
-    contains_folded, item_from_summary, message_text, path_text, snippet,
+    TextMatcher, item_from_summary, message_text, path_text,
 };
 use crate::services::run_labels::normalize_label;
 use crate::services::{invalid, io_error, not_found, now_ms};
@@ -27,6 +27,7 @@ use bricks_agent::control::{
     list_sessions, list_sessions_in,
 };
 use bricks_memory::{JsonlMemory, Memory};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
@@ -220,6 +221,7 @@ impl AppState {
             .delete(session_id)
             .await
             .map_err(|e| io_error(&tr!(msg::DELETING_THE_CONVERSATION), e))?;
+        self.search_cache.lock().remove(session_id);
         let id = session_id.to_string();
         tauri::async_runtime::spawn_blocking(move || -> IpcResult<()> {
             labels.delete(&id)?;
@@ -346,6 +348,36 @@ impl AppState {
         Ok(items)
     }
 
+    /// Every conversation across all projects, scanning disk once, merged
+    /// with live open sessions (including unsaved ones), deduplicated, and
+    /// sorted most recently updated first.
+    pub async fn sessions_all(&self) -> IpcResult<Vec<SessionItem>> {
+        let stored = list_sessions(self.sessions_dir())
+            .await
+            .map_err(|e| io_error(&tr!(msg::CONVERSATIONS), e))?;
+        let mut seen = HashSet::with_capacity(stored.len());
+        let mut out = Vec::with_capacity(stored.len());
+        for summary in &stored {
+            seen.insert(summary.id.clone());
+            if let Some(entry) = self.open_entry(&summary.id) {
+                out.push(session_item(&entry).await);
+            } else {
+                let owner = summary
+                    .working_dir
+                    .as_deref()
+                    .and_then(|d| self.project_id_of_dir(d));
+                out.push(item_from_summary(summary, owner, false, false));
+            }
+        }
+        for entry in self.open_entries() {
+            if seen.insert(entry.session_id.clone()) {
+                out.push(session_item(&entry).await);
+            }
+        }
+        out.sort_by_key(|item| std::cmp::Reverse(item.updated_at));
+        Ok(out)
+    }
+
     /// Conversations whose title or message text contains `query`, in one
     /// project or in all of them. A title match is reported as such; otherwise
     /// the first matching message, as a snippet.
@@ -354,23 +386,41 @@ impl AppState {
         project_id: Option<&str>,
         query: &str,
     ) -> IpcResult<Vec<SessionSearchHit>> {
-        let needle = query.trim();
-        if needle.is_empty() {
+        self.sessions_search_filtered(project_id, None, None, query, SEARCH_LIMIT)
+            .await
+    }
+
+    /// Search with optional canonical folder filter, state filter, and limit.
+    /// Searches open sessions (including unsaved ones) directly in memory and
+    /// uses `(id, mtime, len)`-keyed active-history text cache for closed
+    /// stored sessions.
+    pub(super) async fn sessions_search_filtered(
+        &self,
+        project_id: Option<&str>,
+        folder: Option<&str>,
+        state_filter: Option<super::session_tool::SessionStateFilter>,
+        query: &str,
+        limit: usize,
+    ) -> IpcResult<Vec<SessionSearchHit>> {
+        let Some(matcher) = TextMatcher::new(query) else {
             return Ok(Vec::new());
-        }
+        };
         if let Some(id) = project_id {
             self.projects.get(id)?;
         }
+        let target_folder = folder.map(canonical_folder);
         let stored = list_sessions(self.sessions_dir())
             .await
             .map_err(|e| io_error(&tr!(msg::CONVERSATIONS), e))?;
         let open: Vec<Arc<OpenSession>> = match project_id {
             Some(id) => self.entries_of_project(id),
-            None => self.sessions.lock().values().cloned().collect(),
+            None => self.open_entries(),
         };
-        // Candidates: stored sessions (by folder), and open ones not stored yet.
-        let mut candidates: Vec<(SessionItem, bool)> = Vec::new();
+
+        let mut seen = HashSet::with_capacity(stored.len() + open.len());
+        let mut candidates: Vec<(SessionItem, Option<Arc<OpenSession>>)> = Vec::new();
         for summary in &stored {
+            seen.insert(summary.id.clone());
             if summary.side_question {
                 continue;
             }
@@ -381,29 +431,56 @@ impl AppState {
             if project_id.is_some_and(|p| owner.as_deref() != Some(p)) {
                 continue;
             }
-            let (open_now, running) = match open.iter().find(|e| e.session_id == summary.id) {
-                Some(e) => (true, e.is_running()),
-                None => (false, false),
+            let open_entry = open.iter().find(|e| e.session_id == summary.id).cloned();
+            let item = match &open_entry {
+                Some(entry) => session_item(entry).await,
+                None => item_from_summary(summary, owner, false, false),
             };
-            candidates.push((item_from_summary(summary, owner, open_now, running), true));
+            if let Some(ref target) = target_folder
+                && !item_in_folder(&item, target)
+            {
+                continue;
+            }
+            if let Some(filter) = state_filter
+                && !super::session_tool::matches_state(&item, filter)
+            {
+                continue;
+            }
+            candidates.push((item, open_entry));
         }
         for entry in &open {
-            if !stored.iter().any(|s| s.id == entry.session_id) {
-                let item = session_item(entry).await;
-                if !item.side_question {
-                    candidates.push((item, false));
-                }
+            if !seen.insert(entry.session_id.clone()) {
+                continue;
             }
+            let item = session_item(entry).await;
+            if item.side_question {
+                continue;
+            }
+            if let Some(ref target) = target_folder
+                && !item_in_folder(&item, target)
+            {
+                continue;
+            }
+            if let Some(filter) = state_filter
+                && !super::session_tool::matches_state(&item, filter)
+            {
+                continue;
+            }
+            candidates.push((item, Some(entry.clone())));
+        }
+        if project_id.is_none() {
+            self.search_cache.lock().retain(|id, _| seen.contains(id));
         }
         candidates.sort_by_key(|(item, _)| std::cmp::Reverse(item.updated_at));
 
+        let cap = limit.max(1);
         let store = JsonlMemory::new(self.sessions_dir());
         let mut hits = Vec::new();
-        for (item, is_stored) in candidates {
-            if hits.len() >= SEARCH_LIMIT {
+        for (item, open_entry) in candidates {
+            if hits.len() >= cap {
                 break;
             }
-            if contains_folded(&item.title, needle) {
+            if matcher.is_match(&item.title) {
                 hits.push(SessionSearchHit {
                     session: item,
                     matched: SearchMatch::Title,
@@ -411,14 +488,22 @@ impl AppState {
                 });
                 continue;
             }
-            if !is_stored {
+            if let Some(entry) = open_entry {
+                let messages = entry.controller.history().await;
+                if let Some(text) = messages
+                    .iter()
+                    .find_map(|m| matcher.snippet(&message_text(m)))
+                {
+                    hits.push(SessionSearchHit {
+                        session: item,
+                        matched: SearchMatch::Message,
+                        snippet: Some(text),
+                    });
+                }
                 continue;
             }
-            let messages = store.load(&item.id).await.unwrap_or_default();
-            if let Some(text) = messages
-                .iter()
-                .find_map(|m| snippet(&message_text(m), needle))
-            {
+            let texts = self.cached_session_texts(&store, &item.id).await;
+            if let Some(text) = texts.iter().find_map(|t| matcher.snippet(t)) {
                 hits.push(SessionSearchHit {
                     session: item,
                     matched: SearchMatch::Message,
@@ -427,6 +512,39 @@ impl AppState {
             }
         }
         Ok(hits)
+    }
+
+    async fn cached_session_texts(&self, store: &JsonlMemory, session_id: &str) -> Vec<String> {
+        let path = self.sessions_dir().join(format!("{session_id}.jsonl"));
+        let key = std::fs::metadata(&path)
+            .ok()
+            .map(|m| (m.modified().ok(), m.len()));
+        if let Some((mtime, len)) = key {
+            let cache = self.search_cache.lock();
+            if let Some(cached) = cache.get(session_id)
+                && cached.mtime == mtime
+                && cached.len == len
+            {
+                return cached.texts.clone();
+            }
+        }
+        let messages = store.load_active(session_id).await.unwrap_or_default();
+        let texts: Vec<String> = messages
+            .iter()
+            .map(message_text)
+            .filter(|t| !t.is_empty())
+            .collect();
+        if let Some((mtime, len)) = key {
+            self.search_cache.lock().insert(
+                session_id.to_string(),
+                super::CachedSessionText {
+                    mtime,
+                    len,
+                    texts: texts.clone(),
+                },
+            );
+        }
+        texts
     }
 
     /// Forgets a project: its open conversations are closed first (refused
@@ -640,6 +758,18 @@ async fn settle(controller: &Controller, budget: Duration) -> bool {
             .min(deadline.saturating_duration_since(tokio::time::Instant::now()));
         let _ = tokio::time::timeout(step, controller.wait_idle()).await;
     }
+}
+
+pub(super) fn canonical_folder(folder: &str) -> String {
+    std::fs::canonicalize(folder)
+        .map(|p| path_text(&p))
+        .unwrap_or_else(|_| folder.to_string())
+}
+
+pub(super) fn item_in_folder(item: &SessionItem, target_canon: &str) -> bool {
+    item.working_dir
+        .as_deref()
+        .is_some_and(|wd| canonical_folder(wd) == target_canon)
 }
 
 /// A session id becomes a file name: letters, digits, `-`, `_` and `.`, not

@@ -44,6 +44,16 @@ use std::time::Duration;
 /// How long quitting waits for runs to finish their save.
 const SHUTDOWN_BUDGET: Duration = Duration::from_secs(5);
 
+/// Cached searchable text extracted from a closed stored session's active
+/// history (`load_active` + `message_text`), invalidated when `(mtime, len)`
+/// changes or the session is deleted.
+#[derive(Clone)]
+pub(crate) struct CachedSessionText {
+    pub(crate) mtime: Option<std::time::SystemTime>,
+    pub(crate) len: u64,
+    pub(crate) texts: Vec<String>,
+}
+
 /// Shared application state, managed by Tauri.
 pub struct AppState {
     /// The model catalog every session reads: the provider registry, swapped
@@ -80,13 +90,13 @@ pub struct AppState {
     pub(crate) hub: Arc<Hub>,
     /// The embedded Chromium browser tabs service.
     pub(crate) browser: Arc<BrowserService>,
-    /// The messages conversations send each other.
-    pub(crate) mail: Arc<crate::services::mail::Mailbox>,
     /// The application, once it runs: the `Session` tool reaches the state
     /// through it (tests have none, and no such tool).
     pub(crate) app: std::sync::OnceLock<tauri::AppHandle>,
     /// The open sessions, by session id.
     sessions: Mutex<HashMap<String, Arc<OpenSession>>>,
+    /// Search text cache for closed stored sessions, keyed by session id.
+    search_cache: Mutex<HashMap<String, CachedSessionText>>,
     /// Serialises the operations that create or retire controllers, so a
     /// session cannot be opened twice or deleted while it is being opened.
     lifecycle: tokio::sync::Mutex<()>,
@@ -150,9 +160,9 @@ impl AppState {
             projects: Arc::new(projects),
             hub,
             browser,
-            mail: Arc::new(crate::services::mail::Mailbox::at(desktop.join("messages"))),
             app: std::sync::OnceLock::new(),
             sessions: Mutex::new(HashMap::new()),
+            search_cache: Mutex::new(HashMap::new()),
             lifecycle: tokio::sync::Mutex::new(()),
             home,
         }

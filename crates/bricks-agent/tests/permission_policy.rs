@@ -209,7 +209,7 @@ async fn a_permissions_section_is_reported_and_its_rules_are_not_applied() {
         Reply::text("fait"),
     ]);
     let catalog = ScriptedCatalog::new(&["a"], script.clone());
-    let mut env = start(dir, catalog, bricks, None).await;
+    let mut env = start(dir, catalog, bricks, Some(ask())).await;
     let (asked, evs) = run_answering(&mut env, "écris", Decision::Allow).await;
     assert_eq!(
         asked.len(),
@@ -418,7 +418,7 @@ async fn an_answer_covers_one_call_only() {
         Reply::text("fait"),
     ]);
     let catalog = ScriptedCatalog::new(&["a", "b"], script.clone());
-    let mut env = start(dir, catalog, bricks(), None).await;
+    let mut env = start(dir, catalog, bricks(), Some(ask())).await;
     let (asked, evs) = run_answering(&mut env, "deux écritures", Decision::Allow).await;
     assert_eq!(
         asked.len(),
@@ -440,13 +440,13 @@ async fn a_pending_request_is_not_answered_by_a_policy_change_and_later_calls_fo
         Reply::text("fini"),
     ]);
     let catalog = ScriptedCatalog::new(&["a", "b"], script.clone());
-    let mut env = start(dir, catalog, bricks(), None).await;
+    let mut env = start(dir, catalog, bricks(), Some(ask())).await;
     env.ctl
         .send(Command::Submit {
             prompt: Prompt::text("écris"),
         })
         .unwrap();
-    // The first write is asked under the unchosen (Ask) policy, revision 0.
+    // The first write is asked under the Ask policy, revision 0.
     let before = until(&mut env.events, |e| {
         matches!(e, Event::ApprovalRequested { .. })
     })
@@ -508,7 +508,7 @@ async fn set_permission_policy_emits_increasing_revisions_and_the_snapshot_follo
     let mut env = open(None, vec![]).await;
     let id = env.ctl.session_id();
     assert_eq!(env.ctl.snapshot().permission_revision, 0);
-    assert!(!env.ctl.snapshot().permission_policy.chosen);
+    assert_eq!(env.ctl.snapshot().permission_policy, run());
 
     env.ctl
         .send(Command::SetPermissionPolicy { policy: run() })

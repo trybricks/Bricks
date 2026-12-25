@@ -15,12 +15,12 @@ use crate::CompactionSnapshot;
 
 pub const READ_SESSION_HISTORY: &str = "ReadSessionHistory";
 
-const DEFAULT_PAGE_LIMIT: usize = 20;
-const DEFAULT_SEARCH_LIMIT: usize = 10;
-const MAX_LIMIT: usize = 100;
-const DEFAULT_MAX_TOKENS: u64 = 4_000;
-const MIN_MAX_TOKENS: u64 = 100;
-const MAX_MAX_TOKENS: u64 = 16_000;
+pub const DEFAULT_PAGE_LIMIT: usize = 20;
+pub const DEFAULT_SEARCH_LIMIT: usize = 10;
+pub const MAX_LIMIT: usize = 100;
+pub const DEFAULT_MAX_TOKENS: u64 = 4_000;
+pub const MIN_MAX_TOKENS: u64 = 100;
+pub const MAX_MAX_TOKENS: u64 = 16_000;
 const REGEX_SIZE_LIMIT: usize = 1 << 20;
 
 /// Which history store `ReadSessionHistory` inspects.
@@ -36,14 +36,14 @@ enum HistorySource {
 /// Optional role filter for queries and pagination.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum RoleFilter {
+pub enum RoleFilter {
     User,
     Assistant,
     System,
 }
 
 impl RoleFilter {
-    fn matches(self, role: Role) -> bool {
+    pub fn matches(self, role: Role) -> bool {
         matches!(
             (self, role),
             (Self::User, Role::User)
@@ -97,15 +97,15 @@ fn default_true() -> bool {
 }
 
 #[derive(Clone)]
-struct Entry {
-    label: String,
-    role: Role,
-    has_tool_use: bool,
-    order: usize,
-    text: String,
+pub struct Entry {
+    pub label: String,
+    pub role: Role,
+    pub has_tool_use: bool,
+    pub order: usize,
+    pub text: String,
 }
 
-enum Matcher {
+pub enum Matcher {
     Keywords {
         full_query: String,
         terms: Vec<String>,
@@ -115,7 +115,7 @@ enum Matcher {
 }
 
 impl Matcher {
-    fn build(query: &str, use_regex: bool, case_sensitive: bool) -> Result<Self, String> {
+    pub fn build(query: &str, use_regex: bool, case_sensitive: bool) -> Result<Self, String> {
         let trimmed = query.trim();
         if trimmed.is_empty() {
             return Err("`query` must not be empty.".into());
@@ -144,7 +144,7 @@ impl Matcher {
     }
 
     /// Relevance score (`None` when the entry does not match at all).
-    fn score(&self, entry: &Entry) -> Option<u64> {
+    pub fn score(&self, entry: &Entry) -> Option<u64> {
         let mut score: u64 = match self {
             Self::Keywords {
                 full_query,
@@ -197,7 +197,7 @@ impl Matcher {
         Some(score)
     }
 
-    fn line_matches(&self, line: &str) -> bool {
+    pub fn line_matches(&self, line: &str) -> bool {
         match self {
             Self::Keywords {
                 terms,
@@ -238,7 +238,7 @@ fn clip_chars(text: &str, max_chars: usize) -> String {
     format!("{head}\n… [truncated {omitted} chars]")
 }
 
-fn render_message_body(msg: &Message, include_tool_results: bool) -> String {
+pub fn render_message_body(msg: &Message, include_tool_results: bool) -> String {
     let mut parts = Vec::new();
     match &msg.content {
         MessageContent::Text(t) => {
@@ -302,7 +302,7 @@ fn render_message_body(msg: &Message, include_tool_results: bool) -> String {
     parts.join("\n")
 }
 
-fn build_entries(
+pub fn build_entries(
     messages: &[Message],
     prefix: &str,
     order_base: usize,
@@ -407,7 +407,7 @@ fn list_snapshots(snapshots: &[CompactionSnapshot], max_tokens: u64) -> String {
     out.trim_end().to_string()
 }
 
-fn format_paginated(entries: &[Entry], offset: usize, limit: usize, max_tokens: u64) -> String {
+pub fn format_paginated(entries: &[Entry], offset: usize, limit: usize, max_tokens: u64) -> String {
     let total = entries.len();
     if total == 0 {
         return "No session history messages match the requested source/filter.".into();
@@ -451,7 +451,59 @@ fn format_paginated(entries: &[Entry], offset: usize, limit: usize, max_tokens: 
     out
 }
 
-fn format_search_results(
+/// Formats the most recent entries in chronological order, walking backward
+/// from the end up to `limit` entries and `max_tokens`.
+pub fn format_paginated_tail(entries: &[Entry], limit: usize, max_tokens: u64) -> String {
+    let total = entries.len();
+    if total == 0 {
+        return "No session history messages match the requested source/filter.".into();
+    }
+    if limit == 0 {
+        return format!(
+            "[Showing messages {total}..{total} of {total}; {total} earlier message(s), use offset=0 to read earlier]"
+        );
+    }
+
+    let start_bound = total.saturating_sub(limit);
+    let mut sections = Vec::new();
+    let mut used_tokens = 24u64; // header + footer reserve
+    let max_single_chars = (max_tokens as usize).saturating_mul(4).max(400);
+
+    for entry in entries[start_bound..total].iter().rev() {
+        let mut block = format!("{}\n{}", entry.label, entry.text);
+        let tokens = estimate_tokens(&block);
+        if used_tokens + tokens > max_tokens {
+            if sections.is_empty() {
+                let clipped = clip_chars(
+                    &entry.text,
+                    max_single_chars.saturating_sub(entry.label.len() + 16),
+                );
+                block = format!("{}\n{clipped}", entry.label);
+                sections.push(block);
+            }
+            break;
+        }
+        used_tokens += tokens;
+        sections.push(block);
+    }
+
+    sections.reverse();
+    let shown_start = total - sections.len();
+    let mut out = sections.join("\n\n");
+    out.push_str(&format!(
+        "\n\n[Showing messages {shown_start}..{total} of {total}"
+    ));
+    if shown_start > 0 {
+        let earlier_offset = shown_start.saturating_sub(limit);
+        out.push_str(&format!(
+            "; {shown_start} earlier message(s), use offset={earlier_offset} to read earlier"
+        ));
+    }
+    out.push(']');
+    out
+}
+
+pub fn format_search_results(
     entries: &[Entry],
     matcher: &Matcher,
     offset: usize,
@@ -853,5 +905,67 @@ mod tests {
         let rejected = tool.execute(json!({ "unknown_param": 123 }), &ctx()).await;
         assert!(rejected.is_error);
         assert!(rejected.content.contains(READ_SESSION_HISTORY));
+    }
+
+    #[test]
+    fn format_paginated_tail_covers_full_limit_and_token_truncation() {
+        let empty = format_paginated_tail(&[], 10, DEFAULT_MAX_TOKENS);
+        assert!(empty.contains("No session history messages"));
+
+        let msgs = vec![
+            Message::user("msg 0 alpha"),
+            Message::assistant("msg 1 beta"),
+            Message::user("msg 2 gamma"),
+            Message::assistant("msg 3 delta"),
+        ];
+        let entries = build_entries(&msgs, "session ", 0, None, true);
+
+        // Fits completely.
+        let full = format_paginated_tail(&entries, 10, DEFAULT_MAX_TOKENS);
+        let p0 = full.find("msg 0 alpha").expect("msg 0 present");
+        let p3 = full.find("msg 3 delta").expect("msg 3 present");
+        assert!(p0 < p3, "entries must remain chronological:\n{full}");
+        assert!(full.contains("[Showing messages 0..4 of 4]"), "{full}");
+
+        // Truncated by limit.
+        let by_limit = format_paginated_tail(&entries, 2, DEFAULT_MAX_TOKENS);
+        assert!(!by_limit.contains("msg 0 alpha"), "{by_limit}");
+        assert!(!by_limit.contains("msg 1 beta"), "{by_limit}");
+        let p2 = by_limit.find("msg 2 gamma").expect("msg 2 present");
+        let p3 = by_limit.find("msg 3 delta").expect("msg 3 present");
+        assert!(p2 < p3, "entries must remain chronological:\n{by_limit}");
+        assert!(
+            by_limit.contains("[Showing messages 2..4 of 4; 2 earlier message(s), use offset=0 to read earlier]"),
+            "{by_limit}"
+        );
+
+        // Truncated by max_tokens.
+        let big_msgs = vec![
+            Message::user("old ".repeat(200)),
+            Message::assistant("mid ".repeat(200)),
+            Message::user("recent entry"),
+        ];
+        let big_entries = build_entries(&big_msgs, "session ", 0, None, true);
+        let by_tokens = format_paginated_tail(&big_entries, 10, 120);
+        assert!(by_tokens.contains("recent entry"), "{by_tokens}");
+        assert!(!by_tokens.contains("old old"), "{by_tokens}");
+        assert!(
+            by_tokens.contains("[Showing messages 2..3 of 3; 2 earlier message(s), use offset=0 to read earlier]"),
+            "{by_tokens}"
+        );
+
+        // Single trailing message exceeding max_tokens is clipped rather than omitted.
+        let huge_tail = vec![
+            Message::user("earlier"),
+            Message::assistant("z".repeat(4_000)),
+        ];
+        let huge_entries = build_entries(&huge_tail, "session ", 0, None, true);
+        let clipped = format_paginated_tail(&huge_entries, 10, 150);
+        assert!(clipped.contains("[session #1 Assistant]"), "{clipped}");
+        assert!(clipped.contains("[truncated"), "{clipped}");
+        assert!(
+            clipped.contains("[Showing messages 1..2 of 2; 1 earlier message(s), use offset=0 to read earlier]"),
+            "{clipped}"
+        );
     }
 }
