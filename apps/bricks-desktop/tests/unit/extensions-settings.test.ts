@@ -25,6 +25,9 @@ vi.mock('$lib/ipc/client', async (importOriginal) => ({
 	...(await importOriginal<typeof import('../../src/lib/ipc/client')>()),
 	computerUseStatus: vi.fn(),
 	computerUseSetEnabled: vi.fn(),
+	computerUseRestart: vi.fn(),
+	computerUseFixDuplicates: vi.fn(),
+	computerUseSetCursorOverlay: vi.fn(),
 	computerUseRequestPermission: vi.fn()
 }));
 
@@ -40,6 +43,7 @@ function status(over: Partial<ComputerUseStatus> = {}): ComputerUseStatus {
 		driver: { path: '/Applications/CuaDriver.app', version: '1.2.0', bundled: true },
 		accessibility: 'granted',
 		screen_recording: 'granted',
+		duplicate_copies: 0,
 		...over
 	};
 }
@@ -47,6 +51,7 @@ function status(over: Partial<ComputerUseStatus> = {}): ComputerUseStatus {
 let target: HTMLDivElement;
 let component: MountedComponent<object> | null = null;
 let noteSpy: MockInstance<typeof app.noteComputerUse>;
+let noteCursorSpy: MockInstance<typeof app.noteComputerUseCursorOverlay>;
 
 // Lets the pending IPC promises and the component's updates settle.
 async function settle() {
@@ -61,8 +66,8 @@ async function open(first: ComputerUseStatus = status()) {
 	await settle();
 }
 
-function switchControl(): HTMLButtonElement {
-	return target.querySelector<HTMLButtonElement>('button[role="switch"]')!;
+function switchControl(labelId = 'computer-use-label'): HTMLButtonElement {
+	return target.querySelector<HTMLButtonElement>(`button[role="switch"][aria-labelledby="${labelId}"]`)!;
 }
 
 function row(id: 'accessibility' | 'screen_recording'): HTMLElement | null {
@@ -76,12 +81,16 @@ function buttonIn(element: Element | null, text: string): HTMLButtonElement | un
 beforeEach(() => {
 	vi.mocked(ipc.computerUseStatus).mockReset();
 	vi.mocked(ipc.computerUseSetEnabled).mockReset();
+	vi.mocked(ipc.computerUseRestart).mockReset();
+	vi.mocked(ipc.computerUseFixDuplicates).mockReset();
+	vi.mocked(ipc.computerUseSetCursorOverlay).mockReset();
 	vi.mocked(ipc.computerUseRequestPermission).mockReset();
 	vi.mocked(ipc.computerUseRequestPermission).mockResolvedValue(undefined);
-	app.prefs = { ...DEFAULT_PREFERENCES, computer_use_enabled: false };
+	app.prefs = { ...DEFAULT_PREFERENCES, computer_use_enabled: false, computer_use_cursor_overlay: true };
 	// The permissions are macOS grants: these tests run as on a Mac unless they say otherwise.
 	app.info = { platform: 'macos' } as typeof app.info;
 	noteSpy = vi.spyOn(app, 'noteComputerUse');
+	noteCursorSpy = vi.spyOn(app, 'noteComputerUseCursorOverlay');
 	target = document.createElement('div');
 	document.body.appendChild(target);
 });
@@ -90,20 +99,22 @@ afterEach(() => {
 	component?.unmount();
 	component = null;
 	noteSpy.mockRestore();
+	noteCursorSpy.mockRestore();
 	app.info = null;
 	target.remove();
 });
 
 describe('the Computer Use row', () => {
-	it('is a built-in MCP server: its name, the « Intégré » badge and one switch', async () => {
+	it('is a built-in MCP server: its name, the « Intégré » badge and its switches', async () => {
 		await open();
 		expect(target.textContent).toContain('Serveurs MCP');
 		expect(target.textContent).toContain('Computer Use');
 		expect(target.textContent).toContain('Intégré');
-		expect(target.querySelectorAll('button[role="switch"]')).toHaveLength(1);
 		const labelId = switchControl().getAttribute('aria-labelledby');
 		expect(labelId).toBe('computer-use-label');
 		expect(target.querySelector(`#${labelId}`)?.textContent).toBe('Computer Use');
+		expect(switchControl('computer-use-cursor-label')).not.toBeNull();
+		expect(target.textContent).toContain('Afficher le curseur de l’agent');
 	});
 
 	it('shows the state off, and the switch off, when the choice is off', async () => {
@@ -111,12 +122,53 @@ describe('the Computer Use row', () => {
 		expect(target.querySelector('[data-testid="computer-use-state"]')?.textContent?.trim()).toBe('Désactivé');
 		expect(switchControl().getAttribute('aria-checked')).toBe('false');
 		expect(switchControl().disabled).toBe(false);
+		expect(target.querySelector('[data-testid="computer-use-restart"]')).toBeNull();
 	});
 
-	it('names the driver found, with its version and its path', async () => {
-		await open(status());
-		expect(target.textContent).toContain('Cua Driver 1.2.0');
-		expect(target.textContent).toContain('/Applications/CuaDriver.app');
+	it('names the driver found with Built-in or External origin, without showing its raw path', async () => {
+		await open(status({ driver: { path: '/Applications/CuaDriver.app', version: '1.2.0', bundled: true } }));
+		const driverRow = target.querySelector('[data-testid="computer-use-driver"]');
+		expect(driverRow?.textContent).toContain('Cua Driver 1.2.0');
+		expect(driverRow?.textContent).toContain('Intégré');
+		expect(target.textContent).not.toContain('/Applications/CuaDriver.app');
+
+		component?.unmount();
+		component = null;
+		await open(status({ driver: { path: '/opt/custom/CuaDriver.app', version: '1.3.0', bundled: false } }));
+		const externalRow = target.querySelector('[data-testid="computer-use-driver"]');
+		expect(externalRow?.textContent).toContain('Cua Driver 1.3.0');
+		expect(externalRow?.textContent).toContain('Externe');
+		expect(target.textContent).not.toContain('/opt/custom/CuaDriver.app');
+	});
+
+	it('shows a Restart button when enabled and calls computerUseRestart', async () => {
+		await open(status({ enabled: true, state: 'ready', tools: 2 }));
+		vi.mocked(ipc.computerUseRestart).mockResolvedValue(status({ enabled: true, state: 'starting', tools: 0 }));
+
+		const restartBtn = target.querySelector<HTMLButtonElement>('[data-testid="computer-use-restart"]')!;
+		expect(restartBtn).not.toBeNull();
+		expect(restartBtn.textContent).toContain('Redémarrer');
+		flushReact(() => restartBtn.click());
+		await settle();
+
+		expect(ipc.computerUseRestart).toHaveBeenCalledTimes(1);
+		expect(target.querySelector('[data-testid="computer-use-state"]')?.textContent?.trim()).toBe('Démarrage…');
+	});
+
+	it('toggling the agent cursor overlay calls computerUseSetCursorOverlay and updates app prefs', async () => {
+		await open(status({ enabled: true, state: 'ready', tools: 2 }));
+		vi.mocked(ipc.computerUseSetCursorOverlay).mockResolvedValue(status({ enabled: true, state: 'ready', tools: 2 }));
+
+		const cursorSwitch = switchControl('computer-use-cursor-label');
+		expect(cursorSwitch.getAttribute('aria-checked')).toBe('true');
+
+		flushReact(() => cursorSwitch.click());
+		await settle();
+
+		expect(ipc.computerUseSetCursorOverlay).toHaveBeenCalledTimes(1);
+		expect(ipc.computerUseSetCursorOverlay).toHaveBeenCalledWith(false);
+		expect(noteCursorSpy).toHaveBeenCalledWith(false);
+		expect(app.prefs.computer_use_cursor_overlay).toBe(false);
 	});
 
 	it('shows the driver error when it did not start', async () => {
@@ -203,6 +255,29 @@ describe('the permissions of the driver', () => {
 		expect(row('accessibility')).toBeNull();
 		expect(row('screen_recording')).toBeNull();
 		expect(target.textContent).not.toContain('Ouvrir les Réglages');
+	});
+
+	it('warns when duplicate copies exist on macOS and cleans them via computerUseFixDuplicates', async () => {
+		await open(status({ state: 'ready', enabled: true, duplicate_copies: 2 }));
+		vi.mocked(ipc.computerUseFixDuplicates).mockResolvedValue(status({ state: 'ready', enabled: true, duplicate_copies: 0 }));
+
+		const warning = target.querySelector('[data-testid="duplicate-copies-warning"]');
+		expect(warning).not.toBeNull();
+		expect(warning?.textContent).toContain('2 autres copies de Cua Driver');
+
+		const cleanBtn = buttonIn(warning, 'Nettoyer')!;
+		expect(cleanBtn).toBeDefined();
+		flushReact(() => cleanBtn.click());
+		await settle();
+
+		expect(ipc.computerUseFixDuplicates).toHaveBeenCalledTimes(1);
+		expect(target.querySelector('[data-testid="duplicate-copies-warning"]')).toBeNull();
+	});
+
+	it('uses singular wording for a single duplicate copy', async () => {
+		await open(status({ state: 'ready', enabled: true, duplicate_copies: 1 }));
+		const warning = target.querySelector('[data-testid="duplicate-copies-warning"]');
+		expect(warning?.textContent).toContain('1 autre copie de Cua Driver');
 	});
 });
 

@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Commit 297 (2026/12/25)
+
+- Build: upgrade bundled Cua Driver from `0.79.3` to `0.86.0` in `prepare_cua_driver.py` with verified SHA-256 checksums for `macos-arm64` and `windows-x64`.
+- Desktop backend (`services/computer_use.rs`, `commands/computer_use.rs`, `contract.rs`, `lib.rs`): disable telemetry idempotently (`telemetry disable`), pass `--no-automation-prompts` on macOS and `--cursor-reduced-motion auto` with optional `--no-overlay` (`Preferences.computer_use_cursor_overlay`, default `true`, keeping `mcp --foreground` without a toggle), install or upgrade `/Applications/CuaDriver.app` on macOS from the signed bundled copy for persistent TCC grants (falling back if unwritable), start the daemon before cold `request_permission` calls, fix Windows `daemon_matches`, merge macOS daemon probing into one call, cache driver version and `doctor --json` duplicate counts, filter active/canonical/bundled paths out of `parse_duplicate_copy_paths`, unregister only foreign duplicates via `lsregister -u`, verify `has_packed` on `connect()` retries, and add `computer_use_restart`, `computer_use_fix_duplicates`, and `computer_use_set_cursor_overlay` IPC commands.
+- Desktop UI (`ExtensionsSettings.tsx`, `client.ts`, `app.ts`, `en.ts`, `fr.ts`): add the Restart button, macOS duplicate-copy warning with Clean action, Built-in/External origin label (removing the raw path), and Show agent cursor switch (on by default), and regenerate `ComputerUseStatus.ts` and `Preferences.ts`.
+- Desktop timeline: extract `launch` and `select` targets for `mcp__computer-use__apps` in `classifyTool.ts`, remove dead legacy unpacked tool entries from `format.ts` and `toolIcons.ts` (keeping minimal `get_window_state` formatting for historical screenshots), and update unit tests.
+
 ### Commit 296 (2026/12/25)
 
 - Build: upgrade Rust workspace dependencies `base64` (`0.22` to `0.23.1`, unified via `{ workspace = true }` in `bricks-tools` and `bricks-desktop`), `dirs` (`5` to `7.0.0`), `syn` (`2` to `3.0.10`), and `rmcp` (`3.5.0` to `3.17.0`), and run `cargo update` across `Cargo.lock` (215 packages updated, keeping `dirs 6.0.0`, `syn 2.0.119`, and `base64 0.21.7`/`0.22.1` only as transitive dependencies).

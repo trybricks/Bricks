@@ -43,3 +43,41 @@ pub async fn computer_use_request_permission(
         .await
         .map_err(|e| error(IpcErrorCode::Internal, e))
 }
+
+/// Restarts the driver daemon and MCP connection so new permission grants or
+/// overlay settings take effect.
+#[tauri::command]
+pub async fn computer_use_restart(state: State<'_, AppState>) -> IpcResult<ComputerUseStatus> {
+    let cu = Arc::clone(&state.computer_use);
+    cu.restart()
+        .await
+        .map_err(|e| error(IpcErrorCode::Io, e))?;
+    Ok(cu.status().await)
+}
+
+/// Runs `cua-driver doctor --fix` on macOS to make LaunchServices forget
+/// extra copies of `CuaDriver.app`.
+#[tauri::command]
+pub async fn computer_use_fix_duplicates(
+    state: State<'_, AppState>,
+) -> IpcResult<ComputerUseStatus> {
+    let cu = Arc::clone(&state.computer_use);
+    cu.fix_duplicates()
+        .await
+        .map_err(|e| error(IpcErrorCode::Io, e))?;
+    Ok(cu.status().await)
+}
+
+/// Persists the animated cursor overlay preference and restarts the driver if
+/// it is currently running.
+#[tauri::command]
+pub async fn computer_use_set_cursor_overlay(
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> IpcResult<ComputerUseStatus> {
+    let cu = Arc::clone(&state.computer_use);
+    cu.set_cursor_overlay(enabled)
+        .await
+        .map_err(|e| error(IpcErrorCode::Io, e))?;
+    Ok(cu.status().await)
+}

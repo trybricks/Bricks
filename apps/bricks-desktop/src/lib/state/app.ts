@@ -52,6 +52,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   ask_timer: { enabled: false, mode: 'smart', seconds: 300 },
   memory_enabled: false,
   computer_use_enabled: false,
+  computer_use_cursor_overlay: true,
   keep_awake: false,
   language: 'en',
   pinned_sessions: [],
@@ -641,6 +642,12 @@ class AppStore extends ObservableStore {
   /** The Computer Use choice, as the backend saved it (its own command saves it). */
   noteComputerUse(enabled: boolean) {
     this.prefs = { ...this.prefs, computer_use_enabled: enabled }
+    this.emit()
+  }
+
+  /** The Computer Use cursor overlay choice, as the backend saved it. */
+  noteComputerUseCursorOverlay(enabled: boolean) {
+    this.prefs = { ...this.prefs, computer_use_cursor_overlay: enabled }
     this.emit()
   }
 
