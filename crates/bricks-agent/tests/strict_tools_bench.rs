@@ -55,6 +55,7 @@ const SUPPORTED_STRICT_FORMATS: &[&str] = &[
 const EXPECTED_STRICT_TOOLS: &[&str] = &[
     "Agent",
     "Ask",
+    "Bash",
     "DocBuild",
     "Edit",
     "Managent",
@@ -63,7 +64,7 @@ const EXPECTED_STRICT_TOOLS: &[&str] = &[
     "TodoWrite",
 ];
 
-const EXPECTED_LOOSE_TOOLS: &[&str] = &["Bash", "Write", "mcp__custom_api"];
+const EXPECTED_LOOSE_TOOLS: &[&str] = &["Write", "mcp__custom_api"];
 
 async fn collect_real_toolset() -> Vec<ToolDefinition> {
     let dir = tempfile::tempdir().unwrap();

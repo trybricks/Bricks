@@ -128,7 +128,7 @@ describe('commands of a run', () => {
 		const feed = new EnvelopeFeed({ runId: RUN_1 });
 		startRun(conv, feed);
 		bashStart(conv, feed, 'tc-1', 'npm run dev');
-		conv.apply(feed.next({ type: 'job_started', job_id: 'job_1', agent_id: 'root', root_run_id: RUN_1, command: 'npm run dev', cwd: '/w', pid: 7 }));
+		conv.apply(feed.next({ type: 'job_started', job_id: 'job_1', agent_id: 'root', root_run_id: RUN_1, label: 'Dev server', command: 'npm run dev', cwd: '/w', pid: 7 }));
 		bashEnd(conv, feed, 'tc-1', { status: 'running', output: 'démarré', duration_ms: 500 });
 		expect(commands(conv)[0]).toMatchObject({ status: 'running', durationMs: 500 });
 		endRun(conv, feed);
@@ -143,7 +143,7 @@ describe('commands of a run', () => {
 		const feed = new EnvelopeFeed({ runId: RUN_1 });
 		startRun(conv, feed);
 		bashStart(conv, feed, 'tc-1', 'build');
-		conv.apply(feed.next({ type: 'job_started', job_id: 'job_2', agent_id: 'root', root_run_id: RUN_1, command: 'build', cwd: '/w', pid: 8 }));
+		conv.apply(feed.next({ type: 'job_started', job_id: 'job_2', agent_id: 'root', root_run_id: RUN_1, label: 'Dev server', command: 'build', cwd: '/w', pid: 8 }));
 		conv.apply(feed.next({ type: 'job_finished', job_id: 'job_2', state: 'failed', code: 2, duration_ms: 700, logs: [] }));
 		bashEnd(conv, feed, 'tc-1', { status: 'running' });
 		expect(commands(conv)[0]).toMatchObject({ status: 'failure', durationMs: 700 });
@@ -171,7 +171,7 @@ describe('commands of a run', () => {
 				delta: { kind: 'tool_started', tool_call_id: 'tc-9', name: 'Bash', input: { command: 'serve' } },
 			}),
 		);
-		conv.apply(feed.next({ type: 'job_started', job_id: 'job_3', agent_id: 'ag-1', root_run_id: RUN_1, command: 'serve', cwd: '/w', pid: 9 }));
+		conv.apply(feed.next({ type: 'job_started', job_id: 'job_3', agent_id: 'ag-1', root_run_id: RUN_1, label: 'Dev server', command: 'serve', cwd: '/w', pid: 9 }));
 		conv.apply(
 			feed.next({
 				type: 'agent_delta',

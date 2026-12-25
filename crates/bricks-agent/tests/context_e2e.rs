@@ -681,7 +681,11 @@ async fn a_reduced_tool_output_can_be_read_back_from_the_store() {
         }
     }
     let (url, _) = serve(vec![
-        chat_tool_call("b1", "Bash", &json!({ "command": "cargo build" })),
+        chat_tool_call(
+            "b1",
+            "Bash",
+            &json!({ "description": "Test command", "command": "cargo build" }),
+        ),
         chat_text("seen", None),
         chat_text("seen", None),
     ]);
@@ -835,7 +839,11 @@ async fn originals_raw_history_and_snapshots_survive_a_restore() {
         }
     }
     let (url, _) = serve(vec![
-        chat_tool_call("b1", "Bash", &json!({ "command": "cargo build" })),
+        chat_tool_call(
+            "b1",
+            "Bash",
+            &json!({ "description": "Test command", "command": "cargo build" }),
+        ),
         chat_text("seen", None),
         chat_text("seen", None),
         chat_text("SUMMARY of the build session", None),

@@ -41,47 +41,10 @@ describe('classifyTool', () => {
     })
   })
 
-  describe('shell tools', () => {
-    it('classifies exploration shell commands as groupable exploration', () => {
-      const rg = classifyTool('Bash', { command: 'rg ActivityGroup src' })
-      expect(rg.category).toBe('exploration')
-      expect(rg.action).toBe('search')
-      expect(rg.groupable).toBe(true)
-      expect(rg.target).toBe('ActivityGroup')
-
-      const cat = classifyTool('PowerShell', { command: 'Get-Content src\\app.ts' })
-      expect(cat.category).toBe('exploration')
-      expect(cat.action).toBe('read')
-      expect(cat.groupable).toBe(true)
-      expect(cat.target).toBe('app.ts')
-    })
-
-    it('classifies verify shell commands as groupable verify', () => {
-      const result = classifyTool('Bash', { command: 'cargo nextest run --workspace' })
-      expect(result.category).toBe('verify')
-      expect(result.action).toBe('verify')
-      expect(result.groupable).toBe(true)
-      expect(result.target).toBe('cargo nextest')
-    })
-
-    it('classifies general shell commands as non-groupable run', () => {
-      const result = classifyTool('Bash', { command: 'rm -rf dist' })
-      expect(result.category).toBe('run')
-      expect(result.action).toBe('run')
-      expect(result.groupable).toBe(false)
-    })
-
-    it.each(['list', 'status', 'output', 'wait', 'stop'])(
-      'classifies shell job action "%s" as standalone',
-      (action) => {
-        const result = classifyTool('Bash', { action, job_id: 'job-1' })
-        expect(result).toEqual({
-          category: 'standalone',
-          action: 'standalone',
-          groupable: false,
-        })
-      },
-    )
+  it.each(['Bash', 'PowerShell'])('keeps every %s command on its own line', (name) => {
+    for (const command of ['rg ActivityGroup src', 'cargo nextest run', 'rm -rf dist']) {
+      expect(classifyTool(name, { command })).toEqual({ category: 'standalone', action: 'standalone', groupable: false })
+    }
   })
 
   describe('computer and browser tools', () => {

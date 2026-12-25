@@ -52,7 +52,7 @@ describe('one copy and fork action per response in the timeline (no thumbs up/do
     };
     answer('run-1', 'Bonjour.');
     expect(runningLines(conversation)).toBe(0);
-    conversation.apply(feed.next({ type: 'job_started', job_id: 'job_a', agent_id: 'main_1', root_run_id: 'run-1', command: 'x', cwd: '/', pid: 1 }));
+    conversation.apply(feed.next({ type: 'job_started', job_id: 'job_a', agent_id: 'main_1', root_run_id: 'run-1', label: 'Dev server', command: 'x', cwd: '/', pid: 1 }));
     expect(runningLines(conversation)).toBe(1);
     answer('run-2', 'Encore.');
     expect(runningLines(conversation)).toBe(1);

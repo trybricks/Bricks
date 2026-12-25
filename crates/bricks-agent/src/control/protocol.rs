@@ -497,6 +497,8 @@ pub enum Event {
         job_id: String,
         agent_id: String,
         root_run_id: String,
+        /// What the command does, in a few words (its `description`).
+        label: String,
         command: String,
         cwd: String,
         pid: u32,

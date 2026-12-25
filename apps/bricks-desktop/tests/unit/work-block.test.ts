@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
-// The work block (timeline/WorkBlock.tsx): the steps of a run under a thin bar. While the run
-// works, the bar reads « Travaille depuis 3s » and shows the steps; folded, it names the current step. When
-// the run ends it reads how long it worked, or how it ended, folds by itself, and what asks the person something stays
-// visible while it is folded. Mounted in happy-dom and fed by the reducer.
+// The work block (timeline/WorkBlock.tsx): the steps of a run. While it works they are shown with no
+// bar and no clock, and something always says that it is alive. When the run ends they fold under one
+// line that says how long it worked, or how it ended, and what asks the person something stays visible.
+// Mounted in happy-dom and fed by the reducer.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { flushReact, mountReact, type MountedComponent } from './react-test-utils';
 import WorkBlock, { type WorkBlockProps } from '../../src/lib/features/conversation/timeline/WorkBlock';
@@ -50,7 +50,7 @@ let target: HTMLDivElement;
 let app: MountedComponent<WorkBlockProps> | null = null;
 
 /** Mounts the block with the run's current steps and reasoning. */
-function show(conv: Conversation, showPlan = false): void {
+function show(conv: Conversation, plan: WorkBlockProps['plan'] = null): void {
 	const { items, answerReasoning } = barOf(conv);
 	app = mountReact(WorkBlock, {
 		target,
@@ -59,7 +59,8 @@ function show(conv: Conversation, showPlan = false): void {
 			runId: RUN,
 			items,
 			answerReasoning,
-			showPlan,
+			plan,
+			hidePlanCalls: plan !== null,
 		},
 	});
 }
@@ -112,58 +113,41 @@ afterEach(() => {
 	target.remove();
 });
 
+/** The line that shimmers, if any. */
+function live(): string | null {
+	return target.querySelector('[data-status="running"]')?.textContent ?? null;
+}
+
 describe('WorkBlock while the run works', () => {
-	it('is open at first: the bar reads how long it has worked and every step is shown', () => {
+	it('shows every step, with no bar, no clock and nothing to fold', () => {
 		const { conv, feed } = runningRun();
 		readCall(conv, feed, 'tc-1', 'Read');
-		conv.apply(feed.next({ type: 'tool_started', tool_call_id: 'tc-2', name: 'Bash', input: { command: 'rg -n x' } }));
+		conv.apply(feed.next({ type: 'tool_started', tool_call_id: 'tc-2', name: 'Bash', input: { description: 'Desktop build', command: 'npm run build' } }));
 		show(conv);
-		expect(text()).toMatch(/Travaille depuis \d/);
-		expect(expanded()).toBe('true');
-		// Open, both raw tool names are shown in their own lines.
 		expect(text()).toContain('Read');
-		expect(text()).toContain('Bash');
-		expect(text()).not.toContain('rg -n x');
+		expect(text()).toContain('Desktop build');
+		expect(text()).not.toContain('Bash');
+		expect(text()).not.toMatch(/Travaille|A travaillé/);
+		expect(live()).toContain('Desktop build');
+		expect(text()).not.toContain('Réfléchit');
 	});
 
-	it('folded by its arrow, the bar names the current step and hides the others', () => {
+	it('says « Réfléchit » before the first step, and between two steps', () => {
 		const { conv, feed } = runningRun();
-		readCall(conv, feed, 'tc-1', 'Read');
-		conv.apply(feed.next({ type: 'tool_started', tool_call_id: 'tc-2', name: 'Bash', input: { command: 'rg -n x' } }));
 		show(conv);
-		toggle();
-		expect(expanded()).toBe('false');
-		expect(text()).toMatch(/Travaille depuis \d/);
-		expect(text()).toContain('Bash');
-		expect(text()).not.toContain('Read');
+		expect(text()).toBe('Réfléchit');
+		sync(conv, () => readCall(conv, feed, 'tc-1', 'Read'));
+		expect(text()).toContain('Read');
+		expect(live()).toBe('Réfléchit');
 	});
 
-	it('an empty run has no arrow to fold: its bar is the status alone', () => {
-		const { conv } = runningRun();
-		show(conv);
-		expect(trigger()).toBeNull();
-		expect(text()).toMatch(/^Travaille depuis \d+[jhms]/);
-	});
-
-	it('a pending approval stays visible when the bar is folded, and goes once it is decided', () => {
+	it('does not say it works while it waits for an approval', () => {
 		const { conv, feed } = runningRun();
 		readCall(conv, feed, 'tc-1', 'Read');
 		conv.apply(feed.next({ type: 'approval_requested', approval: APPROVAL }, { at: T0 + 1_000 }));
 		show(conv);
-		expect(expanded()).toBe('true');
-		toggle();
-		expect(expanded()).toBe('false');
 		expect(text()).toContain('Une commande attend votre approbation.');
-		// The steps stay folded: the finished call is not listed in collapsible content (only its name appears on the bar as currentStep).
-		const openContent = target.querySelector('[data-slot="collapsible-content"][data-state="open"]');
-		expect(openContent).toBeNull();
-
-		sync(conv, () => {
-			conv.apply(
-				feed.next({ type: 'approval_resolved', approval_id: 'ap-1', tool_call_id: 'tc-9', decision: 'allow', by: 'user' }),
-			);
-		});
-		expect(text()).not.toContain('Une commande attend votre approbation.');
+		expect(text()).not.toContain('Réfléchit');
 	});
 });
 
@@ -172,13 +156,15 @@ describe('WorkBlock once the run has ended', () => {
 		const { conv, feed } = runningRun();
 		readCall(conv, feed, 'tc-1', 'Read');
 		show(conv);
-		expect(expanded()).toBe('true');
+		expect(text()).toContain('Read');
 
 		sync(conv, () => {
 			conv.apply(feed.next({ type: 'run_finished', outcome: 'succeeded', text: '', turns: 1 }, { at: T0 + 6_000 }));
 		});
 		expect(text()).toBe('A travaillé 6s');
 		expect(expanded()).toBe('false');
+		toggle();
+		expect(text()).toContain('Read');
 	});
 
 	it.each([
@@ -194,10 +180,11 @@ describe('WorkBlock once the run has ended', () => {
 	});
 });
 
-describe('WorkBlock with showPlan', () => {
-	it('places the compact step count beside the worked bar and opens the Trace popover on click', () => {
+describe('WorkBlock with the plan', () => {
+	const planned = () => {
 		const { conv, feed } = runningRun();
 		readCall(conv, feed, 'tc-1', 'Read');
+		readCall(conv, feed, 'tc-plan', 'TodoWrite');
 		conv.apply(
 			feed.next({
 				type: 'plan_updated',
@@ -214,29 +201,35 @@ describe('WorkBlock with showPlan', () => {
 				},
 			}),
 		);
+		conv.apply(feed.next({ type: 'tool_started', tool_call_id: 'tc-2', name: 'Bash', input: { description: 'Types check', command: 'tsc' } }));
+		return { conv, feed };
+	};
+
+	it('shows its steps in a card where the run wrote it, without the call itself', () => {
+		const { conv } = planned();
+		show(conv, 'card');
+		const card = target.querySelector('[data-slot="plan-card"]')!;
+		expect([...card.querySelectorAll('li')].map((li) => li.dataset.status)).toEqual(['completed', 'in_progress', 'skipped', 'failed']);
+		const shown = text();
+		expect(shown).not.toContain('TodoWrite');
+		expect(shown.indexOf('Read')).toBeLessThan(shown.indexOf('Remplacer Radix'));
+		expect(shown.indexOf('Remplacer Radix')).toBeLessThan(shown.indexOf('Types check'));
+	});
+
+	it('folds beside the line of the work once the run has ended, and opens on click', () => {
+		const { conv, feed } = planned();
 		conv.apply(feed.next({ type: 'run_finished', outcome: 'succeeded', text: '', turns: 1 }, { at: T0 + 21_000 }));
-
-		show(conv, true);
-		expect(text()).toContain('A travaillé 21s');
-		expect(text()).toContain('1/4 étapes');
-
-		const planTrigger = target.querySelector<HTMLButtonElement>('[data-slot="work-plan-trigger"]');
-		expect(planTrigger).not.toBeNull();
-		expect(document.querySelector('[data-slot="work-plan-popover"]')).toBeNull();
+		show(conv, 'line');
+		expect(target.querySelector('[data-slot="plan-card"]')).toBeNull();
+		expect(text()).toBe('A travaillé 21s1/4 étapes');
 
 		flushReact(() => {
-			planTrigger!.click();
+			target.querySelector<HTMLButtonElement>('[data-slot="work-plan-trigger"]')!.click();
 		});
-
-		const popover = document.querySelector<HTMLElement>('[data-slot="work-plan-popover"]');
-		expect(popover).not.toBeNull();
-		expect(popover!.textContent).toContain('1 sur 4 faites');
-		expect(popover!.textContent).toContain('Installer @base-ui/react');
-		expect(popover!.textContent).toContain('Remplacer Radix');
-		expect(popover!.textContent).toContain('Ignorer les vieux styles');
-		expect(popover!.textContent).toContain('Vérifier les types');
-		expect(popover!.textContent).toContain('ignorée');
-		expect(popover!.textContent).toContain('échouée');
-		expect(popover!.querySelector('[data-status="error"]')).not.toBeNull();
+		const popover = document.querySelector<HTMLElement>('[data-slot="work-plan-popover"]')!;
+		expect(popover.textContent).toContain('1 sur 4 faites');
+		expect(popover.textContent).toContain('Remplacer Radix');
+		expect(popover.textContent).toContain('ignorée');
+		expect(popover.textContent).toContain('échouée');
 	});
 });

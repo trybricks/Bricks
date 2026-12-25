@@ -131,8 +131,8 @@ export function JobsView({ args: _args }: { args: InspectorState['args'] }) {
                                 aria-hidden="true"
                               />
                               <div className="min-w-0 flex-1">
-                                <div className="truncate font-mono text-compact text-foreground" title={job.command}>
-                                  {job.command}
+                                <div className="truncate text-compact text-foreground" title={job.command}>
+                                  {job.label}
                                 </div>
                                 <div className="mt-0.5 flex items-center gap-2 text-caption text-muted-foreground">
                                   <span
@@ -158,7 +158,7 @@ export function JobsView({ args: _args }: { args: InspectorState['args'] }) {
                                 variant="ghost"
                                 size="compact"
                                 className="shrink-0 text-muted-foreground hover:text-foreground"
-                                aria-label={t('catalog.stop', { command: job.command })}
+                                aria-label={t('catalog.stop', { command: job.label })}
                                 disabled={stop.pending}
                                 onClick={() => askStop(job.jobId)}
                               >

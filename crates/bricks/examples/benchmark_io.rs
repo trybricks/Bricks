@@ -207,7 +207,7 @@ async fn main() -> anyhow::Result<()> {
     let r = bench_tool(
         "Bash",
         find_tool("Bash"),
-        serde_json::json!({ "command": "echo hello && ls -la" }),
+        serde_json::json!({ "description": "Test command", "command": "echo hello && ls -la" }),
         &ctx,
         ITERATIONS,
     )

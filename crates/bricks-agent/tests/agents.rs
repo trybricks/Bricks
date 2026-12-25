@@ -656,11 +656,19 @@ async fn a_sub_agent_runs_its_commands_while_the_session_still_asks() {
                 "Agent",
                 json!({ "missions": [{"task": "run a command"}] }),
             ),
-            Reply::tool("b2", "Bash", json!({"command": "touch parent_ran"})),
+            Reply::tool(
+                "b2",
+                "Bash",
+                json!({"description": "Test command", "command": "touch parent_ran"}),
+            ),
             Reply::text("done"),
         ],
         vec![
-            Reply::tool("b1", "Bash", json!({"command": "echo child"})),
+            Reply::tool(
+                "b1",
+                "Bash",
+                json!({"description": "Test command", "command": "echo child"}),
+            ),
             Reply::text("ran"),
         ],
         allow(&["Agent"]),
@@ -777,7 +785,7 @@ async fn cancelling_the_parent_leaves_the_child_running() {
             Reply::tool(
                 "b1",
                 "Bash",
-                json!({"command": "sleep 0.5 && echo CHILD_DONE"}),
+                json!({"description": "Test command", "command": "sleep 0.5 && echo CHILD_DONE"}),
             ),
             Reply::text("child finished cleanly"),
         ],
@@ -918,7 +926,11 @@ async fn cancel_while_idle_does_not_stop_a_running_sub_agent() {
             Reply::text("parent idle"),
         ]),
         child_script: Script::new(vec![
-            Reply::tool("b1", "Bash", json!({"command": wait_cmd})),
+            Reply::tool(
+                "b1",
+                "Bash",
+                json!({"description": "Test command", "command": wait_cmd}),
+            ),
             Reply::text("child done after idle cancel"),
         ]),
     });

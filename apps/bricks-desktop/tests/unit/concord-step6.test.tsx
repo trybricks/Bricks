@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 // Step 6 of Concord UI tests:
-// - Timeline: `Started <name>` and `Message from <name>` sit outside folded work.
+// - Timeline: `Started <name>` and `Message from <name>` are steps of the run, folded with it.
 // - Running count: Conversation.runningTasks and SessionActivity count running sub-agents.
 // - Roster (SidePanelHome): shows state, unapplied indicator, and Kill confirmation dialog.
 // - AgentDiffView: backed by `agent_diff`, renders files and patch.
@@ -54,7 +54,7 @@ afterEach(() => {
 });
 
 describe('Concord Step 6: conversation timeline blocks', () => {
-	it('keeps Started <name> and Message from <name> outside the folded work block', () => {
+	it('keeps Started <name> and Message from <name> among the steps of the run', () => {
 		const conv = new Conversation(openedSession(), PROJECT_ID);
 		const feed = new EnvelopeFeed({ runId: 'run-1' });
 		conv.apply(feed.next({ type: 'run_started', prompt: 'Go', attachments: [], model: 'm' }, { at: T0 }));
@@ -87,14 +87,14 @@ describe('Concord Step 6: conversation timeline blocks', () => {
 		const standaloneKinds = blocks
 			.filter((b): b is Extract<typeof b, { kind: 'item' }> => b.kind === 'item')
 			.map((b) => b.item.kind);
-		expect(standaloneKinds).toContain('agent');
-		expect(standaloneKinds).toContain('agent_message');
+		expect(standaloneKinds).not.toContain('agent');
+		expect(standaloneKinds).not.toContain('agent_message');
 
 		const workItems = blocks
 			.filter((b): b is Extract<typeof b, { kind: 'work' }> => b.kind === 'work')
 			.flatMap((b) => b.items.map((i) => i.kind));
-		expect(workItems).not.toContain('agent');
-		expect(workItems).not.toContain('agent_message');
+		expect(workItems).toContain('agent');
+		expect(workItems).toContain('agent_message');
 	});
 });
 

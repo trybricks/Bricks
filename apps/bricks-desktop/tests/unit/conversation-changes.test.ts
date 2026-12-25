@@ -45,6 +45,15 @@ const cf = (path: string, added: number, removed: number, absolute: string | nul
 });
 
 describe('conversationChanges', () => {
+	it('reads the runs of one response as one group, and leaves the others out', () => {
+		const at = (id: string, runId: string, path: string): EditItem => ({ ...edit(id, id, [file(path, 2, 1)]), runId });
+		const items: TimelineItem[] = [at('e1', 'run-1', 'a.ts'), at('e2', 'run-2', 'a.ts'), at('e3', 'run-3', 'b.ts')];
+		const groups = conversationChanges(items, [], () => 1, { runIds: ['run-1', 'run-2'] });
+		expect(groups).toHaveLength(1);
+		expect(groups[0].runId).toBe('run-1');
+		expect(groups[0].files).toMatchObject([{ path: 'a.ts', added: 4, removed: 2 }]);
+	});
+
 	it('an operation in the journal and in the timeline counts once, from the journal', () => {
 		const items: TimelineItem[] = [edit('e1', 'tc-1', [file('a.ts', 2, 1)])];
 		const groups = conversationChanges(items, [record('r1', 'tc-1', [cf('a.ts', 2, 1)])], () => 1);

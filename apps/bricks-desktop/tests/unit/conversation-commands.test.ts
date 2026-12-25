@@ -391,7 +391,7 @@ describe('jobs: engine background jobs of the session', () => {
 					job_id: 'job-7',
 					agent_id: 'ag-1',
 					root_run_id: RUN_A,
-					command: 'npm test',
+					label: 'Dev server', command: 'npm test',
 					cwd: '/work/demo',
 					pid: 4242
 				},
@@ -423,7 +423,7 @@ describe('jobs: engine background jobs of the session', () => {
 				job_id: 'job-7',
 				agent_id: 'ag-1',
 				root_run_id: RUN_A,
-				command: 'npm test',
+				label: 'Dev server', command: 'npm test',
 				cwd: '/work/demo',
 				pid: 1
 			})
@@ -448,7 +448,7 @@ describe('jobs: engine background jobs of the session', () => {
 				job_id: 'job-7',
 				agent_id: 'ag-1',
 				root_run_id: RUN_A,
-				command: 'sleep 100',
+				label: 'Dev server', command: 'sleep 100',
 				cwd: '/work/demo',
 				pid: 9
 			})
@@ -483,7 +483,7 @@ describe('jobs: engine background jobs of the session', () => {
 				job_id: 'job-8',
 				agent_id: 'ag-1',
 				root_run_id: RUN_A,
-				command: 'true',
+				label: 'Dev server', command: 'true',
 				cwd: '/work/demo',
 				pid: 3
 			})
@@ -696,7 +696,7 @@ describe('session isolation: one Conversation per session, routed by session_id'
 				job_id: 'job-a',
 				agent_id: 'ag-1',
 				root_run_id: RUN_A,
-				command: 'make',
+				label: 'Dev server', command: 'make',
 				cwd: '/work/demo',
 				pid: 2
 			})

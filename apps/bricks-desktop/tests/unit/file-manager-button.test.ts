@@ -28,10 +28,10 @@ describe('FileManagerButton: native Finder / File Explorer reveal icon and label
 		expect(html).toContain('data-slot="file-manager-icon-fallback"');
 	});
 
-	it('replaces ExternalLinkIcon in RunEndCard and wires FileManagerButton across reveal views', () => {
-		const runEnd = src('lib/features/conversation/timeline/RunEndCard.tsx');
-		expect(runEnd).toContain('FileManagerButton');
-		expect(runEnd).not.toContain('ExternalLinkIcon');
+	it('replaces ExternalLinkIcon in ChangedFilesCard and wires FileManagerButton across reveal views', () => {
+		const card = src('lib/features/conversation/timeline/ChangedFilesCard.tsx');
+		expect(card).toContain('FileManagerButton');
+		expect(card).not.toContain('ExternalLinkIcon');
 
 		for (const file of [
 			'lib/features/catalog/AgentProfilesView.tsx',

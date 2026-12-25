@@ -5,9 +5,10 @@
 import { describe, expect, it } from 'vitest';
 import { renderHtml } from './react-test-utils';
 import UserMessage from '../../src/lib/features/conversation/timeline/UserMessage';
-import RunEndCard, {
+import ChangedFilesCard, {
 	relativeFolderOf,
-} from '../../src/lib/features/conversation/timeline/RunEndCard';
+} from '../../src/lib/features/conversation/timeline/ChangedFilesCard';
+import RunEndCard from '../../src/lib/features/conversation/timeline/RunEndCard';
 import { displayedUserText } from '../../src/lib/features/browser/command-message';
 import { Conversation, type RunEndItem, type UserItem } from '../../src/lib/state/conversation';
 import { EnvelopeFeed, MODEL, PROJECT_ID, T0, openedSession } from './fixtures';
@@ -177,9 +178,12 @@ function runOf(
 	return { conv, item };
 }
 
-/** The markup of the card. */
+/** The markup of the end of the run: why it stopped early, then the files it changed. */
 function markup(conv: Conversation, item: RunEndItem): string {
-	return renderHtml(RunEndCard, { item, conversation: conv });
+	return (
+		renderHtml(RunEndCard, { item, conversation: conv }) +
+		renderHtml(ChangedFilesCard, { runIds: [item.runId], conversation: conv })
+	);
 }
 
 /** The card's visible text: the spoken totals of DiffStat (sr-only) are left out. */

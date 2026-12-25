@@ -180,7 +180,7 @@ async fn tools_without_a_handle_bring_their_registry_and_the_agent_installs_one(
         tool_call(
             "c1",
             "Bash",
-            json!({ "command": "sleep 30", "background": true }),
+            json!({ "description": "Test command", "command": "sleep 30", "background": true }),
         ),
         text("ok"),
     ]);
@@ -233,12 +233,12 @@ async fn background_jobs_are_followed_by_their_owner_and_not_by_another_agent() 
             0 => tool_call(
                 "a1",
                 "Bash",
-                json!({ "command": "sleep 30", "background": true }),
+                json!({ "description": "Test command", "command": "sleep 30", "background": true }),
             ),
             1 => tool_call(
                 "a2",
                 "Bash",
-                json!({ "command": "sleep 30", "background": true }),
+                json!({ "description": "Test command", "command": "sleep 30", "background": true }),
             ),
             2 => tool_call("a3", "Job", json!({ "action": "list" })),
             3 => tool_call("a4", "Job", json!({ "action": "stop", "job_id": ids[0] })),
@@ -371,9 +371,13 @@ async fn finished_background_job_delivers_push_notification_between_turns() {
             0 => tool_call(
                 "p1",
                 "Bash",
-                json!({ "command": "sleep 0.25 && echo bg-done", "wait_ms": 20 }),
+                json!({ "description": "Test command", "command": "sleep 0.25 && echo bg-done", "wait_ms": 20 }),
             ),
-            1 => tool_call("p2", "Bash", json!({ "command": "sleep 0.4" })),
+            1 => tool_call(
+                "p2",
+                "Bash",
+                json!({ "description": "Test command", "command": "sleep 0.4" }),
+            ),
             _ => text("observed"),
         };
         step += 1;
@@ -439,7 +443,7 @@ async fn stopped_background_job_does_not_emit_duplicate_push_notification() {
             0 => tool_call(
                 "w1",
                 "Bash",
-                json!({ "command": "sleep 30", "background": true }),
+                json!({ "description": "Test command", "command": "sleep 30", "background": true }),
             ),
             1 => tool_call("w2", "Job", json!({ "action": "stop", "job_id": ids[0] })),
             _ => text("done"),

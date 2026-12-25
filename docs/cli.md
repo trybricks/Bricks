@@ -138,7 +138,7 @@ Events (`type`):
 | `agent_profiles` | `profiles[{name, description, scope, source, valid, error?, shadows}], total, page, diagnostics?` | answer to `list_agent_profiles` / `reload_agent_profiles` |
 | `run_usage` | `root_run_id, own, descendants, total, final_total, pending_agents` | after a run, then once more when its last running descendant ends (`final_total: true`); each agent counted once; the usage objects may carry `billing`, as in `usage` |
 | `agent_control_result` | `action, ok, text` | answer to `agent_control` (and the dedicated agent commands) |
-| `job_started` / `job_output` / `job_finished` | `job_id, agent_id, root_run_id, command, cwd, pid` / `job_id, stdout_bytes, stderr_bytes` / `job_id, state, code?, signal?, duration_ms, logs` | background commands; `job_output` carries counts, never the output |
+| `job_started` / `job_output` / `job_finished` | `job_id, agent_id, root_run_id, label, command, cwd, pid` / `job_id, stdout_bytes, stderr_bytes` / `job_id, state, code?, signal?, duration_ms, logs` | background commands; `job_output` carries counts, never the output |
 | `skill_activated` | `agent_id?, name, source, revision, origin` | a skill's instructions are in an agent's context; `origin`: `user`, `model`, `profile`, `restored`; `agent_id` absent for the session agent |
 | `skill_activation_failed` | `agent_id?, name, reason` | not activated (refused, too large, invalid…), or withdrawn because its skill was removed, reinstalled or changed |
 | `skills` | `listing{generation, project_decision, entries[{name, source, state, description?, path?, revision?, details}], total, page, diagnostics?, catalog_omitted}` | answer to `list_skills` / `reload_skills`; `state`: `available`, `active`, `shadowed`, `invalid`, `incompatible`, `pending_approval`, `refused`, `disabled` |
@@ -402,7 +402,7 @@ The interactive interface is the desktop application, `apps/bricks-desktop` (CTa
 * **HTML.** An `html` block runs in a sandboxed preview, with its console. While it streams, its source is shown.
 * **Work bar.** While a run works, the work bar shows its elapsed time.
 * **Usage.** Settings › Usage shows the token totals, the daily use as stacked bars, and each model's share as a donut.
-* **Plan.** A block under the conversation shows the plan (`TodoWrite`): done out of total, and the steps.
+* **Plan.** While the model works, a card among its steps shows the plan (`TodoWrite`). Once it rests, the plan folds beside the first `Worked for <duration>` of the response as done out of total, and a click opens the steps.
 * **Memory view.** `/memory` opens the direct `MEMORY.md` Markdown editor for the `Project` or `Global` scope (see `docs/memory.md`).
 * **Context breakdown.** `/context` shows how the context window is used (see below).
 * **Search.** The magnifier in the sidebar searches the titles and messages of every project. It is not the `/search` command, which searches the text of the workspace.

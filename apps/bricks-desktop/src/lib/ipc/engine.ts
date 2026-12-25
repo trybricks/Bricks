@@ -560,6 +560,8 @@ export type Event =
       job_id: string
       agent_id: string
       root_run_id: string
+      /** What the command does, in a few words. */
+      label: string
       command: string
       cwd: string
       pid: number

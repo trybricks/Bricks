@@ -631,7 +631,11 @@ async fn an_active_skill_and_its_allowed_tools_grant_nothing() {
     let mut env = open_env(
         vec![
             Reply::tool("s1", "Skill", json!({"skill": "cleanup"})),
-            Reply::tool("b1", "Bash", json!({"command": "touch ran.txt"})),
+            Reply::tool(
+                "b1",
+                "Bash",
+                json!({"description": "Test command", "command": "touch ran.txt"}),
+            ),
             Reply::text("ok"),
         ],
         rules,
@@ -1015,7 +1019,11 @@ async fn cancelling_during_an_activation_leaves_nothing_active() {
         vec![
             Reply::tools(vec![
                 ("s1", "Skill", json!({"skill": "style"})),
-                ("b1", "Bash", json!({"command": "sleep 5"})),
+                (
+                    "b1",
+                    "Bash",
+                    json!({"description": "Test command", "command": "sleep 5"}),
+                ),
             ]),
             Reply::tool("s2", "Skill", json!({"skill": "style"})),
             Reply::text("ok"),

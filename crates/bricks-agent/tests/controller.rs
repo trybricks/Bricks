@@ -860,7 +860,11 @@ async fn engine_config_shell_prepend_path_wins_over_extra_path_and_process_path(
     }
 
     let script = Script::new(vec![
-        Reply::tool("b1", "Bash", json!({"command": "bricks-test-rg"})),
+        Reply::tool(
+            "b1",
+            "Bash",
+            json!({"description": "Test command", "command": "bricks-test-rg"}),
+        ),
         Reply::text("done"),
     ]);
     let catalog = ScriptedCatalog::new(&["a"], script.clone());
@@ -913,7 +917,7 @@ async fn background_job_completes_within_single_run_without_user_message_bubble(
             Reply::tool(
                 "b1",
                 "Bash",
-                json!({ "command": "sleep 0.15 && echo DONE_MARKER", "wait_ms": 20 }),
+                json!({ "description": "Test command", "command": "sleep 0.15 && echo DONE_MARKER", "wait_ms": 20 }),
             ),
             Reply::text("Waiting briefly for the job."),
             Reply::text("Background job finished and observed."),
@@ -1002,7 +1006,7 @@ async fn cancelling_a_run_interrupts_wait_and_leaves_promoted_job_running() {
             Reply::tool(
                 "b1",
                 "Bash",
-                json!({ "command": "sleep 0.6 && echo AFTER_CANCEL", "wait_ms": 20 }),
+                json!({ "description": "Test command", "command": "sleep 0.6 && echo AFTER_CANCEL", "wait_ms": 20 }),
             ),
             Reply::text("Waiting on background job."),
             Reply::text("Saw promoted result after next message."),
@@ -1092,12 +1096,12 @@ async fn cancelling_a_run_leaves_persistent_job_running_until_it_finishes() {
             Reply::tool(
                 "p1",
                 "Bash",
-                json!({ "command": "sleep 0.6 && echo BG_AFTER_CANCEL", "background": true }),
+                json!({ "description": "Test command", "command": "sleep 0.6 && echo BG_AFTER_CANCEL", "background": true }),
             ),
             Reply::tool(
                 "p2",
                 "Bash",
-                json!({ "command": "sleep 30", "wait_ms": 10000 }),
+                json!({ "description": "Test command", "command": "sleep 30", "wait_ms": 10000 }),
             ),
             Reply::text("Saw persistent result after next message."),
         ],
@@ -1180,7 +1184,7 @@ async fn persistent_background_jobs_do_not_block_the_turn_nor_wake_the_model_whi
                 Reply::tool(
                     "d1",
                     "Bash",
-                    json!({ "command": "sleep 300", "background": true }),
+                    json!({ "description": "Test command", "command": "sleep 300", "background": true }),
                 ),
                 Reply::text("Background job running."),
                 Reply::text("unexpected wakeup"),
@@ -1264,7 +1268,7 @@ async fn a_persistent_job_that_ends_after_the_turn_resumes_the_model_with_its_re
                 Reply::tool(
                     "d2",
                     "Bash",
-                    json!({ "command": command, "background": true }),
+                    json!({ "description": "Test command", "command": command, "background": true }),
                 ),
                 Reply::text("Background job started."),
                 Reply::text("Saw the result."),
@@ -1347,12 +1351,12 @@ async fn after_a_cancelled_run_a_job_result_waits_for_the_next_message() {
             Reply::tool(
                 "s1",
                 "Bash",
-                json!({ "command": "sleep 1.2; echo SERVER_DOWN; exit 3", "background": true }),
+                json!({ "description": "Test command", "command": "sleep 1.2; echo SERVER_DOWN; exit 3", "background": true }),
             ),
             Reply::tool(
                 "s2",
                 "Bash",
-                json!({ "command": "sleep 30", "wait_ms": 10000 }),
+                json!({ "description": "Test command", "command": "sleep 30", "wait_ms": 10000 }),
             ),
             Reply::text("Told of the crash."),
         ],
@@ -1422,7 +1426,7 @@ async fn promoted_job_delivers_all_200_lines_and_exit_code_without_calling_job()
                 "p200",
                 "Bash",
                 json!({
-                    "command": "sleep 0.15; for i in $(seq 1 200); do echo \"PROMOTED_LINE_$i\"; done",
+                    "description": "Test command", "command": "sleep 0.15; for i in $(seq 1 200); do echo \"PROMOTED_LINE_$i\"; done",
                     "wait_ms": 20
                 }),
             ),
@@ -1472,7 +1476,7 @@ async fn promoted_job_over_max_output_chars_is_reduced_with_full_log_path() {
                 "pbig",
                 "Bash",
                 json!({
-                    "command": "sleep 0.15; for i in $(seq 1 2000); do echo \"PAYLOAD_ROW_${i}_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789\"; done",
+                    "description": "Test command", "command": "sleep 0.15; for i in $(seq 1 2000); do echo \"PAYLOAD_ROW_${i}_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789\"; done",
                     "wait_ms": 20
                 }),
             ),
@@ -1535,7 +1539,7 @@ async fn long_promoted_job_triggers_check_in_update_and_keeps_running() {
             "plong",
             "Bash",
             json!({
-                "command": "echo CHECKIN_STARTED; sleep 2; echo CHECKIN_DONE",
+                "description": "Test command", "command": "echo CHECKIN_STARTED; sleep 2; echo CHECKIN_DONE",
                 "wait_ms": 20
             }),
         ),

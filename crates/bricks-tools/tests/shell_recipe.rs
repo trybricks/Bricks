@@ -146,7 +146,7 @@ async fn job_output_pages_follow_the_cursor_without_omission() {
     let r = BashTool::with_jobs(Arc::clone(&reg))
         .execute(
             json!({
-                "command": "for i in 1 2 3 4 5 6 7; do echo line$i; sleep 0.15; done",
+                "description": "Test command", "command": "for i in 1 2 3 4 5 6 7; do echo line$i; sleep 0.15; done",
                 "background": true
             }),
             &c,
@@ -226,7 +226,10 @@ async fn a_shell_that_cannot_start_is_an_error_of_the_call() {
     let c = tool_ctx(dir.path(), &sid, Some(&reg));
     c.extensions.insert(broken.clone());
     let r = BashTool::with_jobs(Arc::clone(&reg))
-        .execute(json!({ "command": "echo never" }), &c)
+        .execute(
+            json!({ "description": "Test command", "command": "echo never" }),
+            &c,
+        )
         .await;
     assert!(r.is_error, "{}", r.content);
     let rep = r.to_report();
@@ -368,7 +371,7 @@ async fn loads_of_8_16_and_32_background_commands_succeed_under_a_quota_of_32() 
             let cmd = format!("touch '{d}/l{n}_{i}'; sleep 1.5; echo done-{n}-{i}");
             handles.push(tokio::spawn(async move {
                 BashTool::with_jobs(Arc::clone(&reg_for_wave))
-                    .execute(json!({ "command": cmd, "background": true }), &ctx)
+                    .execute(json!({ "description": "Test command", "command": cmd, "background": true }), &ctx)
                     .await
             }));
         }
@@ -416,7 +419,7 @@ async fn concurrent_background_starts_never_exceed_the_quota() {
         let reg_for_call = Arc::clone(&reg);
         handles.push(tokio::spawn(async move {
             BashTool::with_jobs(reg_for_call)
-                .execute(json!({ "command": "sleep 2", "background": true }), &ctx)
+                .execute(json!({ "description": "Test command", "command": "sleep 2", "background": true }), &ctx)
                 .await
         }));
     }

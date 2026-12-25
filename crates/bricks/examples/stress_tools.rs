@@ -205,12 +205,18 @@ async fn run() {
         ));
         let bash = tools.iter().find(|t| t.name() == "Bash").unwrap();
         let r = bash
-            .execute(serde_json::json!({"command": "echo 'Phase2 OK'"}), &ctx)
+            .execute(
+                serde_json::json!({"description": "Test command", "command": "echo 'Phase2 OK'"}),
+                &ctx,
+            )
             .await;
         check!("Bash executes", r.content.contains("Phase2 OK"));
 
         let r = bash
-            .execute(serde_json::json!({"command": "false"}), &ctx)
+            .execute(
+                serde_json::json!({"description": "Test command", "command": "false"}),
+                &ctx,
+            )
             .await;
         check!("Bash reports errors", r.is_error);
         println!();

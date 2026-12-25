@@ -54,8 +54,8 @@ export interface RunGroup {
 }
 
 export interface ConversationChangesOptions {
-  /** Keep only operations belonging to this turn (`runId`). */
-  runId?: string | null
+  /** Keep only the operations of these runs, the runs of one response, as one group. */
+  runIds?: readonly string[] | null
   /** Exclude sub-agent operations (`agentId !== null`). */
   excludeSubagents?: boolean
 }
@@ -66,13 +66,15 @@ export function conversationChanges(
   runStart: (runId: string) => number | undefined,
   options?: ConversationChangesOptions,
 ): RunGroup[] {
-  const onlyRunId = options?.runId ?? null
+  const onlyRunIds = options?.runIds ?? null
+  /** The runs of one response read as one: its first run names the group. */
+  const groupOf = (runId: string | null) => (onlyRunIds ? onlyRunIds[0] : runId)
   const excludeSubagents = options?.excludeSubagents === true
   const operations: OperationView[] = []
   const counted = new Set<string>()
 
   for (const record of records) {
-    if (onlyRunId !== null && record.run_id !== onlyRunId) continue
+    if (onlyRunIds && !(record.run_id && onlyRunIds.includes(record.run_id))) continue
     if (excludeSubagents && record.agent_id !== null) continue
     for (const file of record.files) {
       const key = operationKey(record.agent_id, record.tool_call_id, file.path)
@@ -80,7 +82,7 @@ export function conversationChanges(
       counted.add(key)
       operations.push({
         key,
-        runId: record.run_id,
+        runId: groupOf(record.run_id),
         at: record.at,
         recordId: record.id,
         path: file.path,
@@ -97,7 +99,7 @@ export function conversationChanges(
 
   for (const item of items) {
     if (item.kind !== 'edit') continue
-    if (onlyRunId !== null && (item.runId ?? null) !== onlyRunId) continue
+    if (onlyRunIds && !(item.runId && onlyRunIds.includes(item.runId))) continue
     if (excludeSubagents && (item.agentId ?? null) !== null) continue
     for (const file of item.files) {
       const key = operationKey(item.agentId, item.toolCallId, file.path)
@@ -105,7 +107,7 @@ export function conversationChanges(
       counted.add(key)
       operations.push({
         key,
-        runId: item.runId ?? null,
+        runId: groupOf(item.runId ?? null),
         at: null,
         recordId: null,
         path: file.path,

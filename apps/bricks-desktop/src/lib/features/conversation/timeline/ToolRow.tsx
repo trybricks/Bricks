@@ -1,9 +1,8 @@
-// One tool call as a trace line: what it does (« Exécute cargo test ») or did
-// (« A exécuté cargo test »), its tool icon, and its output folded under it.
+// One tool call as a trace line: its icon, its name (for a command, what it does), and its
+// output folded under it. It shimmers while it runs.
 // The files it changed stay shown under the line.
 import { useState } from 'react'
 import * as CodeBlock from '$lib/components/ui/code-block'
-import { Dotm3x3_20 } from '$lib/components/ui/dotm-3x3-20'
 import * as Trace from '$lib/components/ui/trace'
 import { t, useLanguage } from '$lib/i18n/i18n'
 import {
@@ -17,7 +16,7 @@ import { formatToolName, isRecord, prettyJson } from '../format'
 import { isShellTool } from '../operations'
 import EditRow from './EditRow'
 import ToolImage from './ToolImage'
-import { TOOL_LINE_LABEL, toolLineState } from './toolLine'
+import { TOOL_LINE_LABEL, commandTitle, toolLineState } from './toolLine'
 import { toolIcon } from './toolIcons'
 
 export interface ToolRowProps {
@@ -156,7 +155,9 @@ export function ToolRow({ item, conversation, compact = false }: ToolRowProps) {
   const lineState = cancelled ? 'failed' : toolLineState(currentItem, interrupted)
   const status = lineState === 'running' ? 'running' : undefined
   const Icon = toolIcon(currentItem.name)
-  const title = formatToolName(currentItem.name)
+  const title =
+    (isShellTool(currentItem.name) && commandTitle(currentItem.input, currentItem.streamingInput)) ||
+    formatToolName(currentItem.name)
   const showsImage =
     currentItem.status === 'ok' &&
     (currentItem.name === 'ViewImage' ||
@@ -176,9 +177,6 @@ export function ToolRow({ item, conversation, compact = false }: ToolRowProps) {
       <Trace.Title title={title !== currentItem.name ? currentItem.name : undefined}>
         {title}
       </Trace.Title>
-      {lineState === 'running' && (
-        <Dotm3x3_20 dotSize={2.5} cellPadding={1} ariaLabel="" className="shrink-0 text-info" />
-      )}
       {closed && (
         <Trace.Description>
           {answered}/{questions.length}

@@ -462,7 +462,7 @@ impl Provider for MockCodingProvider {
 
                     let py_path = ws.join("todo.py").display().to_string();
                     let tool_input = serde_json::json!({
-                        "command": format!("python3 -c \"import ast; ast.parse(open('{}').read()); print('Syntax OK')\"", py_path),
+                        "description": "Test command", "command": format!("python3 -c \"import ast; ast.parse(open('{}').read()); print('Syntax OK')\"", py_path),
                     });
                     let tool_id = "tu_bash1".to_string();
                     let _ = tx

@@ -48,6 +48,7 @@ function job(jobId: string, state: string, command: string): JobInfo {
 		jobId,
 		agentId: 'agent-1',
 		rootRunId: 'run-1',
+		label: command,
 		command,
 		cwd: '/work/demo',
 		pid: 4242,

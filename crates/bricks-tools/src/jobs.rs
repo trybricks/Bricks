@@ -96,6 +96,8 @@ pub enum JobEvent {
         job_id: String,
         agent_id: String,
         root_run_id: String,
+        /// What the command does, in a few words (its `description`).
+        label: String,
         command: String,
         cwd: String,
         pid: u32,
@@ -264,6 +266,7 @@ impl JobRegistry {
             job_id: id.clone(),
             agent_id: agent_id.clone(),
             root_run_id: owner.root_run_id.clone(),
+            label: task.label(),
             command: task.command.chars().take(300).collect(),
             cwd: cwd.display().to_string(),
             pid: task.pid,
@@ -1521,7 +1524,8 @@ mod tests {
     }
 
     async fn start(c: &ToolContext, cmd: &str, extra: Value) -> ToolResult {
-        let mut input = json!({ "command": cmd, "background": true });
+        let mut input =
+            json!({ "description": "Test command", "command": cmd, "background": true });
         if let (Some(a), Some(b)) = (input.as_object_mut(), extra.as_object()) {
             a.extend(b.clone());
         }
@@ -1824,8 +1828,7 @@ mod tests {
         let a = ctx(dir.path(), &reg, "agent_a");
         let b = ctx(dir.path(), &reg, "agent_b");
 
-        let long_cmd = format!("sleep 0.25; echo {}", "x".repeat(120));
-        let ok_res = start(&a, &long_cmd, json!({})).await;
+        let ok_res = start(&a, "sleep 0.25; echo done", json!({})).await;
         let ok_id = job_id(&ok_res.content);
         let fail_res = start(&a, "sleep 0.25; exit 7", json!({})).await;
         let fail_id = job_id(&fail_res.content);
@@ -1847,7 +1850,7 @@ mod tests {
         let joined = notes_a.join("\n");
         assert!(joined.contains(&ok_id), "{joined}");
         assert!(joined.contains("completed (exit 0)"), "{joined}");
-        assert!(joined.contains("..."), "truncated command: {joined}");
+        assert!(joined.contains("`Test command`"), "{joined}");
         assert!(joined.contains(&fail_id), "{joined}");
         assert!(joined.contains("failed (exit 7)"), "{joined}");
         assert!(!joined.contains(&running_id), "{joined}");
@@ -1985,7 +1988,8 @@ mod tests {
         let evs = events.lock().clone();
         assert!(evs.iter().any(|e| matches!(
             e,
-            JobEvent::Started { job_id, persistent: true, .. } if job_id == &id
+            JobEvent::Started { job_id, label, persistent: true, .. }
+                if job_id == &id && label == "demo server"
         )));
         assert!(evs.iter().any(|e| matches!(
             e,

@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+### Commit 292 (2026/12/25)
+
+- Desktop: remove the `Working for <duration>` bar. The steps of a run show directly while it works, the live one shimmering (`Thinking` between two steps), then fold under one line, `Worked for <duration>`. A run that only answered has no line. `Started <name>`, `Message from <name>`, and finished jobs are steps too.
+- Desktop: show one card for the files changed by a whole response, only while `main` rests. It adds up the runs that sub-agents and jobs resumed, and Review opens them as one group (`changesFocus.runIds`).
+- Desktop: say what still runs under the last answer (`N subagents running`, `N tasks running`, `N subagents/tasks running`), with the list on hover.
+- Desktop: use one 12 px gap inside a response, and replace the custom shimmer with the official shadcn/ui utility.
+- Desktop: show the plan as a card among the steps while the model works, then as a counter beside the first `Worked for <duration>` of the response.
+- Breaking: require `description` in `Bash` (a noun phrase of 2 to 5 words), refuse an invalid call before anyone approves it, and opt `Bash` into strict tool schemas.
+- Desktop: name each command by its `description`, on its own line, and remove the shell command classifier (`classifyShell.ts`). Add `label` to `job_started`, shown in the lists of running jobs.
+
 ### Commit 291 (2026/12/24)
 
 - Breaking: redesign sub-agents around Concord. Names replace `sub_0000` everywhere (`1` to `32` chars in `a-z`, `0-9`, `-`, generated as `<profile>-<n>`, never reused after `kill`, with `main`, `team`, and `user` reserved). Collapse `InstanceState` to `running`, `idle` (with `last_outcome`: `completed`, `incomplete`, `failed`, or `interrupted` plus reason, holding no execution slot), and `killed`. On restart, previously `running` sub-agents become `idle` (`interrupted`).

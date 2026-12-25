@@ -12,6 +12,8 @@ export interface ResponseGroup {
   /** The user message that asked for it (`null` when the history does not hold it). */
   userItemId: string | null
   runId: string | null
+  /** Every run of the response: the one the message started, then those that continued it. */
+  runIds: string[]
   /** The assistant items of the response, in order. */
   assistantItemIds: string[]
   /**
@@ -90,6 +92,7 @@ export function responseGroups(
 function joined(before: ResponseGroup, after: ResponseGroup): ResponseGroup {
   return {
     ...before,
+    runIds: [...before.runIds, ...after.runIds],
     assistantItemIds: [...before.assistantItemIds, ...after.assistantItemIds],
     anchorItemId: after.anchorItemId,
     complete: after.complete,
@@ -114,6 +117,7 @@ function finish(
     key: open.runId ?? (open.userItemId ? `user:${open.userItemId}` : `group:${index}`),
     userItemId: open.userItemId,
     runId: open.runId,
+    runIds: open.runId ? [open.runId] : [],
     assistantItemIds: open.items.filter((i) => i.kind === 'assistant').map((i) => i.id),
     anchorItemId: open.endItemId ?? last?.id ?? null,
     complete,

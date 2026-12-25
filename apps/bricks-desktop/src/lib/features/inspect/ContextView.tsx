@@ -93,7 +93,7 @@ export function ContextView({ args: _args }: { args: InspectorState['args'] }) {
             <MarkerIcon>
               <Spinner aria-hidden="true" />
             </MarkerIcon>
-            <MarkerContent className="shimmer motion-reduce:shimmer-none">
+            <MarkerContent className="shimmer">
               {t('inspect.compactionWaitingForTheEnginesAnswer')}
             </MarkerContent>
           </Marker>

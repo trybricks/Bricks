@@ -227,7 +227,7 @@ async fn pipeline_exit_codes_report_masked_failures_and_ignore_benign_ones() {
     let r = BashTool::with_jobs(Arc::clone(&reg))
         .execute(
             json!({
-                "command": "sh -c 'sleep 0.35; echo slow; exit 5' | tail -n 1",
+                "description": "Test command", "command": "sh -c 'sleep 0.35; echo slow; exit 5' | tail -n 1",
                 "wait_ms": 100
             }),
             &ctx,
@@ -917,7 +917,12 @@ async fn jobs_report_the_working_directory_and_ignore_prior_cd() {
     };
     let bash = BashTool::with_jobs(Arc::clone(&reg));
     let job = JobTool::with_jobs(Arc::clone(&reg));
-    let cd = bash.execute(json!({ "command": "cd subdir" }), &ctx).await;
+    let cd = bash
+        .execute(
+            json!({ "description": "Test command", "command": "cd subdir" }),
+            &ctx,
+        )
+        .await;
     assert!(!cd.is_error, "{}", cd.content);
 
     let background = bash

@@ -1,5 +1,5 @@
-// Compact plan trigger placed beside the WorkBlock duration bar, opening the
-// full plan checklist in a shadcn/ui Popover using Trace primitives.
+// The plan once the model rests: a compact trigger beside the line of the work, opening the
+// full checklist in a shadcn/ui Popover using Trace primitives.
 import { CircleCheckIcon, CircleDotIcon, CircleIcon, CircleSlashIcon, CircleXIcon } from 'lucide-react'
 import { t, useLanguage } from '$lib/i18n/i18n'
 import { Popover, PopoverContent, PopoverTrigger } from '$lib/components/ui/popover'
@@ -10,7 +10,7 @@ import { cn } from '$lib/utils'
 const RING_RADIUS = 6.5
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS
 
-const STATUS_LABEL: Record<PlanStatus, string> = {
+export const PLAN_STATUS_LABEL: Record<PlanStatus, string> = {
   get pending() {
     return t('conversation.toDo')
   },
@@ -28,7 +28,7 @@ const STATUS_LABEL: Record<PlanStatus, string> = {
   },
 }
 
-function StepIcon({ status }: { status: PlanStatus }) {
+export function PlanStepIcon({ status }: { status: PlanStatus }) {
   if (status === 'completed') return <CircleCheckIcon aria-hidden="true" />
   if (status === 'in_progress') return <CircleDotIcon aria-hidden="true" />
   if (status === 'skipped') return <CircleSlashIcon aria-hidden="true" />
@@ -70,19 +70,14 @@ function PlanRing({ done, total }: { done: number; total: number }) {
 
 export interface WorkPlanPopoverProps {
   plan: PlanState
-  running?: boolean
 }
 
-export function WorkPlanPopover({ plan, running = false }: WorkPlanPopoverProps) {
+export function WorkPlanPopover({ plan }: WorkPlanPopoverProps) {
   useLanguage()
   const total = plan.todos.length
   if (total === 0) return null
 
   const done = plan.todos.filter((step) => step.status === 'completed').length
-  const finished = plan.todos.filter(
-    (step) => step.status === 'completed' || step.status === 'skipped' || step.status === 'failed',
-  ).length
-  const working = running && finished < total
 
   return (
     <Popover>
@@ -91,17 +86,10 @@ export function WorkPlanPopover({ plan, running = false }: WorkPlanPopoverProps)
           type="button"
           data-slot="work-plan-trigger"
           aria-label={`${t('conversation.plan')}: ${t('conversation.ofStepsDone', { done, todos: total })}`}
-          className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 rounded-md text-sm text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+          className="inline-flex w-fit min-w-0 cursor-pointer items-center gap-1.5 rounded-md text-sm text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
         >
           <PlanRing done={done} total={total} />
-          <span
-            className={cn(
-              'truncate tabular-nums',
-              working && 'shimmer motion-reduce:shimmer-none',
-            )}
-          >
-            {t('conversation.planSteps', { done, todos: total })}
-          </span>
+          <span className="truncate tabular-nums">{t('conversation.planSteps', { done, todos: total })}</span>
         </button>
       </PopoverTrigger>
       <PopoverContent
@@ -126,13 +114,11 @@ export function WorkPlanPopover({ plan, running = false }: WorkPlanPopoverProps)
                   ? 'error'
                   : step.status === 'pending'
                     ? 'pending'
-                    : working && step.status === 'in_progress'
-                      ? 'running'
-                      : undefined
+                    : undefined
               }
             >
               <TraceIcon>
-                <StepIcon status={step.status} />
+                <PlanStepIcon status={step.status} />
               </TraceIcon>
               <TraceTitle
                 className={cn(
@@ -140,7 +126,7 @@ export function WorkPlanPopover({ plan, running = false }: WorkPlanPopoverProps)
                   step.status === 'skipped' && 'line-through opacity-60',
                 )}
               >
-                <span className="sr-only">{`${STATUS_LABEL[step.status]}: `}</span>
+                <span className="sr-only">{`${PLAN_STATUS_LABEL[step.status]}: `}</span>
                 {step.content}
               </TraceTitle>
             </TraceLine>

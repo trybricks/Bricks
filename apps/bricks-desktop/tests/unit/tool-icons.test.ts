@@ -12,7 +12,6 @@ import {
 	KeyboardIcon,
 	ListChecksIcon,
 	MailIcon,
-	MessageSquareIcon,
 	PenIcon,
 	PenLineIcon,
 	PlayIcon,
@@ -22,12 +21,8 @@ import {
 	TerminalIcon,
 	WrenchIcon,
 } from 'lucide-react';
-import { BotIcon, BrainIcon } from '../../src/lib/components/icons';
-import {
-	MESSAGE_ICON,
-	THINKING_ICON,
-	toolIcon,
-} from '../../src/lib/features/conversation/timeline/toolIcons';
+import { BotIcon } from '../../src/lib/components/icons';
+import { toolIcon } from '../../src/lib/features/conversation/timeline/toolIcons';
 
 describe('toolIcon: the icon says what the tool does', () => {
 	it.each([
@@ -111,10 +106,5 @@ describe('toolIcon: the icon says what the tool does', () => {
 	it('an unknown tool shows the wrench', () => {
 		expect(toolIcon('InconnuDuTout')).toBe(WrenchIcon);
 		expect(toolIcon('')).toBe(WrenchIcon);
-	});
-
-	it('the step icons of a run are the brain for reasoning and the message square for a message', () => {
-		expect(THINKING_ICON).toBe(BrainIcon);
-		expect(MESSAGE_ICON).toBe(MessageSquareIcon);
 	});
 });

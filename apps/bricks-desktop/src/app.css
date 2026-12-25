@@ -5,6 +5,7 @@
 @import './styles/tailwind.css';
 @import './styles/base.css';
 @import './styles/scroll.css';
+@import './styles/shimmer.css';
 
 @custom-variant dark (&:is(.dark *));
 /* Hover without the (hover: hover) media query: the webview of the app does not always report a

@@ -202,6 +202,8 @@ describe('Omnibox', () => {
 		await tickReact();
 		await tickReact();
 		expect(document.body.querySelector('input[cmdk-input]')).toBeNull();
+		// Closing gives the focus back to its button a frame or two later: reopened before, it would close again.
+		await act(() => new Promise<void>((r) => setTimeout(r, 60)));
 
 		flushReact(() => {
 			window.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', ctrlKey: true, bubbles: true }));

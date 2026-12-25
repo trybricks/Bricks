@@ -1887,7 +1887,7 @@ export function Composer({ conversation }: ComposerProps) {
                 <MarkerIcon>
                   <Spinner aria-hidden="true" />
                 </MarkerIcon>
-                <MarkerContent className="shimmer motion-reduce:shimmer-none">
+                <MarkerContent className="shimmer">
                   {compactStatus}
                 </MarkerContent>
               </Marker>

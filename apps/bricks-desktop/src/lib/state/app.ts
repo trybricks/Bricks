@@ -135,7 +135,7 @@ class AppStore extends ObservableStore {
   /** Active sub-agent identifier displayed in the side panel. */
   activeSubagentId: string | null = null
   /** Optional turn/file focus when opening Review from a turn summary card. */
-  changesFocus: { runId: string | null; filePath: string | null; seq: number } | null = null
+  changesFocus: { runIds: string[] | null; filePath: string | null; seq: number } | null = null
   private changesFocusSeq = 0
   /** Images queued from external UI actions (e.g. browser screenshot capture) for the active composer. */
   pendingComposerImages: { id: string; name: string; dataBase64: string }[] = []
@@ -283,11 +283,11 @@ class AppStore extends ObservableStore {
     this.emit()
   }
 
-  /** Opens the Review panel, optionally focused on one turn and one file. */
-  openChangesReview(target?: { runId?: string | null; filePath?: string | null }) {
+  /** Opens the Review panel, optionally focused on the runs of one response and one file. */
+  openChangesReview(target?: { runIds?: string[] | null; filePath?: string | null }) {
     this.changesFocusSeq += 1
     this.changesFocus = {
-      runId: target?.runId ?? null,
+      runIds: target?.runIds ?? null,
       filePath: target?.filePath ?? null,
       seq: this.changesFocusSeq,
     }

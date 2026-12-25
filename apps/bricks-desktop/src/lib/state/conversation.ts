@@ -531,6 +531,8 @@ export interface JobInfo {
   jobId: string
   agentId: string
   rootRunId: string
+  /** What the command does, in a few words. */
+  label: string
   command: string
   cwd: string
   pid: number
@@ -882,22 +884,23 @@ export class Conversation extends ObservableStore {
     return this.runningRunId !== null
   }
 
-  /** The session agent's own background jobs still running (a sub-agent's are not counted). */
-  get runningJobs(): number {
-    let count = 0
-    for (const job of this.jobs.values()) {
-      if (job.state === 'running' && !this.agents.has(job.agentId)) count += 1
-    }
-    return count
+  /** The session agent's own background jobs still running (a sub-agent's are left out). */
+  get runningJobList(): JobInfo[] {
+    return [...this.jobs.values()].filter(
+      (job) => job.state === 'running' && !this.agents.has(job.agentId),
+    )
   }
 
-  /** Running sub-agents. */
+  get runningJobs(): number {
+    return this.runningJobList.length
+  }
+
+  get runningAgentList(): AgentInfo[] {
+    return [...this.agents.values()].filter((agent) => agent.state === 'running')
+  }
+
   get runningAgents(): number {
-    let count = 0
-    for (const agent of this.agents.values()) {
-      if (agent.state === 'running') count += 1
-    }
-    return count
+    return this.runningAgentList.length
   }
 
   /** Running background jobs + running sub-agents. */
@@ -2285,6 +2288,7 @@ export class Conversation extends ObservableStore {
           jobId: env.job_id,
           agentId: env.agent_id,
           rootRunId: env.root_run_id,
+          label: env.label,
           command: env.command,
           cwd: env.cwd,
           pid: env.pid,

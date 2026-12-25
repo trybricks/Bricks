@@ -691,3 +691,12 @@ Concord turns every sub-agent into a persistent conversation with three states (
 * **Names:** Explicit or generated sub-agent names (`explore-1`, `auth-tests`) replace `sub_0000` everywhere and are never reused in a session.
 * **Protocol schema 13:** Replaced the old sub-agent work events (`agent_text_delta`, `agent_thinking_delta`, `agent_stream_retry`, `agent_tool_started`, `agent_tool_finished`, `agent_finished`) and ChangeSet events (`changes_ready`, `changes_updated`) with `agent_spawned`, `agent_state`, `agent_delta`, and `agent_message`. Replaced the sub-agent actions of `agent_control` with `send_to_agent`, `stop_agent`, `kill_agent`, `diff_agent`, `apply_agent`, and `discard_agent`; `agent_control` keeps `jobs` and `stop_job` only.
 * **Desktop UI:** Replaced `ChangesetView` with `AgentDiffView`, added a direct composer and Stop button in `AgentBranch`, added Roster menu actions with Kill confirmation for unapplied changes, and updated the running count to include running sub-agents.
+
+---
+
+## Bash: `description` is required
+
+Every `Bash` call names what it does. `description` was optional and is now required next to `command`: a noun phrase of 2 to 5 words, shown instead of the command. A call without it is refused before any approval. `Bash` also opts into strict tool schemas.
+
+* Add `description` wherever your code or tests build a `Bash` input.
+* `JobEvent::Started` and the `job_started` event carry a new `label` field, which holds that description.

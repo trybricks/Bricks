@@ -17,7 +17,6 @@ import {
   ListTodoIcon,
   MailIcon,
   MessageCircleQuestionIcon,
-  MessageSquareIcon,
   PackageOpenIcon,
   PenIcon,
   PenLineIcon,
@@ -30,7 +29,7 @@ import {
   WrenchIcon,
   ZapIcon,
 } from 'lucide-react'
-import { BotIcon, BrainIcon } from '$lib/components/icons'
+import { BotIcon } from '$lib/components/icons'
 import type { IconComponent } from '$lib/layout/types'
 
 const COMPUTER_USE_PREFIX = 'mcp__computer-use__'
@@ -86,11 +85,6 @@ const BY_NAME: Record<string, IconComponent> = {
   Skill: ZapIcon,
   LSP: BracesIcon,
 }
-
-/** The step of a run that is reasoning, not calling a tool. */
-export const THINKING_ICON: IconComponent = BrainIcon
-/** The step of a run that is writing a message. */
-export const MESSAGE_ICON: IconComponent = MessageSquareIcon
 
 export function toolIcon(name: string): IconComponent {
   const known = BY_NAME[name]

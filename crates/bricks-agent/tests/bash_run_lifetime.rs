@@ -94,9 +94,9 @@ async fn cancelling_a_run_stops_foreground_commands_while_background_jobs_outliv
             Reply::tool(
                 "bg",
                 "Bash",
-                json!({ "command": sleeper(&background_pid), "background": true }),
+                json!({ "description": "Test command", "command": sleeper(&background_pid), "background": true }),
             ),
-            Reply::tool("fg", "Bash", json!({ "command": sleeper(&foreground_pid) })),
+            Reply::tool("fg", "Bash", json!({ "description": "Test command", "command": sleeper(&foreground_pid) })),
             Reply::hang(),
         ],
         Vec::new(),
@@ -139,7 +139,11 @@ async fn the_project_extra_path_reaches_the_bash_tool() {
     let (ctl, mut events) = open(
         dir.path(),
         vec![
-            Reply::tool("ep", "Bash", json!({ "command": "echo \"$PATH\"" })),
+            Reply::tool(
+                "ep",
+                "Bash",
+                json!({ "description": "Test command", "command": "echo \"$PATH\"" }),
+            ),
             Reply::text("done"),
         ],
         vec![bin_dir.display().to_string()],

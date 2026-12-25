@@ -234,7 +234,11 @@ impl Provider for TestProvider {
         } else if task.contains("[glob]") {
             Reply::tool("g1", "Read", json!({ "file_path": "missing.txt" }))
         } else if let Some(cmd) = marker(&task, "bash") {
-            Reply::tool("b1", "Bash", json!({ "command": cmd }))
+            Reply::tool(
+                "b1",
+                "Bash",
+                json!({ "description": "Test command", "command": cmd }),
+            )
         } else {
             Reply::text(&format!("result of {}", task.lines().next().unwrap_or("")))
         };
@@ -1528,7 +1532,7 @@ async fn headless_delegation_needs_an_approval_and_a_sub_agent_runs_its_own_comm
         vec![Reply::tool(
             "b0",
             "Bash",
-            json!({ "command": "touch parent_ran" }),
+            json!({ "description": "Test command", "command": "touch parent_ran" }),
         )],
         None,
         false,
@@ -1581,7 +1585,7 @@ async fn background_jobs_are_owned_scoped_and_stopped_as_a_tree() {
             Reply::tool(
                 "b1",
                 "Bash",
-                json!({ "command": "sleep 300 & sleep 300 & echo started; wait", "background": true }),
+                json!({ "description": "Test command", "command": "sleep 300 & sleep 300 & echo started; wait", "background": true }),
             ),
             Reply::text("started"),
         ],
@@ -3290,7 +3294,7 @@ async fn after_stop_a_report_waits_and_is_delivered_on_next_message() {
             Reply::tool(
                 "s1",
                 "Bash",
-                json!({ "command": "sleep 30", "wait_ms": 10000 }),
+                json!({ "description": "Test command", "command": "sleep 30", "wait_ms": 10000 }),
             ),
             Reply::text("Saw the waiting report."),
         ],

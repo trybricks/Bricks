@@ -3,8 +3,6 @@
 // the answer. Items without a run keep their place. Built with the reducer, from the envelopes
 // the engine sends, so the items have the shape the view really gets.
 import { describe, expect, it } from 'vitest';
-import { TerminalIcon } from 'lucide-react';
-import { BotIcon } from '../../src/lib/components/icons';
 import {
 	Conversation,
 	type ApprovalItem,
@@ -14,15 +12,14 @@ import {
 } from '../../src/lib/state/conversation';
 import {
 	answerOf,
-	currentStep,
 	needsAttention,
+	planPlace,
 	timelineBlocks,
 	turnWindow,
 	turnsRequiredForKey,
 	type TimelineBlock,
 	type WorkBlock,
 } from '../../src/lib/features/conversation/runBlocks';
-import { MESSAGE_ICON, THINKING_ICON } from '../../src/lib/features/conversation/timeline/toolIcons';
 import type { ApprovalRequest, QuestionRequest } from '../../src/lib/ipc/engine';
 import { EnvelopeFeed, PROJECT_ID, T0, openedSession } from './fixtures';
 
@@ -149,6 +146,17 @@ describe('timelineBlocks: the steps of a run gather under its message', () => {
 		expect(shape(blocks)).toEqual(['user', 'work:2']);
 	});
 
+	it('a run that only answered has no bar; one that was stopped before any step still says so', () => {
+		const answered = startedRun();
+		answered.conv.apply(answered.feed.next({ type: 'text_delta', text: 'Bonjour.' }));
+		answered.conv.apply(answered.feed.next({ type: 'run_finished', outcome: 'succeeded', text: 'Bonjour.', turns: 1 }));
+		expect(shape(blocksOf(answered.conv))).toEqual(['user', 'answer', 'run_end']);
+
+		const stopped = startedRun();
+		stopped.conv.apply(stopped.feed.next({ type: 'run_finished', outcome: 'cancelled', text: '', turns: 0 }));
+		expect(shape(blocksOf(stopped.conv))).toEqual(['user', 'work:0', 'run_end']);
+	});
+
 	it('items without a run keep their place as they are', () => {
 		const conv = new Conversation(openedSession(), PROJECT_ID);
 		conv.items.push({ kind: 'user', id: 'old-1', text: 'Ancien message', attachments: [] });
@@ -238,57 +246,54 @@ function message(id: string, text = '', thinking = '', streaming = false): Assis
 	return { kind: 'assistant', id, runId: RUN, text, thinking, streaming };
 }
 
-describe('currentStep: what the run does now', () => {
-	it('is none before any step', () => {
-		expect(currentStep([])).toBeNull();
-		expect(currentStep([{ kind: 'user', id: 'u', text: 'x', attachments: [] }])).toBeNull();
+describe('planPlace: where the plan shows', () => {
+	const place = (conv: Conversation) =>
+		planPlace(conv.plan, blocksOf(conv), conv.items, conv.responses, conv.runningRunId);
+	let revision = 0;
+	const write = (conv: Conversation, feed: EnvelopeFeed, ...todos: ('pending' | 'completed')[]) => {
+		readCall(conv, feed, `plan-${++revision}`, 'TodoWrite');
+		conv.apply(
+			feed.next({
+				type: 'plan_updated',
+				plan: { version: 1, revision, updated_at: T0, todos: todos.map((status, i) => ({ content: `step ${i}`, status })) },
+			}),
+		);
+	};
+	const end = (conv: Conversation, feed: EnvelopeFeed) => {
+		conv.apply(feed.next({ type: 'text_delta', text: 'Voilà.' }));
+		conv.apply(feed.next({ type: 'run_finished', outcome: 'succeeded', text: 'Voilà.', turns: 1 }));
+	};
+	let seq = 1_000;
+	const next = (conv: Conversation, id: string, woken: boolean) => {
+		const inner = new EnvelopeFeed({ runId: id });
+		const feed = { next: (event: Parameters<typeof inner.next>[0]) => ({ ...inner.next(event), seq: ++seq }) } as EnvelopeFeed;
+		conv.apply(feed.next({ type: 'run_started', prompt: woken ? '' : 'Autre chose', attachments: [], model: 'm', ...(woken ? { woken } : {}) }));
+		if (woken) conv.apply(feed.next({ type: 'agent_message', sender: 'worker', recipients: ['main'], text: 'done', report: true }));
+		return feed;
+	};
+
+	it('is a card at work, then folds beside the first line, and comes back when the response resumes', () => {
+		const { conv, feed } = startedRun();
+		expect(place(conv)).toBeNull();
+		write(conv, feed, 'completed', 'pending');
+		expect(place(conv)).toMatchObject({ as: 'card', blockKey: `work-${RUN}` });
+		end(conv, feed);
+		expect(place(conv)).toMatchObject({ as: 'line', blockKey: `work-${RUN}` });
+
+		const woken = next(conv, 'run-woken', true);
+		expect(place(conv)).toMatchObject({ as: 'card', blockKey: 'work-run-woken' });
+		write(conv, woken, 'completed', 'completed');
+		end(conv, woken);
+		expect(place(conv)).toEqual({ as: 'line', blockKey: `work-${RUN}`, runIds: [RUN, 'run-woken'] });
 	});
 
-	it('is the tool that runs, with its own icon and name', () => {
-		const items: TimelineItem[] = [{ kind: 'tool', id: 't', toolCallId: 'tc', name: 'Bash', input: {}, status: 'running' }];
-		expect(currentStep(items)).toEqual({ icon: TerminalIcon, label: 'Bash' });
-	});
-
-	it('is the last tool when several ran', () => {
-		const items: TimelineItem[] = [
-			{ kind: 'tool', id: 't1', toolCallId: 'tc1', name: 'Read', input: {}, status: 'ok' },
-			{ kind: 'tool', id: 't2', toolCallId: 'tc2', name: 'CodeStats', input: {}, status: 'running' },
-		];
-		expect(currentStep(items)?.label).toBe('CodeStats');
-	});
-
-	it('formats MCP tool names in currentStep', () => {
-		const items: TimelineItem[] = [
-			{ kind: 'tool', id: 't', toolCallId: 'tc', name: 'mcp__computer-use__computer', input: {}, status: 'running' },
-		];
-		expect(currentStep(items)?.label).toBe('Computer Use · computer');
-	});
-
-	it('is a sub-agent at work', () => {
-		const items: TimelineItem[] = [{ kind: 'agent', id: 'g', agentId: 'ag-1', execution: 1 }];
-		expect(currentStep(items)).toEqual({ icon: BotIcon, label: 'Agent' });
-	});
-
-	it('is « Rédige » once the run writes a message, even after a tool', () => {
-		const items: TimelineItem[] = [
-			{ kind: 'tool', id: 't', toolCallId: 'tc', name: 'Read', input: {}, status: 'ok' },
-			message('a', 'Je rédige'),
-		];
-		expect(currentStep(items)).toEqual({ icon: MESSAGE_ICON, label: 'Rédige' });
-	});
-
-	it('is « Réfléchit » while the run reasons, streamed or already reasoned', () => {
-		expect(currentStep([message('a', '', 'Je pense', true)])).toEqual({ icon: THINKING_ICON, label: 'Réfléchit' });
-		expect(currentStep([message('a', '', 'Je pense', false)])).toEqual({ icon: THINKING_ICON, label: 'Réfléchit' });
-	});
-
-	it('skips an empty message and an approval, and finds the tool before them', () => {
-		const items: TimelineItem[] = [
-			{ kind: 'tool', id: 't', toolCallId: 'tc', name: 'Read', input: {}, status: 'ok' },
-			message('a'),
-			{ kind: 'approval', id: 'ap', approval: APPROVAL },
-		];
-		expect(currentStep(items)?.label).toBe('Read');
+	it('stays beside its line when a finished plan resumes, or when another message starts', () => {
+		const { conv, feed } = startedRun();
+		write(conv, feed, 'completed');
+		end(conv, feed);
+		end(conv, next(conv, 'run-woken', true));
+		next(conv, 'run-other', false);
+		expect(place(conv)).toMatchObject({ as: 'line', blockKey: `work-${RUN}` });
 	});
 });
 
