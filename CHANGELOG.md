@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Commit 294 (2026/12/25)
+
+- Docs: rewrite `README.md` as a concise product overview covering the browser-inspired redesign, Engine-Man-Agent (EMA) contract, Bricks Liberal, ARC permissions, reworked `Bash` and background jobs, Concord sub-agents, CTauri/CEF/`agent-browser`, 11 native `models.dev` providers, CodeStats, document handling, MCP/Skills status, and MPL 2.0 rationale. Update repository links to `trybricks/Bricks` and remove developer/SDK sections.
+- Docs: replace `docs/assets/readme/` screenshots with 9 new light/dark screenshots (`home`, `session`, `side-panel`, `sessions`, `settings`) and remove the old `hero-demo.webp`.
+
 ### Commit 293 (2026/12/25)
 
 - Breaking: simplify `Session` to six strict actions (`list`, `search`, `read`, `fork`, `move`, `rename`) with `strict_schema`, `additionalProperties: false`, and strict per-action field validation. Reject `tail: true` combined with `offset` or `query`. Move `Session` to `ToolGroup::Execute`.
