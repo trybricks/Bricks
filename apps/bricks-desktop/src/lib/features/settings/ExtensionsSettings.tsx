@@ -7,6 +7,8 @@ import {
   CircleXIcon,
   ExternalLinkIcon,
   MousePointerClickIcon,
+  RotateCwIcon,
+  TriangleAlertIcon,
 } from 'lucide-react'
 import { RefreshCWIcon, useIconHover, type RefreshCWIconHandle } from '$lib/components/icons'
 import { Button } from '$lib/components/ui/button'
@@ -35,10 +37,12 @@ export function ExtensionsSettings() {
   useLanguage()
   const platform = useApp((s) => s.info?.platform)
   const computerUsePref = useApp((s) => s.prefs.computer_use_enabled)
+  const cursorOverlayPref = useApp((s) => s.prefs.computer_use_cursor_overlay)
 
   const [status, setStatus] = useState<ComputerUseStatus | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [restarting, setRestarting] = useState(false)
   const [checking, setChecking] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
 
@@ -78,6 +82,48 @@ export function ExtensionsSettings() {
       const next = await ipc.computerUseSetEnabled(on)
       setStatus(next)
       app.noteComputerUse(next.enabled)
+    } catch (e) {
+      setActionError(ipc.errorMessage(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function restart() {
+    setBusy(true)
+    setRestarting(true)
+    setActionError(null)
+    try {
+      const next = await ipc.computerUseRestart()
+      setStatus(next)
+    } catch (e) {
+      setActionError(ipc.errorMessage(e))
+    } finally {
+      setRestarting(false)
+      setBusy(false)
+    }
+  }
+
+  async function fixDuplicates() {
+    setBusy(true)
+    setActionError(null)
+    try {
+      const next = await ipc.computerUseFixDuplicates()
+      setStatus(next)
+    } catch (e) {
+      setActionError(ipc.errorMessage(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function setCursorOverlay(on: boolean) {
+    setBusy(true)
+    setActionError(null)
+    try {
+      const next = await ipc.computerUseSetCursorOverlay(on)
+      setStatus(next)
+      app.noteComputerUseCursorOverlay(on)
     } catch (e) {
       setActionError(ipc.errorMessage(e))
     } finally {
@@ -142,23 +188,59 @@ export function ExtensionsSettings() {
               </span>
             )}
           </div>
-          <Switch
-            aria-labelledby="computer-use-label"
-            checked={enabled}
-            disabled={busy || !available}
-            onCheckedChange={(on) => void setEnabled(on)}
-          />
+          <div className="flex shrink-0 items-center gap-2">
+            {available && enabled && (
+              <Button
+                size="compact"
+                variant="outline"
+                disabled={busy || status?.state === 'starting'}
+                data-testid="computer-use-restart"
+                onClick={() => void restart()}
+              >
+                <RotateCwIcon
+                  className={cn((restarting || status?.state === 'starting') && 'animate-spin')}
+                  aria-hidden="true"
+                  data-icon="inline-start"
+                />
+                {t('settings.computerUseRestart')}
+              </Button>
+            )}
+            <Switch
+              aria-labelledby="computer-use-label"
+              checked={enabled}
+              disabled={busy || !available}
+              onCheckedChange={(on) => void setEnabled(on)}
+            />
+          </div>
         </div>
+        {available && (
+          <div className="flex items-center gap-3 px-4 py-3">
+            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <span id="computer-use-cursor-label" className="text-ui font-medium text-foreground">
+                {t('settings.computerUseShowCursor')}
+              </span>
+              <span className="text-caption text-pretty text-muted-foreground">
+                {t('settings.computerUseShowCursorHint')}
+              </span>
+            </div>
+            <Switch
+              aria-labelledby="computer-use-cursor-label"
+              checked={cursorOverlayPref}
+              disabled={busy}
+              onCheckedChange={(on) => void setCursorOverlay(on)}
+            />
+          </div>
+        )}
         {status?.driver && (
-          <div className="flex items-center justify-between gap-3 px-4 py-2.5 text-caption">
+          <div
+            className="flex items-center justify-between gap-3 px-4 py-2.5 text-caption"
+            data-testid="computer-use-driver"
+          >
             <span className="shrink-0 whitespace-nowrap text-muted-foreground">
               Cua Driver{status.driver.version ? ` ${status.driver.version}` : ''}
             </span>
-            <span
-              className="min-w-0 truncate font-mono text-muted-foreground/80"
-              title={status.driver.path}
-            >
-              {status.driver.path}
+            <span className="text-muted-foreground">
+              {status.driver.bundled ? t('common.builtIn') : t('settings.computerUseExternal')}
             </span>
           </div>
         )}
@@ -197,6 +279,25 @@ export function ExtensionsSettings() {
             </Button>
           }
         >
+          {status.duplicate_copies > 0 && (
+            <div
+              className="flex items-center gap-3 px-4 py-3"
+              data-testid="duplicate-copies-warning"
+            >
+              <TriangleAlertIcon className="size-4 shrink-0 text-warning" aria-hidden="true" />
+              <span className="flex-1 text-ui text-pretty text-foreground">
+                {t('settings.computerUseDuplicateCopies', { count: status.duplicate_copies })}
+              </span>
+              <Button
+                size="compact"
+                variant="outline"
+                disabled={busy}
+                onClick={() => void fixDuplicates()}
+              >
+                {t('settings.computerUseCleanDuplicates')}
+              </Button>
+            </div>
+          )}
           {PERMISSIONS.map((permission) => {
             const state = status[permission.key]
             return (

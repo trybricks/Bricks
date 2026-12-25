@@ -13,6 +13,7 @@ function status(over: Partial<ComputerUseStatus> = {}): ComputerUseStatus {
 		driver: null,
 		accessibility: 'unknown',
 		screen_recording: 'unknown',
+		duplicate_copies: 0,
 		...over
 	};
 }

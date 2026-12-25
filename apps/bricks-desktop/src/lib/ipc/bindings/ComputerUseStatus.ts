@@ -27,4 +27,9 @@ driver: ComputerUseDriver | null,
  * The grants of the driver's own process (`com.trycua.driver`), read
  * from its daemon: `unknown` when none answers.
  */
-accessibility: PermissionState, screen_recording: PermissionState, };
+accessibility: PermissionState, screen_recording: PermissionState, 
+/**
+ * Other copies of `CuaDriver.app` reported by `cua-driver doctor --json`
+ * on macOS (`0` on Windows or when clean/unknown).
+ */
+duplicate_copies: number, };

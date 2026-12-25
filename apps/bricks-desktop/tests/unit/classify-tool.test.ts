@@ -63,6 +63,21 @@ describe('classifyTool', () => {
       expect(tree.groupable).toBe(true)
     })
 
+    it('extracts launch and select targets for mcp__computer-use__apps', () => {
+      expect(classifyTool('mcp__computer-use__apps', { launch: 'Safari' })).toEqual({
+        category: 'computer',
+        action: 'computer',
+        groupable: true,
+        target: 'Safari',
+      })
+      expect(classifyTool('mcp__computer-use__apps', { select: 4242 })).toEqual({
+        category: 'computer',
+        action: 'computer',
+        groupable: true,
+        target: 'pid 4242',
+      })
+    })
+
     it('classifies browser and computer-use browser tools as browser', () => {
       expect(
         classifyTool('mcp__computer-use__browser_navigate', { url: 'https://example.com' }),

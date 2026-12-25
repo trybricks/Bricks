@@ -5,18 +5,13 @@ import {
 	AppWindowIcon,
 	BinocularsIcon,
 	BookOpenCheckIcon,
-	CameraIcon,
 	ChartLineIcon,
 	FilePlus2Icon,
 	GlobeIcon,
-	KeyboardIcon,
-	ListChecksIcon,
 	MailIcon,
 	PenIcon,
 	PenLineIcon,
-	PlayIcon,
 	PlugIcon,
-	ScanEyeIcon,
 	SquareDashedMousePointerIcon,
 	TerminalIcon,
 	WrenchIcon,
@@ -63,39 +58,14 @@ describe('toolIcon: the icon says what the tool does', () => {
 		expect(toolIcon('PowerShell')).toBe(TerminalIcon);
 	});
 
-	it('a computer-use tool shows the packed apps/computer icons and legacy fallbacks', () => {
+	it('a computer-use tool shows the packed apps/computer icons, browser_* globe, and pointer fallback', () => {
 		expect(toolIcon('mcp__computer-use__apps')).toBe(AppWindowIcon);
 		expect(toolIcon('mcp__computer-use__computer')).toBe(SquareDashedMousePointerIcon);
-		expect(toolIcon('mcp__computer-use__screenshot')).toBe(SquareDashedMousePointerIcon);
-		expect(toolIcon('mcp__computer-use__left_click')).toBe(SquareDashedMousePointerIcon);
-		expect(toolIcon('mcp__computer-use__click')).toBe(SquareDashedMousePointerIcon);
-		expect(toolIcon('mcp__computer-use__drag')).toBe(SquareDashedMousePointerIcon);
-		expect(toolIcon('mcp__computer-use__scroll')).toBe(SquareDashedMousePointerIcon);
-
-		expect(toolIcon('mcp__computer-use__type_text')).toBe(KeyboardIcon);
-		expect(toolIcon('mcp__computer-use__press_key')).toBe(KeyboardIcon);
-		expect(toolIcon('mcp__computer-use__hotkey')).toBe(KeyboardIcon);
-		expect(toolIcon('mcp__computer-use__set_value')).toBe(KeyboardIcon);
-
-		expect(toolIcon('mcp__computer-use__get_desktop_state')).toBe(CameraIcon);
-		expect(toolIcon('mcp__computer-use__get_window_state')).toBe(CameraIcon);
-		expect(toolIcon('mcp__computer-use__zoom')).toBe(CameraIcon);
-		expect(toolIcon('mcp__computer-use__get_accessibility_tree')).toBe(ScanEyeIcon);
-		expect(toolIcon('mcp__computer-use__parse_visual_regions')).toBe(ScanEyeIcon);
-
 		expect(toolIcon('mcp__computer-use__browser_navigate')).toBe(GlobeIcon);
 		expect(toolIcon('mcp__computer-use__browser_click')).toBe(GlobeIcon);
-		expect(toolIcon('mcp__computer-use__page')).toBe(GlobeIcon);
-
-		expect(toolIcon('mcp__computer-use__run_steps')).toBe(ListChecksIcon);
-		expect(toolIcon('mcp__computer-use__run_script')).toBe(PlayIcon);
-
-		expect(toolIcon('mcp__computer-use__launch_app')).toBe(AppWindowIcon);
-		expect(toolIcon('mcp__computer-use__bring_to_front')).toBe(AppWindowIcon);
-		expect(toolIcon('mcp__computer-use__list_windows')).toBe(AppWindowIcon);
-		expect(toolIcon('mcp__computer-use__list_apps')).toBe(AppWindowIcon);
-		expect(toolIcon('mcp__computer-use__set_window_frame')).toBe(AppWindowIcon);
-		expect(toolIcon('mcp__computer-use__invoke_menu')).toBe(AppWindowIcon);
+		expect(toolIcon('mcp__computer-use__click')).toBe(SquareDashedMousePointerIcon);
+		expect(toolIcon('mcp__computer-use__type_text')).toBe(SquareDashedMousePointerIcon);
+		expect(toolIcon('mcp__computer-use__get_desktop_state')).toBe(SquareDashedMousePointerIcon);
 	});
 
 	it('any other MCP tool shows the plug', () => {

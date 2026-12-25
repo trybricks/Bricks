@@ -160,6 +160,13 @@ export const computerUseStatus = () => call<ComputerUseStatus>('computer_use_sta
 /** Records the choice and starts or stops Cua Driver; the status says how it went. */
 export const computerUseSetEnabled = (enabled: boolean) =>
   call<ComputerUseStatus>('computer_use_set_enabled', { enabled })
+/** Restarts the Cua Driver daemon and returns the updated status. */
+export const computerUseRestart = () => call<ComputerUseStatus>('computer_use_restart')
+/** Cleans duplicate LaunchServices registrations for Cua Driver without deleting files. */
+export const computerUseFixDuplicates = () => call<ComputerUseStatus>('computer_use_fix_duplicates')
+/** Records whether the animated agent cursor overlay is shown while Computer Use acts. */
+export const computerUseSetCursorOverlay = (enabled: boolean) =>
+  call<ComputerUseStatus>('computer_use_set_cursor_overlay', { enabled })
 /** Requests the permission for Cua Driver and opens System Settings at its list. */
 export const computerUseRequestPermission = (permission: ComputerUsePermission) =>
   call<void>('computer_use_request_permission', { permission })

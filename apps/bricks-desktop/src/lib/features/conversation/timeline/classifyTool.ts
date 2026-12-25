@@ -119,11 +119,14 @@ export function classifyTool(name: string, input: unknown): ToolClassification {
   if (name.startsWith(COMPUTER_USE_PREFIX)) {
     const action = name.slice(COMPUTER_USE_PREFIX.length)
     const isBrowser = action.startsWith('browser_') || action === 'page'
+    const selectTarget =
+      isRecord(input) && typeof input.select === 'number' ? `pid ${input.select}` : undefined
     return {
       category: 'computer',
       action: isBrowser ? 'browser' : 'computer',
       groupable: true,
-      target: stringField(input, ['url', 'app', 'bundle_id', 'window']),
+      target:
+        stringField(input, ['url', 'launch', 'app', 'bundle_id', 'window']) ?? selectTarget,
     }
   }
   if (name === 'Browser' || name === 'browser_use' || name.startsWith('browser_')) {

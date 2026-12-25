@@ -118,6 +118,9 @@ pub fn run() {
             commands::computer_use::computer_use_status,
             commands::computer_use::computer_use_set_enabled,
             commands::computer_use::computer_use_request_permission,
+            commands::computer_use::computer_use_restart,
+            commands::computer_use::computer_use_fix_duplicates,
+            commands::computer_use::computer_use_set_cursor_overlay,
             // Projects (Haiku 1)
             commands::projects::projects_list,
             commands::projects::project_create,

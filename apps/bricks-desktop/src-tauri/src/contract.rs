@@ -698,6 +698,9 @@ pub struct Preferences {
     /// Computer Use (the built-in Cua Driver), off by default. Its tools
     /// are offered from the next run.
     pub computer_use_enabled: bool,
+    /// Show the animated agent cursor overlay while Computer Use drives the
+    /// desktop, on by default.
+    pub computer_use_cursor_overlay: bool,
     /// Keeps the computer from sleeping while Bricks is open, off by default.
     pub keep_awake: bool,
     /// The interface language; conversations and files keep their own.
@@ -732,6 +735,7 @@ impl Default for Preferences {
             ask_timer: AskTimerPrefs::default(),
             memory_enabled: false,
             computer_use_enabled: false,
+            computer_use_cursor_overlay: true,
             keep_awake: false,
             language: Language::En,
             pinned_sessions: Vec::new(),
@@ -900,6 +904,9 @@ pub struct ComputerUseStatus {
     /// from its daemon: `unknown` when none answers.
     pub accessibility: PermissionState,
     pub screen_recording: PermissionState,
+    /// Other copies of `CuaDriver.app` reported by `cua-driver doctor --json`
+    /// on macOS (`0` on Windows or when clean/unknown).
+    pub duplicate_copies: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]

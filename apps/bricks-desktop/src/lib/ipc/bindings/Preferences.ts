@@ -35,6 +35,11 @@ memory_enabled: boolean,
  */
 computer_use_enabled: boolean, 
 /**
+ * Show the animated agent cursor overlay while Computer Use drives the
+ * desktop, on by default.
+ */
+computer_use_cursor_overlay: boolean, 
+/**
  * Keeps the computer from sleeping while Bricks is open, off by default.
  */
 keep_awake: boolean, 
