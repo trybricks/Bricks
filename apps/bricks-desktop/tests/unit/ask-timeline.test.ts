@@ -14,9 +14,13 @@ const HEADING = 'Requiert votre intervention';
 const QUESTION: QuestionRequest = {
 	question_id: 'q-1',
 	tool_call_id: 'tc-1',
-	question: 'Quelle base de données ?',
-	options: [{ label: 'Postgres' }, { label: 'SQLite' }],
-	recommended: 1,
+	questions: [
+		{
+			question: 'Quelle base de données ?',
+			options: [{ label: 'Postgres' }, { label: 'SQLite' }],
+			recommended: 1
+		}
+	],
 	timeout_seconds: 60,
 	deadline_at: T0 + 60_000
 };

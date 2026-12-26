@@ -177,29 +177,36 @@ export interface QuestionOption {
   description?: string
 }
 
-/** A question of `Ask`, waiting for the person. */
-export interface QuestionRequest {
-  question_id: string
-  tool_call_id: string
+/** One question inside a `QuestionRequest`. */
+export interface QuestionItem {
   question: string
   options: QuestionOption[]
   recommended?: number
+}
+
+/** One or more questions of `Ask`, waiting for the person together. */
+export interface QuestionRequest {
+  question_id: string
+  tool_call_id: string
+  questions: QuestionItem[]
   timeout_seconds?: number
-  /** When the engine skips it (milliseconds since the epoch). */
+  /** When the engine closes it (milliseconds since the epoch). */
   deadline_at?: number
 }
 
-export type SkipReason = 'user' | 'timeout' | 'cancelled' | 'non_interactive'
+export type SkipReason = 'timeout' | 'cancelled' | 'non_interactive'
 
-export type QuestionOutcome =
-  | { state: 'chosen'; choice: number }
-  | { state: 'other'; text: string }
-  | { state: 'skipped'; reason: SkipReason }
-
-export type QuestionAnswer =
+export type SingleAnswer =
   | { kind: 'choice'; choice: number }
   | { kind: 'other'; text: string }
-  | { kind: 'skip' }
+
+export type QuestionOutcome =
+  | { state: 'answered'; answers: SingleAnswer[] }
+  | { state: 'skipped'; reason: SkipReason }
+
+export interface QuestionAnswer {
+  answers: SingleAnswer[]
+}
 
 export interface ApprovalRequest {
   approval_id: string

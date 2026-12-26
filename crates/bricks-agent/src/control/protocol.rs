@@ -274,11 +274,11 @@ pub enum Event {
         decision: Decision,
         by: DecidedBy,
     },
-    /// A question for the person (`Ask`), waiting for an answer.
+    /// A question batch for the person (`Ask`), waiting for answers.
     QuestionAsked {
         question: crate::control::QuestionRequest,
     },
-    /// How a question ended: answered, or skipped (`user`, `timeout`,
+    /// How a question batch ended: answered, or closed (`timeout`,
     /// `cancelled`, `non_interactive`).
     QuestionResolved {
         question_id: String,

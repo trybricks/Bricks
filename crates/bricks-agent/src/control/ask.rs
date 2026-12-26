@@ -1,15 +1,16 @@
-//! Ask: the model asks the person a question with choices, and waits.
+//! Ask: the model asks the person one or more questions with choices, and waits.
 //!
-//! The question is published as a [`QuestionRequest`]; a frontend answers it
-//! with a choice, a free text (« Autre ») or a skip, through
-//! [`AskBroker::respond`]. The first resolution accepted closes it for good.
+//! The questions are published together as a [`QuestionRequest`]; a frontend
+//! answers all of them in one [`QuestionAnswer`] (a choice or a free text
+//! « Autre » for each question), through [`AskBroker::respond`]. The first
+//! resolution accepted closes it for good.
 //!
 //! The timer is a person's setting, captured when a message is received
 //! ([`AskTimer`], carried by the prompt) and kept for the whole run: `off`
 //! (no deadline), `smart` (the model sets `timeout_seconds` for each
-//! question) or `custom` (a fixed duration the model cannot change). The
-//! engine owns the deadline: at expiry the question is skipped with reason
-//! `timeout`, whatever any frontend shows.
+//! batch) or `custom` (a fixed duration the model cannot change). The
+//! engine owns the deadline: at expiry the question batch is closed with
+//! reason `timeout`, whatever any frontend shows.
 
 use crate::events::AgentEvent;
 use async_trait::async_trait;
@@ -25,6 +26,9 @@ use tokio_util::sync::CancellationToken;
 /// Shortest and longest question timer, in seconds.
 pub const MIN_TIMER_SECONDS: u32 = 30;
 pub const MAX_TIMER_SECONDS: u32 = 3_600;
+/// Fewest and most questions in one `Ask` call.
+const MIN_QUESTIONS: usize = 1;
+const MAX_QUESTIONS: usize = 5;
 /// Choices a question offers (besides « Autre »).
 const MIN_OPTIONS: usize = 2;
 const MAX_OPTIONS: usize = 6;
@@ -66,30 +70,34 @@ pub struct QuestionOption {
     pub description: Option<String>,
 }
 
-/// A question waiting for the person.
+/// One question inside a [`QuestionRequest`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct QuestionRequest {
-    pub question_id: String,
-    pub tool_call_id: String,
+pub struct QuestionItem {
     pub question: String,
     pub options: Vec<QuestionOption>,
     /// Index of the option the model recommends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recommended: Option<usize>,
-    /// Duration of the whole question, when a timer applies.
+}
+
+/// One or more questions waiting for the person together.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionRequest {
+    pub question_id: String,
+    pub tool_call_id: String,
+    pub questions: Vec<QuestionItem>,
+    /// Duration of the whole batch, when a timer applies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_seconds: Option<u32>,
-    /// When the engine skips it (milliseconds since the epoch).
+    /// When the engine closes it (milliseconds since the epoch).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deadline_at: Option<i64>,
 }
 
-/// Why a question was skipped.
+/// Why a question batch was closed without an answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SkipReason {
-    /// The person chose « Passer ».
-    User,
     /// The timer ran out.
     Timeout,
     /// The run was cancelled.
@@ -98,30 +106,28 @@ pub enum SkipReason {
     NonInteractive,
 }
 
-/// How a question ended.
+/// A person's answer to one question.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SingleAnswer {
+    Choice { choice: usize },
+    Other { text: String },
+}
+
+/// How a question batch ended.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum QuestionOutcome {
-    /// One of the options.
-    Chosen {
-        choice: usize,
-    },
-    /// A free answer (« Autre »).
-    Other {
-        text: String,
-    },
-    Skipped {
-        reason: SkipReason,
-    },
+    /// Every question was answered.
+    Answered { answers: Vec<SingleAnswer> },
+    /// Closed by timeout, cancellation, or a non-interactive run.
+    Skipped { reason: SkipReason },
 }
 
-/// A person's answer to a question.
+/// A person's answers to a pending [`QuestionRequest`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum QuestionAnswer {
-    Choice { choice: usize },
-    Other { text: String },
-    Skip,
+pub struct QuestionAnswer {
+    pub answers: Vec<SingleAnswer>,
 }
 
 type Waiter = oneshot::Sender<QuestionOutcome>;
@@ -179,28 +185,47 @@ impl AskBroker {
         v
     }
 
-    /// Answers a pending question. The first resolution wins: an unknown or
-    /// already closed question is an error, and nothing is answered twice.
+    /// Answers a pending question batch. The first resolution wins: an unknown
+    /// or already closed question is an error, and nothing is answered twice.
     pub fn respond(&self, question_id: &str, answer: QuestionAnswer) -> Result<(), String> {
         let mut pending = self.pending.lock();
         let Some((request, _)) = pending.get(question_id) else {
             return Err(format!("no pending question `{question_id}`"));
         };
-        let outcome = match answer {
-            QuestionAnswer::Choice { choice } if choice < request.options.len() => {
-                QuestionOutcome::Chosen { choice }
+        if answer.answers.len() != request.questions.len() {
+            return Err(format!(
+                "question `{question_id}` expects {} answer(s), got {}",
+                request.questions.len(),
+                answer.answers.len()
+            ));
+        }
+        let mut cleaned = Vec::with_capacity(answer.answers.len());
+        for (idx, (item, single)) in request
+            .questions
+            .iter()
+            .zip(answer.answers.into_iter())
+            .enumerate()
+        {
+            match single {
+                SingleAnswer::Choice { choice } if choice < item.options.len() => {
+                    cleaned.push(SingleAnswer::Choice { choice });
+                }
+                SingleAnswer::Choice { choice } => {
+                    return Err(format!(
+                        "question `{question_id}` item {idx} has no choice {choice}"
+                    ));
+                }
+                SingleAnswer::Other { text } if !text.trim().is_empty() => {
+                    cleaned.push(SingleAnswer::Other {
+                        text: text.trim().to_string(),
+                    });
+                }
+                SingleAnswer::Other { .. } => {
+                    return Err(format!("the free answer for item {idx} is empty"));
+                }
             }
-            QuestionAnswer::Choice { choice } => {
-                return Err(format!("question `{question_id}` has no choice {choice}"));
-            }
-            QuestionAnswer::Other { text } if !text.trim().is_empty() => QuestionOutcome::Other {
-                text: text.trim().to_string(),
-            },
-            QuestionAnswer::Other { .. } => return Err("the free answer is empty".into()),
-            QuestionAnswer::Skip => QuestionOutcome::Skipped {
-                reason: SkipReason::User,
-            },
-        };
+        }
+        let outcome = QuestionOutcome::Answered { answers: cleaned };
         let (_, waiter) = pending.remove(question_id).expect("checked above");
         waiter
             .send(outcome)
@@ -279,43 +304,55 @@ impl AskTool {
     }
 
     fn description_for(timer: AskTimer) -> String {
-        let base = "Ask the person one question with 2 to 6 choices (each with a short label and an \
-                    optional description; `recommended` marks one). They can also answer freely or \
-                    skip. Use it only for a decision that is theirs and that the context cannot \
-                    settle; the call waits for the answer.";
+        let base = "Ask the person 1 to 5 questions in one call, each with 2 to 6 choices (short \
+                    label and optional description; `recommended` marks one). They can also answer \
+                    freely. Use it only for decisions that are theirs and that the context cannot \
+                    settle; the call waits for the answers.";
         match timer {
             AskTimer::Off => base.to_string(),
             AskTimer::Smart => format!(
                 "{base} Set `timeout_seconds` ({MIN_TIMER_SECONDS}–{MAX_TIMER_SECONDS}) from what is at \
-                 stake: without an answer by then, the question is skipped."
+                 stake: without an answer by then, the questions are closed (timeout)."
             ),
             AskTimer::Custom { seconds } => format!(
-                "{base} The person set a fixed duration of {seconds} s per question: without an \
-                 answer by then, the question is skipped."
+                "{base} The person set a fixed duration of {seconds} s per prompt: without an \
+                 answer by then, the questions are closed (timeout)."
             ),
         }
     }
 
     fn schema_for(timer: AskTimer) -> Value {
         let mut properties = serde_json::json!({
-            "question": { "type": "string", "minLength": 1 },
-            "options": {
+            "questions": {
                 "type": "array",
-                "minItems": MIN_OPTIONS,
-                "maxItems": MAX_OPTIONS,
+                "minItems": MIN_QUESTIONS,
+                "maxItems": MAX_QUESTIONS,
                 "items": {
                     "type": "object",
                     "properties": {
-                        "label": { "type": "string", "minLength": 1 },
-                        "description": { "type": "string" }
+                        "question": { "type": "string", "minLength": 1 },
+                        "options": {
+                            "type": "array",
+                            "minItems": MIN_OPTIONS,
+                            "maxItems": MAX_OPTIONS,
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "label": { "type": "string", "minLength": 1 },
+                                    "description": { "type": "string" }
+                                },
+                                "required": ["label"],
+                                "additionalProperties": false
+                            }
+                        },
+                        "recommended": { "type": "integer", "minimum": 0, "description": "Index of the recommended option." }
                     },
-                    "required": ["label"],
+                    "required": ["question", "options"],
                     "additionalProperties": false
                 }
-            },
-            "recommended": { "type": "integer", "minimum": 0, "description": "Index of the recommended option." }
+            }
         });
-        let mut required = vec!["question", "options"];
+        let mut required = vec!["questions"];
         if timer == AskTimer::Smart {
             properties["timeout_seconds"] = serde_json::json!({
                 "type": "integer",
@@ -335,11 +372,17 @@ impl AskTool {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct AskInput {
+struct AskQuestionInput {
     question: String,
     options: Vec<QuestionOption>,
     #[serde(default)]
     recommended: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AskInput {
+    questions: Vec<AskQuestionInput>,
     #[serde(default)]
     timeout_seconds: Option<u32>,
 }
@@ -387,30 +430,59 @@ impl Tool for AskTool {
             Ok(i) => i,
             Err(e) => return e,
         };
-        let question = i.question.trim().to_string();
-        if question.is_empty() {
-            return bricks_tools::tool_feedback::mark_validation_error(ToolResult::error(
-                "`question` is empty.",
-            ));
-        }
-        if !(MIN_OPTIONS..=MAX_OPTIONS).contains(&i.options.len()) {
+        if !(MIN_QUESTIONS..=MAX_QUESTIONS).contains(&i.questions.len()) {
             return bricks_tools::tool_feedback::mark_validation_error(ToolResult::error(format!(
-                "`options` needs {MIN_OPTIONS} to {MAX_OPTIONS} choices (got {}).",
-                i.options.len()
+                "`questions` needs {MIN_QUESTIONS} to {MAX_QUESTIONS} items (got {}).",
+                i.questions.len()
             )));
         }
-        if i.options.iter().any(|o| o.label.trim().is_empty()) {
-            return bricks_tools::tool_feedback::mark_validation_error(ToolResult::error(
-                "every option needs a non-empty `label`.",
-            ));
-        }
-        if let Some(r) = i.recommended
-            && r >= i.options.len()
-        {
-            return bricks_tools::tool_feedback::mark_validation_error(ToolResult::error(format!(
-                "`recommended` is {r}, but the options go from 0 to {}.",
-                i.options.len() - 1
-            )));
+        let mut questions = Vec::with_capacity(i.questions.len());
+        for (idx, raw) in i.questions.into_iter().enumerate() {
+            let question = raw.question.trim().to_string();
+            if question.is_empty() {
+                return bricks_tools::tool_feedback::mark_validation_error(ToolResult::error(
+                    format!("`questions[{idx}].question` is empty."),
+                ));
+            }
+            if !(MIN_OPTIONS..=MAX_OPTIONS).contains(&raw.options.len()) {
+                return bricks_tools::tool_feedback::mark_validation_error(ToolResult::error(
+                    format!(
+                        "`questions[{idx}].options` needs {MIN_OPTIONS} to {MAX_OPTIONS} choices (got {}).",
+                        raw.options.len()
+                    ),
+                ));
+            }
+            if raw.options.iter().any(|o| o.label.trim().is_empty()) {
+                return bricks_tools::tool_feedback::mark_validation_error(ToolResult::error(
+                    format!("every option in `questions[{idx}]` needs a non-empty `label`."),
+                ));
+            }
+            if let Some(r) = raw.recommended
+                && r >= raw.options.len()
+            {
+                return bricks_tools::tool_feedback::mark_validation_error(ToolResult::error(
+                    format!(
+                        "`questions[{idx}].recommended` is {r}, but the options go from 0 to {}.",
+                        raw.options.len() - 1
+                    ),
+                ));
+            }
+            let options: Vec<QuestionOption> = raw
+                .options
+                .into_iter()
+                .map(|o| QuestionOption {
+                    label: o.label.trim().to_string(),
+                    description: o
+                        .description
+                        .map(|d| d.trim().to_string())
+                        .filter(|d| !d.is_empty()),
+                })
+                .collect();
+            questions.push(QuestionItem {
+                question,
+                options,
+                recommended: raw.recommended,
+            });
         }
         let timeout = match (self.broker.timer(), i.timeout_seconds) {
             (AskTimer::Off, None) => None,
@@ -441,17 +513,6 @@ impl Tool for AskTool {
             }
             (AskTimer::Smart, Some(s)) => Some(s),
         };
-        let options: Vec<QuestionOption> = i
-            .options
-            .into_iter()
-            .map(|o| QuestionOption {
-                label: o.label.trim().to_string(),
-                description: o
-                    .description
-                    .map(|d| d.trim().to_string())
-                    .filter(|d| !d.is_empty()),
-            })
-            .collect();
         let tool_call_id = ctx
             .extensions
             .get::<bricks_tools::CurrentToolCall>()
@@ -460,29 +521,44 @@ impl Tool for AskTool {
         let request = QuestionRequest {
             question_id: format!("q_{}", uuid::Uuid::new_v4().simple()),
             tool_call_id,
-            question,
-            options: options.clone(),
-            recommended: i.recommended,
+            questions: questions.clone(),
             timeout_seconds: timeout,
             deadline_at: timeout
                 .map(|s| chrono::Utc::now().timestamp_millis() + i64::from(s) * 1000),
         };
         let outcome = self.broker.ask(request).await;
         let text = match &outcome {
-            QuestionOutcome::Chosen { choice } => {
-                format!(
-                    "The person chose option {choice}: {}.",
-                    options[*choice].label
-                )
+            QuestionOutcome::Answered { answers } if questions.len() == 1 => {
+                match &answers[0] {
+                    SingleAnswer::Choice { choice } => {
+                        format!(
+                            "The person chose option {choice}: {}.",
+                            questions[0].options[*choice].label
+                        )
+                    }
+                    SingleAnswer::Other { text } => {
+                        format!("The person answered in their own words: {text}")
+                    }
+                }
             }
-            QuestionOutcome::Other { text } => {
-                format!("The person answered in their own words: {text}")
+            QuestionOutcome::Answered { answers } => {
+                let mut lines = Vec::with_capacity(questions.len() + 1);
+                lines.push("The person answered:".to_string());
+                for (idx, (item, ans)) in questions.iter().zip(answers.iter()).enumerate() {
+                    let formatted = match ans {
+                        SingleAnswer::Choice { choice } => {
+                            format!("option {choice}: {}", item.options[*choice].label)
+                        }
+                        SingleAnswer::Other { text } => format!("other: {text}"),
+                    };
+                    lines.push(format!("{}. {} -> {formatted}", idx + 1, item.question));
+                }
+                lines.join("\n")
             }
             QuestionOutcome::Skipped { reason } => match reason {
-                SkipReason::User => "The person skipped the question.".to_string(),
                 SkipReason::Timeout => format!(
-                    "No answer within {} s: the question was skipped (timeout). Go on without their \
-                     answer, or say what you need from them.",
+                    "No answer within {} s: the question timed out. Continue using the \
+                     recommended option where sensible, or state what you need from them.",
                     timeout.unwrap_or_default()
                 ),
                 SkipReason::Cancelled => {
@@ -512,16 +588,71 @@ mod tests {
         QuestionRequest {
             question_id: id.to_string(),
             tool_call_id: format!("tc-{id}"),
-            question: "Quelle option ?".to_string(),
-            options: (0..options)
-                .map(|i| QuestionOption {
-                    label: format!("Option {i}"),
-                    description: None,
-                })
-                .collect(),
-            recommended: None,
+            questions: vec![QuestionItem {
+                question: "Quelle option ?".to_string(),
+                options: (0..options)
+                    .map(|i| QuestionOption {
+                        label: format!("Option {i}"),
+                        description: None,
+                    })
+                    .collect(),
+                recommended: None,
+            }],
             timeout_seconds: timeout,
             deadline_at: None,
+        }
+    }
+
+    fn multi_question(id: &str) -> QuestionRequest {
+        QuestionRequest {
+            question_id: id.to_string(),
+            tool_call_id: format!("tc-{id}"),
+            questions: vec![
+                QuestionItem {
+                    question: "Base ?".to_string(),
+                    options: vec![
+                        QuestionOption {
+                            label: "Postgres".into(),
+                            description: None,
+                        },
+                        QuestionOption {
+                            label: "SQLite".into(),
+                            description: None,
+                        },
+                    ],
+                    recommended: Some(1),
+                },
+                QuestionItem {
+                    question: "Cache ?".to_string(),
+                    options: vec![
+                        QuestionOption {
+                            label: "Redis".into(),
+                            description: None,
+                        },
+                        QuestionOption {
+                            label: "Memory".into(),
+                            description: None,
+                        },
+                    ],
+                    recommended: Some(0),
+                },
+            ],
+            timeout_seconds: None,
+            deadline_at: None,
+        }
+    }
+
+    fn choice(choice: usize) -> QuestionAnswer {
+        QuestionAnswer {
+            answers: vec![SingleAnswer::Choice { choice }],
+        }
+    }
+
+    fn other(text: &str) -> QuestionAnswer {
+        QuestionAnswer {
+            answers: vec![SingleAnswer::Other {
+                text: text.to_string(),
+            }],
         }
     }
 
@@ -549,39 +680,88 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn respond_refuses_an_unknown_question_a_missing_choice_and_an_empty_text() {
+    async fn respond_refuses_an_unknown_question_wrong_count_missing_choice_and_empty_text() {
         let broker = AskBroker::new(true);
         let (mut rx, _token) = open_run(&broker);
         let handle = publish(&broker, &mut rx, question("q1", 3, None)).await;
 
-        let unknown = broker.respond("q-nope", QuestionAnswer::Skip).unwrap_err();
+        let unknown = broker.respond("q-nope", choice(0)).unwrap_err();
         assert!(
             unknown.contains("no pending question `q-nope`"),
             "{unknown}"
         );
-        let far = broker
-            .respond("q1", QuestionAnswer::Choice { choice: 3 })
+        let wrong_len = broker
+            .respond("q1", QuestionAnswer { answers: vec![] })
             .unwrap_err();
-        assert!(far.contains("has no choice 3"), "{far}");
-        let blank = broker
-            .respond(
-                "q1",
-                QuestionAnswer::Other {
-                    text: " \n\t ".into(),
-                },
-            )
-            .unwrap_err();
-        assert_eq!(blank, "the free answer is empty");
+        assert!(
+            wrong_len.contains("expects 1 answer(s), got 0"),
+            "{wrong_len}"
+        );
+        let far = broker.respond("q1", choice(3)).unwrap_err();
+        assert!(far.contains("item 0 has no choice 3"), "{far}");
+        let blank = broker.respond("q1", other(" \n\t ")).unwrap_err();
+        assert_eq!(blank, "the free answer for item 0 is empty");
         assert_eq!(
             broker.pending().len(),
             1,
             "refused answers leave the question open"
         );
 
+        broker.respond("q1", choice(2)).unwrap();
+        assert_eq!(
+            handle.await.unwrap(),
+            QuestionOutcome::Answered {
+                answers: vec![SingleAnswer::Choice { choice: 2 }]
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn respond_accepts_a_multi_question_batch_and_validates_every_item() {
+        let broker = AskBroker::new(true);
+        let (mut rx, _token) = open_run(&broker);
+        let handle = publish(&broker, &mut rx, multi_question("qm")).await;
+
+        let short = broker.respond("qm", choice(0)).unwrap_err();
+        assert!(short.contains("expects 2 answer(s), got 1"), "{short}");
+
+        let bad_second = broker
+            .respond(
+                "qm",
+                QuestionAnswer {
+                    answers: vec![
+                        SingleAnswer::Choice { choice: 1 },
+                        SingleAnswer::Choice { choice: 5 },
+                    ],
+                },
+            )
+            .unwrap_err();
+        assert!(bad_second.contains("item 1 has no choice 5"), "{bad_second}");
+
         broker
-            .respond("q1", QuestionAnswer::Choice { choice: 2 })
+            .respond(
+                "qm",
+                QuestionAnswer {
+                    answers: vec![
+                        SingleAnswer::Choice { choice: 1 },
+                        SingleAnswer::Other {
+                            text: "  In-memory LRU  ".into(),
+                        },
+                    ],
+                },
+            )
             .unwrap();
-        assert_eq!(handle.await.unwrap(), QuestionOutcome::Chosen { choice: 2 });
+        assert_eq!(
+            handle.await.unwrap(),
+            QuestionOutcome::Answered {
+                answers: vec![
+                    SingleAnswer::Choice { choice: 1 },
+                    SingleAnswer::Other {
+                        text: "In-memory LRU".into()
+                    },
+                ]
+            }
+        );
     }
 
     #[tokio::test]
@@ -591,25 +771,15 @@ mod tests {
         let handle = publish(&broker, &mut rx, question("q1", 2, None)).await;
 
         broker
-            .respond(
-                "q1",
-                QuestionAnswer::Other {
-                    text: "  rien de ce qui précède  ".into(),
-                },
-            )
+            .respond("q1", other("  rien de ce qui précède  "))
             .unwrap();
-        let again = broker
-            .respond("q1", QuestionAnswer::Choice { choice: 0 })
-            .unwrap_err();
+        let again = broker.respond("q1", choice(0)).unwrap_err();
         assert!(again.contains("no pending question"), "{again}");
-        let skipped_later = broker.respond("q1", QuestionAnswer::Skip).unwrap_err();
-        assert!(
-            skipped_later.contains("no pending question"),
-            "{skipped_later}"
-        );
 
-        let expected = QuestionOutcome::Other {
-            text: "rien de ce qui précède".into(),
+        let expected = QuestionOutcome::Answered {
+            answers: vec![SingleAnswer::Other {
+                text: "rien de ce qui précède".into(),
+            }],
         };
         assert_eq!(handle.await.unwrap(), expected);
         match rx.recv().await {
@@ -624,20 +794,6 @@ mod tests {
             }
             _ => panic!("the close is announced after the question"),
         }
-    }
-
-    #[tokio::test]
-    async fn skipping_is_the_users_reason() {
-        let broker = AskBroker::new(true);
-        let (mut rx, _token) = open_run(&broker);
-        let handle = publish(&broker, &mut rx, question("q1", 2, None)).await;
-        broker.respond("q1", QuestionAnswer::Skip).unwrap();
-        assert_eq!(
-            handle.await.unwrap(),
-            QuestionOutcome::Skipped {
-                reason: SkipReason::User
-            }
-        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -657,9 +813,7 @@ mod tests {
         assert_eq!(started.elapsed(), Duration::from_secs(30));
         assert!(broker.pending().is_empty(), "an expired question is closed");
         assert!(
-            broker
-                .respond("q1", QuestionAnswer::Choice { choice: 0 })
-                .is_err(),
+            broker.respond("q1", choice(0)).is_err(),
             "a closed question takes no answer"
         );
         assert!(matches!(
@@ -682,10 +836,13 @@ mod tests {
         let broker = AskBroker::new(true);
         let (mut rx, _token) = open_run(&broker);
         let handle = publish(&broker, &mut rx, question("q1", 2, Some(30))).await;
-        broker
-            .respond("q1", QuestionAnswer::Choice { choice: 1 })
-            .unwrap();
-        assert_eq!(handle.await.unwrap(), QuestionOutcome::Chosen { choice: 1 });
+        broker.respond("q1", choice(1)).unwrap();
+        assert_eq!(
+            handle.await.unwrap(),
+            QuestionOutcome::Answered {
+                answers: vec![SingleAnswer::Choice { choice: 1 }]
+            }
+        );
     }
 
     #[tokio::test]
@@ -718,7 +875,7 @@ mod tests {
         );
         assert!(
             broker
-                .respond("q1", QuestionAnswer::Skip)
+                .respond("q1", choice(0))
                 .unwrap_err()
                 .contains("no pending question")
         );
@@ -771,9 +928,13 @@ mod tests {
 
     fn input(timeout: Option<u32>) -> Value {
         let mut v = json!({
-            "question": "  Quelle base ?  ",
-            "options": [{ "label": " Postgres " }, { "label": "SQLite", "description": "   " }],
-            "recommended": 1
+            "questions": [
+                {
+                    "question": "  Quelle base ?  ",
+                    "options": [{ "label": " Postgres " }, { "label": "SQLite", "description": "   " }],
+                    "recommended": 1
+                }
+            ]
         });
         if let Some(s) = timeout {
             v["timeout_seconds"] = json!(s);
@@ -815,22 +976,26 @@ mod tests {
                 }
                 None => assert_eq!(q.deadline_at, None, "{timer:?}"),
             }
-            assert_eq!(q.question, "Quelle base ?", "the question is trimmed");
-            assert_eq!(q.options[0].label, "Postgres", "labels are trimmed");
             assert_eq!(
-                q.options[1].description, None,
+                q.questions[0].question, "Quelle base ?",
+                "the question is trimmed"
+            );
+            assert_eq!(
+                q.questions[0].options[0].label, "Postgres",
+                "labels are trimmed"
+            );
+            assert_eq!(
+                q.questions[0].options[1].description, None,
                 "a blank description is dropped"
             );
-            assert_eq!(q.recommended, Some(1));
+            assert_eq!(q.questions[0].recommended, Some(1));
 
-            broker
-                .respond(&q.question_id, QuestionAnswer::Skip)
-                .unwrap();
+            broker.respond(&q.question_id, choice(1)).unwrap();
             let result = task.await.unwrap();
             assert!(!result.is_error, "{timer:?}: {}", result.content);
             assert_eq!(
                 result.metadata,
-                Some(json!({ "state": "skipped", "reason": "user" }))
+                Some(json!({ "state": "answered", "answers": [{ "kind": "choice", "choice": 1 }] }))
             );
         }
     }
@@ -847,7 +1012,7 @@ mod tests {
         assert!(!result.is_error);
         assert_eq!(
             result.content,
-            "No answer within 30 s: the question was skipped (timeout). Go on without their answer, or say what you need from them."
+            "No answer within 30 s: the question timed out. Continue using the recommended option where sensible, or state what you need from them."
         );
         assert_eq!(
             result.metadata,
@@ -860,11 +1025,24 @@ mod tests {
         let broker = AskBroker::new(false);
         let tool = AskTool::new(Arc::clone(&broker));
 
+        let empty_batch = tool.execute(json!({ "questions": [] }), &ctx()).await;
+        assert!(empty_batch.is_error);
+        assert_eq!(
+            empty_batch
+                .metadata
+                .as_ref()
+                .and_then(|m| m.get(bricks_tools::tool_feedback::VALIDATION_ERROR_METADATA_KEY))
+                .and_then(Value::as_bool),
+            Some(true)
+        );
+
         let empty_q = tool
             .execute(
                 json!({
-                    "question": "   ",
-                    "options": [{"label": "A"}, {"label": "B"}]
+                    "questions": [{
+                        "question": "   ",
+                        "options": [{"label": "A"}, {"label": "B"}]
+                    }]
                 }),
                 &ctx(),
             )
@@ -882,9 +1060,11 @@ mod tests {
         let bad_rec = tool
             .execute(
                 json!({
-                    "question": "Pick one",
-                    "options": [{"label": "A"}, {"label": "B"}],
-                    "recommended": 2
+                    "questions": [{
+                        "question": "Pick one",
+                        "options": [{"label": "A"}, {"label": "B"}],
+                        "recommended": 2
+                    }]
                 }),
                 &ctx(),
             )

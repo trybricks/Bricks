@@ -1,7 +1,7 @@
 //! `Ask`, end to end: the question timer (off, smart, custom) in the tool
 //! definitions and in the Bricks foundation, the validation of the model's
 //! input, the wire shapes the desktop reads, and sessions whose scripted model
-//! asks: answers, skips, refusals, cancellation and deadlines.
+//! asks: single and multi-question answers, refusals, cancellation and deadlines.
 //!
 //! Controller tests use a temporary project and sessions folder only; no file
 //! of the user's `~/.bricks` is read or written.
@@ -76,11 +76,25 @@ async fn run_tool(timer: AskTimer, input: Value) -> ToolResult {
 }
 
 fn input(options: Value) -> Value {
-    json!({ "question": "Quelle base ?", "options": options })
+    json!({ "questions": [{ "question": "Quelle base ?", "options": options }] })
 }
 
 fn two_options() -> Value {
     json!([{ "label": "Postgres" }, { "label": "SQLite" }])
+}
+
+fn choice(choice: usize) -> QuestionAnswer {
+    QuestionAnswer {
+        answers: vec![SingleAnswer::Choice { choice }],
+    }
+}
+
+fn other(text: &str) -> QuestionAnswer {
+    QuestionAnswer {
+        answers: vec![SingleAnswer::Other {
+            text: text.to_string(),
+        }],
+    }
 }
 
 #[test]
@@ -106,23 +120,20 @@ fn the_timer_bounds_are_30_to_3600_seconds() {
 fn off_offers_no_timeout_parameter() {
     let def = definition(AskTimer::Off);
     assert_eq!(def.name, "Ask");
-    assert_eq!(property_names(&def), ["options", "question", "recommended"]);
-    assert_eq!(required_names(&def), ["options", "question"]);
+    assert_eq!(property_names(&def), ["questions"]);
+    assert_eq!(required_names(&def), ["questions"]);
     assert!(!def.input_schema.to_string().contains("timeout_seconds"));
     assert!(!def.description.contains("timeout_seconds"));
     assert!(
-        !def.description.contains("skipped"),
-        "no timer, nothing skipped"
+        !def.description.contains("closed (timeout)"),
+        "no timer, nothing closed by timeout"
     );
 }
 
 #[test]
 fn smart_requires_the_model_to_set_a_timeout_between_30_and_3600() {
     let def = definition(AskTimer::Smart);
-    assert_eq!(
-        property_names(&def),
-        ["options", "question", "recommended", "timeout_seconds"]
-    );
+    assert_eq!(property_names(&def), ["questions", "timeout_seconds"]);
     assert!(required_names(&def).contains(&"timeout_seconds".to_string()));
     let timeout = &def.input_schema["properties"]["timeout_seconds"];
     assert_eq!(timeout["type"], "integer");
@@ -138,19 +149,18 @@ fn smart_requires_the_model_to_set_a_timeout_between_30_and_3600() {
 #[test]
 fn custom_fixes_the_duration_and_the_parameter_is_gone() {
     let def = definition(AskTimer::Custom { seconds: 45 });
-    assert_eq!(property_names(&def), ["options", "question", "recommended"]);
-    assert_eq!(required_names(&def), ["options", "question"]);
+    assert_eq!(property_names(&def), ["questions"]);
+    assert_eq!(required_names(&def), ["questions"]);
     assert!(!def.input_schema.to_string().contains("timeout_seconds"));
     assert!(
-        def.description
-            .contains("fixed duration of 45 s per question"),
+        def.description.contains("fixed duration of 45 s per prompt"),
         "{}",
         def.description
     );
 }
 
 #[test]
-fn every_definition_bounds_the_choices_and_refuses_extra_fields() {
+fn every_definition_bounds_the_questions_and_choices_and_refuses_extra_fields() {
     for timer in [
         AskTimer::Off,
         AskTimer::Smart,
@@ -158,8 +168,12 @@ fn every_definition_bounds_the_choices_and_refuses_extra_fields() {
     ] {
         let schema = definition(timer).input_schema;
         assert_eq!(schema["additionalProperties"], false, "{timer:?}");
-        assert_eq!(schema["properties"]["options"]["minItems"], 2, "{timer:?}");
-        assert_eq!(schema["properties"]["options"]["maxItems"], 6, "{timer:?}");
+        assert_eq!(schema["properties"]["questions"]["minItems"], 1, "{timer:?}");
+        assert_eq!(schema["properties"]["questions"]["maxItems"], 5, "{timer:?}");
+        let item = &schema["properties"]["questions"]["items"];
+        assert_eq!(item["additionalProperties"], false, "{timer:?}");
+        assert_eq!(item["properties"]["options"]["minItems"], 2, "{timer:?}");
+        assert_eq!(item["properties"]["options"]["maxItems"], 6, "{timer:?}");
     }
 }
 
@@ -188,10 +202,24 @@ fn the_definition_follows_the_timer_of_the_current_message() {
 async fn the_input_is_validated_before_anything_is_asked() {
     let cases: Vec<(&str, AskTimer, Value, &str)> = vec![
         (
+            "empty questions batch",
+            AskTimer::Off,
+            json!({ "questions": [] }),
+            "`questions` needs 1 to 5 items (got 0)",
+        ),
+        (
+            "six questions",
+            AskTimer::Off,
+            json!({
+                "questions": (0..6).map(|_| json!({ "question": "Q", "options": two_options() })).collect::<Vec<_>>()
+            }),
+            "`questions` needs 1 to 5 items (got 6)",
+        ),
+        (
             "an empty question",
             AskTimer::Off,
-            json!({ "question": "   ", "options": two_options() }),
-            "`question` is empty.",
+            json!({ "questions": [{ "question": "   ", "options": two_options() }] }),
+            "`questions[0].question` is empty.",
         ),
         (
             "one option only",
@@ -212,48 +240,48 @@ async fn the_input_is_validated_before_anything_is_asked() {
             "a blank label",
             AskTimer::Off,
             input(json!([{ "label": "  " }, { "label": "SQLite" }])),
-            "every option needs a non-empty `label`",
+            "every option in `questions[0]` needs a non-empty `label`",
         ),
         (
             "a recommended index outside the options",
             AskTimer::Off,
-            json!({ "question": "Q", "options": two_options(), "recommended": 2 }),
-            "`recommended` is 2, but the options go from 0 to 1.",
+            json!({ "questions": [{ "question": "Q", "options": two_options(), "recommended": 2 }] }),
+            "`questions[0].recommended` is 2, but the options go from 0 to 1.",
         ),
         (
             "a timeout with no timer",
             AskTimer::Off,
-            json!({ "question": "Q", "options": two_options(), "timeout_seconds": 60 }),
+            json!({ "questions": [{ "question": "Q", "options": two_options() }], "timeout_seconds": 60 }),
             "`timeout_seconds` is not available: questions have no timer.",
         ),
         (
             "a timeout under a fixed custom duration",
             AskTimer::Custom { seconds: 45 },
-            json!({ "question": "Q", "options": two_options(), "timeout_seconds": 60 }),
+            json!({ "questions": [{ "question": "Q", "options": two_options() }], "timeout_seconds": 60 }),
             "the person imposed the question's duration.",
         ),
         (
             "a smart question without its timeout",
             AskTimer::Smart,
-            json!({ "question": "Q", "options": two_options() }),
+            json!({ "questions": [{ "question": "Q", "options": two_options() }] }),
             "`timeout_seconds` is required (30–3600).",
         ),
         (
             "a smart timeout under 30 seconds",
             AskTimer::Smart,
-            json!({ "question": "Q", "options": two_options(), "timeout_seconds": 29 }),
+            json!({ "questions": [{ "question": "Q", "options": two_options() }], "timeout_seconds": 29 }),
             "must be between 30 and 3600 (got 29)",
         ),
         (
             "a smart timeout over an hour",
             AskTimer::Smart,
-            json!({ "question": "Q", "options": two_options(), "timeout_seconds": 3_601 }),
+            json!({ "questions": [{ "question": "Q", "options": two_options() }], "timeout_seconds": 3_601 }),
             "must be between 30 and 3600 (got 3601)",
         ),
         (
             "an unknown field",
             AskTimer::Off,
-            json!({ "question": "Q", "options": two_options(), "colour": "bleu" }),
+            json!({ "questions": [{ "question": "Q", "options": two_options() }], "colour": "bleu" }),
             "",
         ),
     ];
@@ -273,19 +301,19 @@ async fn valid_input_for_each_timer_is_accepted() {
     let cases = [
         (
             AskTimer::Off,
-            json!({ "question": "Q", "options": two_options() }),
+            json!({ "questions": [{ "question": "Q", "options": two_options() }] }),
         ),
         (
             AskTimer::Smart,
-            json!({ "question": "Q", "options": two_options(), "timeout_seconds": 30 }),
+            json!({ "questions": [{ "question": "Q", "options": two_options() }], "timeout_seconds": 30 }),
         ),
         (
             AskTimer::Smart,
-            json!({ "question": "Q", "options": two_options(), "timeout_seconds": 3_600 }),
+            json!({ "questions": [{ "question": "Q", "options": two_options() }], "timeout_seconds": 3_600 }),
         ),
         (
             AskTimer::Custom { seconds: 45 },
-            json!({ "question": "Q", "options": two_options() }),
+            json!({ "questions": [{ "question": "Q", "options": two_options() }] }),
         ),
     ];
     for (timer, input) in cases {
@@ -317,15 +345,22 @@ fn the_wire_shapes_are_the_ones_the_desktop_reads() {
         json!({ "mode": "custom", "seconds": 45 })
     );
     assert_eq!(
-        serde_json::to_value(QuestionOutcome::Chosen { choice: 1 }).unwrap(),
-        json!({ "state": "chosen", "choice": 1 })
-    );
-    assert_eq!(
-        serde_json::to_value(QuestionOutcome::Other { text: "x".into() }).unwrap(),
-        json!({ "state": "other", "text": "x" })
+        serde_json::to_value(QuestionOutcome::Answered {
+            answers: vec![
+                SingleAnswer::Choice { choice: 1 },
+                SingleAnswer::Other { text: "x".into() },
+            ],
+        })
+        .unwrap(),
+        json!({
+            "state": "answered",
+            "answers": [
+                { "kind": "choice", "choice": 1 },
+                { "kind": "other", "text": "x" }
+            ]
+        })
     );
     for (reason, name) in [
-        (SkipReason::User, "user"),
         (SkipReason::Timeout, "timeout"),
         (SkipReason::Cancelled, "cancelled"),
         (SkipReason::NonInteractive, "non_interactive"),
@@ -337,16 +372,13 @@ fn the_wire_shapes_are_the_ones_the_desktop_reads() {
     }
     let answers = [
         (
-            json!({ "kind": "choice", "choice": 0 }),
-            QuestionAnswer::Choice { choice: 0 },
+            json!({ "answers": [{ "kind": "choice", "choice": 0 }] }),
+            choice(0),
         ),
         (
-            json!({ "kind": "other", "text": "autre" }),
-            QuestionAnswer::Other {
-                text: "autre".into(),
-            },
+            json!({ "answers": [{ "kind": "other", "text": "autre" }] }),
+            other("autre"),
         ),
-        (json!({ "kind": "skip" }), QuestionAnswer::Skip),
     ];
     for (wire, answer) in answers {
         assert_eq!(
@@ -363,12 +395,14 @@ fn the_protocol_names_the_question_events_and_the_answer_command() {
         question: QuestionRequest {
             question_id: "q-1".into(),
             tool_call_id: "tc-1".into(),
-            question: "Q".into(),
-            options: vec![QuestionOption {
-                label: "A".into(),
-                description: None,
+            questions: vec![QuestionItem {
+                question: "Q".into(),
+                options: vec![QuestionOption {
+                    label: "A".into(),
+                    description: None,
+                }],
+                recommended: None,
             }],
-            recommended: None,
             timeout_seconds: Some(30),
             deadline_at: Some(1_000),
         },
@@ -393,11 +427,11 @@ fn the_protocol_names_the_question_events_and_the_answer_command() {
 
     let answer = Command::AnswerQuestion {
         question_id: "q-1".into(),
-        answer: QuestionAnswer::Skip,
+        answer: choice(0),
     };
     assert_eq!(
         serde_json::to_value(&answer).unwrap(),
-        json!({ "type": "answer_question", "question_id": "q-1", "answer": { "kind": "skip" } })
+        json!({ "type": "answer_question", "question_id": "q-1", "answer": { "answers": [{ "kind": "choice", "choice": 0 }] } })
     );
 }
 
@@ -623,17 +657,36 @@ fn ask_definition(script: &Script, index: usize) -> ToolDefinition {
 /// The Ask call the scripted model makes: two choices, the second recommended.
 fn ask_call(timeout: Option<u32>) -> Value {
     let mut v = json!({
-        "question": "Quelle base de données ?",
-        "options": [
-            { "label": "Postgres", "description": "serveur partagé" },
-            { "label": "SQLite" }
-        ],
-        "recommended": 1
+        "questions": [{
+            "question": "Quelle base de données ?",
+            "options": [
+                { "label": "Postgres", "description": "serveur partagé" },
+                { "label": "SQLite" }
+            ],
+            "recommended": 1
+        }]
     });
     if let Some(s) = timeout {
         v["timeout_seconds"] = json!(s);
     }
     v
+}
+
+/// A two-question Ask call.
+fn multi_ask_call() -> Value {
+    json!({
+        "questions": [
+            {
+                "question": "Quelle base de données ?",
+                "options": [{ "label": "Postgres" }, { "label": "SQLite" }],
+                "recommended": 1
+            },
+            {
+                "question": "Quel cache ?",
+                "options": [{ "label": "Redis" }, { "label": "Mémoire" }]
+            }
+        ]
+    })
 }
 
 fn secs_left(deadline_at: i64) -> i64 {
@@ -651,9 +704,13 @@ async fn an_answer_is_the_result_of_the_call_and_closes_the_question() {
 
     let before = until(&mut env.events, is_asked).await;
     let q = asked(&before);
-    assert_eq!(q.options.len(), 2);
-    assert_eq!(q.options[0].description.as_deref(), Some("serveur partagé"));
-    assert_eq!(q.recommended, Some(1));
+    assert_eq!(q.questions.len(), 1);
+    assert_eq!(q.questions[0].options.len(), 2);
+    assert_eq!(
+        q.questions[0].options[0].description.as_deref(),
+        Some("serveur partagé")
+    );
+    assert_eq!(q.questions[0].recommended, Some(1));
     assert_eq!(q.timeout_seconds, None, "no timer: no duration");
     assert_eq!(q.deadline_at, None);
     assert_eq!(
@@ -665,14 +722,16 @@ async fn an_answer_is_the_result_of_the_call_and_closes_the_question() {
     env.ctl
         .send(Command::AnswerQuestion {
             question_id: q.question_id.clone(),
-            answer: QuestionAnswer::Choice { choice: 1 },
+            answer: choice(1),
         })
         .unwrap();
     let after = until(&mut env.events, is_finished).await;
 
     assert_eq!(
         resolved(&after),
-        Some(QuestionOutcome::Chosen { choice: 1 })
+        Some(QuestionOutcome::Answered {
+            answers: vec![SingleAnswer::Choice { choice: 1 }]
+        })
     );
     let results = tool_results(&after, "Ask");
     assert_eq!(results.len(), 1);
@@ -687,59 +746,49 @@ async fn an_answer_is_the_result_of_the_call_and_closes_the_question() {
 }
 
 #[tokio::test]
-async fn a_skip_and_a_free_answer_are_reported_as_the_person_gave_them() {
+async fn a_multi_question_batch_and_free_answer_are_reported_together() {
     let mut env = open(vec![
-        Reply::tool("ask-1", "Ask", ask_call(None)),
-        Reply::text("Passons."),
-        Reply::tool("ask-2", "Ask", ask_call(None)),
+        Reply::tool("ask-1", "Ask", multi_ask_call()),
         Reply::text("Noté."),
     ])
     .await;
 
-    submit(&env, Prompt::text("Première"));
+    submit(&env, Prompt::text("Choisis"));
     let q = asked(&until(&mut env.events, is_asked).await);
+    assert_eq!(q.questions.len(), 2);
     env.ctl
         .send(Command::AnswerQuestion {
             question_id: q.question_id,
-            answer: QuestionAnswer::Skip,
-        })
-        .unwrap();
-    let first = until(&mut env.events, is_finished).await;
-    assert_eq!(
-        resolved(&first),
-        Some(QuestionOutcome::Skipped {
-            reason: SkipReason::User
-        })
-    );
-    assert!(
-        tool_results(&first, "Ask")[0]
-            .1
-            .contains("The person skipped the question."),
-    );
-
-    submit(&env, Prompt::text("Seconde"));
-    let q = asked(&until(&mut env.events, is_asked).await);
-    env.ctl
-        .send(Command::AnswerQuestion {
-            question_id: q.question_id,
-            answer: QuestionAnswer::Other {
-                text: "  Ni l'un ni l'autre  ".into(),
+            answer: QuestionAnswer {
+                answers: vec![
+                    SingleAnswer::Choice { choice: 1 },
+                    SingleAnswer::Other {
+                        text: "  LRU local  ".into(),
+                    },
+                ],
             },
         })
         .unwrap();
-    let second = until(&mut env.events, is_finished).await;
+    let done = until(&mut env.events, is_finished).await;
     assert_eq!(
-        resolved(&second),
-        Some(QuestionOutcome::Other {
-            text: "Ni l'un ni l'autre".into()
+        resolved(&done),
+        Some(QuestionOutcome::Answered {
+            answers: vec![
+                SingleAnswer::Choice { choice: 1 },
+                SingleAnswer::Other {
+                    text: "LRU local".into()
+                },
+            ]
         }),
         "the free answer is trimmed"
     );
+    let out = &tool_results(&done, "Ask")[0].1;
+    assert!(out.contains("The person answered:"), "{out}");
     assert!(
-        tool_results(&second, "Ask")[0]
-            .1
-            .contains("The person answered in their own words: Ni l'un ni l'autre"),
+        out.contains("1. Quelle base de données ? -> option 1: SQLite"),
+        "{out}"
     );
+    assert!(out.contains("2. Quel cache ? -> other: LRU local"), "{out}");
 }
 
 #[tokio::test]
@@ -754,7 +803,7 @@ async fn an_invalid_answer_is_refused_and_the_question_stays_open() {
 
     let out_of_range = Command::AnswerQuestion {
         question_id: q.question_id.clone(),
-        answer: QuestionAnswer::Choice { choice: 7 },
+        answer: choice(7),
     };
     assert!(env.ctl.send(out_of_range).is_err());
     let refused = until(&mut env.events, |e| {
@@ -763,11 +812,11 @@ async fn an_invalid_answer_is_refused_and_the_question_stays_open() {
     .await;
     let (command, reason) = rejection(&refused).unwrap();
     assert_eq!(command, "answer_question");
-    assert!(reason.contains("has no choice 7"), "{reason}");
+    assert!(reason.contains("item 0 has no choice 7"), "{reason}");
 
     let blank = Command::AnswerQuestion {
         question_id: q.question_id.clone(),
-        answer: QuestionAnswer::Other { text: "   ".into() },
+        answer: other("   "),
     };
     assert!(env.ctl.send(blank).is_err());
     let refused = until(&mut env.events, |e| {
@@ -778,12 +827,12 @@ async fn an_invalid_answer_is_refused_and_the_question_stays_open() {
         rejection(&refused)
             .unwrap()
             .1
-            .contains("the free answer is empty")
+            .contains("the free answer for item 0 is empty")
     );
 
     let unknown = Command::AnswerQuestion {
         question_id: "q-unknown".into(),
-        answer: QuestionAnswer::Skip,
+        answer: choice(0),
     };
     assert!(env.ctl.send(unknown).is_err());
     assert_eq!(env.ctl.snapshot().pending_questions, vec![q.clone()]);
@@ -791,11 +840,16 @@ async fn an_invalid_answer_is_refused_and_the_question_stays_open() {
     env.ctl
         .send(Command::AnswerQuestion {
             question_id: q.question_id,
-            answer: QuestionAnswer::Choice { choice: 0 },
+            answer: choice(0),
         })
         .unwrap();
     let done = until(&mut env.events, is_finished).await;
-    assert_eq!(resolved(&done), Some(QuestionOutcome::Chosen { choice: 0 }));
+    assert_eq!(
+        resolved(&done),
+        Some(QuestionOutcome::Answered {
+            answers: vec![SingleAnswer::Choice { choice: 0 }]
+        })
+    );
     assert_eq!(run_outcome(&done), RunOutcome::Succeeded);
 }
 
@@ -882,7 +936,7 @@ async fn a_custom_timer_sets_every_question_and_the_model_cannot_change_it() {
     assert!((44..=45).contains(&left), "{left} s left");
 
     let definition = ask_definition(&env.script, 0);
-    assert!(definition.description.contains("45 s per question"));
+    assert!(definition.description.contains("45 s per prompt"));
     assert!(
         !definition
             .input_schema
@@ -902,7 +956,7 @@ async fn a_custom_timer_sets_every_question_and_the_model_cannot_change_it() {
     env.ctl
         .send(Command::AnswerQuestion {
             question_id: q.question_id,
-            answer: QuestionAnswer::Choice { choice: 0 },
+            answer: choice(0),
         })
         .unwrap();
     let done = until(&mut env.events, is_finished).await;
@@ -947,7 +1001,7 @@ async fn a_smart_question_needs_its_own_timeout_and_gets_its_deadline() {
     env.ctl
         .send(Command::AnswerQuestion {
             question_id: q.question_id,
-            answer: QuestionAnswer::Skip,
+            answer: choice(1),
         })
         .unwrap();
     let done = until(&mut env.events, is_finished).await;
@@ -1038,7 +1092,7 @@ async fn the_timer_of_a_run_holds_until_the_next_message() {
     env.ctl
         .send(Command::AnswerQuestion {
             question_id: q.question_id,
-            answer: QuestionAnswer::Choice { choice: 0 },
+            answer: choice(0),
         })
         .unwrap();
     let first = until(&mut env.events, is_finished).await;
@@ -1046,7 +1100,7 @@ async fn the_timer_of_a_run_holds_until_the_next_message() {
     assert!(
         ask_definition(&env.script, 1)
             .description
-            .contains("45 s per question"),
+            .contains("45 s per prompt"),
         "the run's second request still has the imposed duration"
     );
 
@@ -1070,7 +1124,7 @@ async fn the_timer_of_a_run_holds_until_the_next_message() {
     env.ctl
         .send(Command::AnswerQuestion {
             question_id: q.question_id,
-            answer: QuestionAnswer::Skip,
+            answer: choice(0),
         })
         .unwrap();
     let second = until(&mut env.events, is_finished).await;

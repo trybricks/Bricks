@@ -11,9 +11,13 @@ const RUN = 'run-q';
 const QUESTION: QuestionRequest = {
 	question_id: 'q-1',
 	tool_call_id: 'tc-ask-1',
-	question: 'Quelle base de données ?',
-	options: [{ label: 'Postgres' }, { label: 'SQLite', description: 'fichier local' }],
-	recommended: 1,
+	questions: [
+		{
+			question: 'Quelle base de données ?',
+			options: [{ label: 'Postgres' }, { label: 'SQLite', description: 'fichier local' }],
+			recommended: 1
+		}
+	],
 	timeout_seconds: 60,
 	deadline_at: T0 + 60_000
 };
@@ -74,13 +78,13 @@ describe('question_resolved: the question closes with its outcome', () => {
 				type: 'question_resolved',
 				question_id: 'q-1',
 				tool_call_id: 'tc-ask-1',
-				outcome: { state: 'chosen', choice: 1 }
+				outcome: { state: 'answered', answers: [{ kind: 'choice', choice: 1 }] }
 			})
 		);
 
 		expect(conv.pendingQuestions).toEqual([]);
 		expect(questionItems(conv)).toHaveLength(1);
-		expect(questionItems(conv)[0].outcome).toEqual({ state: 'chosen', choice: 1 });
+		expect(questionItems(conv)[0].outcome).toEqual({ state: 'answered', answers: [{ kind: 'choice', choice: 1 }] });
 	});
 
 	it('keeps a skip with its reason, a timeout included', () => {

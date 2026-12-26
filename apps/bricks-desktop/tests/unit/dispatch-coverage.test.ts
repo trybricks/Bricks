@@ -235,7 +235,7 @@ const ENGINE: { type: string; registry: boolean; command: Command }[] = [
 	{ type: 'reload_skills', registry: true, command: { type: 'reload_skills' } },
 	{ type: 'trust_project_skills', registry: true, command: { type: 'trust_project_skills', allow: true } },
 	{ type: 'approve', registry: false, command: { type: 'approve', approval_id: 'ap-1', decision: 'allow' } },
-	{ type: 'answer_question', registry: false, command: { type: 'answer_question', question_id: 'q-1', answer: { kind: 'skip' } } },
+	{ type: 'answer_question', registry: false, command: { type: 'answer_question', question_id: 'q-1', answer: { answers: [{ kind: 'choice', choice: 0 }] } } },
 	{
 		type: 'revise',
 		registry: false,

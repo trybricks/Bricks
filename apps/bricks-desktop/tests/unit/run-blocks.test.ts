@@ -66,8 +66,7 @@ const APPROVAL: ApprovalRequest = {
 const QUESTION: QuestionRequest = {
 	question_id: 'q-1',
 	tool_call_id: 'tc-8',
-	question: 'Quelle option ?',
-	options: [],
+	questions: [{ question: 'Quelle option ?', options: [] }],
 };
 
 describe('timelineBlocks: the steps of a run gather under its message', () => {

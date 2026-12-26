@@ -134,29 +134,35 @@ describe('app.command: every message carries the timer', () => {
 	it('an answer to a question is not a message: it carries no timer', async () => {
 		setTimer({ enabled: true, mode: 'custom', seconds: 120 });
 		const conv = { sessionId: SESSION_ID } as unknown as Parameters<AppStore['answerQuestion']>[0];
-		const answer: QuestionAnswer = { kind: 'choice', choice: 1 };
+		const answer: QuestionAnswer = { answers: [{ kind: 'choice', choice: 1 }] };
 
 		expect(await app.answerQuestion(conv, 'q-1', answer)).toBeNull();
 
-		expect(commands()).toEqual([{ type: 'answer_question', question_id: 'q-1', answer: { kind: 'choice', choice: 1 } }]);
+		expect(commands()).toEqual([
+			{ type: 'answer_question', question_id: 'q-1', answer: { answers: [{ kind: 'choice', choice: 1 }] } }
+		]);
 		expect(commands()[0]).not.toHaveProperty('prompt');
 		expect(commands()[0]).not.toHaveProperty('ask_timer');
 	});
 
-	it('an answer sends its free text and its skip as the engine reads them', async () => {
+	it('an answer sends free text and multiple answers as the engine reads them', async () => {
 		const conv = { sessionId: SESSION_ID } as unknown as Parameters<AppStore['answerQuestion']>[0];
-		await app.answerQuestion(conv, 'q-2', { kind: 'other', text: 'Ni l’un ni l’autre' });
-		await app.answerQuestion(conv, 'q-3', { kind: 'skip' });
+		await app.answerQuestion(conv, 'q-2', {
+			answers: [{ kind: 'other', text: 'Ni l’un ni l’autre' }, { kind: 'choice', choice: 0 }]
+		});
 		expect(commands()).toEqual([
-			{ type: 'answer_question', question_id: 'q-2', answer: { kind: 'other', text: 'Ni l’un ni l’autre' } },
-			{ type: 'answer_question', question_id: 'q-3', answer: { kind: 'skip' } }
+			{
+				type: 'answer_question',
+				question_id: 'q-2',
+				answer: { answers: [{ kind: 'other', text: 'Ni l’un ni l’autre' }, { kind: 'choice', choice: 0 }] }
+			}
 		]);
 	});
 
 	it('a refused command returns the refusal message and does not throw', async () => {
 		refusal = { code: 'invalid', message: 'la question n’est plus en attente' };
 		const conv = { sessionId: SESSION_ID } as unknown as Parameters<AppStore['answerQuestion']>[0];
-		const error = await app.answerQuestion(conv, 'q-1', { kind: 'skip' });
+		const error = await app.answerQuestion(conv, 'q-1', { answers: [{ kind: 'choice', choice: 0 }] });
 		expect(error).toBe('la question n’est plus en attente');
 	});
 });

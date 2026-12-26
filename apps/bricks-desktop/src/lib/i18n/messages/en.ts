@@ -617,7 +617,6 @@ export const en = {
 	'conversation.showOrHide': 'Show or hide {path}',
 	'conversation.showOrHideTheDiff': 'Show or hide the diff',
 	'conversation.showTheSource': 'Show the source',
-	'conversation.skip': 'Skip',
 	'conversation.sourceCopied': 'Source copied',
 	'conversation.specificationTooLongCharactersAtMost': 'Specification too long ({MAX_VEGA_SOURCE} characters at most)',
 	'conversation.stepCount': { one: '{count} step', other: '{count} steps' },

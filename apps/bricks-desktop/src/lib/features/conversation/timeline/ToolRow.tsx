@@ -161,9 +161,7 @@ export function ToolRow({ item, conversation, compact = false }: ToolRowProps) {
   }
 
   const closed = questions.length > 0 && questions.every((q) => q.outcome)
-  const answered = questions.filter(
-    (q) => q.outcome?.state === 'chosen' || q.outcome?.state === 'other',
-  ).length
+  const answered = questions.filter((q) => q.outcome?.state === 'answered').length
   /** A question closed by a cancelled run: the call failed. */
   const cancelled = questions.some(
     (q) => q.outcome?.state === 'skipped' && q.outcome.reason === 'cancelled',

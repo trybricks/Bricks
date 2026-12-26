@@ -18,8 +18,8 @@ pub mod title;
 
 pub use approval::{ApprovalBroker, ApprovalRequest, BrokerApprover, DecidedBy, Decision};
 pub use ask::{
-    AskBroker, AskTimer, AskTool, QuestionAnswer, QuestionOption, QuestionOutcome, QuestionRequest,
-    SkipReason,
+    AskBroker, AskTimer, AskTool, QuestionAnswer, QuestionItem, QuestionOption, QuestionOutcome,
+    QuestionRequest, SingleAnswer, SkipReason,
 };
 pub use controller::{
     Activity, Controller, EngineConfig, EventStream, MemoryResolver, ModelCatalog, ModelChoice,
