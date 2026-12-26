@@ -473,7 +473,9 @@ export function ConversationTimeline({ conversation }: ConversationTimelineProps
       case 'approval':
         return item.refusedBy ? null : t('conversation.approvalRequested', { tool: item.approval.tool })
       case 'question':
-        return item.outcome ? null : t('conversation.question', { question: item.question.question })
+        return item.outcome
+          ? null
+          : t('conversation.question', { question: item.question.questions[0]?.question ?? '' })
       case 'run_end': {
         const run = conversation.runs.get(item.runId)
         const label = run?.outcome ? OUTCOME_LABEL[run.outcome] : t('conversation.endOfTheRun')

@@ -107,8 +107,8 @@ Events (`type`):
 | `tool_finished` | `tool_call_id, name, is_error, duration_ms, output, executed?, status?` | sent as soon as the call is done, without waiting for the other calls of its round: several calls finish in the order they end. The history sent to the model keeps the order of the calls. `executed: false` for a call refused, denied or blocked before it ran; `status` is `success`, `failure`, `timed_out`, `cancelled` or `running` (a background command still going) |
 | `approval_requested` | `approval{approval_id, tool_call_id, tool, is_read_only, description, input, preview?, agent_id?, policy_revision?}` | the policy said to request it. `is_read_only`: whether the call has no side effect; `preview.files[{path, kind, before_sha256, diff, added, removed}]`; `policy_revision`: the policy revision that asked |
 | `approval_resolved` | `approval_id, tool_call_id, decision, by` | `decision`: `allow` (this call only), `deny`; `by`: `user`, `non_interactive`, `cancelled` |
-| `question_asked` | `question{question_id, tool_call_id, question, options[], recommended?, timeout_seconds?, deadline_at?}` | the model used `Ask` and waits for an answer |
-| `question_resolved` | `question_id, tool_call_id, outcome` | answered, or skipped (`user`, `timeout`, `cancelled`, `non_interactive`) |
+| `question_asked` | `question{question_id, tool_call_id, questions[{question, options[], recommended?}], timeout_seconds?, deadline_at?}` | the model used `Ask` and waits for answers |
+| `question_resolved` | `question_id, tool_call_id, outcome` | answered, or closed (`timeout`, `cancelled`, `non_interactive`) |
 | `permission_policy_changed` | `policy{mode, rules, chosen}, revision` | the session's policy was changed by a person; calls decided from now on follow `revision`. See [Permissions](#permissions) |
 | `edit_applied` | `tool_call_id, tool, files[{path, kind, added, removed, binary?, absolute?, patch?, patch_truncated?}], agent_id?` | a change was applied to the session's workspace: a successful `Write`, `Edit` or `apply_patch` of the session agent, or of a sub-agent working in that workspace (`agent_id`), or a living workspace applied; never for a denial, a refusal or a failure. Counts are those of the complete diff; one event per change |
 | `memory_recalled` | `items, tokens, omitted, budget` | what went into the system prompt |
@@ -401,7 +401,7 @@ The interactive interface is the desktop application, `apps/bricks-desktop` (CTa
 * **Provider keys.** Keys are kept in `providers.toml` (see `docs/providers.md`).
 * **Resume.** `/resume` opens the session picker. `/resume <id>` resumes that session (see [Sessions and resume](#sessions-and-resume)).
 * **Approvals.** A pending approval shows the change before anything is written. You answer Yes or No for this call. The policy is the one of [Permissions](#permissions).
-* **Questions.** When the model uses `Ask`, the question appears in the conversation. You can pick an option, type your own answer, or skip.
+* **Questions.** When the model uses `Ask`, one or more questions appear together in the conversation. Pick an option or type your own answer for each one, then send them together.
 * **Runs and files.** Each run ends with a card: its duration, the files it changed (the sum of the applied edits, not a Git diff) and its commands. A reader in the right column shows the files, each read whole up to 2 MiB, with the source, a preview for Markdown, and the recorded patches. Sub-agent branches stream text and thinking deltas live, with thinking collapsed by default. Mid-stream retries show a notice while recovering.
 * **Images.** A successful `Read` of an image shows a thumbnail under its line.
 * **Diagrams.** The conversation renders SVG and Vega-Lite diagrams.

@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Commit 304 (2026/12/26)
+
+- Refactor `Ask` (`crates/bricks-agent/src/control/{ask,mod,protocol}.rs`, `docs/cli.md`) to support 1 to 5 questions per call via `QuestionItem`, `SingleAnswer`, `QuestionRequest.questions`, `QuestionAnswer { answers }`, and `QuestionOutcome::Answered { answers }`, while keeping `AskTimer` (`off`, `smart`, `custom`) and updating the timeout notice to mention continuing with the recommended option where sensible.
+- Remove user-initiated skipping (`SkipReason::User`, `QuestionAnswer::Skip`, the `Skip` button, and unused `conversation.skip` i18n keys) while preserving engine-side `Timeout`, `Cancelled`, and `NonInteractive` closures.
+- Redesign `apps/bricks-desktop/src/lib/features/conversation/timeline/QuestionCard.tsx` into a compact single-question stepper for multi-question batches: borderless prev/next arrows (`1/N`) aligned under the timer, 180 ms auto-advance when picking a preset option (including re-clicking a preselected recommended choice), manual `Next` / `Enter` for free text (`Other`), and `Send` on the final step once every question is answered.
+- Update `engine.ts`, `ToolRow.tsx`, `ConversationTimeline.tsx`, `crates/bricks-agent/tests/ask.rs`, and desktop Ask unit tests (`question-card`, `ask-state`, `ask-timeline`, `ask-timer-command`, `dispatch-coverage`, `run-blocks`).
+- Verified with `cargo nextest run -p bricks-agent --test ask && cargo nextest run -p bricks-agent --lib ask` (exit 0) and desktop `npm run check && npm run test:types && npm run test:unit` (166 files / 2,137 tests green after restoring the `happy-dom` directive in `question-card.test.ts`; re-verified `question-card.test.ts` 17/17 after stepper layout tweaks).
+
 ### Commit 303 (2026/12/26)
 
 - Add `tools/bricksmcp`, a standalone Go developer MCP server built on `github.com/modelcontextprotocol/go-sdk v1.9.1` over `stdio` (28 tools and 5 resources; decoupled from the Cargo workspace and `Bricks.app`).

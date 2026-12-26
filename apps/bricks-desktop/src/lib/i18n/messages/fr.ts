@@ -616,7 +616,6 @@ export const fr: Record<MessageKey, Message> = {
 	'conversation.showOrHide': 'Afficher ou masquer {path}',
 	'conversation.showOrHideTheDiff': 'Afficher ou masquer le diff',
 	'conversation.showTheSource': 'Afficher la source',
-	'conversation.skip': 'Passer',
 	'conversation.sourceCopied': 'Source copiée',
 	'conversation.specificationTooLongCharactersAtMost': 'Spécification trop longue ({MAX_VEGA_SOURCE} caractères au maximum)',
 	'conversation.stepCount': { one: '{count} étape', other: '{count} étapes' },
