@@ -3,7 +3,7 @@ import { catalogRefresh, catalogState, type CatalogModelView, type CatalogProvid
 import type { ModelChoice } from '$lib/ipc/engine'
 import { ObservableStore } from './observable'
 
-const AGGREGATOR_LOGOS = new Set(['opencode', 'openrouter'])
+const AGGREGATOR_LOGOS = new Set(['opencode', 'openrouter', 'ollama-cloud'])
 
 export function inferLabFromModelId(
   modelId: string,
@@ -37,6 +37,7 @@ export function inferLabFromModelId(
 export function inferProviderLogoFromName(providerName: string): string | null {
   const s = providerName.toLowerCase()
   if (s.includes('opencode')) return 'opencode'
+  if (s.includes('ollama')) return 'ollama-cloud'
   if (s.includes('openrouter')) return 'openrouter'
   if (s.includes('openai')) return 'openai'
   if (s.includes('anthropic')) return 'anthropic'

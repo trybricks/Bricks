@@ -119,6 +119,13 @@
       "sourceUrl": "https://models.dev/logos/stepfun.svg",
       "sourceOwner": "models.dev",
       "notes": "Monochrome currentColor SVG rendered via CSS mask for Dark and Light themes."
+    },
+    {
+      "brand": "Ollama Cloud",
+      "file": "ollama-cloud.svg",
+      "sourceUrl": "https://models.dev/logos/ollama-cloud.svg",
+      "sourceOwner": "models.dev",
+      "notes": "Monochrome currentColor SVG rendered via CSS mask for Dark and Light themes."
     }
   ]
 }

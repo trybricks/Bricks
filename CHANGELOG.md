@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Commit 302 (2026/12/26)
+
+- Add `ollama-cloud` (Ollama Cloud) as a native provider template in `apps/bricks-desktop` (`https://ollama.com/v1`, `chat_completions`, key URL `https://ollama.com/settings/keys`), ordered between `opencode-go` and `openrouter`.
+- Filter `ollama-cloud` models with `OLLAMA_CLOUD_MIN_DATE = "2026-06-02"` (excluding `minimax-m3` and older models) and populate `catalog_snapshot.json` with the 22 qualifying models from `models.dev`.
+- Add monochrome `ollama-cloud.svg` icon, `sources.json` entry, `ProviderLogo` registration, `catalog.ts` aggregator/name matching, `models.ts` brand and key URL entries, and `logo_of` exact host matching (`ollama.com` / `*.ollama.com`).
+- Add unit coverage for the 12-template order, embedded snapshot filtering, `curate_models_dev` date cutoff, and exact-host logo matching. Verified with `cargo nextest` (`provider_catalog` and `providers_json` 13/13) and desktop `npm run check && npm run test:types && npm run test:unit` (166 files / 2,137 tests).
+
 ### Commit 301 (2026/12/26)
 
 - Upgrade `kodestats` from `0.3.1` to `0.4.0` in `Cargo.toml` and refactor `crates/bricks-tools/src/code_stats.rs` from 1,917 lines down to 1,033 lines by delegating directory scanning, Git discovery, `.gitattributes` matching, Unix filesystem safety, line/size bounds, and structured diagnostics to `kodestats 0.4.0`, replacing `language_named` with `kodestats::LanguageType::find`, bridging `CancellationToken` to `Config::cancel`, simplifying `CodeStatsProbe` to `started`, and removing legacy `.tokeignore` support (retaining `.gitignore`, `.ignore`, and `.kodestatsignore`).

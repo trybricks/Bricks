@@ -13,6 +13,7 @@ import minimax from '../../../assets/provider-icons/minimax.svg'
 import mistral from '../../../assets/provider-icons/mistral.svg'
 import moonshotai from '../../../assets/provider-icons/moonshotai.svg'
 import nvidia from '../../../assets/provider-icons/nvidia.svg'
+import ollamaCloud from '../../../assets/provider-icons/ollama-cloud.svg'
 import openai from '../../../assets/provider-icons/openai.svg'
 import opencodeDark from '../../../assets/provider-icons/opencode-dark.svg'
 import opencodeLight from '../../../assets/provider-icons/opencode-light.svg'
@@ -36,6 +37,7 @@ const MONOCHROME_LOGOS: Record<string, string> = {
   alibaba,
   mistral,
   openrouter,
+  'ollama-cloud': ollamaCloud,
   google,
   meta,
   xai,
