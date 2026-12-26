@@ -524,6 +524,7 @@ const BRANDS: Record<string, string> = {
 	alibaba: 'Alibaba',
 	mistral: 'Mistral',
 	opencode: 'OpenCode',
+	'ollama-cloud': 'Ollama Cloud',
 	openrouter: 'OpenRouter'
 };
 
@@ -580,6 +581,7 @@ export const KEY_URLS: Record<string, string> = {
 	alibaba: 'https://modelstudio.console.alibabacloud.com/?tab=api#/api',
 	mistral: 'https://console.mistral.ai/api-keys/',
 	opencode: 'https://opencode.ai/auth',
+	'ollama-cloud': 'https://ollama.com/settings/keys',
 	openrouter: 'https://openrouter.ai/settings/keys'
 };
 

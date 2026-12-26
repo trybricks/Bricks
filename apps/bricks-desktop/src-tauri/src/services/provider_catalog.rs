@@ -69,6 +69,7 @@ const MINIMAX_MIN_DATE: &str = "2026-06-01";
 const ALIBABA_MIN_DATE: &str = "2026-09-01";
 const MISTRAL_MIN_DATE: &str = "2026-03-01";
 const OPENCODE_MIN_DATE: &str = "2026-08-01";
+const OLLAMA_CLOUD_MIN_DATE: &str = "2026-06-02";
 
 #[derive(Debug, Clone, Copy)]
 struct NativeTemplateSpec {
@@ -182,6 +183,16 @@ const NATIVE_TEMPLATES: &[NativeTemplateSpec] = &[
         protocol: "chat_completions",
         key_url: "https://opencode.ai/auth",
         live_models_url: Some(OPENCODE_GO_MODELS_URL),
+    },
+    NativeTemplateSpec {
+        id: "ollama-cloud",
+        name: "Ollama Cloud",
+        brand: "Ollama Cloud",
+        logo: "ollama-cloud",
+        endpoint: "https://ollama.com/v1",
+        protocol: "chat_completions",
+        key_url: "https://ollama.com/settings/keys",
+        live_models_url: None,
     },
     NativeTemplateSpec {
         id: "openrouter",
@@ -574,6 +585,8 @@ pub fn logo_of(endpoint: &str) -> Option<&'static str> {
         Some("mistral")
     } else if host == "opencode.ai" || host.ends_with(".opencode.ai") {
         Some("opencode")
+    } else if host == "ollama.com" || host.ends_with(".ollama.com") {
+        Some("ollama-cloud")
     } else if host == "openrouter.ai" || host.ends_with(".openrouter.ai") {
         Some("openrouter")
     } else {
@@ -671,6 +684,7 @@ fn keep_model(provider_id: &str, id: &str, raw: &Value) -> bool {
         "moonshotai" => true,
         "alibaba" => is_iso_date_at_least(date, ALIBABA_MIN_DATE),
         "mistral" => is_iso_date_at_least(date, MISTRAL_MIN_DATE) && !id.ends_with("-latest"),
+        "ollama-cloud" => is_iso_date_at_least(date, OLLAMA_CLOUD_MIN_DATE),
         _ => true,
     }
 }
@@ -1426,6 +1440,22 @@ mod tests {
                         "limit": { "context": 1000000, "output": 131072 }
                     }
                 }
+            },
+            "ollama-cloud": {
+                "models": {
+                    "minimax-m3": {
+                        "name": "MiniMax M3",
+                        "family": "minimax",
+                        "release_date": "2026-06-01",
+                        "limit": { "context": 1000000, "output": 524288 }
+                    },
+                    "nemotron-3-ultra": {
+                        "name": "Nemotron 3 Ultra",
+                        "family": "nemotron",
+                        "release_date": "2026-06-04",
+                        "limit": { "context": 262144, "output": 128000 }
+                    }
+                }
             }
         })
     }
@@ -1469,6 +1499,7 @@ mod tests {
                 "mistral",
                 "opencode",
                 "opencode-go",
+                "ollama-cloud",
                 "openrouter",
             ]
         );
@@ -1480,7 +1511,8 @@ mod tests {
         assert_eq!(all[3].endpoint, "https://api.z.ai/api/paas/v4");
         assert_eq!(all[4].endpoint, "https://api.minimax.io/anthropic/v1");
         assert_eq!(all[4].protocol, "anthropic_messages");
-        assert_eq!(all[10].endpoint, "https://openrouter.ai/api/v1");
+        assert_eq!(all[10].endpoint, "https://ollama.com/v1");
+        assert_eq!(all[11].endpoint, "https://openrouter.ai/api/v1");
     }
 
     #[test]
@@ -1489,7 +1521,7 @@ mod tests {
         let store = CatalogStore::in_home(tmp.path());
         let state = store.state_view();
         assert_eq!(state.source, "embedded");
-        assert_eq!(state.providers.len(), 11);
+        assert_eq!(state.providers.len(), 12);
 
         let openai = state.providers.iter().find(|p| p.id == "openai").unwrap();
         assert!(openai.models.iter().any(|m| m.id == "gpt-6.3-astra"));
@@ -1524,6 +1556,22 @@ mod tests {
             assert!(
                 date >= OPENROUTER_MIN_DATE,
                 "openrouter model {} has date {date}",
+                m.id
+            );
+        }
+
+        let ollama = state
+            .providers
+            .iter()
+            .find(|p| p.id == "ollama-cloud")
+            .unwrap();
+        assert!(!ollama.models.is_empty());
+        assert!(!ollama.models.iter().any(|m| m.id == "minimax-m3"));
+        for m in &ollama.models {
+            let date = m.release_date.as_deref().unwrap_or("");
+            assert!(
+                date >= OLLAMA_CLOUD_MIN_DATE,
+                "ollama-cloud model {} has date {date}",
                 m.id
             );
         }
@@ -1586,6 +1634,12 @@ mod tests {
         let glm_oc = opencode.iter().find(|m| m.id == "glm-5.3").unwrap();
         assert_eq!(glm_oc.lab.as_deref(), Some("Z.AI"));
         assert_eq!(glm_oc.lab_logo.as_deref(), Some("zai"));
+
+        let ollama_ids: Vec<&str> = snap.providers["ollama-cloud"]
+            .iter()
+            .map(|m| m.id.as_str())
+            .collect();
+        assert_eq!(ollama_ids, ["nemotron-3-ultra"]);
     }
 
     #[tokio::test]
@@ -1655,8 +1709,10 @@ mod tests {
             logo_of("https://opencode.ai/inference/go/openai/v1"),
             Some("opencode")
         );
+        assert_eq!(logo_of("https://ollama.com/v1"), Some("ollama-cloud"));
         assert_eq!(logo_of("https://openrouter.ai/api/v1"), Some("openrouter"));
         assert_eq!(logo_of("https://evil.example.com/api.openai.com"), None);
         assert_eq!(logo_of("https://notopencode.ai/v1"), None);
+        assert_eq!(logo_of("https://notollama.com/v1"), None);
     }
 }
