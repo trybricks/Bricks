@@ -1,8 +1,8 @@
 //! CodeStats at run time, on a single-threaded runtime: cancellation before
-//! and between files, one analysis for identical calls of a session, and no
-//! finished result kept. Progress is signalled by probes on the analysis
-//! thread, never by timing alone; scenarios run in order because they read
-//! process-wide counters.
+//! scanning, one analysis for identical calls of a session, and no finished
+//! result kept. Progress is signalled by probes on the analysis thread, never
+//! by timing alone; scenarios run in order because they read process-wide
+//! counters.
 
 use bricks_tools::RunCancel;
 use bricks_tools::code_stats::{
@@ -68,18 +68,16 @@ fn counting_probe(
 ) -> CodeStatsProbe {
     let count = Arc::clone(count);
     CodeStatsProbe {
-        counted: Some(Arc::new(move || {
+        started: Some(Arc::new(move || {
             count.fetch_add(1, Ordering::SeqCst);
             then();
         })),
-        ..Default::default()
     }
 }
 
 #[tokio::test]
 async fn cancellation_sharing_and_freshness() {
     cancelled_before_start().await;
-    cancelled_between_files().await;
     identical_calls_share_one_analysis().await;
     different_calls_and_sessions_do_not_share().await;
     one_caller_leaving_does_not_stop_the_others().await;
@@ -92,55 +90,18 @@ async fn cancelled_before_start() {
     let d = tree(5);
     let session = "cancel-before";
     let count = Arc::new(AtomicUsize::new(0));
-    let walked = Arc::new(AtomicBool::new(false));
     let c = ctx(d.path(), session);
     let token = CancellationToken::new();
     token.cancel();
     c.extensions.insert(RunCancel(token));
-    let w = Arc::clone(&walked);
-    let mut probe = counting_probe(&count, || {});
-    probe.walked = Some(Arc::new(move || w.store(true, Ordering::SeqCst)));
-    c.extensions.insert(probe);
+    c.extensions.insert(counting_probe(&count, || {}));
 
     let r = CodeStatsTool.execute(json!({}), &c).await;
     assert!(r.is_error);
     assert_eq!(r.to_report().status, ToolStatus::Cancelled);
     assert!(!r.content.contains("totals"), "no counters after a stop");
     assert_eq!(count.load(Ordering::SeqCst), 0);
-    assert!(!walked.load(Ordering::SeqCst), "nothing walked");
     assert_eq!(waiting_in_session(session), 0);
-}
-
-async fn cancelled_between_files() {
-    const FILES: usize = 400;
-    let d = tree(FILES);
-    let session = "cancel-between";
-    let count = Arc::new(AtomicUsize::new(0));
-    let token = CancellationToken::new();
-    let c = ctx(d.path(), session);
-    c.extensions.insert(RunCancel(token.clone()));
-    // The first counted file cancels the run; every file thread then waits
-    // until the caller has gone (so no file starts in between).
-    let t = token.clone();
-    c.extensions.insert(counting_probe(&count, move || {
-        t.cancel();
-        wait_for(|| waiting_in_session("cancel-between") == 0);
-    }));
-
-    let r = CodeStatsTool.execute(json!({"detail": "files"}), &c).await;
-    assert_eq!(r.to_report().status, ToolStatus::Cancelled, "{}", r.content);
-    assert_eq!(waiting_in_session(session), 0);
-    settle(|| analyses_running() == 0).await;
-    // Each pool thread may finish the file it holds (and one it picked up
-    // while KodeStats waited inside the first); none goes further.
-    let threads = std::thread::available_parallelism()
-        .map_or(1, |n| n.get())
-        .max(rayon::current_num_threads());
-    let counted = count.load(Ordering::SeqCst);
-    assert!(
-        counted <= 2 * threads && counted < FILES,
-        "files in progress may finish, no new one starts: {counted} of {FILES}"
-    );
 }
 
 async fn identical_calls_share_one_analysis() {

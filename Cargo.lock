@@ -3647,9 +3647,9 @@ dependencies = [
 
 [[package]]
 name = "kodestats"
-version = "0.3.1"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8fccb74d47cac8e832c352547172070e5380b8afc4838864db2bc86c9e3b86b1"
+checksum = "8a7f7164c6af23052a3a8844485d01247fccbde2fc8080d98556c4a9fb28a3cb"
 dependencies = [
  "aho-corasick",
  "clap-cargo",
@@ -3657,6 +3657,7 @@ dependencies = [
  "etcetera",
  "ignore",
  "json5",
+ "libc",
  "log",
  "memchr",
  "parking_lot",
@@ -4169,7 +4170,7 @@ version = "5.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "51e219e79014df21a225b1860a479e2dcd7cbd9130f4defd4bd0e191ea31d67d"
 dependencies = [
- "base64 0.21.7",
+ "base64 0.22.1",
  "chrono",
  "getrandom 0.2.17",
  "http",

@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Commit 301 (2026/12/26)
+
+- Upgrade `kodestats` from `0.3.1` to `0.4.0` in `Cargo.toml` and refactor `crates/bricks-tools/src/code_stats.rs` from 1,917 lines down to 1,033 lines by delegating directory scanning, Git discovery, `.gitattributes` matching, Unix filesystem safety, line/size bounds, and structured diagnostics to `kodestats 0.4.0`, replacing `language_named` with `kodestats::LanguageType::find`, bridging `CancellationToken` to `Config::cancel`, simplifying `CodeStatsProbe` to `started`, and removing legacy `.tokeignore` support (retaining `.gitignore`, `.ignore`, and `.kodestatsignore`).
+- Add `RunningGuard` and `AbortOnDrop` guards in `start()` so panics or dropped futures never leak `RUNNING` or the cancellation bridge task.
+- Keep thin Bricks-side helpers for root-anchored `exclude` filtering, single-file `ignored` diagnostics, and Jupyter nested-block counting (avoiding `kodestats 0.4.0`'s cell double-counting).
+- Update `crates/bricks-tools/tests/{code_stats,code_stats_features,code_stats_runtime}.rs`, `crates/bricks-agent/tests/system_prompt_requests.rs`, and `docs/content/docs/{built-in-tools,api-tools}.mdx` for `kodestats 0.4.0`.
+- Follow-up notes for `kodestats 0.4.1`: enable `.gitignore` outside Git repos via `require_git(false)`, fix `parse_jupyter` double-counting, and handle extensionless shebang opening with `open_checked` plus `unrecognized` warnings for extensionless single files.
+
 ### Commit 300 (2026/12/26)
 
 - MCP OAuth 2.1 sign-in (`crates/bricks-mcp/src/auth.rs`, `rmcp 3.17.0`): HTTP 401 now transitions servers to `McpServerStatus::AuthRequired` ("sign-in needed") and supports metadata discovery, dynamic client registration, PKCE, and token refresh via a loopback callback listener on `127.0.0.1` (`/callback`, closes on answer, cancel, or 5 minutes, opens the system browser). Store tokens in `~/.bricks/auth.json` (`0600` on Unix, atomic writes, corrupt files never overwritten) keyed by normalized service URL, serialize cross-process refreshes with `~/.bricks/auth.lock`, share one in-process manager per URL, support RFC 7009 revocation on sign-out, and redact secrets from conversations, logs, traces, and errors. System keychain is avoided because ad hoc macOS signing re-prompts after updates.

@@ -135,7 +135,7 @@ The permission column gives the group of each call: Read, Write, Execute or Web.
 | `FileEditTool` (`Edit`) | Write | String replacement: one replacement, or several (`edits`) applied in order and written all or nothing. Tolerates indentation drift; refuses ambiguous matches. |
 | `ApplyPatchTool` (`apply_patch`) | Write | Apply a unified diff patch with strict context validation and rollback on failure. |
 | `DocBuildTool` (`DocBuild`) | Write | Pure-Rust creation and in-place editing of office and PDF documents via `bricks-docs` with zero external runtimes (`xlsx`, `docx`, `pptx` with OOXML `notesMaster` speaker notes, and `pdf` creation). Denied in read-only `explore` sub-agents. |
-| `CodeStatsTool` (`CodeStats`) | Read | Count the code, comment and blank lines of a file or a tree, in total, per language, per directory (`detail: "dirs"` with `dir_depth`) or per file (`kodestats 0.3.1`, in process). Supports `code_only`, `no_tests`, `tracked_only`, `changed`, `git_ref`, `max_file_size`, `timeout_secs`, and `.kodestatsignore`. Totals cover the whole analysis; check `partial` before presenting them as complete. |
+| `CodeStatsTool` (`CodeStats`) | Read | Count the code, comment and blank lines of a file or a tree, in total, per language, per directory (`detail: "dirs"` with `dir_depth`) or per file (`kodestats 0.4.0`, in process). Supports `code_only`, `no_tests`, `tracked_only`, `changed`, `git_ref`, `max_file_size`, `timeout_secs`, and `.kodestatsignore`. Totals cover the whole analysis; check `partial` before presenting them as complete. |
 
 `Glob` and `Grep` are removed. Use `Bash` with bundled `ripgrep 16.0.0` (`rg --files -g '<pattern>'` and `rg -n -- '<pattern>' <dir>`) for file discovery and content search.
 
