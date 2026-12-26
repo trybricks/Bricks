@@ -121,10 +121,7 @@ fn redact_json_field(input: &str, key: &str) -> String {
         let after_key = start + pattern.len();
         out.push_str(&input[cursor..after_key]);
         let rest = &input[after_key..];
-        let ws1: usize = rest
-            .bytes()
-            .take_while(|b| b.is_ascii_whitespace())
-            .count();
+        let ws1: usize = rest.bytes().take_while(|b| b.is_ascii_whitespace()).count();
         if !rest[ws1..].starts_with(':') {
             cursor = after_key;
             continue;
@@ -420,8 +417,12 @@ impl std::fmt::Debug for FileCredentialStore {
 impl CredentialStore for FileCredentialStore {
     async fn load(&self) -> Result<Option<StoredCredentials>, AuthError> {
         let _guard = self.io_lock.lock();
-        let file = read_auth_file_unlocked(&self.auth_path).map_err(AuthError::CredentialStoreError)?;
-        Ok(file.entries.get(&self.service_key).map(|e| e.credentials.clone()))
+        let file =
+            read_auth_file_unlocked(&self.auth_path).map_err(AuthError::CredentialStoreError)?;
+        Ok(file
+            .entries
+            .get(&self.service_key)
+            .map(|e| e.credentials.clone()))
     }
 
     async fn save(&self, credentials: StoredCredentials) -> Result<(), AuthError> {
@@ -474,7 +475,8 @@ impl CredentialStore for FileCredentialStore {
         let file = tokio::task::spawn_blocking(move || -> Result<std::fs::File, String> {
             ensure_not_symlink(&lock_path)?;
             if let Some(parent) = lock_path.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("{}: {e}", parent.display()))?;
             }
             let mut opts = std::fs::OpenOptions::new();
             opts.read(true).write(true).create(true);
@@ -486,8 +488,9 @@ impl CredentialStore for FileCredentialStore {
             let f = opts
                 .open(&lock_path)
                 .map_err(|e| format!("{}: {e}", lock_path.display()))?;
-            f.lock()
-                .map_err(|e| format!("{}: cannot acquire refresh lock: {e}", lock_path.display()))?;
+            f.lock().map_err(|e| {
+                format!("{}: cannot acquire refresh lock: {e}", lock_path.display())
+            })?;
             Ok(f)
         })
         .await
@@ -539,8 +542,11 @@ impl OAuthHttpClient for BricksOAuthHttpClient {
                 OAuthHttpRedirectPolicy::Follow => &self.follow_redirects,
                 _ => &self.stop_redirects,
             };
-            let req = reqwest::Request::try_from(request.request)
-                .map_err(|e| Box::new(OAuthClientErr::Http(redact_secrets(&e.without_url().to_string()))) as OAuthHttpClientError)?;
+            let req = reqwest::Request::try_from(request.request).map_err(|e| {
+                Box::new(OAuthClientErr::Http(redact_secrets(
+                    &e.without_url().to_string(),
+                ))) as OAuthHttpClientError
+            })?;
             let resp = client.execute(req).await.map_err(|e| {
                 Box::new(OAuthClientErr::Http(redact_secrets(
                     &e.without_url().to_string(),
@@ -561,10 +567,8 @@ impl OAuthHttpClient for BricksOAuthHttpClient {
                     ))) as OAuthHttpClientError
                 })?;
                 if chunk.len() > MAX_OAUTH_BODY_BYTES.saturating_sub(body.len()) {
-                    return Err(
-                        Box::new(OAuthClientErr::BodyTooLarge(MAX_OAUTH_BODY_BYTES))
-                            as OAuthHttpClientError,
-                    );
+                    return Err(Box::new(OAuthClientErr::BodyTooLarge(MAX_OAUTH_BODY_BYTES))
+                        as OAuthHttpClientError);
                 }
                 body.extend_from_slice(&chunk);
             }
@@ -952,7 +956,9 @@ fn parse_callback_target(request_line: &str) -> Option<Result<CallbackOutcome, S
             state,
             issuer,
         })),
-        _ => Some(Err("callback is missing code or state parameter".to_string())),
+        _ => Some(Err(
+            "callback is missing code or state parameter".to_string()
+        )),
     }
 }
 
@@ -1088,8 +1094,10 @@ impl McpAuthStore {
                 meta.token_endpoint = token_ep.to_string();
                 meta.issuer = entry.authorization_server_issuer.clone();
                 if let Some(rev) = entry.revocation_endpoint.clone() {
-                    meta.additional_fields
-                        .insert("revocation_endpoint".to_string(), serde_json::Value::String(rev));
+                    meta.additional_fields.insert(
+                        "revocation_endpoint".to_string(),
+                        serde_json::Value::String(rev),
+                    );
                 }
                 manager.set_metadata(meta);
             }
@@ -1137,12 +1145,13 @@ impl McpAuthStore {
         let service_key = normalize_service_url(server_url);
 
         // Bind loopback listener before opening the browser.
-        let listener = TcpListener::bind(("127.0.0.1", 0))
-            .await
-            .map_err(|e| McpError::Connect {
-                server: service_key.clone(),
-                reason: format!("cannot bind OAuth callback listener: {e}"),
-            })?;
+        let listener =
+            TcpListener::bind(("127.0.0.1", 0))
+                .await
+                .map_err(|e| McpError::Connect {
+                    server: service_key.clone(),
+                    reason: format!("cannot bind OAuth callback listener: {e}"),
+                })?;
         let port = listener
             .local_addr()
             .map_err(|e| McpError::Connect {
@@ -1170,10 +1179,7 @@ impl McpAuthStore {
             .await
             .map_err(|e| McpError::Connect {
                 server: service_key.clone(),
-                reason: format!(
-                    "OAuth discovery failed: {}",
-                    redact_secrets(&e.to_string())
-                ),
+                reason: format!("OAuth discovery failed: {}", redact_secrets(&e.to_string())),
             })?;
         let mut hint = AuthMetadataHint::from_metadata(&resolution.metadata);
         *hint_slot.lock() = Some(hint.clone());
@@ -1193,10 +1199,12 @@ impl McpAuthStore {
             })?;
         hint.client_secret = client_cfg.client_secret.clone();
         *hint_slot.lock() = Some(hint);
-        manager.configure_client(client_cfg).map_err(|e| McpError::Connect {
-            server: service_key.clone(),
-            reason: redact_secrets(&e.to_string()),
-        })?;
+        manager
+            .configure_client(client_cfg)
+            .map_err(|e| McpError::Connect {
+                server: service_key.clone(),
+                reason: redact_secrets(&e.to_string()),
+            })?;
 
         let auth_url = manager
             .get_authorization_url(&scope_refs)
@@ -1516,7 +1524,11 @@ mod tests {
         let Some((method, target, headers, body)) = read_http_request(&mut stream).await else {
             return;
         };
-        let path = target.split('?').next().unwrap_or(&target).trim_end_matches('/');
+        let path = target
+            .split('?')
+            .next()
+            .unwrap_or(&target)
+            .trim_end_matches('/');
         match (method.as_str(), path) {
             ("GET", "/.well-known/oauth-protected-resource")
             | ("GET", "/.well-known/oauth-protected-resource/mcp") => {
@@ -1762,8 +1774,14 @@ mod tests {
         let store = McpAuthStore::new(home.path());
         assert!(store.auth_url_statuses().is_err());
         let rt = tokio::runtime::Runtime::new().unwrap();
-        assert!(rt.block_on(store.has_credentials("https://a.test/mcp")).is_err());
-        assert!(rt.block_on(store.auth_manager_for("https://a.test/mcp")).is_err());
+        assert!(
+            rt.block_on(store.has_credentials("https://a.test/mcp"))
+                .is_err()
+        );
+        assert!(
+            rt.block_on(store.auth_manager_for("https://a.test/mcp"))
+                .is_err()
+        );
         assert_eq!(
             std::fs::read_to_string(&auth_path).unwrap(),
             "{ definitely not json"
@@ -1792,10 +1810,13 @@ mod tests {
         let store = McpAuthStore::new(home.path());
         let cfg = crate::McpServerConfig::http("svc", format!("{}/mcp", mock.base_url));
 
-        let err = match crate::McpClient::connect_with_options(cfg.clone(), None, Some(store.clone())).await {
-            Ok(_) => panic!("expected AuthRequired error"),
-            Err(e) => e,
-        };
+        let err =
+            match crate::McpClient::connect_with_options(cfg.clone(), None, Some(store.clone()))
+                .await
+            {
+                Ok(_) => panic!("expected AuthRequired error"),
+                Err(e) => e,
+            };
         match &err {
             McpError::AuthRequired { server, challenge } => {
                 assert_eq!(server, "svc");
@@ -1840,9 +1861,15 @@ mod tests {
                     let parsed = Url::parse(auth_url).unwrap();
                     let params: HashMap<String, String> =
                         parsed.query_pairs().into_owned().collect();
-                    assert_eq!(params.get("code_challenge_method").map(String::as_str), Some("S256"));
+                    assert_eq!(
+                        params.get("code_challenge_method").map(String::as_str),
+                        Some("S256")
+                    );
                     assert!(params.contains_key("code_challenge"));
-                    assert_eq!(params.get("client_id").map(String::as_str), Some("mock-client-id"));
+                    assert_eq!(
+                        params.get("client_id").map(String::as_str),
+                        Some("mock-client-id")
+                    );
                     let redirect_uri = params.get("redirect_uri").cloned().unwrap();
                     let state = params.get("state").cloned().unwrap();
 
@@ -1877,7 +1904,11 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(store.path()).unwrap().permissions().mode() & 0o777;
+            let mode = std::fs::metadata(store.path())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
             assert_eq!(mode, 0o600, "auth.json must be mode 0600");
         }
 
@@ -1902,8 +1933,14 @@ mod tests {
         let client_b = crate::McpClient::connect_with_options(cfg_b, None, Some(store.clone()))
             .await
             .unwrap();
-        assert_eq!(client_a.info().server_name.as_deref(), Some("mock-oauth-mcp"));
-        assert_eq!(client_b.info().server_name.as_deref(), Some("mock-oauth-mcp"));
+        assert_eq!(
+            client_a.info().server_name.as_deref(),
+            Some("mock-oauth-mcp")
+        );
+        assert_eq!(
+            client_b.info().server_name.as_deref(),
+            Some("mock-oauth-mcp")
+        );
 
         // Token refresh succeeds through the shared manager and updates auth.json.
         let mgr = store.auth_manager_for(&mcp_url).await.unwrap();

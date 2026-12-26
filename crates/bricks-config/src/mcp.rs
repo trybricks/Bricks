@@ -714,7 +714,11 @@ mod tests {
         );
         assert_eq!(raw["mcp"]["servers"][0]["origin"]["version"], "1.2.3");
         assert_eq!(raw["mcp"]["servers"][0]["origin"]["checked"], false);
-        assert!(raw["mcp"]["servers"][0]["origin"].get("publisher").is_none());
+        assert!(
+            raw["mcp"]["servers"][0]["origin"]
+                .get("publisher")
+                .is_none()
+        );
     }
 
     #[test]

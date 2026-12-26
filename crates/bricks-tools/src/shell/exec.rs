@@ -1,16 +1,16 @@
-//! Ordinary commands: one isolated `bash` process per call, supervised as a task.
+//! Ordinary commands: one isolated shell process (`bash` or `pwsh`/`powershell`)
+//! per call, supervised as a task.
 //!
 //! Each command starts from the caller's directory and a fresh copy of the
 //! starting environment (see [`super::env`]). It runs in its own session and
-//! process group, with its own pipes. Nothing is serialised: commands run side
-//! by side, and nothing persists from one call to the next.
+//! process group (on Unix) or process group without a console window (on
+//! Windows), with its own pipes. Nothing is serialised: commands run side by
+//! side, and nothing persists from one call to the next.
 //!
 //! The timeout is a deadline from the start, enforced by the command's
 //! watcher.
 
-#![cfg(unix)]
-
-use super::background::{Ordinary, Task, TaskSpec, TaskState};
+use super::background::{Ordinary, ShellProgram, Task, TaskSpec, TaskState};
 use super::capture::Captured;
 use super::{ShellConfig, ShellSessions, env, procs};
 use std::path::Path;
@@ -147,8 +147,11 @@ impl Drop for Command {
 impl ShellSessions {
     /// Starts an isolated ordinary command in `cwd`. `timeout` is a deadline
     /// from now: at its end the command's processes are stopped.
+    #[allow(clippy::too_many_arguments)]
     pub async fn spawn_command(
         &self,
+        program: ShellProgram,
+        tool_name: &'static str,
         command: &str,
         stdin: Option<&str>,
         cwd: &Path,
@@ -158,7 +161,7 @@ impl ShellSessions {
         let n = self.next_task.fetch_add(1, Ordering::SeqCst);
         let dir = self.dir.join(format!("task-{n}"));
         let launch_env = env::build_env(&config.prepend_path, &config.extra_path);
-        let bash = super::bash_path(config)?;
+        let pipeline_capture = matches!(program, ShellProgram::Bash(_));
         let ordinary = Ordinary {
             capture: config.capture.clone(),
             spill: [
@@ -177,9 +180,10 @@ impl ShellSessions {
             stdin,
             ready_pattern: None,
             dir: dir.clone(),
-            bash: &bash,
+            program,
+            tool_name,
             limits: config.tasks.clone(),
-            pipeline_capture: true,
+            pipeline_capture,
             ordinary: Some(ordinary),
         })
         .await

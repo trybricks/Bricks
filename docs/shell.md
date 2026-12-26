@@ -2,14 +2,14 @@
 
 How `Bash` and `PowerShell` work, how `Read`, `Edit` and `apply_patch` behave, and what a tool result looks like.
 
-## 1. Bash
+## 1. Bash and PowerShell
 
-**Every `Bash` call runs in a fresh, isolated `bash` process.** Commands of one agent run side by side without holding each other back, and they share no shell state. All the tools of one agent share one set of background jobs. Another agent, a sub-agent included, has its own.
+**Every `Bash` and `PowerShell` call runs in a fresh, isolated shell process.** Commands of one agent run side by side without holding each other back, and they share no shell state. All the tools of one agent share one set of background jobs on both Unix and Windows. Another agent, a sub-agent included, has its own.
 
-**What a command starts from.** Every call starts in a fresh `bash --noprofile --norc` process from:
+**What a command starts from.** Every call starts in a fresh `bash --noprofile --norc` process (for `Bash`) or a fresh `pwsh` / Windows PowerShell 5.1 process (for `PowerShell`, see section 4) from:
 
 * the agent's working directory;
-* Bricks' starting environment (the login shell environment, configured `PATH`, and `PYTHONUNBUFFERED=1` if it is not already set).
+* Bricks' starting environment (the host process environment minus shell-managed variables, merged with the cached login-shell environment when captured, configured `PATH`, and `PYTHONUNBUFFERED=1` if it is not already set).
 
 On macOS, the default `extra_path` includes `~/.local/bin` at the end. `verify_cmd` uses the resolved shell `PATH`. On Windows, `PATH` lookup and overrides match `Path` case-insensitively and resolve `PATHEXT` wrappers.
 
@@ -29,9 +29,7 @@ bricks-python [--with REQUIREMENT]... [-c CODE | - | FILE.py] [ARG...]
 
 Bricks' own environment is never changed.
 
-**Nothing persists between `Bash` calls.** Any change a command makes to its shell (`cd`, `export`, shell variables, functions, aliases, or options such as `set` and `shopt`) ends when that process exits. To run in a subdirectory or use a virtual environment, chain it in the same call: `cd sub && pytest` or `.venv/bin/python script.py`.
-
-`PowerShell` is different: it keeps a persistent interpreter session and `timeout_secs` (see section 4).
+**Nothing persists between calls.** Any change a `Bash` or `PowerShell` command makes to its shell (`cd` / `Set-Location`, `export` / `$env:`, shell variables, functions, aliases, or options such as `set` and `shopt`) ends when that process exits. To run in a subdirectory or use a virtual environment, chain it in the same call (`cd sub && pytest` or `.venv/bin/python script.py` in Bash; `Set-Location sub; pytest` in PowerShell).
 
 ### How a command is run (Unix)
 
@@ -48,12 +46,12 @@ Bricks' own environment is never changed.
 | Tool | Relative paths start from |
 |---|---|
 | `Bash` | The agent's working directory on every call. A `cd` only lasts for that call. |
-| `PowerShell` | The PowerShell session's location (`Set-Location`). |
+| `PowerShell` | The agent's working directory on every call. A `Set-Location` or `cd` only lasts for that call. |
 | `Read`, `Edit`, `Write`, `apply_patch`, `DocBuild`, `CodeStats` | The agent's working directory. A `cd` in a shell never moves it. |
 
 ### Permissions
 
-The session's permission policy decides before the command runs, from the command text. Because every `Bash` call is isolated, there is no pre-run alias or function fingerprint check and no `permission_details` hook on `Bash`.
+The session's permission policy decides before the command runs, from the command text. Because every `Bash` and `PowerShell` call is isolated, there is no pre-run alias or function fingerprint check and no `permission_details` hook on either tool.
 
 `Bash` and `PowerShell` commands are analyzed first, and the analysis gives two answers:
 
@@ -68,30 +66,30 @@ For `bricks-python`, Ask-mode approval details show the command, any `--with` pa
 
 ## 2. Running, waiting and cleanup
 
-| `Bash` input | Default | Meaning |
+| `Bash` / `PowerShell` input | Default | Meaning |
 |---|---|---|
-| `command` | required | The bash command to execute. |
+| `command` | required | The command to execute (`Bash` or `PowerShell`). |
 | `description` | required | Noun phrase of 2 to 5 words naming what the command does (`Git status check`). Shown instead of the command in the conversation, job lists and notices. |
-| `input` | none | Text for stdin. Prompts are never answered for you. |
+| `input` | none | Text for stdin. Prompts are never answered for you. With `background: true`, omitting `input` leaves stdin open for `Job` `send_input`. |
 | `wait_ms` | `10000` | 1 to 10000 ms. Returns sooner if the command finishes; never blocks past 10 seconds. Commands still running after `wait_ms` move to the background automatically (`persistent: false`). |
-| `background` | `false` | `true` starts a long-lived server or daemon process immediately (`persistent: true`) that is never awaited by the run. `false` behaves like omitting `background` (auto-backgrounds after `wait_ms`). |
+| `background` | `false` | `true` starts a long-lived server or daemon process immediately (`persistent: true`) that is never awaited by the run, with interactive stdin open when `input` is omitted. `false` behaves like omitting `background` (auto-backgrounds after `wait_ms`). |
 | `ready_pattern` | none | With `background: true` only. A regex on output lines that means "ready", checked with a fixed 10 second readiness wait. |
 
-`timeout_secs` and `is_daemon` are removed from `Bash` and refused as unknown fields.
+`timeout_secs` and `is_daemon` are removed from both `Bash` and `PowerShell` and refused as unknown fields.
 
-The input is locked. A call without `description`, with an unknown field, or with a value out of range is refused before anyone is asked to approve it, and the model gets the reason. `Bash` also uses strict schemas on providers that support them (OpenAI and Anthropic by default, or `strict_tools = true`).
+The input is locked. A call without `description`, with an unknown field, or with a value out of range is refused before anyone is asked to approve it, and the model gets the reason. Both `Bash` and `PowerShell` also use strict schemas on providers that support them (OpenAI and Anthropic by default, or `strict_tools = true`).
 
 A background command (`background: true`) and auto-backgrounding after `wait_ms` need the session's job registry. Without one (for example standalone SDK `bricks_tools::shell()`), `background: true` is refused before it starts, while ordinary commands run synchronously with the configured timeout.
 
 Configuration settings:
 
-* `[bash]` in `bricks.toml` keeps `extra_path`, `default_timeout_secs`, and `max_timeout_secs`. `default_timeout_secs` and `max_timeout_secs` are used by `PowerShell` and by standalone SDK `Bash` without a job registry.
+* `[bash]` in `bricks.toml` keeps `extra_path`, `default_timeout_secs`, and `max_timeout_secs`. `default_timeout_secs` and `max_timeout_secs` apply only to standalone SDK `Bash` or `PowerShell` without a job registry.
 * `[background]` in `bricks.toml` adds `check_in_secs` (default 600 s) next to `max_jobs`, `output_buffer_bytes`, `max_line_bytes`, `raw_log_bytes`, `stop_grace_ms`, and `max_page_bytes`.
 * Other defaults live in `ShellConfig` (`default_timeout`, `max_timeout`, `term_grace` 2 s, `drain` 500 ms, `progress_every` 10 s, capture and log limits, `base_dir`, `bash_path`, `pwsh_path`, `extra_path`).
 
-**Auto-backgrounding (no timeouts on `Bash` jobs).** When run with a job registry, a `Bash` command that has not finished within `wait_ms` becomes a `persistent: false` job. It is never killed by a timeout. The run waits for it, sends periodic check-ins every `check_in_secs`, and receives its full result when it ends.
+**Auto-backgrounding (no timeouts on shell jobs).** When run with a job registry, a `Bash` or `PowerShell` command that has not finished within `wait_ms` becomes a `persistent: false` job. It is never killed by a timeout. The run waits for it, sends periodic check-ins every `check_in_secs`, and receives its full result when it ends.
 
-**Timeout (PowerShell and standalone SDK `Bash` only).** Where a timeout applies, the command's whole process tree gets `SIGTERM`, then `SIGKILL` after `term_grace`. Bricks checks that the processes are gone. The result has status `timed_out`, no exit code, the partial output and the number of processes stopped. Background jobs are not touched. Tool reports mention `timeout_secs` only for `PowerShell`.
+**Timeout (standalone SDK without a job registry only).** Where a timeout applies, the command's whole process tree is stopped (`SIGTERM`, then `SIGKILL` after `term_grace` on Unix; `taskkill /T /F` on Windows). Bricks checks that the processes are gone. The result has status `timed_out`, no exit code, the partial output and the number of processes stopped. Background jobs are not touched. Tool reports do not suggest raising `timeout_secs`.
 
 **Leftovers.** When a foreground command finishes within `wait_ms`, any process it left behind (`cmd &`, a daemon) is stopped and listed in the result. A process that leaves its group on purpose (`setsid`, a double-forked daemon) is not found and survives. To keep a server or long-lived process running, use `background: true`.
 
@@ -106,17 +104,17 @@ Configuration settings:
 | Situation | Unix (macOS, Linux) | Windows |
 |---|---|---|
 | Close or drop | All trees are ended. | `taskkill /T /F` on each tree. |
-| Timeout or stop (foreground, `PowerShell`, or SDK `Bash` without a registry) | Descendants are found by parent links, TERM then KILL, and checked. | The PowerShell session is destroyed with its tree. |
+| Timeout or stop (foreground, job, or standalone SDK without a registry) | Descendants are found by parent links, TERM then KILL, and checked. | `taskkill /T /F` on the process tree. |
 | A daemon that detached itself | Not found. | Not found. |
 | Bricks killed with SIGKILL or a crash | Nothing cleans up. Commands and jobs survive. | Same. |
 
 ## 3. Background jobs and the `Job` tool
 
-Every supervised job gets a `job_id` (`job_` and 12 hex characters), a pid, a state, readiness, a directory, and an optional `description`. Each job runs in a fresh, isolated `bash` process with its own pipes, so its output never mixes with other commands.
+Every supervised job gets a `job_id` (`job_` and 12 hex characters), a pid, a state, readiness, a directory, and an optional `description`. `Job` (`list`, `status`, `output`, `send_input`, `stop`), automatic completion delivery, and periodic check-ins (`check_in_secs`) work on both Unix and Windows. Each job runs in a fresh, isolated `bash` or `pwsh` / `powershell` process with its own pipes, so its output never mixes with other commands.
 
 Jobs come in two kinds, identified by the `persistent` field in `JobEvent` and job metadata (replacing `is_daemon`):
 
-* **Auto-backgrounded (`persistent: false`).** A `Bash` call without `background: true` that is still running after `wait_ms` moves into the background automatically. The run waits for it, never kills it on a timeout, and leaves it running if the run is cancelled (if it outlives a cancelled run, its result waits for the next message like a `background: true` job). Every `check_in_secs` (default 600 s in `[background]`), the agent receives a check-in with elapsed time, idle time, and tail lines. When it ends, the agent receives the full result (status, exit code, duration, stdout, stderr, notes, reduced with `max_output_chars` = 40000 and full log path when cut), so it does not need to call `Job`. The duration is the time the command ran, not the time until its result was delivered. The message sent when a command moves to the background tells the agent to keep working or end its turn, and not to wait with `sleep`.
+* **Auto-backgrounded (`persistent: false`).** A `Bash` or `PowerShell` call without `background: true` that is still running after `wait_ms` moves into the background automatically. The run waits for it, never kills it on a timeout, and leaves it running if the run is cancelled (if it outlives a cancelled run, its result waits for the next message like a `background: true` job). Every `check_in_secs` (default 600 s in `[background]`), the agent receives a check-in with elapsed time, idle time, and tail lines. When it ends, the agent receives the full result (status, exit code, duration, stdout, stderr, notes, reduced with `max_output_chars` = 40000 and full log path when cut), so it does not need to call `Job`. The duration is the time the command ran, not the time until its result was delivered. The message sent when a command moves to the background tells the agent to keep working or end its turn, and not to wait with `sleep`.
 * **Persistent (`persistent: true`).** Started with `background: true` for servers and long-lived processes that must stay up. It starts immediately and returns its `job_id`, pid, state, readiness, and directory. With `ready_pattern`, Bricks waits a fixed 10 seconds for a matching output line. The run does not wait for it, run cancellation does not stop it, and nothing is said while it runs. If it ends or crashes, the agent receives its result: at its next step while it works, or by being resumed once its turn is over. After a run that was cancelled or failed, nothing starts on its own: the result waits for the next message, and a crash is shown to the person. A job that was stopped has nothing to deliver.
 
 Job notices use `description` if provided and show the log folder once instead of repeating two full paths.
@@ -148,16 +146,19 @@ Unknown fields, fields outside their allowed action, and out-of-range values are
 * `status`: the same line, then the raw log paths.
 * `output`: a header (stream, range, totals, next offset), then the lines. Pages are at most `max_page_bytes` (64 KiB).
 * `send_input`: writes text to a running job's stdin.
-* `stop`: TERM to the group and its tree, a grace period (`stop_grace_ms`, 2 s), then KILL. Stopping an ended job is a success.
+* `stop`: on Unix, TERM to the group and its tree, a grace period (`stop_grace_ms`, 2 s), then KILL; on Windows, `taskkill /T /F` on the process tree. Stopping an ended job is a success.
 * An unknown id, or another agent's, gets: `No accessible job with this id.`
 
 Prefer `background: true` to `cmd &` for long-lived servers, and rely on automatic completion delivery instead of `sleep` polling or repeated `Job` status checks.
 
 ## 4. PowerShell
 
-One `pwsh` (or `powershell` on Windows) per session, started with `-NoProfile -NonInteractive` and empty stdin. Variables, functions, aliases, `$env:` and `Set-Location` persist. Requests run one after another (unlike `Bash`). Control and output travel on an authenticated local TCP connection. It takes `command` and `timeout_secs` (default 120, max 600).
+Every `PowerShell` call runs in a fresh, isolated `pwsh` (or Windows PowerShell 5.1, `powershell`, on Windows) process starting from the agent's working directory and Bricks' starting environment (`env::build_env`). No state carries over between calls: variables, functions, aliases, `$env:` changes, and `Set-Location` end when that process exits.
 
-The result separates PowerShell's success (`$?`), the number of cmdlet errors, and the exit code of a native program (only when one ran in that request). A timeout, `exit`, a crash or a lost connection ends the session. The next command starts a new one and says so.
+* Each call writes a temporary UTF-8 BOM `command.ps1` script and runs it with `-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ...`.
+* The script adds a UTF-8 output encoding prelude and an exit-code/error epilogue so Unicode output stays exact and Bricks can distinguish PowerShell's `$?` status, cmdlet errors, and native program exit codes.
+* `PowerShell` shares the exact same input schema (`command`, `description`, `input`, `wait_ms`, `background`, `ready_pattern`) and background job lifecycle as `Bash`, with `Job` enabled on Windows as well as Unix. `timeout_secs` is removed.
+* Stdout and stderr are read separately. Stdin is empty unless `input` is given, or kept open for `Job` `send_input` when `background: true` and `input` is omitted.
 
 ## 5. Edit
 
@@ -230,7 +231,7 @@ Check that the tool is installed and available on PATH.
 ...
 ```
 
-A successful command with no output reads `(Command ran successfully with no output)`. A yielded or background command reads `... [Bash] Running`, with its `job_id`, pid and positions. The header describes the call. It is not output, and compression never sees it. Notes (`--- notes ---`) and the suggestion come after the output. Timeout suggestions mentioning `timeout_secs` appear only for `PowerShell`, and the "do not resend" hint starts on the second consecutive failure.
+A successful command with no output reads `(Command ran successfully with no output)`. A yielded or background command reads `... [Bash] Running` (or `... [PowerShell] Running`), with its `job_id`, pid and positions. The timeout output above only occurs when running standalone SDK `Bash` or `PowerShell` without a job registry. The header describes the call. It is not output, and compression never sees it. Notes (`--- notes ---`) and the suggestion come after the output. Tool reports do not suggest raising `timeout_secs`, and the "do not resend" hint starts on the second consecutive failure.
 
 ## 9. Platforms tested
 
@@ -238,4 +239,4 @@ A successful command with no output reads `(Command ran successfully with no out
 |---|---|
 | macOS (arm64), bash 3.2.57 | Shell tests (`crates/bricks-tools/tests/shell_session.rs`), agent tests (`crates/bricks-agent/tests/shell_tools_e2e.rs`), file-tool tests. |
 | Linux | Not run. The Unix code path is the same as macOS. |
-| Windows, PowerShell | Not run and not built. `crates/bricks-tools/tests/powershell_session.rs` is `#[ignore]` and needs `--ignored` where PowerShell exists. Windows Job Objects are not used (trees end with `taskkill /T /F`). `Bash` is not available on Windows. |
+| Windows, PowerShell | Windows Job Objects are not used (trees end with `taskkill /T /F`). `PowerShell` runs isolated `pwsh` / Windows PowerShell 5.1 processes via `command.ps1` with `Job`, automatic completion delivery, and periodic check-ins enabled on Windows. `Bash` is not available on Windows. |

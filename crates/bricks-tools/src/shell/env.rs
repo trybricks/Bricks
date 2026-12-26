@@ -1,10 +1,11 @@
-//! Starting environment for isolated bash commands.
+//! Starting environment for isolated Bash and PowerShell commands.
 //!
-//! Each Bash command starts from a fresh copy of the environment built here:
-//! the host process environment (minus shell-managed variables, bash exported
-//! functions, and invalid names), merged with the cached login-shell snapshot
-//! (when already captured), with `PATH` composed from `prepend`, inherited/login
-//! `PATH`, and `extra`, and with `PYTHONUNBUFFERED=1` when unset.
+//! Each Bash or PowerShell command starts from a fresh copy of the environment
+//! built here: the host process environment (minus shell-managed variables, bash
+//! exported functions, and invalid names), merged with the cached login-shell
+//! snapshot (when already captured), with `PATH` composed from `prepend`,
+//! inherited/login `PATH`, and `extra`, and with `PYTHONUNBUFFERED=1` when
+//! unset.
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::{OsStr, OsString};
@@ -24,7 +25,7 @@ const MANAGED: &[&str] = &[
     "BASHOPTS",
 ];
 
-/// Build the complete starting environment for a bash command.
+/// Build the complete starting environment for a Bash or PowerShell command.
 pub fn build_env(prepend: &[PathBuf], extra: &[PathBuf]) -> Vec<(OsString, OsString)> {
     build_env_from(
         std::env::vars_os(),
@@ -55,7 +56,9 @@ fn build_env_from_with(
         let Some(name) = name.to_str().map(str::to_string) else {
             continue;
         };
-        if MANAGED.contains(&name.as_str()) || name.starts_with("BASH_FUNC_") || !valid_name(&name)
+        if MANAGED.contains(&name.as_str())
+            || name.starts_with("BASH_FUNC_")
+            || !valid_name_with(&name, case_insensitive_path)
         {
             continue;
         }
@@ -87,8 +90,8 @@ fn build_env_from_with(
         .collect()
 }
 
-/// The starting `PATH` for a bash command, including the cached login-shell
-/// `PATH` (when captured) composed with `prepend` and `extra`.
+/// The starting `PATH` for a Bash or PowerShell command, including the cached
+/// login-shell `PATH` (when captured) composed with `prepend` and `extra`.
 ///
 /// Returns only the composed `PATH` value; no other login-shell variables are
 /// exposed.
@@ -263,10 +266,14 @@ pub(crate) fn extended_path(path: Option<&OsStr>, extra: &[PathBuf]) -> Option<O
         .or_else(|| path.map(OsStr::to_os_string))
 }
 
-fn valid_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    matches!(chars.next(), Some(c) if c == '_' || c.is_ascii_alphabetic())
-        && chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
+fn valid_name_with(name: &str, windows: bool) -> bool {
+    if windows {
+        !name.is_empty() && !name.contains(['=', '\0']) && !name.chars().any(char::is_control)
+    } else {
+        let mut chars = name.chars();
+        matches!(chars.next(), Some(c) if c == '_' || c.is_ascii_alphabetic())
+            && chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
+    }
 }
 
 /// Merge captured login-shell environment entries into process exports:
@@ -282,7 +289,7 @@ fn merge_login_env_with(
         if is_path_key(name, case_insensitive_path)
             || MANAGED.contains(&name.as_str())
             || name.starts_with("BASH_FUNC_")
-            || !valid_name(name)
+            || !valid_name_with(name, case_insensitive_path)
         {
             continue;
         }
@@ -505,6 +512,79 @@ mod tests {
                 .find(|(k, _)| k == "PYTHONUNBUFFERED")
                 .map(|(_, v)| v.as_os_str()),
             Some(OsStr::new(""))
+        );
+    }
+
+    #[test]
+    fn windows_env_preserves_parenthesized_names_and_skips_drive_cwd_vars() {
+        let process_env = vec![
+            (
+                OsString::from("ProgramFiles(x86)"),
+                OsString::from(r"C:\Program Files (x86)"),
+            ),
+            (
+                OsString::from("CommonProgramFiles(x86)"),
+                OsString::from(r"C:\Program Files (x86)\Common Files"),
+            ),
+            (OsString::from("=C:"), OsString::from(r"C:\Users\dev")),
+            (OsString::from("=::"), OsString::from(r"::\")),
+            (OsString::from(""), OsString::from("empty-name")),
+            (OsString::from("BAD=NAME"), OsString::from("bad-eq")),
+            (OsString::from("BAD\0NAME"), OsString::from("bad-nul")),
+            (OsString::from("BAD\nNAME"), OsString::from("bad-ctrl")),
+            (OsString::from("PWD"), OsString::from(r"C:\skip")),
+            (
+                OsString::from("BASH_FUNC_foo%%"),
+                OsString::from("() { :; }"),
+            ),
+        ];
+        let mut login = HashMap::new();
+        login.insert(
+            "CommonProgramFiles(x86)".to_string(),
+            r"C:\should-not-override".to_string(),
+        );
+        login.insert("=D:".to_string(), r"D:\skip".to_string());
+        login.insert("DOTNET_CLI_HOME".to_string(), r"C:\dotnet".to_string());
+
+        let win_exports: BTreeMap<String, OsString> =
+            build_env_from_with(process_env.clone(), Some(&login), &[], &[], true)
+                .into_iter()
+                .map(|(k, v)| (k.into_string().unwrap(), v))
+                .collect();
+
+        assert_eq!(
+            win_exports.get("ProgramFiles(x86)"),
+            Some(&OsString::from(r"C:\Program Files (x86)"))
+        );
+        assert_eq!(
+            win_exports.get("CommonProgramFiles(x86)"),
+            Some(&OsString::from(r"C:\Program Files (x86)\Common Files"))
+        );
+        assert_eq!(
+            win_exports.get("DOTNET_CLI_HOME"),
+            Some(&OsString::from(r"C:\dotnet"))
+        );
+        assert!(!win_exports.contains_key("=C:"));
+        assert!(!win_exports.contains_key("=::"));
+        assert!(!win_exports.contains_key("=D:"));
+        assert!(!win_exports.contains_key(""));
+        assert!(!win_exports.contains_key("BAD=NAME"));
+        assert!(!win_exports.contains_key("BAD\0NAME"));
+        assert!(!win_exports.contains_key("BAD\nNAME"));
+        assert!(!win_exports.contains_key("PWD"));
+        assert!(!win_exports.contains_key("BASH_FUNC_foo%%"));
+
+        let posix_exports: BTreeMap<String, OsString> =
+            build_env_from_with(process_env, Some(&login), &[], &[], false)
+                .into_iter()
+                .map(|(k, v)| (k.into_string().unwrap(), v))
+                .collect();
+        assert!(!posix_exports.contains_key("ProgramFiles(x86)"));
+        assert!(!posix_exports.contains_key("CommonProgramFiles(x86)"));
+        assert!(!posix_exports.contains_key("=C:"));
+        assert_eq!(
+            posix_exports.get("DOTNET_CLI_HOME"),
+            Some(&OsString::from(r"C:\dotnet"))
         );
     }
 }

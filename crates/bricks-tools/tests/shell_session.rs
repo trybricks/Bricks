@@ -7,9 +7,10 @@
 
 #![cfg(unix)]
 
-use bricks_tools::shell::bash::{RunOutcome, RunStatus};
+use bricks_tools::shell::background::ShellProgram;
+use bricks_tools::shell::exec::{RunOutcome, RunStatus};
 use bricks_tools::shell::{self, ShellConfig, ShellSessions, procs};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -55,7 +56,15 @@ impl Fixture {
     async fn run_with(&self, cmd: &str, stdin: Option<&str>, timeout: Duration) -> RunOutcome {
         let mut c = self
             .sessions
-            .spawn_command(cmd, stdin, self.cwd(), &config(), timeout)
+            .spawn_command(
+                ShellProgram::Bash(PathBuf::from("bash")),
+                "Bash",
+                cmd,
+                stdin,
+                self.cwd(),
+                &config(),
+                timeout,
+            )
             .await
             .unwrap();
         c.finish().await
@@ -171,8 +180,9 @@ async fn exit_codes_syntax_errors_and_masked_script_path() {
 
 #[tokio::test]
 async fn pipeline_exit_codes_report_masked_failures_and_ignore_benign_ones() {
-    use bricks_tools::bash::{BashTool, task_result_report};
+    use bricks_tools::bash::BashTool;
     use bricks_tools::jobs::{JobOwner, JobRegistry, JobsHandle};
+    use bricks_tools::shell::runner::task_result_report;
     use bricks_tools::{CostTracker, Extensions, Tool, ToolContext};
     use serde_json::json;
 
@@ -270,6 +280,8 @@ async fn pipeline_exit_codes_report_masked_failures_and_ignore_benign_ones() {
     let mut rg_cmd = f
         .sessions
         .spawn_command(
+            ShellProgram::Bash(PathBuf::from("bash")),
+            "Bash",
             "rg nothing | head -n 1",
             None,
             f.cwd(),
@@ -458,7 +470,15 @@ async fn a_cancelled_command_is_interrupted_and_the_session_stays_usable() {
     );
     let mut c = f
         .sessions
-        .spawn_command(&cmd, None, f.cwd(), &config(), Duration::from_secs(60))
+        .spawn_command(
+            ShellProgram::Bash(PathBuf::from("bash")),
+            "Bash",
+            &cmd,
+            None,
+            f.cwd(),
+            &config(),
+            Duration::from_secs(60),
+        )
         .await
         .unwrap();
     // The caller gives up while the command runs: the handle is dropped.
@@ -528,6 +548,8 @@ async fn a_long_command_does_not_hold_back_a_quick_one() {
     let mut long = f
         .sessions
         .spawn_command(
+            ShellProgram::Bash(PathBuf::from("bash")),
+            "Bash",
             "sleep 30",
             None,
             f.cwd(),
@@ -585,6 +607,8 @@ async fn background_tasks_never_affect_other_commands() {
     let t = f
         .sessions
         .start_task(
+            ShellProgram::Bash(PathBuf::from("bash")),
+            "Bash",
             "cd sub; export BGVAR=1",
             None,
             None,
@@ -620,6 +644,8 @@ async fn a_background_server_is_supervised_and_independent() {
     let task = f
         .sessions
         .start_task(
+            ShellProgram::Bash(PathBuf::from("bash")),
+            "Bash",
             &format!("echo starting; echo errline >&2; exec {}", http_server(&[])),
             None,
             None,
@@ -695,6 +721,8 @@ async fn the_test_server_starts_answers_and_stops_without_reverse_dns() {
     let task = f
         .sessions
         .start_task(
+            ShellProgram::Bash(PathBuf::from("bash")),
+            "Bash",
             &http_server(&["--forbid-getfqdn"]),
             None,
             None,
@@ -745,12 +773,30 @@ async fn task_states_and_exit_codes() {
     let f = Fixture::new();
     let ok = f
         .sessions
-        .start_task("echo done", None, None, None, f.cwd(), &config())
+        .start_task(
+            ShellProgram::Bash(PathBuf::from("bash")),
+            "Bash",
+            "echo done",
+            None,
+            None,
+            None,
+            f.cwd(),
+            &config(),
+        )
         .await
         .unwrap();
     let bad = f
         .sessions
-        .start_task("exit 4", None, None, None, f.cwd(), &config())
+        .start_task(
+            ShellProgram::Bash(PathBuf::from("bash")),
+            "Bash",
+            "exit 4",
+            None,
+            None,
+            None,
+            f.cwd(),
+            &config(),
+        )
         .await
         .unwrap();
     assert!(ok.wait_finished(Duration::from_secs(5)).await);
@@ -777,6 +823,8 @@ async fn closing_a_session_stops_tasks_and_commands_without_leftovers() {
     let mut c = f
         .sessions
         .spawn_command(
+            ShellProgram::Bash(PathBuf::from("bash")),
+            "Bash",
             "sleep 300",
             None,
             f.cwd(),
@@ -788,7 +836,16 @@ async fn closing_a_session_stops_tasks_and_commands_without_leftovers() {
     let cmd_pid = c.task().pid;
     let t = f
         .sessions
-        .start_task("sleep 300", None, None, None, f.cwd(), &config())
+        .start_task(
+            ShellProgram::Bash(PathBuf::from("bash")),
+            "Bash",
+            "sleep 300",
+            None,
+            None,
+            None,
+            f.cwd(),
+            &config(),
+        )
         .await
         .unwrap();
     let task_pid = t.pid;
@@ -840,6 +897,8 @@ async fn a_readiness_wait_returns_when_the_line_comes() {
     let task = f
         .sessions
         .start_task(
+            ShellProgram::Bash(PathBuf::from("bash")),
+            "Bash",
             "sleep 0.2; echo 'port 4321'; exec sleep 30",
             None,
             None,
@@ -870,6 +929,8 @@ async fn a_readiness_wait_ends_with_the_task_when_the_line_never_comes() {
     let task = f
         .sessions
         .start_task(
+            ShellProgram::Bash(PathBuf::from("bash")),
+            "Bash",
             "echo nothing",
             None,
             None,

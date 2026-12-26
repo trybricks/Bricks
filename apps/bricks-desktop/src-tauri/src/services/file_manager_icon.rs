@@ -220,7 +220,7 @@ unsafe fn hicon_to_png_bytes(
         return None;
     }
 
-    let has_alpha = bgra.chunks_exact(4).any(|px| px[3] != 0);
+    let has_alpha = bgra.as_chunks::<4>().0.iter().any(|px| px[3] != 0);
     let mut mask_rgba = Vec::new();
     if !has_alpha && !info.hbmMask.is_null() {
         mask_rgba.resize(bgra.len(), 0u8);
@@ -245,8 +245,10 @@ unsafe fn hicon_to_png_bytes(
 
     let mut rgba = vec![0u8; bgra.len()];
     for (idx, (src, dst)) in bgra
-        .chunks_exact(4)
-        .zip(rgba.chunks_exact_mut(4))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(rgba.as_chunks_mut::<4>().0.iter_mut())
         .enumerate()
     {
         dst[0] = src[2];

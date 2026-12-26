@@ -1,6 +1,6 @@
 ---
 title: Background Tasks
-description: Background shell commands through Bash, parallel sub-agents, and sub-agent worktree isolation.
+description: Background shell commands through Bash and PowerShell, parallel sub-agents, and sub-agent worktree isolation.
 ---
 
 import { Callout } from 'fumadocs-ui/components/callout';
@@ -8,7 +8,7 @@ import { TypeTable } from 'fumadocs-ui/components/type-table';
 
 # Background Tasks
 
-Bricks keeps long work running without holding the conversation. Every `Bash` call runs in a fresh, isolated `bash --noprofile --norc` process and returns within `wait_ms` (at most 10 seconds). Long-running commands auto-background as `persistent: false` jobs, while servers and daemons start explicitly with `background: true` (`persistent: true`). The agent follows jobs through the non-blocking `Job` tool (`list`, `status`, `output`, `send_input`, `stop`). Delegated work runs in parallel sub-agents, and each one can work in its own git worktree.
+Bricks keeps long work running without holding the conversation. Every `Bash` or `PowerShell` call runs in a fresh, isolated process and returns within `wait_ms` (at most 10 seconds). Long-running commands auto-background as `persistent: false` jobs, while servers and daemons start explicitly with `background: true` (`persistent: true`). The agent follows jobs through the non-blocking `Job` tool (`list`, `status`, `output`, `send_input`, `stop`). Delegated work runs in parallel sub-agents, and each one can work in its own git worktree.
 
 ---
 
@@ -18,7 +18,7 @@ Bricks keeps long work running without holding the conversation. Every `Bash` ca
 
 Every job gets a `job_id` (`job_` and 12 hexadecimal characters), its pid, its state, its readiness, its working directory, and its `description`. `JobEvent` and metadata use `persistent` instead of `is_daemon`.
 
-* **Auto-backgrounded (`persistent: false`).** Any `Bash` call without `background: true` (or with `background: false`) that is still running after `wait_ms` moves to the background automatically. The run waits for it, never kills it on a timeout, and leaves it running if the run is cancelled (if it outlives a cancelled run, its result waits for the next message like a `background: true` job). Every `check_in_secs` (default 600 s in `[background]`), the agent receives a check-in with elapsed time, idle time, and tail lines. When it ends, the agent receives the full result (status, exit code, duration, stdout, stderr, notes, reduced with `max_output_chars` = 40000 and full log path when cut), so it does not need to call `Job`. The duration is the time the command ran, not the time until its result was delivered.
+* **Auto-backgrounded (`persistent: false`).** Any `Bash` or `PowerShell` call without `background: true` (or with `background: false`) that is still running after `wait_ms` moves to the background automatically. The run waits for it, never kills it on a timeout, and leaves it running if the run is cancelled (if it outlives a cancelled run, its result waits for the next message like a `background: true` job). Every `check_in_secs` (default 600 s in `[background]`), the agent receives a check-in with elapsed time, idle time, and tail lines. When it ends, the agent receives the full result (status, exit code, duration, stdout, stderr, notes, reduced with `max_output_chars` = 40000 and full log path when cut), so it does not need to call `Job`. The duration is the time the command ran, not the time until its result was delivered.
 * **Persistent (`persistent: true`).** Started with `background: true` only for servers or long-lived processes that must stay up. It starts immediately and returns its `job_id`, pid, state, readiness, and directory. The run does not wait for it, run cancellation does not stop it, and nothing is said while it runs. If it ends or crashes, the agent receives its result: at its next step while it works, or by being resumed once its turn is over. After a run that was cancelled or failed, nothing starts on its own: the result waits for the next message, and a crash is shown to the person. A job that was stopped has nothing to deliver.
 
 Job notices use the `description` of the command and show the log folder once instead of repeating two full paths.
@@ -47,7 +47,7 @@ Job notices use the `description` of the command and show the log folder once in
   }}
 />
 
-`timeout_secs` and `is_daemon` are removed from `Bash` and refused as unknown fields.
+`timeout_secs` and `is_daemon` are removed from `Bash` and `PowerShell` and refused as unknown fields.
 
 ### States and Readiness
 
@@ -57,7 +57,7 @@ Job notices use the `description` of the command and show the log folder once in
 
 ### Managing Jobs with `Job`
 
-The calling agent's jobs are managed with the non-blocking `Job` tool. Every action except `list` needs the `job_id` that `Bash` returned. There is no blocking `wait` action.
+The calling agent's jobs are managed with the non-blocking `Job` tool. Every action except `list` needs the `job_id` that `Bash` or `PowerShell` returned. There is no blocking `wait` action.
 
 | action | effect |
 |---|---|
@@ -99,7 +99,7 @@ Job { action: "stop", job_id: "job_..." }
 * **Without a job registry.** `bricks_tools::shell()` has no registry: `background: true` is refused before anything starts, while ordinary commands run synchronously with `[bash] default_timeout_secs` / `max_timeout_secs`. See [Built-in Tools](/docs/built-in-tools) for the sets.
 
 <Callout>
-Prefer `background: true` to `cmd &` for long-lived servers. For normal commands, let `Bash` auto-background after `wait_ms` and keep working or end the turn: the result arrives on its own, without `sleep` or `Job` polling.
+Prefer `background: true` to `cmd &` for long-lived servers. For normal commands, let `Bash` or `PowerShell` auto-background after `wait_ms` and keep working or end the turn: the result arrives on its own, without `sleep` or `Job` polling.
 </Callout>
 
 ---

@@ -113,11 +113,11 @@ Convenience functions that return pre-configured tool collections:
 
 | Function | Count | Tools Included |
 |----------|-------|----------------|
-| `bricks::tools::all()` | 11 (Unix) / 10 (Windows) | `coding()` plus `TodoWrite` |
-| `bricks::tools::coding()` | 10 (Unix) / 9 (Windows) | `filesystem()` + `shell_with_jobs` (on a fresh registry) + `web()` |
+| `bricks::tools::all()` | 11 | `coding()` plus `TodoWrite` |
+| `bricks::tools::coding()` | 10 | `filesystem()` + `shell_with_jobs` (on a fresh registry) + `web()` |
 | `bricks::tools::filesystem()` | 6 | `Read` (text, documents, images, videos), `Write`, `Edit`, `apply_patch`, `DocBuild`, `CodeStats` |
-| `bricks::tools::shell()` | 1 | `Bash` on Unix (no job registry: `background: true` is refused), `PowerShell` on Windows |
-| `bricks::tools::shell_with_jobs(registry)` | 2 (Unix) / 1 (Windows) | `Bash` and `Job` on `registry` on Unix, `PowerShell` on Windows |
+| `bricks::tools::shell()` | 1 | `Bash` on Unix, `PowerShell` on Windows (no job registry: `background: true` is refused) |
+| `bricks::tools::shell_with_jobs(registry)` | 2 | `Bash` (Unix) or `PowerShell` (Windows) and `Job` on `registry` |
 | `bricks::tools::web()` | 2 | WebFetch, WebSearch |
 | `bricks::tools::planning()` | 1 | TodoWrite |
 | `bricks::tools::none()` | 0 | Empty (for chat-only agents) |
@@ -145,7 +145,7 @@ The permission column gives the group of each call: Read, Write, Execute or Web.
 |------|-----------|-------------|
 | `BashTool` (`Bash`) | Read (a command that only reads) / Execute (any other command) | Run an isolated `bash --noprofile --norc` command with `wait_ms` auto-backgrounding (max 10 s) or `background: true` for long-lived processes. With `BashTool::default()` (no registry), `background: true` is refused before anything starts. |
 | `JobTool` (`Job`) | Read (`list`, `status`, `output`) / Execute (`send_input`, `stop`) | Non-blocking control of the calling agent's background jobs. |
-| `PowerShellTool` (`PowerShell`) | Read (a command that only reads) / Execute | Windows PowerShell execution, with one persistent interpreter per session and `timeout_secs`. |
+| `PowerShellTool` (`PowerShell`) | Read (a command that only reads) / Execute | Run an isolated `pwsh` (or Windows PowerShell 5.1 on Windows) command with `wait_ms` auto-backgrounding (max 10 s) or `background: true` for long-lived processes. With `PowerShellTool::default()` (no registry), `background: true` is refused before anything starts. |
 
 `BashTaskStatus`, `BashTaskOutput`, and `BashTaskStop` are removed. A call to one of them is an unknown tool.
 
@@ -437,13 +437,13 @@ let agent = Agent::builder()
 
 Sources: the store (`<bricks_home>/skills/<name>/`, where the person's installed skills live) and the built-in `create-skills`. No folder of the project or of the home directory is read: `~/.claude/skills`, `~/.agents/skills`, `<project>/.claude/skills` and `<project>/.agents/skills` are never read, copied or modified. An embedder adds its own folders explicitly, with `SkillRoot::explicit` in `SkillsSetup::extra_roots`; `bricks_skills::standard_roots` is an opt-in helper. A project folder reaches the model only when it is an explicit source and a trust decision was taken for the session. `.claude/commands/*.md` and `$ARGUMENTS` templates are not read. See `docs/skills.md` in the repository.
 
-## Isolated Bash and Persistent PowerShell
+## Isolated Bash and PowerShell
 
-Every `BashTool` call runs in a fresh, isolated `bash --noprofile --norc` process starting from the agent's working directory and Bricks' starting environment (login shell env, configured `PATH`, and `PYTHONUNBUFFERED=1` if unset). Nothing a command does to its shell (`cd`, `export`, functions, aliases, or options) persists to the next call; chain changes inside the same call (`cd sub && ...` or `.venv/bin/python`). Commands of one session run side by side without sharing state.
+Every `BashTool` (`bash --noprofile --norc`) and `PowerShellTool` (`pwsh` or `powershell` `-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File command.ps1`) call runs in a fresh, isolated process starting from the agent's working directory and Bricks' starting environment (login shell env on Unix, configured `PATH`, and `PYTHONUNBUFFERED=1` if unset). Nothing a command does to its shell (`cd`, `Set-Location`, `export`, `$env:`, functions, aliases, or options) persists to the next call; chain changes inside the same call (`cd sub && ...` or `Set-Location sub; ...`). Commands of one session run side by side without sharing state.
 
-`Bash` removes `timeout_secs` and `is_daemon` (refused as unknown fields). Calls return sooner if they finish, never block past `wait_ms` (1 to 10000 ms, default 10000), and move to the background automatically (`persistent: false`) when still running. Pass `background: true` only for long-lived servers or daemons (`persistent: true`). Stdin is empty unless `input` is given, and no command has a controlling terminal. Temporary script paths in stderr are replaced with `bash`, and pipelines whose last statement is a pipeline record per-stage exit codes in a note (excluding code 141 `SIGPIPE` and exit code 1 from `grep`/`rg`; pipelines followed by another command are not covered). Before exec on Unix, `mark_extra_fds_cloexec` marks every file descriptor above 2 as close-on-exec (allocation-free, async-signal-safe) for `Bash`, `PowerShell`, and MCP stdio servers.
+`Bash` and `PowerShell` remove `timeout_secs` and `is_daemon` (refused as unknown fields). Calls return sooner if they finish, never block past `wait_ms` (1 to 10000 ms, default 10000), and move to the background automatically (`persistent: false`) when still running. Pass `background: true` only for long-lived servers or daemons (`persistent: true`). Stdin is empty unless `input` is given, and no command has a controlling terminal. Temporary script paths in stderr are replaced with `bash` or `powershell`. For `Bash`, pipelines whose last statement is a pipeline record per-stage exit codes in a note (excluding code 141 `SIGPIPE` and exit code 1 from `grep`/`rg`; pipelines followed by another command are not covered). Before exec on Unix, `mark_extra_fds_cloexec` marks every file descriptor above 2 as close-on-exec (allocation-free, async-signal-safe) for `Bash`, `PowerShell`, and MCP stdio servers.
 
-`PowerShellTool` keeps one persistent interpreter per agent session with `timeout_secs`. See `docs/shell.md` §1.
+See `docs/shell.md` §1 and §4 for PowerShell UTF-8 BOM, encoding prelude, and exit-code/error epilogue details.
 
 ```rust
 // First call: cd /tmp
@@ -460,12 +460,12 @@ A job is a supervised command running in the background, either auto-backgrounde
 - Auto-backgrounded jobs (`persistent: false`) are awaited by the run, never killed by a timeout, cancelled when the run is cancelled, send periodic check-ins every `check_in_secs` (default 600 s), and deliver their full result on completion (reduced with `max_output_chars` = 40000 and full log path when cut).
 - Persistent jobs (`persistent: true`) start immediately with a fixed 10 second readiness wait when `ready_pattern` is given, survive run cancellation, are not awaited by the run, and deliver their result when they end or crash, resuming the agent if its turn is over.
 
-`JobSettings` (the `[background]` table) sets the limits, with these defaults: `max_jobs` 16, `check_in_secs` 600, `output_buffer_bytes` 1 MiB per stream, `max_line_bytes` 64 KiB, `raw_log_bytes` 50 MiB per log, `stop_grace_ms` 2000, `max_page_bytes` 64 KiB. `[bash]` keeps `default_timeout_secs` and `max_timeout_secs` for `PowerShell` and standalone SDK `Bash` without a job registry.
+`JobSettings` (the `[background]` table) sets the limits, with these defaults: `max_jobs` 16, `check_in_secs` 600, `output_buffer_bytes` 1 MiB per stream, `max_line_bytes` 64 KiB, `raw_log_bytes` 50 MiB per log, `stop_grace_ms` 2000, `max_page_bytes` 64 KiB. `[bash]` keeps `default_timeout_secs` and `max_timeout_secs` for standalone SDK `Bash` and `PowerShell` without a job registry.
 
 | Function | Tools |
 |---|---|
-| `shell()` | `BashTool::default()` on Unix (no registry: `background: true` is refused before anything starts), `PowerShellTool` on Windows |
-| `shell_with_jobs(registry)` | `BashTool` and `JobTool` on `registry` on Unix, `PowerShellTool` on Windows |
+| `shell()` | `BashTool::default()` on Unix, `PowerShellTool::default()` on Windows (no registry: `background: true` is refused before anything starts) |
+| `shell_with_jobs(registry)` | `BashTool` (Unix) or `PowerShellTool` (Windows) and `JobTool` on `registry` |
 | `coding()`, `all()` | `shell_with_jobs` on a fresh registry |
 | `on_job_registry(tools, &registry)` | Each tool whose `job_registry()` is set moves to `registry` (`on_job_registry()`) |
 

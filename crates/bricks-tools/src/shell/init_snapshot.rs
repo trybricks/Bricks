@@ -12,6 +12,7 @@ const CAPTURE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(10);
 #[cfg(unix)]
 const WAIT_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(5_500);
+#[cfg(any(unix, test))]
 const WAIT_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(10);
 
 /// Parse NUL-delimited (`\0`) `KEY=VALUE` environment entries, skipping empty,

@@ -11,7 +11,8 @@
 use bricks_tools::bash::BashTool;
 use bricks_tools::jobs::{JobOwner, JobRegistry, JobSettings, JobTool, JobsHandle};
 use bricks_tools::permissions::AllowAll;
-use bricks_tools::shell::bash::RunStatus;
+use bricks_tools::shell::background::ShellProgram;
+use bricks_tools::shell::exec::{Command, RunOutcome, RunStatus};
 use bricks_tools::shell::{self, ShellConfig, procs};
 use bricks_tools::tool_report::ToolStatus;
 use bricks_tools::{CostTracker, Extensions, Tool, ToolContext};
@@ -50,14 +51,22 @@ impl Fixture {
         self.dir.path()
     }
 
-    async fn spawn(&self, cmd: &str) -> shell::bash::Command {
+    async fn spawn(&self, cmd: &str) -> Command {
         self.sessions
-            .spawn_command(cmd, None, self.cwd(), &config(), Duration::from_secs(60))
+            .spawn_command(
+                ShellProgram::Bash(PathBuf::from("bash")),
+                "Bash",
+                cmd,
+                None,
+                self.cwd(),
+                &config(),
+                Duration::from_secs(60),
+            )
             .await
             .unwrap()
     }
 
-    async fn run(&self, cmd: &str) -> shell::bash::RunOutcome {
+    async fn run(&self, cmd: &str) -> RunOutcome {
         let mut c = self.spawn(cmd).await;
         c.finish().await
     }
@@ -69,7 +78,7 @@ impl Drop for Fixture {
     }
 }
 
-fn code(o: &shell::bash::RunOutcome) -> i32 {
+fn code(o: &RunOutcome) -> i32 {
     match o.status {
         RunStatus::Exited { code } => code,
         ref s => panic!("not exited: {s:?}"),
@@ -213,6 +222,8 @@ async fn a_shell_that_cannot_start_is_an_error_of_the_call() {
     let sessions = shell::session(&sid, &broken);
     let spawned = sessions
         .spawn_command(
+            ShellProgram::Bash(PathBuf::from("/nonexistent/bricks-test-bash")),
+            "Bash",
             "echo never",
             None,
             dir.path(),

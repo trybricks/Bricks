@@ -1,9 +1,7 @@
 //! Client for the official MCP Registry (`https://registry.modelcontextprotocol.io/v0/servers`).
 
 use crate::ExtensionError;
-use crate::model::{
-    AuthRequirement, EnvKeySpec, ExtensionKind, McpTransportSpec, SearchHit,
-};
+use crate::model::{AuthRequirement, EnvKeySpec, ExtensionKind, McpTransportSpec, SearchHit};
 use serde::Deserialize;
 use std::collections::HashSet;
 use std::time::Duration;
@@ -160,7 +158,11 @@ impl RegistryClient {
 
     /// Search the registry for MCP servers matching `query`.
     /// Malformed or duplicate entries are skipped cleanly.
-    pub async fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>, ExtensionError> {
+    pub async fn search(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<SearchHit>, ExtensionError> {
         if limit == 0 {
             return Ok(Vec::new());
         }
@@ -363,7 +365,11 @@ fn select_transport_with(
     // 1. Prefer Streamable HTTP remote.
     for remote in &server.remotes {
         if is_streamable_http(&remote.remote_type) {
-            let Some(raw_url) = remote.url.as_deref().map(str::trim).filter(|u| !u.is_empty())
+            let Some(raw_url) = remote
+                .url
+                .as_deref()
+                .map(str::trim)
+                .filter(|u| !u.is_empty())
             else {
                 continue;
             };

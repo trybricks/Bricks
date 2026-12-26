@@ -2,9 +2,9 @@
 //! fingerprint of a project's declaration, and the approvals keyed on the
 //! project folder. Files only, under a temporary Bricks home.
 
-use bricks_config::mcp::{
-    self, Decision, ServerEntry, decide, decision, read_project, read_user, select,
-};
+use bricks_config::mcp::{self, ServerEntry, decide, read_project, read_user, select};
+#[cfg(unix)]
+use bricks_config::mcp::{Decision, decision};
 use bricks_mcp::{McpLimits, McpServerConfig, ProtocolMode};
 use std::collections::HashMap;
 use std::path::Path;

@@ -2258,13 +2258,12 @@ impl Controller {
                 let this = self.clone();
                 let cp_for_run = self.checkpoints();
                 tokio::spawn(async move {
-                    if let Some((user_index, position, restore_files_from)) = revision {
-                        if !this
+                    if let Some((user_index, position, restore_files_from)) = revision
+                        && !this
                             .revise(&cmd, user_index, position, restore_files_from)
                             .await
-                        {
-                            return;
-                        }
+                    {
+                        return;
                     }
                     if let Some(cp) = cp_for_run
                         && let Err(e) = cp.record_message(&run_id)
@@ -3528,7 +3527,8 @@ impl Controller {
                 && jobs.0.awaits_delivery(&job_id)
                 && let Some(view) = jobs.0.view(&job_id, Some(&agent_id))
             {
-                let output = bricks_tools::bash::task_result_report(&view.task).render_output();
+                let output =
+                    bricks_tools::shell::runner::task_result_report(&view.task).render_output();
                 let crash = Event::BackgroundJobFailed {
                     job_id,
                     label: view.task.label(),

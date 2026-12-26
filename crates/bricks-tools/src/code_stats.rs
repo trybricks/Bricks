@@ -375,9 +375,9 @@ fn validate(input: Input, working_dir: &Path) -> std::result::Result<Params, Str
     };
     let bound = |name: &str, v: Option<i64>| match v {
         None => Ok(None),
-        Some(n) if n >= 0 => {
-            usize::try_from(n).map(Some).map_err(|_| format!("`{name}` is too large"))
-        }
+        Some(n) if n >= 0 => usize::try_from(n)
+            .map(Some)
+            .map_err(|_| format!("`{name}` is too large")),
         Some(n) => Err(format!("`{name}` must be 0 or more, got {n}")),
     };
     let min_lines = bound("min_lines", input.min_lines)?;
@@ -570,10 +570,7 @@ fn dir_key(entry_path: &Path, root: &Path, is_file: bool, depth: usize) -> Strin
 /// `.kodestatsignore`, or (outside Git-scoped modes) `.gitignore`, matching
 /// `kodestats` parent traversal rules.
 fn single_file_is_ignored(file: &Path, stop_dir: &Path, git_scoped: bool) -> bool {
-    let in_repo = file
-        .ancestors()
-        .skip(1)
-        .any(|d| d.join(".git").exists());
+    let in_repo = file.ancestors().skip(1).any(|d| d.join(".git").exists());
     let mut curr = file.parent();
     while let Some(dir) = curr {
         let mut builder = ignore::gitignore::GitignoreBuilder::new(dir);
@@ -590,9 +587,7 @@ fn single_file_is_ignored(file: &Path, stop_dir: &Path, git_scoped: bool) -> boo
                 any = true;
             }
         }
-        if any
-            && let Ok(gi) = builder.build()
-        {
+        if any && let Ok(gi) = builder.build() {
             match gi.matched_path_or_any_parents(file, false) {
                 ignore::Match::Ignore(_) => return true,
                 ignore::Match::Whitelist(_) => return false,
@@ -768,9 +763,7 @@ fn analyse(
     }
 
     let scan_result = if params.tracked_only || params.changed {
-        let changed = params
-            .changed
-            .then_some(params.git_ref.as_deref());
+        let changed = params.changed.then_some(params.git_ref.as_deref());
         languages.get_git_statistics(&targets, &excludes, &config, params.tracked_only, changed)
     } else {
         languages.get_statistics_checked(&targets, &excludes, &config)
@@ -806,7 +799,10 @@ fn analyse(
                 Detail::Summary | Detail::Languages => {}
                 Detail::Dirs => {
                     let key = dir_key(&report.name, root, params.is_file, params.dir_depth);
-                    dirs_map.entry(key).or_default().add(1, code, comments, blanks);
+                    dirs_map
+                        .entry(key)
+                        .or_default()
+                        .add(1, code, comments, blanks);
                 }
                 Detail::Files => {
                     let mut ft = Tally::default();

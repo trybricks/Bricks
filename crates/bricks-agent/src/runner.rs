@@ -1549,8 +1549,7 @@ async fn run_loop(
                 if early_ids.contains(tool_id) {
                     continue;
                 }
-                let (ev_name, ev_input) =
-                    dispatch::display_mcp_call(agent, tool_name, tool_input);
+                let (ev_name, ev_input) = dispatch::display_mcp_call(agent, tool_name, tool_input);
                 let _ = event_tx
                     .send(AgentEvent::ToolStart {
                         name: ev_name.clone(),
@@ -2262,7 +2261,10 @@ fn benchmark_check_tests(tool_calls: &[ToolCallRecord]) -> BenchmarkVerification
 
     // Check the most recent tool calls (last 30) for test execution
     for tc in tool_calls.iter().rev().take(30) {
-        if tc.name != "Bash" && tc.name != "bash" {
+        if !matches!(
+            tc.name.as_str(),
+            "Bash" | "bash" | "PowerShell" | "powershell"
+        ) {
             continue;
         }
 

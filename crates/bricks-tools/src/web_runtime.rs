@@ -86,8 +86,7 @@ impl bricks_web::extract::PdfExtractor for BricksDocsPdfExtractor {
         let mut notes = vec![out.summary.clone()];
         if out.truncated {
             notes.push(
-                "only the first portion of this PDF was extracted (page or character limit)"
-                    .into(),
+                "only the first portion of this PDF was extracted (page or character limit)".into(),
             );
         }
         let markdown = if title.is_empty() || out.content.trim_start().starts_with("# ") {
@@ -188,7 +187,11 @@ xref\n0 6\n\
 trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n405\n%%EOF\n";
         let ok = ext.extract_pdf(pdf_bytes).unwrap();
         assert!(ok.markdown.contains("Hello web PDF"), "{}", ok.markdown);
-        assert!(ok.notes.iter().any(|n| n.contains("1 page")), "{:?}", ok.notes);
+        assert!(
+            ok.notes.iter().any(|n| n.contains("1 page")),
+            "{:?}",
+            ok.notes
+        );
 
         let err = ext.extract_pdf(b"%PDF-1.4\nbroken xref").unwrap_err();
         assert!(err.to_lowercase().contains("pdf"), "{err}");

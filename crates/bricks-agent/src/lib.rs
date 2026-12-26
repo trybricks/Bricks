@@ -360,8 +360,8 @@ pub struct Agent {
     broadcast_tx: Option<broadcast::Sender<AgentEvent>>,
     reporters: Vec<Arc<dyn Reporter>>,
     event_filter: Option<EventFilter>,
-    /// Id of this agent's shell session (persistent bash/PowerShell and
-    /// background tasks): the session id when one is set, else one per agent.
+    /// Id of this agent's shell session (isolated commands and background
+    /// tasks): the session id when one is set, else one per agent.
     pub(crate) shell_session_id: String,
     /// The longest `Retry-After` waited for before a retry (`[agent]
     /// retry_after_max_wait_ms`): a longer one ends the retries.
@@ -1341,9 +1341,6 @@ impl Agent {
                                 .and_then(|c| bricks_tools::shell::tool_shell(c, &self.extensions))
                         })
                         .flatten();
-                    let shell_dir = has("PowerShell")
-                        .then(|| bricks_tools::shell::session_pwsh_cwd(&self.shell_session_id))
-                        .flatten();
                     let has_usable_bash = shell.as_ref().is_some_and(|(p, _)| p.is_some());
                     let bricks_python_available = (has_usable_bash || has("PowerShell"))
                         && shell_config
@@ -1361,7 +1358,6 @@ impl Agent {
                         &self.request_env,
                         &self.working_dir,
                         shell,
-                        shell_dir,
                         bricks_python_available,
                         model,
                     ));
@@ -1549,14 +1545,14 @@ async fn mcp_tools(
     manager: &Arc<bricks_mcp::McpManager>,
     trusted: &Option<std::collections::HashSet<String>>,
 ) -> Vec<Arc<dyn Tool>> {
-    let mut tools: Vec<Arc<dyn Tool>> = bricks_tools::mcp_tool::tools_of_with_trust(
-        manager,
-        |server| trusted.as_ref().is_none_or(|set| set.contains(server)),
-    )
-    .await
-    .into_iter()
-    .map(Arc::from)
-    .collect();
+    let mut tools: Vec<Arc<dyn Tool>> =
+        bricks_tools::mcp_tool::tools_of_with_trust(manager, |server| {
+            trusted.as_ref().is_none_or(|set| set.contains(server))
+        })
+        .await
+        .into_iter()
+        .map(Arc::from)
+        .collect();
     tools.sort_by(|a, b| a.name().cmp(b.name()));
     tools
 }

@@ -2008,7 +2008,21 @@ mod tests {
 
         // Launch a short ephemeral job owned by a1 and a2 and wait for exit.
         let tmp = tempfile::tempdir().unwrap();
-        let bash_bin = std::path::Path::new("/bin/bash");
+        let (program, tool_name) = if cfg!(unix) {
+            (
+                bricks_tools::shell::background::ShellProgram::Bash(std::path::PathBuf::from(
+                    "/bin/bash",
+                )),
+                "Bash",
+            )
+        } else {
+            (
+                bricks_tools::shell::background::ShellProgram::PowerShell(
+                    std::path::PathBuf::from("powershell"),
+                ),
+                "PowerShell",
+            )
+        };
         for agent_id in ["a1", "a2"] {
             let slot = jobs.reserve().unwrap();
             let task = bricks_tools::shell::background::Task::start(
@@ -2022,7 +2036,8 @@ mod tests {
                     stdin: None,
                     ready_pattern: None,
                     dir: tmp.path().join(agent_id),
-                    bash: bash_bin,
+                    program: program.clone(),
+                    tool_name,
                     limits: Default::default(),
                     pipeline_capture: false,
                     ordinary: None,

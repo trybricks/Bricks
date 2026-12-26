@@ -6,6 +6,7 @@
 //! the tool, in `src/file_edit.rs`, where the test-only hooks are visible.
 
 use bricks_tools::file_edit::FileEditTool;
+#[cfg(unix)]
 use bricks_tools::file_write::FileWriteTool;
 use bricks_tools::permissions::AllowAll;
 use bricks_tools::{CostTracker, Extensions, Tool, ToolContext};

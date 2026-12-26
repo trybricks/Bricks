@@ -11,16 +11,16 @@ import { Callout } from 'fumadocs-ui/components/callout';
 The built-in tools in `bricks::tools::all()` are in the categories below, and each is available through the composition functions in `bricks::tools`. `shell()` and `shell_with_jobs()` expose only the platform-native shell (`Bash` on Unix, `PowerShell` on Windows), `Skill` is added by an agent with a skills service, and `ReadSessionHistory` is mounted automatically by `Agent::builder().build()`. The sub-agent tools (`Agent`, `Managent`, `Messagent`) are not in those sets either: see [Sub-agent tools](#sub-agent-tools).
 
 ```text
-bricks::tools::all()                     // coding() + planning() (11 tools on Unix, 10 on Windows)
-bricks::tools::coding()                  // filesystem() + shell_with_jobs() + web() (10 on Unix, 9 on Windows)
+bricks::tools::all()                     // coding() + planning() (11 tools on Unix and Windows)
+bricks::tools::coding()                  // filesystem() + shell_with_jobs() + web() (10 tools on Unix and Windows)
 bricks::tools::filesystem()              // 6 tools
-bricks::tools::shell()                   // Bash on Unix (no job registry), PowerShell on Windows
-bricks::tools::shell_with_jobs(registry) // Bash and Job on Unix, PowerShell on Windows
+bricks::tools::shell()                   // Bash on Unix, PowerShell on Windows (no job registry)
+bricks::tools::shell_with_jobs(registry) // Bash and Job on Unix, PowerShell and Job on Windows
 bricks::tools::web()                     // 2 tools: WebFetch, WebSearch
 bricks::tools::planning()                // 1 tool: TodoWrite
 ```
 
-`all()` and `coding()` put `Bash` and `Job` on a registry of their own. An agent
+`all()` and `coding()` put the platform shell (`Bash` or `PowerShell`) and `Job` on a registry of their own. An agent
 built with a session's registry puts them on that registry; see
 [Background Tasks](/docs/background-tasks) and [bricks-tools](/docs/api-tools).
 
@@ -325,7 +325,7 @@ Calls return sooner if they finish, never block past `wait_ms` (default 10000 ms
   }}
 />
 
-`timeout_secs` and `is_daemon` are removed and refused as unknown fields. Unknown fields and out-of-range values are refused. `background: true` requires the session's job registry; without one (as with `bricks::tools::shell()`), it is refused before anything runs. `[bash] default_timeout_secs` and `max_timeout_secs` remain for `PowerShell` and standalone SDK `Bash` without a job registry. See [Background Tasks](/docs/background-tasks).
+`timeout_secs` and `is_daemon` are removed and refused as unknown fields. Unknown fields and out-of-range values are refused. `background: true` requires the session's job registry; without one (as with `bricks::tools::shell()`), it is refused before anything runs. `[bash] default_timeout_secs` and `max_timeout_secs` apply only to standalone SDK `Bash` or `PowerShell` without a job registry. See [Background Tasks](/docs/background-tasks).
 
 ### `bricks-python`
 
@@ -354,7 +354,7 @@ Non-blocking management of the calling agent's background jobs. Auto-backgrounde
     },
     job_id: {
       type: 'string',
-      description: 'Job id returned by Bash (required for status, output, send_input, and stop).',
+      description: 'Job id returned by Bash or PowerShell (required for status, output, send_input, and stop).',
     },
     stream: {
       type: '"stdout" | "stderr"',
@@ -386,9 +386,11 @@ Each job is visible only to the agent that started it. See [Background Tasks](/d
 
 ### PowerShell
 
-Execute a PowerShell command in the session's persistent `pwsh` (or Windows PowerShell) interpreter.
+Execute a PowerShell command in a fresh, isolated `pwsh` (or Windows PowerShell 5.1 on Windows) process via a temporary UTF-8 BOM `command.ps1` script (`-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File ...`) with a UTF-8 output encoding prelude and exit-code/error epilogue, starting from the agent's working directory and Bricks' starting environment. Nothing a command does to its shell (`Set-Location`, `$env:`, variables, functions, aliases) persists to the next call: chain changes inside the same call (`Set-Location sub; ...`). Commands of a session run side by side without sharing state.
 
-**Permission:** Read for a command that only reads, Execute for any other. An obvious accident is refused in every mode.
+Calls return sooner if they finish, never block past `wait_ms` (default 10000 ms), and automatically become `persistent: false` background jobs if still running. Use `background: true` only for long-lived servers or daemons (`persistent: true`, with interactive stdin open when `input` is omitted). `Job` (`list`, `status`, `output`, `send_input`, `stop`), automatic completion delivery, and periodic check-ins work on Windows as well as Unix.
+
+**Permission:** Read for a foreground command whose commands only read; Execute for any other command. An obvious accident is refused in every mode.
 
 <TypeTable
   type={{
@@ -397,13 +399,33 @@ Execute a PowerShell command in the session's persistent `pwsh` (or Windows Powe
       description: 'PowerShell command to execute.',
       required: true,
     },
-    timeout_secs: {
-      type: 'number',
-      description: 'Timeout in seconds (greater than 0, max 600).',
-      default: '120',
+    description: {
+      type: 'string',
+      description: 'Noun phrase of 2 to 5 words naming what the command does. Shown instead of the command in the conversation, job lists and notices. A call without it is refused.',
+      required: true,
+    },
+    input: {
+      type: 'string',
+      description: 'Optional text given to the command on stdin. Empty stdin by default (or kept open for Job send_input when background: true and input is omitted).',
+    },
+    wait_ms: {
+      type: 'integer',
+      description: 'Milliseconds to wait before returning (1 to 10000). Commands still running after wait_ms auto-background as persistent: false jobs.',
+      default: '10000',
+    },
+    background: {
+      type: 'boolean',
+      description: 'True only for long-lived servers or daemons that must stay up (starts immediately as persistent: true, never awaited by the run). False behaves like omitted background.',
+      default: 'false',
+    },
+    ready_pattern: {
+      type: 'string',
+      description: 'With background: true only: a regex on output lines meaning the process is ready (fixed 10 second readiness wait).',
     },
   }}
 />
+
+`timeout_secs` is removed and refused as an unknown field. Unknown fields and out-of-range values are refused. `background: true` requires the session's job registry; without one (as with `bricks::tools::shell()`), it is refused before anything runs. `[bash] default_timeout_secs` and `max_timeout_secs` apply only to standalone SDK `Bash` or `PowerShell` without a job registry. See [Background Tasks](/docs/background-tasks).
 
 ---
 
@@ -818,7 +840,7 @@ The group decides which rule a call follows in the Choose mode. The Ask mode run
 
 | Group | Tools |
 |-------|-------|
-| **Read** | Read, CodeStats, TodoWrite, ReadSessionHistory, Messagent, Skill (except `install`), Bash and PowerShell commands that only read, Job (`list`, `status`, `output`), Managent actions that only read |
+| **Read** | Read, CodeStats, TodoWrite, ReadSessionHistory, Messagent, Skill (except `install`), Bash and PowerShell commands that only read, Job (`list`, `status`, `output`, Unix and Windows), Managent actions that only read |
 | **Write** | Write, Edit, apply_patch, DocBuild |
-| **Execute** | Bash, PowerShell (when available), Job (`send_input`, `stop`), Agent, Managent actions that change something, Skill `install` |
+| **Execute** | Bash, PowerShell (when available), Job (`send_input`, `stop`, Unix and Windows), Agent, Managent actions that change something, Skill `install` |
 | **Web** | WebFetch, WebSearch (both only read) |

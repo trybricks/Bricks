@@ -1,15 +1,16 @@
 //! Commands as jobs: one registry per session over the shell's supervised
-//! tasks (`Bash` with `background: true`, or auto-backgrounded after
-//! `wait_ms`), with an owner, a quota, events, durable logs, and the
+//! tasks (`Bash` or `PowerShell` with `background: true`, or auto-backgrounded
+//! after `wait_ms`), with an owner, a quota, events, durable logs, and the
 //! non-blocking [`JobTool`] (`list`, `status`, `output`, `send_input`, `stop`).
 //!
-//! * Every job is a supervised background command, started by `Bash` and
-//!   inspected or controlled by the agent that started it via `Job`.
+//! * Every job is a supervised background command, started by `Bash` or
+//!   `PowerShell` and inspected or controlled by the agent that started it via
+//!   `Job`.
 //! * A job belongs to the agent that started it (recorded with its root run
 //!   and workspace); only that agent sees it through `Job` (an id guessed
 //!   from another agent or session gives nothing). Frontends see the
 //!   session's jobs.
-//! * Each job starts in a fresh, isolated bash process. Auto-backgrounded
+//! * Each job starts in a fresh, isolated shell process. Auto-backgrounded
 //!   jobs (`persistent: false`) are awaited/checked-in during the run; if the
 //!   run is cancelled, they keep running and their result is delivered like a
 //!   `background: true` job. Persistent jobs (`persistent: true`, started with
@@ -1041,9 +1042,9 @@ impl Tool for JobTool {
     }
 
     fn description(&self) -> &str {
-        "Inspect or control background jobs started by `Bash` (non-blocking). There is no \
-         `wait` action: a finished job's result reaches you automatically, so keep working or end \
-         your turn, and never wait with `sleep`. \
+        "Inspect or control background jobs started by `Bash` or `PowerShell` (non-blocking). \
+         There is no `wait` action: a finished job's result reaches you automatically, so keep \
+         working or end your turn, and never wait with `sleep`. \
          `list` (default when `job_id` is omitted): list your background jobs. \
          `status`: show one job's state, elapsed time, and log file paths (`Read` can inspect \
          the full log files). \
@@ -1086,7 +1087,7 @@ impl Tool for JobTool {
                 "job_id": {
                     "type": "string",
                     "minLength": 1,
-                    "description": "Job id returned by Bash (required for status, output, send_input, stop)"
+                    "description": "Job id returned by Bash or PowerShell (required for status, output, send_input, stop)"
                 },
                 "stream": {
                     "type": "string",
@@ -1189,7 +1190,7 @@ pub(crate) async fn job_action(
         let jobs = reg.views(Some(&viewer));
         if jobs.is_empty() {
             return ToolResult::success(
-                "You have no jobs. Start one with Bash `background: true` (or long commands auto-background after 10s).",
+                "You have no jobs. Start one with Bash or PowerShell `background: true` (or long commands auto-background after 10s).",
             );
         }
         let text = jobs
@@ -1306,8 +1307,12 @@ pub(crate) async fn job_action(
             ToolResult::from_report(report)
         }
         JobRequest::SendInput { input, .. } => {
-            if crate::tool_primitives::bash_safety::runs_shell(&job.task.command)
+            let is_pwsh_job = job.task.tool_name == "PowerShell"
+                && crate::powershell::runs_shell(&job.task.command);
+            let is_bash_shell = crate::tool_primitives::bash_safety::runs_shell(&job.task.command);
+            if (is_pwsh_job || is_bash_shell)
                 && let Some(reason) = crate::tool_primitives::bash_safety::is_catastrophic(&input)
+                    .or_else(|| crate::powershell::catastrophe_of(&input))
             {
                 return ToolResult::error(format!("Refused: {reason}"));
             }

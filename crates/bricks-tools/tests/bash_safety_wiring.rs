@@ -167,7 +167,7 @@ fn bash_catastrophe_guard_checks_stdin_when_command_runs_a_shell() {
 async fn powershell_says_what_reads_what_is_an_accident_and_what_runs_in_parallel() {
     let dir = tempfile::tempdir().unwrap();
     let ctx = make_ctx(dir.path(), format!("ps-wiring-{}", uuid::Uuid::new_v4()));
-    let tool = PowerShellTool;
+    let tool = PowerShellTool::default();
 
     for cmd in [
         "Get-ChildItem",
@@ -205,6 +205,45 @@ async fn powershell_says_what_reads_what_is_an_accident_and_what_runs_in_paralle
         assert!(!tool.is_concurrent_safe(&input));
         assert!(!tool.is_concurrent_safe_ctx(&input, &ctx));
     }
+
+    // Background runs are never read-only or concurrent safe.
+    let bg_read = json!({ "command": "Get-ChildItem", "background": true });
+    assert!(!tool.is_read_only(&bg_read, &ctx));
+    assert!(!tool.is_concurrent_safe(&bg_read));
+    assert!(!tool.is_concurrent_safe_ctx(&bg_read, &ctx));
+
+    // catastrophe_guard checks stdin when invoking nested PowerShell.
+    assert!(
+        tool.catastrophe_guard(&json!({
+            "command": "pwsh -NoProfile -Command -",
+            "input": "Remove-Item -Recurse -Force /\n"
+        }))
+        .is_some()
+    );
+    assert!(
+        tool.catastrophe_guard(&json!({
+            "command": "powershell",
+            "input": "Remove-Item -Recurse -Force /\n"
+        }))
+        .is_some()
+    );
+    for cmd in ["cat", "Get-Content"] {
+        assert!(
+            tool.catastrophe_guard(&json!({
+                "command": cmd,
+                "input": "Remove-Item -Recurse -Force /\n"
+            }))
+            .is_none(),
+            "{cmd} does not execute stdin as PowerShell"
+        );
+    }
+    assert!(
+        tool.catastrophe_guard(&json!({
+            "command": "pwsh",
+            "input": "Write-Output harmless\n"
+        }))
+        .is_none()
+    );
 
     assert!(!tool.is_read_only(&json!({}), &ctx));
     assert!(!tool.is_concurrent_safe(&json!({})));

@@ -119,7 +119,8 @@ fn build_server_config(
                     .map(|ev| ev.name.as_str())
                     .collect();
                 if secret_keys.len() == 1 {
-                    cfg.env.insert(secret_keys[0].to_string(), secret.to_string());
+                    cfg.env
+                        .insert(secret_keys[0].to_string(), secret.to_string());
                 }
             }
             cfg
@@ -158,22 +159,22 @@ pub async fn install_mcp(
     let config = build_server_config(resolved, server_name, api_key)?;
 
     on_event(InstallStage::Connecting);
-    let client = match McpClient::connect_with_options(config.clone(), default_path, auth_store).await
-    {
-        Ok(client) => client,
-        Err(McpError::AuthRequired { challenge, .. }) => {
-            return Err(ExtensionError::AuthRequired { challenge });
-        }
-        Err(McpError::AuthCancelled) => {
-            return Err(ExtensionError::Cancelled);
-        }
-        Err(err) => {
-            return Err(ExtensionError::Connect(redact_api_key(
-                err.to_string(),
-                api_key,
-            )));
-        }
-    };
+    let client =
+        match McpClient::connect_with_options(config.clone(), default_path, auth_store).await {
+            Ok(client) => client,
+            Err(McpError::AuthRequired { challenge, .. }) => {
+                return Err(ExtensionError::AuthRequired { challenge });
+            }
+            Err(McpError::AuthCancelled) => {
+                return Err(ExtensionError::Cancelled);
+            }
+            Err(err) => {
+                return Err(ExtensionError::Connect(redact_api_key(
+                    err.to_string(),
+                    api_key,
+                )));
+            }
+        };
 
     on_event(InstallStage::ListingTools);
     let tools = client.tools();
@@ -299,7 +300,11 @@ mod tests {
         .await
         .unwrap_err();
         assert!(matches!(err, ExtensionError::DigestMismatch { .. }));
-        assert!(bricks_config::mcp::read_user(home.path()).unwrap().is_empty());
+        assert!(
+            bricks_config::mcp::read_user(home.path())
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[tokio::test]
@@ -326,7 +331,11 @@ mod tests {
         .await
         .unwrap_err();
         assert!(matches!(err, ExtensionError::DigestMismatch { .. }));
-        assert!(bricks_config::mcp::read_user(home.path()).unwrap().is_empty());
+        assert!(
+            bricks_config::mcp::read_user(home.path())
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[tokio::test]
@@ -354,7 +363,11 @@ mod tests {
         .await
         .unwrap_err();
         assert!(matches!(err, ExtensionError::MissingApiKey { .. }));
-        assert!(bricks_config::mcp::read_user(home.path()).unwrap().is_empty());
+        assert!(
+            bricks_config::mcp::read_user(home.path())
+                .unwrap()
+                .is_empty()
+        );
 
         let redacted = redact_api_key("echoed secret-xyz-123".into(), Some("secret-xyz-123"));
         assert!(!redacted.contains("secret-xyz-123"));
@@ -395,8 +408,15 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert!(matches!(err, ExtensionError::AuthRequired { .. }), "{err:?}");
-        assert!(bricks_config::mcp::read_user(home.path()).unwrap().is_empty());
+        assert!(
+            matches!(err, ExtensionError::AuthRequired { .. }),
+            "{err:?}"
+        );
+        assert!(
+            bricks_config::mcp::read_user(home.path())
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]
