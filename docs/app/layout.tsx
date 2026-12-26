@@ -18,7 +18,7 @@ export const metadata: Metadata = {
     siteName: 'Bricks',
   },
   other: {
-    'github:repo': 'https://github.com/AshlarAI/Bricks',
+    'github:repo': 'https://github.com/trybricks/Bricks',
   },
 };
 

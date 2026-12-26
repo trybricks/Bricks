@@ -34,6 +34,16 @@ pub struct DocEntry {
     pub notes: Vec<String>,
 }
 
+/// End of the `strategy` of a text given by a search provider.
+pub(crate) const PROVIDER_CONTENT: &str = " (provider content)";
+
+impl DocEntry {
+    /// The text comes from a search provider: the page itself was not read.
+    pub fn is_provider_content(&self) -> bool {
+        self.strategy.ends_with(PROVIDER_CONTENT)
+    }
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Index {
     next: u64,

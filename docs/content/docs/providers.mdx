@@ -263,7 +263,7 @@ longer. A `Retry-After` longer than `[agent] retry_after_max_wait_ms` (default
 `60000`; `0` never waits for one) is not waited for: no retry is sent, and the
 run fails at once with a message that names that key.
 
-This budget belongs to the agent. It is not `[web.search] max_retry_wait_ms`,
+This budget belongs to the agent. It is not `[web.search] max_retry_wait_secs`,
 which bounds only the single rate-limit wait of a web-search provider.
 
 ## Prices and usage

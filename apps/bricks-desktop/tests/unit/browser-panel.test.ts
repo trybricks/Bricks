@@ -248,8 +248,8 @@ describe('TopBar redesigned right controls', () => {
 
 describe('resolveOmniboxInput', () => {
   it('navigates directly for explicit URLs, domains, and loopback hosts', () => {
-    expect(resolveOmniboxInput('https://github.com/AshlarAI/Bricks')).toBe(
-      'https://github.com/AshlarAI/Bricks',
+    expect(resolveOmniboxInput('https://github.com/trybricks/Bricks')).toBe(
+      'https://github.com/trybricks/Bricks',
     )
     expect(resolveOmniboxInput('example.com')).toBe('https://example.com')
     expect(resolveOmniboxInput('docs.rs/tokio?q=select')).toBe('https://docs.rs/tokio?q=select')

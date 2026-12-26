@@ -925,17 +925,17 @@ async fn research_fills_up_when_early_hits_fail_and_drops_binary_early() {
 }
 
 #[tokio::test]
-async fn tavily_raw_content_rescues_403_and_alternate_markdown_or_jsonld_rescues_js_shell() {
+async fn exa_text_rescues_403_and_alternate_markdown_or_jsonld_rescues_js_shell() {
     let server = TestServer::start(|req| async move {
         let base = format!("http://{}", req.header("host").unwrap_or_default());
         match req.path() {
-            "/tavily" => Reply::json(
+            "/exa" => Reply::json(
                 200,
                 &format!(
                     r##"{{"results":[
-                    {{"title":"WAF Protected","url":"{base}/waf.html","content":"short snippet","raw_content":"# WAF Article\n\nRecovered retry policy body from Tavily raw_content with detailed idempotency rules, exponential backoff intervals, jitter configuration, and upstream 503 handling.\n\nEnsure max_retries stays bounded across non-idempotent requests."}},
-                    {{"title":"Alt Markdown","url":"{base}/spa-alt.html","content":"alt md","raw_content":null}},
-                    {{"title":"JSON-LD SPA","url":"{base}/spa-jsonld.html","content":"jsonld","raw_content":null}}
+                    {{"title":"WAF Protected","url":"{base}/waf.html","text":"# WAF Article\n\nRecovered retry policy body from the text given by Exa with detailed idempotency rules, exponential backoff intervals, jitter configuration, and upstream 503 handling.\n\nEnsure max_retries stays bounded across non-idempotent requests. Every attempt is logged with its delay, its status and the idempotency key, so that a duplicate can be traced later. A request that already reached the server is never sent twice without that key."}},
+                    {{"title":"Alt Markdown","url":"{base}/spa-alt.html","text":"alt md"}},
+                    {{"title":"JSON-LD SPA","url":"{base}/spa-jsonld.html","text":"jsonld"}}
                 ]}}"##
                 ),
             ),
@@ -964,8 +964,8 @@ async fn tavily_raw_content_rescues_403_and_alternate_markdown_or_jsonld_rescues
     .await;
 
     let mut c = local_config();
-    c.search.provider = ProviderKind::Tavily;
-    endpoint(&server, ProviderKind::Tavily, "/tavily", &mut c);
+    c.search.provider = ProviderKind::Exa;
+    endpoint(&server, ProviderKind::Exa, "/exa", &mut c);
     let ctx = WebContext::new(c, None).unwrap();
 
     let r = ctx
@@ -979,10 +979,7 @@ async fn tavily_raw_content_rescues_403_and_alternate_markdown_or_jsonld_rescues
         .await;
 
     assert_eq!(r.pages.len(), 3);
-    let p0 = r.pages[0]
-        .outcome
-        .as_ref()
-        .expect("tavily raw_content rescue");
+    let p0 = r.pages[0].outcome.as_ref().expect("exa text rescue");
     assert!(p0.markdown.contains("WAF Article"));
     assert_eq!(p0.entry.final_url, server.url("/waf.html"));
 
@@ -996,6 +993,183 @@ async fn tavily_raw_content_rescues_403_and_alternate_markdown_or_jsonld_rescues
     let p2 = r.pages[2].outcome.as_ref().expect("json-ld rescue");
     assert!(p2.markdown.contains("exponential backoff"));
     assert!(p2.markdown.contains("Fallback summary"));
+}
+
+/// Three results: a readable page, a site that refuses downloads, a PDF.
+async fn tavily_site() -> TestServer {
+    TestServer::start(|req| async move {
+        let base = format!("http://{}", req.header("host").unwrap_or_default());
+        let text = "The whole text given by the provider for this page. ".repeat(8);
+        match req.path() {
+            "/tavily" => Reply::json(
+                200,
+                &serde_json::json!({"results": [
+                    {"title": "Open", "url": format!("{base}/docs/retry.html"), "score": 0.9,
+                     "content": "# Retry\n\nCall `set.join\\_next()` on a Vec<T>.\n\n    max_retries = 3 [...] Second chunk about delays.",
+                     "raw_content": text},
+                    {"title": "Refused", "url": format!("{base}/refused"), "score": 0.8,
+                     "content": "Jitter spreads the attempts.", "raw_content": text},
+                    {"title": "Spec", "url": format!("{base}/spec.pdf"), "score": 0.7,
+                     "content": "The PDF says 503.", "raw_content": text},
+                    {"title": "Gone", "url": format!("{base}/gone"), "score": 0.6,
+                     "content": "An old page.", "raw_content": text}
+                ]})
+                .to_string(),
+            ),
+            "/docs/retry.html" => Reply::html(fixture("pages/retry.html")),
+            "/refused" => Reply::text(403, "text/html", "Forbidden"),
+            "/spec.pdf" => Reply::text(200, "application/pdf", b"%PDF-1.7\n%binary".to_vec()),
+            _ => Reply::new(404),
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn tavily_excerpts_are_kept_whole_and_no_page_is_downloaded() {
+    let server = tavily_site().await;
+    let mut c = local_config();
+    c.search.provider = ProviderKind::Tavily;
+    endpoint(&server, ProviderKind::Tavily, "/tavily", &mut c);
+    let ctx = WebContext::new(c, None).unwrap();
+    let options = |read_pages| ResearchOptions {
+        results: 8,
+        read_pages,
+    };
+
+    let r = ctx.research("combien de tentatives", options(5)).await;
+    assert_eq!(server.total_requests(), 1, "only the search itself");
+    assert!(r.pages.is_empty() && r.selection.is_none());
+    assert_eq!(r.excerpts.len(), 4);
+    assert_eq!(r.excerpts[0].source_id, "S1");
+    assert_eq!(
+        r.excerpts[0].text,
+        "# Retry\nCall `set.join_next()` on a Vec<T>.\n    max_retries = 3\n[…]\nSecond chunk about delays."
+    );
+
+    // Results only: no excerpt, still no download.
+    let short = ctx.research("combien de tentatives", options(0)).await;
+    assert!(short.excerpts.is_empty() && short.pages.is_empty());
+    assert_eq!(short.search.hits.len(), 4);
+    assert_eq!(
+        server.total_requests(),
+        1,
+        "same query, answered by the cache"
+    );
+}
+
+#[tokio::test]
+async fn provider_text_never_hides_a_page_read_from_the_site() {
+    // The page answers 503 while `down` is not zero.
+    let down = Arc::new(AtomicUsize::new(1));
+    let d2 = down.clone();
+    let server = TestServer::start(move |req| {
+        let down = d2.clone();
+        async move {
+            let base = format!("http://{}", req.header("host").unwrap_or_default());
+            let text = "Text given by the provider. ".repeat(12);
+            match req.path() {
+                "/tavily" => Reply::json(
+                    200,
+                    &serde_json::json!({"results": [
+                        {"title": "P", "url": format!("{base}/p"), "content": "x", "raw_content": text},
+                        {"title": "R", "url": format!("{base}/app#/api"), "content": "x", "raw_content": text}
+                    ]})
+                    .to_string(),
+                ),
+                "/p" if down.load(Ordering::SeqCst) == 0 => {
+                    Reply::html(fixture("pages/retry.html"))
+                }
+                _ => Reply::new(503),
+            }
+        }
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = local_config();
+    c.search.provider = ProviderKind::Tavily;
+    endpoint(&server, ProviderKind::Tavily, "/tavily", &mut c);
+    let store = Arc::new(WebStore::open(dir.path().join("web"), 64 << 20));
+    let ctx = WebContext::new(c, Some(store.clone())).unwrap();
+    ctx.research(
+        "q",
+        ResearchOptions {
+            results: 5,
+            read_pages: 5,
+        },
+    )
+    .await;
+    let url = server.url("/p");
+
+    // Down: the provider's text stands in, stored once.
+    let first = ctx.read(&url, false).await.unwrap();
+    let second = ctx.read(&url, false).await.unwrap();
+    assert!(first.entry.is_provider_content());
+    assert_eq!(first.entry.id, second.entry.id);
+    assert_eq!(store.list().len(), 1);
+
+    // Back up: the site is asked again without `refresh`.
+    down.store(0, Ordering::SeqCst);
+    let real = ctx.read(&url, false).await.unwrap();
+    assert!(!real.entry.is_provider_content());
+
+    // A refresh that fails says so and keeps the page read from the site.
+    down.store(1, Ordering::SeqCst);
+    assert!(ctx.read(&url, true).await.is_err());
+    assert_eq!(ctx.read(&url, false).await.unwrap().entry.id, real.entry.id);
+
+    // Another route of the same address is another page.
+    assert!(ctx.read(&server.url("/app#/api"), false).await.is_ok());
+    assert!(
+        ctx.read(&server.url("/app#/install"), false).await.is_err(),
+        "the text of /api must not answer for /install"
+    );
+}
+
+#[tokio::test]
+async fn a_page_the_site_refuses_is_read_from_the_provider_text() {
+    let server = tavily_site().await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut c = local_config();
+    c.search.provider = ProviderKind::Tavily;
+    endpoint(&server, ProviderKind::Tavily, "/tavily", &mut c);
+    let store = Arc::new(WebStore::open(dir.path().join("web"), 64 << 20));
+    let ctx = WebContext::new(c, Some(store)).unwrap();
+
+    // Nothing to fall back on before the search.
+    assert!(matches!(
+        ctx.read(&server.url("/refused"), false).await,
+        Err(PageError::Fetch(FetchError::Http { status: 403 }))
+    ));
+    ctx.research(
+        "retry",
+        ResearchOptions {
+            results: 8,
+            read_pages: 5,
+        },
+    )
+    .await;
+
+    // A page that can be read is the real one, not the provider's text.
+    let open = ctx
+        .read(&server.url("/docs/retry.html"), false)
+        .await
+        .unwrap();
+    assert!(!open.entry.is_provider_content());
+    assert!(open.markdown.contains("max_retries"));
+
+    for path in ["/refused", "/spec.pdf"] {
+        let doc = ctx.read(&server.url(path), false).await.unwrap();
+        assert!(doc.entry.is_provider_content(), "{path}");
+        assert!(doc.markdown.contains("whole text given by the provider"));
+        assert!(doc.entry.notes[0].contains("after direct fetch failed"));
+    }
+
+    // A page that no longer exists is not brought back.
+    assert!(matches!(
+        ctx.read(&server.url("/gone"), false).await,
+        Err(PageError::Fetch(FetchError::Http { status: 404 }))
+    ));
 }
 
 #[tokio::test]
@@ -1185,4 +1359,68 @@ async fn search_retries_once_on_transient_network_drop() {
         Err(SearchError::Network(_))
     ));
     assert_eq!(out.hits[0].title, "Recovered Hit");
+}
+
+#[tokio::test]
+async fn pdf_extractor_reads_valid_pdf_reports_failures_and_never_truncates() {
+    struct FakePdf;
+    impl extract::PdfExtractor for FakePdf {
+        fn extract_pdf(&self, body: &[u8]) -> Result<extract::PdfText, String> {
+            if body.windows(5).any(|w| w == b"VALID") {
+                Ok(extract::PdfText {
+                    title: "Spec".into(),
+                    markdown: "# Spec\n\nPDF body content.".into(),
+                    notes: vec!["PDF: 1 page(s)".into()],
+                })
+            } else {
+                Err("invalid xref table".into())
+            }
+        }
+    }
+
+    let server = TestServer::start(|req| async move {
+        match req.path() {
+            "/ok.pdf" => Reply::text(200, "application/pdf", b"%PDF-1.4\nVALID\n%%EOF".to_vec()),
+            "/bad.pdf" => Reply::text(200, "application/pdf", b"%PDF-1.4\ncorrupt".to_vec()),
+            "/huge.pdf" => Reply::text(200, "application/pdf", vec![b'x'; 5_000]),
+            "/huge-nolength.pdf" => Reply::text(200, "application/pdf", vec![b'y'; 5_000])
+                .length(Length::None),
+            _ => Reply::new(404),
+        }
+    })
+    .await;
+
+    let mut c = local_config();
+    c.fetch.max_pdf_bytes = 2_000;
+    let ctx = WebContext::new(c, None)
+        .unwrap()
+        .with_pdf_extractor(Arc::new(FakePdf));
+
+    let ok = ctx.read(&server.url("/ok.pdf"), true).await.unwrap();
+    assert_eq!(ok.entry.strategy, "PDF text extraction");
+    assert!(ok.markdown.contains("PDF body content"));
+
+    let bad = ctx.read(&server.url("/bad.pdf"), true).await.unwrap_err();
+    assert!(
+        matches!(bad, PageError::Unreadable(Unreadable::PdfFailed { .. })),
+        "{bad:?}"
+    );
+
+    let huge = ctx.read(&server.url("/huge.pdf"), true).await.unwrap_err();
+    assert!(
+        matches!(huge, PageError::Unreadable(Unreadable::Binary { .. })),
+        "{huge:?}"
+    );
+
+    let huge_stream = ctx
+        .read(&server.url("/huge-nolength.pdf"), true)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            huge_stream,
+            PageError::Unreadable(Unreadable::Binary { .. })
+        ),
+        "{huge_stream:?}"
+    );
 }

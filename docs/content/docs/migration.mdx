@@ -183,7 +183,7 @@ through its exports.
 | `[agents] admission_timeout_ms` | `600000` | `60000` | A child that waits for a slot, or for a shared workspace's writer, gets `AgentAdmissionTimeout` after 60 s. Raise it to keep the old wait. |
 | `[agent] retry_after_max_wait_ms` | (none) | `60000` | A provider's `Retry-After` longer than this is not waited for: no retry is sent, and the run fails with a message that names the key. `0` never waits for one. Raise it to keep waiting. |
 
-`[web.search] max_retry_wait_ms` is unchanged. It bounds only the single
+`[web.search] max_retry_wait_secs` is a separate setting. It bounds only the single
 rate-limit wait of a web-search provider, not the runner's budget.
 
 The same release changes some waits without a setting:

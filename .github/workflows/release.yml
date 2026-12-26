@@ -511,7 +511,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo install --locked --git https://github.com/AshlarAI/CTauri.git --rev "${{ steps.ctauri.outputs.rev }}" --force tauri-cli
+          cargo install --locked --git https://github.com/trybricks/CTauri.git --rev "${{ steps.ctauri.outputs.rev }}" --force tauri-cli
           cargo tauri --version
 
       - name: Build Bricks Desktop (macOS ARM64)
@@ -727,7 +727,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo install --locked --git https://github.com/AshlarAI/CTauri.git --rev "${{ steps.ctauri.outputs.rev }}" --force tauri-cli
+          cargo install --locked --git https://github.com/trybricks/CTauri.git --rev "${{ steps.ctauri.outputs.rev }}" --force tauri-cli
           cargo tauri --version
 
       - name: Build Bricks Desktop (Windows x64)

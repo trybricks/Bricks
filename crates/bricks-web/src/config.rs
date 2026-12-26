@@ -160,6 +160,8 @@ pub struct FetchConfig {
     pub max_page_bytes: usize,
     /// Decoded bytes of all pages of one call.
     pub max_total_bytes: usize,
+    /// Maximum bytes downloaded for a PDF (rejected if larger, never truncated).
+    pub max_pdf_bytes: usize,
     pub max_redirects: usize,
     /// All downloads of one call.
     pub budget: Duration,
@@ -187,6 +189,8 @@ pub struct PassageConfig {
     /// Characters of passages in one result.
     pub budget_chars: usize,
     pub per_source: usize,
+    /// Characters of provider excerpts in one result (Tavily).
+    pub excerpt_budget_chars: usize,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -209,7 +213,7 @@ pub struct WebConfig {
 pub const DEFAULT_USER_AGENT: &str = concat!(
     "Bricks/",
     env!("CARGO_PKG_VERSION"),
-    " (bricks-web; +https://github.com/ainsiparlaitzarathoustra/bricks)"
+    " (bricks-web; +https://github.com/trybricks/Bricks)"
 );
 
 impl Default for WebConfig {
@@ -237,7 +241,7 @@ impl Default for WebConfig {
                 provider: ProviderKind::DuckDuckGo,
                 fallback: vec![ProviderKind::DdgLite],
                 max_attempts: 3,
-                timeout: Duration::from_secs(5),
+                timeout: Duration::from_secs(7),
                 budget: Duration::from_secs(12),
                 max_retry_wait: Duration::from_secs(2),
                 cache_ttl: Duration::from_secs(45),
@@ -249,8 +253,9 @@ impl Default for WebConfig {
                 concurrency: 5,
                 per_host: 2,
                 page_timeout: Duration::from_secs(4),
-                max_page_bytes: 1_500_000,
-                max_total_bytes: 8_000_000,
+                max_page_bytes: 4_000_000,
+                max_total_bytes: 16_000_000,
+                max_pdf_bytes: 16_000_000,
                 max_redirects: 5,
                 budget: Duration::from_secs(12),
                 allow_private: Vec::new(),
@@ -267,6 +272,7 @@ impl Default for WebConfig {
                 max_passages: 5,
                 budget_chars: 6000,
                 per_source: 2,
+                excerpt_budget_chars: 8000,
             },
             store: StoreConfig {
                 max_session_bytes: 64 * 1024 * 1024,
@@ -300,11 +306,11 @@ struct FileSearch {
     provider: Option<ProviderKind>,
     fallback: Option<Vec<ProviderKind>>,
     max_attempts: Option<usize>,
-    timeout_ms: Option<u64>,
-    budget_ms: Option<u64>,
-    max_retry_wait_ms: Option<u64>,
-    cache_ttl_ms: Option<u64>,
-    challenge_cooldown_ms: Option<u64>,
+    timeout_secs: Option<f64>,
+    budget_secs: Option<f64>,
+    max_retry_wait_secs: Option<f64>,
+    cache_ttl_secs: Option<f64>,
+    challenge_cooldown_secs: Option<f64>,
     duckduckgo: Option<FileProvider>,
     ddg_lite: Option<FileProvider>,
     searxng: Option<FileProvider>,
@@ -328,11 +334,12 @@ struct FileFetch {
     max_pages: Option<usize>,
     concurrency: Option<usize>,
     per_host: Option<usize>,
-    page_timeout_ms: Option<u64>,
+    page_timeout_secs: Option<f64>,
     max_page_bytes: Option<usize>,
     max_total_bytes: Option<usize>,
+    max_pdf_bytes: Option<usize>,
     max_redirects: Option<usize>,
-    budget_ms: Option<u64>,
+    budget_secs: Option<f64>,
     allow_private: Option<Vec<String>>,
     user_agent: Option<String>,
 }
@@ -353,6 +360,7 @@ struct FilePassages {
     max_passages: Option<usize>,
     budget_chars: Option<usize>,
     per_source: Option<usize>,
+    excerpt_budget_chars: Option<usize>,
 }
 
 #[derive(Deserialize, Default)]
@@ -403,11 +411,31 @@ impl WebConfig {
                 c.search.fallback = f;
             }
             set(&mut c.search.max_attempts, s.max_attempts);
-            set_ms(&mut c.search.timeout, s.timeout_ms);
-            set_ms(&mut c.search.budget, s.budget_ms);
-            set_ms(&mut c.search.max_retry_wait, s.max_retry_wait_ms);
-            set_ms(&mut c.search.cache_ttl, s.cache_ttl_ms);
-            set_ms(&mut c.search.challenge_cooldown, s.challenge_cooldown_ms);
+            set_secs(
+                "web.search.timeout_secs",
+                &mut c.search.timeout,
+                s.timeout_secs,
+            )?;
+            set_secs(
+                "web.search.budget_secs",
+                &mut c.search.budget,
+                s.budget_secs,
+            )?;
+            set_secs(
+                "web.search.max_retry_wait_secs",
+                &mut c.search.max_retry_wait,
+                s.max_retry_wait_secs,
+            )?;
+            set_secs(
+                "web.search.cache_ttl_secs",
+                &mut c.search.cache_ttl,
+                s.cache_ttl_secs,
+            )?;
+            set_secs(
+                "web.search.challenge_cooldown_secs",
+                &mut c.search.challenge_cooldown,
+                s.challenge_cooldown_secs,
+            )?;
             for (kind, fp) in [
                 (ProviderKind::DuckDuckGo, s.duckduckgo),
                 (ProviderKind::DdgLite, s.ddg_lite),
@@ -440,11 +468,16 @@ impl WebConfig {
             set(&mut c.fetch.max_pages, f.max_pages);
             set(&mut c.fetch.concurrency, f.concurrency);
             set(&mut c.fetch.per_host, f.per_host);
-            set_ms(&mut c.fetch.page_timeout, f.page_timeout_ms);
+            set_secs(
+                "web.fetch.page_timeout_secs",
+                &mut c.fetch.page_timeout,
+                f.page_timeout_secs,
+            )?;
             set(&mut c.fetch.max_page_bytes, f.max_page_bytes);
             set(&mut c.fetch.max_total_bytes, f.max_total_bytes);
+            set(&mut c.fetch.max_pdf_bytes, f.max_pdf_bytes);
             set(&mut c.fetch.max_redirects, f.max_redirects);
-            set_ms(&mut c.fetch.budget, f.budget_ms);
+            set_secs("web.fetch.budget_secs", &mut c.fetch.budget, f.budget_secs)?;
             if let Some(a) = f.allow_private {
                 c.fetch.allow_private = a;
             }
@@ -463,6 +496,7 @@ impl WebConfig {
             set(&mut c.passages.max_passages, p.max_passages);
             set(&mut c.passages.budget_chars, p.budget_chars);
             set(&mut c.passages.per_source, p.per_source);
+            set(&mut c.passages.excerpt_budget_chars, p.excerpt_budget_chars);
         }
         if let Some(s) = web.store {
             set(&mut c.store.max_session_bytes, s.max_session_bytes);
@@ -481,16 +515,16 @@ impl WebConfig {
     pub fn validate(&self) -> Result<(), String> {
         let s = &self.search;
         positive("web.search.max_attempts", s.max_attempts, 10)?;
-        duration("web.search.timeout_ms", s.timeout, 60_000)?;
-        duration("web.search.budget_ms", s.budget, 120_000)?;
+        duration("web.search.timeout_secs", s.timeout, 60)?;
+        duration("web.search.budget_secs", s.budget, 120)?;
         if s.max_retry_wait > s.budget {
-            return Err("web.search.max_retry_wait_ms must not exceed budget_ms".into());
+            return Err("web.search.max_retry_wait_secs must not exceed budget_secs".into());
         }
-        if s.cache_ttl.as_millis() > 600_000 {
-            return Err("web.search.cache_ttl_ms must be at most 600000 ms".into());
+        if s.cache_ttl > Duration::from_secs(600) {
+            return Err("web.search.cache_ttl_secs must be at most 600".into());
         }
-        if s.challenge_cooldown.as_millis() > 600_000 {
-            return Err("web.search.challenge_cooldown_ms must be at most 600000 ms".into());
+        if s.challenge_cooldown > Duration::from_secs(600) {
+            return Err("web.search.challenge_cooldown_secs must be at most 600".into());
         }
         for (i, k) in s.fallback.iter().enumerate() {
             if s.fallback[..i].contains(k) {
@@ -524,16 +558,17 @@ impl WebConfig {
         positive("web.fetch.max_pages", f.max_pages, 20)?;
         positive("web.fetch.concurrency", f.concurrency, 32)?;
         positive("web.fetch.per_host", f.per_host, f.concurrency)?;
-        duration("web.fetch.page_timeout_ms", f.page_timeout, 60_000)?;
+        duration("web.fetch.page_timeout_secs", f.page_timeout, 60)?;
         positive("web.fetch.max_page_bytes", f.max_page_bytes, 50_000_000)?;
         positive("web.fetch.max_total_bytes", f.max_total_bytes, 200_000_000)?;
+        positive("web.fetch.max_pdf_bytes", f.max_pdf_bytes, 100_000_000)?;
         if f.max_total_bytes < f.max_page_bytes {
             return Err("web.fetch.max_total_bytes must be at least max_page_bytes".into());
         }
         if f.max_redirects > 20 {
             return Err("web.fetch.max_redirects must be at most 20".into());
         }
-        duration("web.fetch.budget_ms", f.budget, 300_000)?;
+        duration("web.fetch.budget_secs", f.budget, 300)?;
         if f.user_agent.trim().is_empty() || f.user_agent.chars().any(|c| c.is_control()) {
             return Err("web.fetch.user_agent must be a non-empty printable string".into());
         }
@@ -551,6 +586,11 @@ impl WebConfig {
         if p.budget_chars < p.max_chars {
             return Err("web.passages.budget_chars must be at least max_chars".into());
         }
+        positive(
+            "web.passages.excerpt_budget_chars",
+            p.excerpt_budget_chars,
+            100_000,
+        )?;
         if self.store.max_session_bytes < f.max_page_bytes as u64 * 2 {
             return Err("web.store.max_session_bytes must hold at least two pages".into());
         }
@@ -605,10 +645,13 @@ fn set<T>(slot: &mut T, v: Option<T>) {
     }
 }
 
-fn set_ms(slot: &mut Duration, v: Option<u64>) {
-    if let Some(ms) = v {
-        *slot = Duration::from_millis(ms);
+/// Duration settings are written in seconds, decimals allowed (`0.5`).
+fn set_secs(name: &str, slot: &mut Duration, v: Option<f64>) -> Result<(), String> {
+    if let Some(secs) = v {
+        *slot = Duration::try_from_secs_f64(secs)
+            .map_err(|_| format!("{name} must be a positive number of seconds (got {secs})"))?;
     }
+    Ok(())
 }
 
 fn positive(name: &str, v: usize, max: usize) -> Result<(), String> {
@@ -618,11 +661,11 @@ fn positive(name: &str, v: usize, max: usize) -> Result<(), String> {
     Ok(())
 }
 
-fn duration(name: &str, d: Duration, max_ms: u128) -> Result<(), String> {
-    let ms = d.as_millis();
-    if ms < 100 || ms > max_ms {
+fn duration(name: &str, d: Duration, max_secs: u64) -> Result<(), String> {
+    if d < Duration::from_millis(100) || d > Duration::from_secs(max_secs) {
         return Err(format!(
-            "{name} must be between 100 and {max_ms} ms (got {ms})"
+            "{name} must be between 0.1 and {max_secs} seconds (got {})",
+            d.as_secs_f64()
         ));
     }
     Ok(())
@@ -672,8 +715,10 @@ mod tests {
         let f = &l.config.fetch;
         assert_eq!(
             (f.max_pages, f.concurrency, f.per_host, f.max_page_bytes),
-            (5, 5, 2, 1_500_000)
+            (5, 5, 2, 4_000_000)
         );
+        assert_eq!(f.max_total_bytes, 16_000_000);
+        assert_eq!(f.max_pdf_bytes, 16_000_000);
         assert_eq!(f.page_timeout, Duration::from_secs(4));
     }
 
@@ -738,6 +783,37 @@ mod tests {
             ),
             (r#"{"web":{"search":{"fallback":["exa","exa"]}}}"#, "twice"),
             (r#"{"web":{"fetch":{"bogus":1}}}"#, "unknown field"),
+        ] {
+            let e = WebConfig::from_config_json_with_env(json, env_none).unwrap_err();
+            assert!(e.contains(needle), "{json}: {e}");
+        }
+    }
+
+    #[test]
+    fn durations_are_seconds_with_decimals() {
+        let c = WebConfig::from_config_json_with_env(
+            r#"{"web":{"search":{"timeout_secs":7.5,"cache_ttl_secs":0},"fetch":{"page_timeout_secs":0.5}}}"#,
+            env_none,
+        )
+        .unwrap()
+        .config;
+        assert_eq!(c.search.timeout, Duration::from_millis(7_500));
+        assert_eq!(c.search.cache_ttl, Duration::ZERO);
+        assert_eq!(c.fetch.page_timeout, Duration::from_millis(500));
+        assert_eq!(WebConfig::default().search.timeout, Duration::from_secs(7));
+        for (json, needle) in [
+            (
+                r#"{"web":{"search":{"timeout_ms":5000}}}"#,
+                "unknown field `timeout_ms`",
+            ),
+            (
+                r#"{"web":{"search":{"timeout_secs":5000}}}"#,
+                "between 0.1 and 60 seconds",
+            ),
+            (
+                r#"{"web":{"search":{"cache_ttl_secs":-1}}}"#,
+                "positive number of seconds",
+            ),
         ] {
             let e = WebConfig::from_config_json_with_env(json, env_none).unwrap_err();
             assert!(e.contains(needle), "{json}: {e}");
