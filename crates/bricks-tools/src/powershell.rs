@@ -1620,7 +1620,8 @@ mod tests {
         for yes in [
             "pwsh",
             "pwsh.exe -NoProfile",
-            "C:\\Program Files\\PowerShell\\7\\pwsh.exe",
+            "C:\\PowerShell\\7\\pwsh.exe",
+            "& 'C:\\Program Files\\PowerShell\\7\\pwsh.exe'",
             "powershell",
             "powershell.exe",
             "bash",

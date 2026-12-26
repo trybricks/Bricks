@@ -116,11 +116,35 @@ impl World {
     }
 
     fn config(&self, script: &Arc<Script>, agents: bool) -> EngineConfig {
-        let catalog = Arc::new(Follow {
-            inner: ScriptedCatalog::new(&["a", "b"], script.clone()),
-            waited: Arc::default(),
-            enabled: Arc::new(AtomicBool::new(true)),
-        });
+        self.config_with_child(script, None, agents)
+    }
+
+    fn config_split(
+        &self,
+        parent_script: &Arc<Script>,
+        child_script: &Arc<Script>,
+        agents: bool,
+    ) -> EngineConfig {
+        self.config_with_child(parent_script, Some(Arc::clone(child_script)), agents)
+    }
+
+    fn config_with_child(
+        &self,
+        script: &Arc<Script>,
+        child_script: Option<Arc<Script>>,
+        agents: bool,
+    ) -> EngineConfig {
+        let catalog: Arc<dyn ModelCatalog> = match child_script {
+            Some(child_script) => Arc::new(SplitCatalog {
+                parent: ScriptedCatalog::new(&["a", "b"], script.clone()),
+                child: child_script,
+            }),
+            None => Arc::new(Follow {
+                inner: ScriptedCatalog::new(&["a", "b"], script.clone()),
+                waited: Arc::default(),
+                enabled: Arc::new(AtomicBool::new(true)),
+            }),
+        };
         let mut cfg = EngineConfig::new(
             self.wd.clone(),
             catalog,
@@ -135,6 +159,59 @@ impl World {
             &common::allow_tools(&["Agent"]),
         ));
         cfg
+    }
+}
+
+/// Routes parent and sub-agent requests to separate scripts so concurrent turns
+/// never race on a shared FIFO queue.
+struct SplitCatalog {
+    parent: Arc<ScriptedCatalog>,
+    child: Arc<Script>,
+}
+
+impl ModelCatalog for SplitCatalog {
+    fn models(&self) -> Vec<ModelChoice> {
+        self.parent.models()
+    }
+    fn build(&self, selection: &str, reasoning: Option<&str>) -> Result<Box<dyn Provider>, String> {
+        let parent = self.parent.build(selection, reasoning)?;
+        struct SplitProvider {
+            selection: String,
+            parent: Box<dyn Provider>,
+            child: Arc<Script>,
+        }
+        #[async_trait::async_trait]
+        impl Provider for SplitProvider {
+            fn name(&self) -> &str {
+                self.parent.name()
+            }
+            fn context_window(&self, model: &str) -> u64 {
+                self.parent.context_window(model)
+            }
+            fn model_info(&self) -> Option<bricks_provider::ModelInfo> {
+                self.parent.model_info()
+            }
+            async fn complete(
+                &self,
+                req: CompletionRequest,
+            ) -> bricks_types::Result<bricks_provider::CompletionStream> {
+                if is_child(&req) {
+                    bricks_agent::control::scripted::ScriptedProvider::new(
+                        &self.selection,
+                        Arc::clone(&self.child),
+                    )
+                    .complete(req)
+                    .await
+                } else {
+                    self.parent.complete(req).await
+                }
+            }
+        }
+        Ok(Box::new(SplitProvider {
+            selection: selection.to_string(),
+            parent,
+            child: Arc::clone(&self.child),
+        }))
     }
 }
 
@@ -806,24 +883,29 @@ async fn a_child_without_todowrite_gets_no_plan_tool_and_no_plan_block() {
     // The default tools (`bricks_tools::coding`) carry no TodoWrite: the
     // session's plan is the session agent's own, never handed to a child.
     let w = World::new(true);
-    let script = Script::new(vec![
+    let parent_script = Script::new(vec![
         plan_call("t1"),
         agent_call("t2"),
-        Reply::text("child result"),
+        Reply::text("waiting"),
         Reply::text("done"),
     ]);
-    let (ctl, mut events) = open(w.config(&script, true), SessionChoice::New).await;
+    let child_script = Script::new(vec![Reply::text("child result")]);
+    let (ctl, mut events) = open(
+        w.config_split(&parent_script, &child_script, true),
+        SessionChoice::New,
+    )
+    .await;
     let evs = submit(&ctl, &mut events, "Délègue.").await;
+    tokio::time::timeout(Duration::from_secs(10), child_script.wait_requests(1))
+        .await
+        .expect("child ran");
     assert_eq!(plan_events(&evs).len(), 1);
 
-    let reqs = script.requests();
-    let children: Vec<&CompletionRequest> = reqs
-        .iter()
-        .map(|(_, r)| r)
-        .filter(|r| is_child(r))
-        .collect();
+    let child_reqs = child_script.requests();
+    let children: Vec<&CompletionRequest> = child_reqs.iter().map(|(_, r)| r).collect();
     assert!(!children.is_empty(), "a child ran");
-    let parent = reqs.iter().map(|(_, r)| r).find(|r| !is_child(r)).unwrap();
+    let parent_reqs = parent_script.requests();
+    let parent = parent_reqs.iter().map(|(_, r)| r).next().unwrap();
     assert!(
         parent.tools.iter().any(|t| t.name == "Messagent"),
         "the session agent writes to its team"
@@ -865,23 +947,30 @@ async fn a_child_with_todowrite_keeps_its_own_plan() {
         "TodoWrite",
         json!({"todos": [{"content": "Étape enfant", "status": "in_progress"}]}),
     );
-    let script = Script::new(vec![
+    let parent_script = Script::new(vec![
         parent_step,
         agent_call("t2"),
-        child_step,
-        Reply::text("child done"),
+        Reply::text("waiting"),
         Reply::text("done"),
     ]);
+    let child_script = Script::new(vec![child_step, Reply::text("child done")]);
     // The factory of the sub-agents carries TodoWrite too: the child builds
     // its own plan, never the parent's.
-    let mut cfg = w.config(&script, true);
+    let mut cfg = w.config_split(&parent_script, &child_script, true);
     cfg.tools = Arc::new(|| {
         let mut tools = bricks_tools::coding();
         tools.push(Box::new(bricks_tools::todo_write::TodoWriteTool));
         tools
     });
     let (ctl, mut events) = open(cfg, SessionChoice::New).await;
-    let evs = submit(&ctl, &mut events, "Délègue.").await;
+    let mut evs = submit(&ctl, &mut events, "Délègue.").await;
+    tokio::time::timeout(Duration::from_secs(10), child_script.wait_requests(2))
+        .await
+        .expect("the child asked twice");
+    // Drain any follow-up events (e.g. automatic wake-up after child finished).
+    while let Some(e) = events.try_next() {
+        evs.push(e);
+    }
 
     // The parent's stream: its own update only.
     let updates = plan_events(&evs);
@@ -894,12 +983,8 @@ async fn a_child_with_todowrite_keeps_its_own_plan() {
     assert_eq!(steps(plan_of(updates[0]))[0].0, "Étape du parent");
     assert_eq!(steps(&ctl.snapshot().plan)[0].0, "Étape du parent");
 
-    let reqs = script.requests();
-    let children: Vec<&CompletionRequest> = reqs
-        .iter()
-        .map(|(_, r)| r)
-        .filter(|r| is_child(r))
-        .collect();
+    let child_reqs = child_script.requests();
+    let children: Vec<&CompletionRequest> = child_reqs.iter().map(|(_, r)| r).collect();
     assert!(children.len() >= 2, "the child asked twice");
     // Before its own update, the child sees no parent's step.
     assert!(!system(children[0]).contains("Étape du parent"));
@@ -911,7 +996,12 @@ async fn a_child_with_todowrite_keeps_its_own_plan() {
     assert!(!messages_json(after).contains("Étape du parent"));
 
     // The parent's last request: its own step, never the child's.
-    let last_parent = reqs.iter().map(|(_, r)| r).rfind(|r| is_parent(r)).unwrap();
+    let parent_reqs = parent_script.requests();
+    let last_parent = parent_reqs
+        .iter()
+        .map(|(_, r)| r)
+        .rfind(|r| is_parent(r))
+        .unwrap();
     assert!(!system(last_parent).contains("<plan"));
     assert!(messages_json(last_parent).contains("Étape du parent"));
     assert!(!messages_json(last_parent).contains("Étape enfant"));

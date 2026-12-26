@@ -507,11 +507,12 @@ jobs:
           key: cargo-tauri-macos-arm64-${{ steps.ctauri.outputs.rev }}
 
       - name: Install CTauri CLI
-        if: steps.cache-tauri-cli.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
-          cargo install --locked --git https://github.com/trybricks/CTauri.git --rev "${{ steps.ctauri.outputs.rev }}" --force tauri-cli
+          if ! cargo tauri --version >/dev/null 2>&1; then
+            cargo install --locked --git https://github.com/trybricks/CTauri.git --rev "${{ steps.ctauri.outputs.rev }}" --force tauri-cli
+          fi
           cargo tauri --version
 
       - name: Build Bricks Desktop (macOS ARM64)
@@ -723,11 +724,12 @@ jobs:
           key: cargo-tauri-windows-x64-${{ steps.ctauri.outputs.rev }}
 
       - name: Install CTauri CLI
-        if: steps.cache-tauri-cli.outputs.cache-hit != 'true'
         shell: bash
         run: |
           set -euo pipefail
-          cargo install --locked --git https://github.com/trybricks/CTauri.git --rev "${{ steps.ctauri.outputs.rev }}" --force tauri-cli
+          if ! cargo tauri --version >/dev/null 2>&1; then
+            cargo install --locked --git https://github.com/trybricks/CTauri.git --rev "${{ steps.ctauri.outputs.rev }}" --force tauri-cli
+          fi
           cargo tauri --version
 
       - name: Build Bricks Desktop (Windows x64)

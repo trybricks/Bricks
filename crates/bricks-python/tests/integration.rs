@@ -40,8 +40,8 @@ impl Harness {
         fs::create_dir_all(&home).unwrap();
 
         let launcher = launcher_dir.join("bricks-python");
-        let built_bin = env!("CARGO_BIN_EXE_bricks-python");
-        fs::copy(built_bin, &launcher).unwrap();
+        let built_bin = bricks_python_bin();
+        fs::copy(&built_bin, &launcher).unwrap();
         make_executable(&launcher);
 
         let fake_uv = uv_dir.join("uv");
@@ -67,6 +67,13 @@ impl Harness {
             .env("FAKE_UV_STATE", &self.state_dir);
         c
     }
+}
+
+fn bricks_python_bin() -> PathBuf {
+    std::env::var_os("NEXTEST_BIN_EXE_bricks-python")
+        .or_else(|| std::env::var_os("CARGO_BIN_EXE_bricks-python"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_bricks-python")))
 }
 
 fn make_executable(path: &Path) {
@@ -567,7 +574,7 @@ fn missing_paired_uv_fails_even_when_fake_uv_exists_on_path() {
     fs::create_dir_all(&decoy_path_dir).unwrap();
 
     let launcher = launcher_dir.join("bricks-python");
-    fs::copy(env!("CARGO_BIN_EXE_bricks-python"), &launcher).unwrap();
+    fs::copy(bricks_python_bin(), &launcher).unwrap();
     make_executable(&launcher);
 
     let decoy_uv = decoy_path_dir.join("uv");

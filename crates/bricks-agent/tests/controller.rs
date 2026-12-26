@@ -33,8 +33,11 @@ async fn open_with(
     let mut cfg = EngineConfig::new(dir.path(), catalog, bricks, dir.path().join(".sessions"));
     cfg.interactive = interactive;
     cfg.queue_capacity = capacity;
-    // No policy: the session starts unchosen (reads run, the rest is asked).
-    cfg.permissions = policy.map(|p| common::default_store(dir.path(), &p));
+    // No explicit policy in test: start unchosen (reads run, mutative actions ask).
+    cfg.permissions = Some(common::default_store(
+        dir.path(),
+        &policy.unwrap_or_else(SessionPolicy::unchosen),
+    ));
     let (ctl, events) = Controller::open(
         cfg,
         OpenOptions {
@@ -1001,12 +1004,18 @@ async fn background_job_completes_within_single_run_without_user_message_bubble(
 #[cfg(unix)]
 #[tokio::test]
 async fn cancelling_a_run_interrupts_wait_and_leaves_promoted_job_running() {
+    let gate_dir = tempfile::tempdir().unwrap();
+    let gate_file = gate_dir.path().join("release");
+    let gate_cmd = format!(
+        "while [ ! -f '{}' ]; do sleep 0.05; done; echo AFTER_CANCEL",
+        gate_file.display()
+    );
     let mut env = open_with(
         vec![
             Reply::tool(
                 "b1",
                 "Bash",
-                json!({ "description": "Test command", "command": "sleep 0.6 && echo AFTER_CANCEL", "wait_ms": 20 }),
+                json!({ "description": "Test command", "command": gate_cmd, "wait_ms": 20 }),
             ),
             Reply::text("Waiting on background job."),
             Reply::text("Saw promoted result after next message."),
@@ -1039,6 +1048,7 @@ async fn cancelling_a_run_interrupts_wait_and_leaves_promoted_job_running() {
         bricks_tools::shell::procs::is_running(pid),
         "auto-backgrounded job must keep running after Stop"
     );
+    std::fs::write(&gate_file, b"go").unwrap();
 
     let finished = match evs
         .iter()
@@ -1091,12 +1101,18 @@ async fn cancelling_a_run_interrupts_wait_and_leaves_promoted_job_running() {
 #[cfg(unix)]
 #[tokio::test]
 async fn cancelling_a_run_leaves_persistent_job_running_until_it_finishes() {
+    let gate_dir = tempfile::tempdir().unwrap();
+    let gate_file = gate_dir.path().join("release");
+    let gate_cmd = format!(
+        "while [ ! -f '{}' ]; do sleep 0.05; done; echo BG_AFTER_CANCEL",
+        gate_file.display()
+    );
     let mut env = open_with(
         vec![
             Reply::tool(
                 "p1",
                 "Bash",
-                json!({ "description": "Test command", "command": "sleep 0.6 && echo BG_AFTER_CANCEL", "background": true }),
+                json!({ "description": "Test command", "command": gate_cmd, "background": true }),
             ),
             Reply::tool(
                 "p2",
@@ -1132,6 +1148,7 @@ async fn cancelling_a_run_leaves_persistent_job_running_until_it_finishes() {
         bricks_tools::shell::procs::is_running(pid),
         "persistent job must keep running after Stop"
     );
+    std::fs::write(&gate_file, b"go").unwrap();
 
     let finished = tokio::time::timeout(
         Duration::from_secs(10),

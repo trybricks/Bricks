@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Commit 308 (2026/12/26)
+
+- Fix `powershell::tests::runs_shell_detects_nested_and_direct_shells` in `crates/bricks-tools/src/powershell.rs` by quoting the Windows path with spaces (`& 'C:\Program Files\PowerShell\7\pwsh.exe'`) alongside an unquoted backslash path (`C:\PowerShell\7\pwsh.exe`).
+- Update `crates/bricks-agent/tests/{controller,projects,agents_runtime}.rs` to provide explicit unchosen `Ask` policies where tests assert approval prompts or `ApprovalRequired` outcomes after Commit 299 changed the default session policy to `Run`.
+- Add synthetic Bearer test strings in `crates/bricks-mcp/src/auth.rs` and `crates/bricks-python/src/env.rs` to `scripts/secret-allowlist.txt`, and guard `Install CTauri CLI` in `.github/workflows/release.yml` on `cargo tauri --version` instead of skipping solely on cache hits.
+- Resolve `bricks-python` at runtime via `NEXTEST_BIN_EXE_bricks-python` / `CARGO_BIN_EXE_bricks-python` in `crates/bricks-python/tests/integration.rs` so relocated `cargo nextest` archives find the launcher binary across CI shards.
+- Split parent and child scripted replies in `crates/bricks-agent/tests/plan_contract.rs` to eliminate the concurrent FIFO race in sub-agent plan tests, and replace fragile `sleep 0.6` timings with deterministic gate files in `crates/bricks-agent/tests/controller.rs` cancel-with-job tests.
+- Verified with `cargo fmt --all -- --check`, `cargo clippy` on affected crates/targets, `cargo nextest` (including relocated archive replay for `bricks-python` and `bricks-agent` `plan_contract`/`controller`/`projects`), `python scripts/check_secrets.py --tracked`, and `release.yml` YAML validation.
+
 ### Commit 307 (2026/12/26)
 
 - Move VirusTotal scanning in `.github/workflows/release.yml` to run post-publish (`scan_virustotal`) across nightly, on-demand, and official releases so releases publish as soon as ClamAV and tests pass, then update release notes in place via `gh release edit`.
