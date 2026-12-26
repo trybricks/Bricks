@@ -194,7 +194,7 @@ Create or edit office and PDF documents in pure Rust via `bricks-docs` with zero
 
 ### CodeStats
 
-Count the code, comment and blank lines of a file or a directory tree, in total, per language, per directory, or per file (`kodestats 0.3.1`, in process, no external program). The walk follows `.gitignore`, `.ignore`, `.kodestatsignore` and `.tokeignore`, nested (also under `tracked_only`, `changed`, and `git_ref`), counts hidden files, and leaves out paths marked `linguist-generated`, `linguist-vendored`, or `linguist-documentation` in `.gitattributes`. Directory links are not followed.
+Count the code, comment and blank lines of a file or a directory tree, in total, per language, per directory, or per file (`kodestats 0.4.0`, in process, no external program). The walk follows `.gitignore`, `.ignore` and `.kodestatsignore`, nested (also under `tracked_only`, `changed`, and `git_ref`), counts hidden files, and leaves out paths marked `linguist-generated`, `linguist-vendored`, or `linguist-documentation` in `.gitattributes`. Directory links are not followed.
 
 **Permission:** Read
 
@@ -276,9 +276,9 @@ Count the code, comment and blank lines of a file or a directory tree, in total,
   }}
 />
 
-When `format` is `"json"`, the result includes `totals` (`files`, `code`, `comments`, `blanks`, `lines`), `results` (with each row's `percent` share of code), `truncated`, `omitted`, `partial` and `warnings`. Totals always cover the whole analysis, and `omitted` counts the rows not shown. `partial` is `true` when something expected was not counted (an unreadable file, a file changed during its read, an invalid notebook, a walk error, an overflow): check it before presenting the totals as complete. A shebang line counts as a comment, and a file counts for its primary language, with any embedded blocks included (for example, HTML with JavaScript counts as HTML).
+When `format` is `"json"`, the result includes `totals` (`files`, `code`, `comments`, `blanks`, `lines`), `results` (with each row's `percent` share of code), `truncated`, `omitted`, `partial` and `warnings`. Totals always cover the whole analysis, and `omitted` counts the rows not shown. `partial` is `true` when something expected was not counted (an unreadable or vanished file, a file changed during its read, an invalid notebook, a walk error, an overflow): check it before presenting the totals as complete. A shebang line counts as a comment, and a file counts for its primary language, with any embedded blocks included (for example, HTML with JavaScript counts as HTML).
 
-A `.kodestatsignore` (or `.tokeignore`) file at the root of the tree, using `.gitignore` syntax, is the way to leave out generated folders such as `target/`, `node_modules/`, `dist/` or `coverage/`. Bricks never creates it.
+A `.kodestatsignore` file at the root of the tree, using `.gitignore` syntax, is the way to leave out generated folders such as `target/`, `node_modules/`, `dist/` or `coverage/`. Bricks never creates it.
 
 ---
 

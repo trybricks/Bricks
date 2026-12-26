@@ -242,7 +242,7 @@ async fn the_session_and_its_child_send_the_foundation_with_their_own_bullets() 
         .find(|t| t.name == "CodeStats")
         .expect("CodeStats tool definition");
     assert!(
-        code_stats_def.description.contains("KodeStats 0.3.1"),
+        code_stats_def.description.contains("KodeStats 0.4.0"),
         "{}",
         code_stats_def.description
     );
