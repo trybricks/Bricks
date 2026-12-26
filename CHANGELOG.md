@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Commit 305 (2026/12/26)
+
+- Update `Cargo.lock` to CTauri `4cb7a4996` (up from `37cf2d564`), pulling the upstream Tauri v3 merge (`tauri 3.0.0-alpha.7`, `tauri-runtime-cef 3.0.0-alpha.8`, `cef 156.6.1+156.0.30`, `winit 0.31.0-beta.5`, `winit-gtk4 0.1.0`, `cookie 0.18.4`, `url 2.5.9`) and dropping `tauri-winit` crates.
+- Verified with a fast debug `bricks-desktop` build (`4m 10s`), macOS `.app` bundle rebuild (`3m 49s`, `codesign --verify --deep` OK), and live launch check on macOS ARM64.
+
 ### Commit 304 (2026/12/26)
 
 - Refactor `Ask` (`crates/bricks-agent/src/control/{ask,mod,protocol}.rs`, `docs/cli.md`) to support 1 to 5 questions per call via `QuestionItem`, `SingleAnswer`, `QuestionRequest.questions`, `QuestionAnswer { answers }`, and `QuestionOutcome::Answered { answers }`, while keeping `AskTimer` (`off`, `smart`, `custom`) and updating the timeout notice to mention continuing with the recommended option where sensible.
