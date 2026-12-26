@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Commit 303 (2026/12/26)
+
+- Add `tools/bricksmcp`, a standalone Go developer MCP server built on `github.com/modelcontextprotocol/go-sdk v1.9.1` over `stdio` (28 tools and 5 resources; decoupled from the Cargo workspace and `Bricks.app`).
+- Fix `run-records` deduplication by `run_id` (last version wins), `bricks_checkpoint` parsing (active history by default, optional `history: "raw"` on `bricks_get_session_messages`), `Activity::Busy` / `maintenance_running` detection, `SessionMeta.project_id` precedence, long JSONL line reading, nullable `reasoning` handling, advisory file locking for atomic config/session/memory writes, and Tauri `IpcError` formatting over the live CTauri bridge.
+- Verified with `go test ./...`, `go vet ./...`, macOS ARM64 build, Windows `amd64` cross-compilation, and a 21/21 live check against the debug desktop app.
+
 ### Commit 302 (2026/12/26)
 
 - Add `ollama-cloud` (Ollama Cloud) as a native provider template in `apps/bricks-desktop` (`https://ollama.com/v1`, `chat_completions`, key URL `https://ollama.com/settings/keys`), ordered between `opencode-go` and `openrouter`.
