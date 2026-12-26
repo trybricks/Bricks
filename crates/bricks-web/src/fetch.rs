@@ -20,7 +20,7 @@ use crate::config::FetchConfig;
 use crate::policy::{FilteringResolver, NetworkPolicy, PolicyError};
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
 use url::Url;
@@ -81,6 +81,7 @@ pub struct Fetcher {
     cfg: FetchConfig,
     global: Arc<Semaphore>,
     hosts: parking_lot::Mutex<HashMap<String, Arc<Semaphore>>>,
+    pdf_enabled: AtomicBool,
 }
 
 impl Fetcher {
@@ -102,9 +103,16 @@ impl Fetcher {
             client,
             global: Arc::new(Semaphore::new(cfg.concurrency)),
             hosts: parking_lot::Mutex::new(HashMap::new()),
+            pdf_enabled: AtomicBool::new(false),
             policy,
             cfg,
         })
+    }
+
+    /// Enable or disable downloading `application/pdf` responses (bounded by
+    /// `max_pdf_bytes`, never truncated).
+    pub fn set_pdf_enabled(&self, enabled: bool) {
+        self.pdf_enabled.store(enabled, Ordering::Relaxed);
     }
 
     pub fn config(&self) -> &FetchConfig {
@@ -138,7 +146,8 @@ impl Fetcher {
 
     /// Download one page.
     pub async fn fetch(&self, url: &str) -> Result<FetchedPage, FetchError> {
-        let budget = AtomicUsize::new(self.cfg.max_total_bytes);
+        let cap = self.cfg.max_total_bytes.max(self.cfg.max_pdf_bytes);
+        let budget = AtomicUsize::new(cap);
         let deadline = Instant::now() + self.cfg.budget;
         self.fetch_with(url, &budget, deadline).await
     }
@@ -284,13 +293,29 @@ impl Fetcher {
         let declared_length = header(reqwest::header::CONTENT_LENGTH)
             .and_then(|v| v.parse().ok())
             .or_else(|| response.content_length());
+        let pdf_allowed = self.pdf_enabled.load(Ordering::Relaxed);
+        let mut is_pdf = false;
         if let Some(mime) = crate::extract::is_obvious_binary_mime(content_type.as_deref()) {
-            return Err(FetchError::Binary {
-                mime,
-                declared_length,
-            });
+            if mime == "application/pdf" && pdf_allowed {
+                if declared_length.is_some_and(|len| len > self.cfg.max_pdf_bytes as u64) {
+                    return Err(FetchError::Binary {
+                        mime,
+                        declared_length,
+                    });
+                }
+                is_pdf = true;
+            } else {
+                return Err(FetchError::Binary {
+                    mime,
+                    declared_length,
+                });
+            }
         }
-        let max = self.cfg.max_page_bytes;
+        let max = if is_pdf {
+            self.cfg.max_pdf_bytes
+        } else {
+            self.cfg.max_page_bytes
+        };
         let mut body = Vec::new();
         let mut truncated = false;
         let mut interrupted = None;
@@ -301,17 +326,26 @@ impl Fetcher {
                 // A body cut short (connection closed, wrong length): what
                 // arrived is kept and marked incomplete.
                 Err(e) if !body.is_empty() => {
-                    interrupted = Some(network(e).to_string());
+                    interrupted = Some(network(e, self.cfg.page_timeout).to_string());
                     truncated = true;
                     break;
                 }
-                Err(e) => return Err(network(e)),
+                Err(e) => return Err(network(e, self.cfg.page_timeout)),
             };
-            let room = max - body.len();
+            let room = max.saturating_sub(body.len());
             let take = chunk.len().min(room);
             let granted = take_budget(budget, take);
             body.extend_from_slice(&chunk[..granted]);
             if granted < chunk.len() {
+                if is_pdf {
+                    // Never pass a truncated PDF (missing xref table) to a parser.
+                    // Release bytes reserved for this failed PDF back to the batch budget.
+                    budget.fetch_add(body.len(), Ordering::SeqCst);
+                    return Err(FetchError::Binary {
+                        mime: "application/pdf".into(),
+                        declared_length,
+                    });
+                }
                 truncated = true;
                 break;
             }
@@ -352,7 +386,7 @@ impl Fetcher {
                 Ok(resp) => return Ok(resp),
                 Err(e) => {
                     let transient = e.is_connect() || e.is_request();
-                    let err = network(e);
+                    let err = network(e, self.cfg.page_timeout);
                     if attempt == 0
                         && transient
                         && !matches!(err, FetchError::Policy(_))
@@ -380,7 +414,7 @@ fn take_budget(budget: &AtomicUsize, want: usize) -> usize {
     granted
 }
 
-fn network(e: reqwest::Error) -> FetchError {
+fn network(e: reqwest::Error, limit: Duration) -> FetchError {
     // The chain carries the policy refusal when the resolver produced it.
     let mut src: Option<&dyn std::error::Error> = Some(&e);
     while let Some(s) = src {
@@ -390,7 +424,7 @@ fn network(e: reqwest::Error) -> FetchError {
         src = s.source();
     }
     if e.is_timeout() {
-        return FetchError::Network("timed out".into());
+        return FetchError::Timeout(limit);
     }
     let mut msg = e.to_string();
     let mut src = std::error::Error::source(&e);

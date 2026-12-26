@@ -4,9 +4,10 @@
 //!   `<meta charset>` in the first bytes, else UTF-8 — any label
 //!   `encoding_rs` knows. An unknown label is reported as an unsupported
 //!   encoding, not guessed.
-//! * **Kinds**: HTML/XHTML, Markdown, plain text and JSON are read; PDF and
-//!   other binary content are reported with their type and the size actually
-//!   received (or announced, said as such), never shown.
+//! * **Kinds**: HTML/XHTML, Markdown, plain text and JSON are read; PDFs are
+//!   read when a [`PdfExtractor`] is installed. Other binary content is
+//!   reported with its type and the size actually received (or announced, said
+//!   as such), never shown.
 //! * **HTML** is extracted two ways: Readability (`dom_smoothie`, good on
 //!   articles) and a conservative pass over `main`/`article`/`[role=main]`
 //!   (or `body`) with scripts, styles and navigation chrome removed — better
@@ -35,6 +36,7 @@ pub enum DocKind {
     Markdown,
     Text,
     Json,
+    Pdf,
 }
 
 /// How the Markdown was obtained.
@@ -47,6 +49,8 @@ pub enum Strategy {
     Conservative { root: String },
     /// Served as Markdown, text or JSON: taken as is.
     AsServed,
+    /// Extracted from a PDF document.
+    Pdf,
 }
 
 impl std::fmt::Display for Strategy {
@@ -55,8 +59,31 @@ impl std::fmt::Display for Strategy {
             Self::Readability => f.write_str("Readability (main content)"),
             Self::Conservative { root } => write!(f, "conservative extraction of <{root}>"),
             Self::AsServed => f.write_str("as served"),
+            Self::Pdf => f.write_str("PDF text extraction"),
         }
     }
+}
+
+/// Text extracted from a downloaded PDF by an external [`PdfExtractor`].
+#[derive(Debug, Clone)]
+pub struct PdfText {
+    pub title: String,
+    pub markdown: String,
+    pub notes: Vec<String>,
+}
+
+/// Optional PDF reader injected by the caller so `bricks-web` does not pull in
+/// heavy document dependencies (`bricks-docs`).
+pub trait PdfExtractor: Send + Sync {
+    fn extract_pdf(&self, body: &[u8]) -> Result<PdfText, String>;
+}
+
+/// True when the response looks like a PDF (by MIME header or magic bytes).
+pub fn is_pdf(content_type: Option<&str>, body: &[u8]) -> bool {
+    let mime = content_type
+        .and_then(|ct| ct.split(';').next())
+        .map(|m| m.trim().to_ascii_lowercase());
+    mime.as_deref() == Some("application/pdf") || body.starts_with(b"%PDF-")
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -88,6 +115,8 @@ pub enum Unreadable {
     Empty,
     /// More elements than `max_elements`: not parsed.
     TooLarge { elements: usize, limit: usize },
+    /// A downloaded PDF could not be parsed (corrupt, encrypted, timed out).
+    PdfFailed { detail: String },
 }
 
 impl std::fmt::Display for Unreadable {
@@ -123,6 +152,7 @@ impl std::fmt::Display for Unreadable {
                 f,
                 "the page has about {elements} elements (limit {limit}); it was not parsed"
             ),
+            Self::PdfFailed { detail } => write!(f, "could not read PDF: {detail}"),
         }
     }
 }
@@ -153,6 +183,14 @@ impl Extractor {
 
     pub fn config(&self) -> &ExtractConfig {
         &self.cfg
+    }
+
+    pub async fn acquire_permit(&self) -> tokio::sync::OwnedSemaphorePermit {
+        self.slots
+            .clone()
+            .acquire_owned()
+            .await
+            .expect("semaphore open")
     }
 
     pub async fn extract(
@@ -305,7 +343,7 @@ fn classify(mime: Option<&str>, body: &[u8]) -> Result<DocKind, String> {
     }
 }
 
-fn decode(
+pub fn decode(
     body: &[u8],
     content_type: Option<&str>,
     html: bool,
@@ -401,10 +439,168 @@ fn last_segment(url: &Url) -> String {
 }
 
 /// Tags removed before the conservative extraction.
+/// Callout/note asides (`[role=note]`, `.admonition`, `.callout`) are kept.
 const NOISE: &str = "script, style, noscript, template, svg, canvas, iframe, object, embed, \
-                     form, button, input, select, nav, aside, footer, [role=navigation], \
+                     form, button, input, select, nav, footer, [role=navigation], \
                      [role=banner], [role=contentinfo], [aria-hidden=true], .sidebar, \
-                     .navbar, .breadcrumb, .breadcrumbs, .toc, #toc, .cookie, .cookies";
+                     .navbar, .breadcrumb, .breadcrumbs, .toc, #toc, .cookie, .cookies, \
+                     aside:not([role=note]):not(.admonition):not(.callout)";
+
+/// Remove `<style>` and `<script>` blocks (except JSON-LD) before DOM parsing
+/// so heavy inline assets do not blow up element counts, memory, or parse
+/// time. Inline `<svg>` elements are preserved because charts and papers may
+/// carry readable data inside `<svg>` `<text>` nodes. Handles unclosed
+/// trailing blocks on truncated downloads.
+pub(crate) fn strip_noise_tags(html: &str) -> std::borrow::Cow<'_, str> {
+    let bytes = html.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut out: Option<String> = None;
+    let mut copied = 0usize;
+
+    while i < len {
+        if bytes[i] != b'<' {
+            i += 1;
+            continue;
+        }
+        // Skip HTML comments so `<script>` / `<style>` inside comments cannot
+        // swallow the rest of the document.
+        if bytes[i..].starts_with(b"<!--") {
+            let end = bytes[i + 4..]
+                .windows(3)
+                .position(|w| w == b"-->")
+                .map_or(len, |p| i + 4 + p + 3);
+            i = end;
+            continue;
+        }
+        let rest = &bytes[i + 1..];
+        let tag: Option<(&[u8], bool)> = if starts_with_tag(rest, b"style") {
+            Some((b"style", false))
+        } else if starts_with_tag(rest, b"script") {
+            Some((b"script", true))
+        } else {
+            None
+        };
+        let Some((name, maybe_ld_json)) = tag else {
+            i += 1;
+            continue;
+        };
+        let Some(open_end_rel) = find_tag_end(rest) else {
+            // Truncated mid-opening-tag: drop the remainder.
+            if out.is_none() {
+                let mut s = String::with_capacity(i);
+                s.push_str(&html[..i]);
+                out = Some(s);
+            } else if let Some(s) = &mut out {
+                s.push_str(&html[copied..i]);
+            }
+            copied = len;
+            break;
+        };
+        let open_end = i + 1 + open_end_rel;
+        let open_tag = &html[i..=open_end];
+        if maybe_ld_json && is_ld_json_script(open_tag) {
+            i = open_end + 1;
+            continue;
+        }
+        let self_closing = rest[..open_end_rel]
+            .iter()
+            .rev()
+            .find(|b| !b.is_ascii_whitespace())
+            .is_some_and(|&b| b == b'/');
+        let end = if self_closing {
+            open_end + 1
+        } else {
+            find_closing_tag(bytes, open_end + 1, name).unwrap_or(len)
+        };
+        let s = out.get_or_insert_with(|| String::with_capacity(len));
+        s.push_str(&html[copied..i]);
+        copied = end;
+        i = end;
+    }
+
+    match out {
+        Some(mut s) => {
+            s.push_str(&html[copied..]);
+            std::borrow::Cow::Owned(s)
+        }
+        None => std::borrow::Cow::Borrowed(html),
+    }
+}
+
+fn find_tag_end(rest: &[u8]) -> Option<usize> {
+    let mut quote: Option<u8> = None;
+    for (idx, &b) in rest.iter().enumerate() {
+        match quote {
+            Some(q) if b == q => quote = None,
+            Some(_) => {}
+            None if b == b'"' || b == b'\'' => quote = Some(b),
+            None if b == b'>' => return Some(idx),
+            None => {}
+        }
+    }
+    None
+}
+
+fn starts_with_tag(rest: &[u8], tag: &[u8]) -> bool {
+    rest.len() > tag.len()
+        && rest[..tag.len()].eq_ignore_ascii_case(tag)
+        && matches!(
+            rest[tag.len()],
+            b'>' | b'/' | b' ' | b'\t' | b'\n' | b'\r' | b'\x0c'
+        )
+}
+
+fn is_ld_json_script(open_tag: &str) -> bool {
+    open_tag.to_ascii_lowercase().contains("application/ld+json")
+}
+
+fn find_closing_tag(bytes: &[u8], mut i: usize, tag: &[u8]) -> Option<usize> {
+    let len = bytes.len();
+    while i + 2 + tag.len() < len {
+        if bytes[i] == b'<' && bytes[i + 1] == b'/' && starts_with_tag(&bytes[i + 2..], tag) {
+            let gt = bytes[i + 2 + tag.len()..].iter().position(|&b| b == b'>')?;
+            return Some(i + 2 + tag.len() + gt + 1);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Extract the full conservative `<body>` Markdown directly from raw
+/// downloaded bytes (used by `WebFetch` when `full: true` or as a fallback
+/// for `pattern`, so sibling sections outside `<article>`/`<main>` are
+/// included).
+pub fn extract_conservative_markdown(
+    body: &[u8],
+    content_type: Option<&str>,
+    url: &str,
+    cfg: &ExtractConfig,
+) -> Result<(String, String), Unreadable> {
+    let url = Url::parse(url).map_err(|_| Unreadable::Empty)?;
+    let (text, _, _) = decode(body, content_type, true)?;
+    let cleaned = strip_noise_tags(&text);
+    if cleaned.matches('<').count() > cfg.max_elements * 2 {
+        let elements = count_html_elements(&cleaned);
+        if elements > cfg.max_elements {
+            return Err(Unreadable::TooLarge {
+                elements,
+                limit: cfg.max_elements,
+            });
+        }
+    }
+    let doc = dom_query::Document::from(cleaned.as_ref());
+    let (root, markdown, title) = conservative_root(doc, &url, true);
+    if markdown.trim().is_empty() {
+        return Err(Unreadable::Empty);
+    }
+    let markdown = if markdown.trim_start().starts_with("# ") || title.is_empty() {
+        markdown
+    } else {
+        format!("# {title}\n\n{markdown}")
+    };
+    Ok((root, markdown))
+}
 
 /// Find `<link rel="alternate" type="text/markdown" href="...">` in an HTML body.
 pub fn find_alternate_markdown(
@@ -442,8 +638,9 @@ fn html(
     cfg: &ExtractConfig,
     mut notes: Vec<String>,
 ) -> Result<Extracted, Unreadable> {
-    if text.matches('<').count() > cfg.max_elements * 2 {
-        let elements = count_html_elements(text);
+    let cleaned = strip_noise_tags(text);
+    if cleaned.matches('<').count() > cfg.max_elements * 2 {
+        let elements = count_html_elements(&cleaned);
         if elements > cfg.max_elements {
             return Err(Unreadable::TooLarge {
                 elements,
@@ -451,7 +648,7 @@ fn html(
             });
         }
     }
-    let doc = dom_query::Document::from(text);
+    let doc = dom_query::Document::from(cleaned.as_ref());
     let fallback_meta = extract_metadata_fallback(&doc);
     let readability = {
         let rcfg = dom_smoothie::Config {
@@ -482,7 +679,7 @@ fn html(
     // blocks/tables or sections, or missed over half the main container.
     let use_conservative = readability.is_none()
         || r_len < cfg.min_reliable_chars.min(c_len)
-        || (root != "body" && c_blocks > r_blocks)
+        || c_blocks > r_blocks
         || (root != "body" && c_len > r_len && c_headings > r_headings + 1)
         || (root != "body" && r_len * 2 < c_len);
     let (title, mut markdown, mut strategy) = if use_conservative {
@@ -641,8 +838,17 @@ fn collect_ld_json_text(v: &serde_json::Value, out: &mut Vec<String>) {
     }
 }
 
-/// The main container as Markdown: `(root name, markdown, <title>)`.
+/// The main container (or `body` when `force_body`) as Markdown:
+/// `(root name, markdown, <title>)`.
 fn conservative(doc: dom_query::Document, url: &Url) -> (String, String, String) {
+    conservative_root(doc, url, false)
+}
+
+fn conservative_root(
+    doc: dom_query::Document,
+    url: &Url,
+    force_body: bool,
+) -> (String, String, String) {
     let page_title = doc
         .select("title")
         .text()
@@ -670,14 +876,23 @@ fn conservative(doc: dom_query::Document, url: &Url) -> (String, String, String)
             node.set_attr("href", abs.as_str());
         }
     }
-    for root in [
-        "main",
-        "[role=main]",
-        "article",
-        "#content",
-        ".content",
-        "body",
-    ] {
+    let roots: &[&str] = if force_body {
+        &["body"]
+    } else {
+        &[
+            "main",
+            "[role=main]",
+            "article",
+            "#docContent",
+            "#mw-content-text",
+            "#content",
+            ".markdown-body",
+            ".content",
+            "[role=document]",
+            "body",
+        ]
+    };
+    for &root in roots {
         let sel = doc.select(root);
         if sel.length() == 0 {
             continue;
@@ -863,7 +1078,12 @@ fn unescape_line(line: &str) -> String {
                     | '\''
                     | '"'
             ) || (matches!(n, '-' | '+' | '#' | '>') && !leading);
-            if harmless && !after_digits && !(leading && n == '.') {
+            let intraword_underscore = n == '_'
+                && i > 0
+                && i + 2 < chars.len()
+                && chars[i - 1].is_alphanumeric()
+                && chars[i + 2].is_alphanumeric();
+            if (harmless && !after_digits && !(leading && n == '.')) || intraword_underscore {
                 out.push(n);
                 i += 2;
                 continue;
@@ -1002,5 +1222,92 @@ mod tests {
             res.markdown
         );
         assert!(res.markdown.contains("Release Archive"), "{}", res.markdown);
+    }
+
+    #[test]
+    fn strip_noise_tags_removes_script_and_style_but_keeps_json_ld_and_svg() {
+        let raw = r#"<html><head>
+            <!-- <script> fake unclosed tag in comment -->
+            <style>.a { color: red; }</style>
+            <script data-x="a>b">window.__DATA__ = {"big": 1};</script>
+            <script data-x="a>b" type="application/ld+json">{"headline":"Kept JSON-LD"}</script>
+        </head><body>
+            <p>Hello</p>
+            <svg><text>58.5</text></svg>
+            <style>.unclosed { display: none;"#;
+        let out = strip_noise_tags(raw);
+        assert!(!out.contains("color: red"), "{out}");
+        assert!(!out.contains("__DATA__"), "{out}");
+        assert!(!out.contains(".unclosed"), "{out}");
+        assert!(out.contains("Kept JSON-LD"), "{out}");
+        assert!(out.contains("58.5"), "{out}");
+        assert!(out.contains("<p>Hello</p>"), "{out}");
+        assert_eq!(tidy(r"io\_method and \_italic\_"), "io_method and \\_italic\\_\n");
+    }
+
+    #[test]
+    fn doc_content_container_keeps_all_settings_without_main_tag() {
+        let html = r#"<!doctype html><html><head><title>Resource Consumption</title></head><body>
+            <div id="pgNavbar"><nav><a href="/">Home</a><a href="/docs">Docs</a></nav></div>
+            <div id="docContent">
+                <div class="sect1">
+                    <h1>Resource Consumption</h1>
+                    <div class="sect2">
+                        <h2>Memory</h2>
+                        <dl><dt><span id="GUC-SHARED-BUFFERS"></span><code>shared_buffers</code></dt>
+                        <dd><p>Sets the amount of memory the database server uses for shared memory buffers. This paragraph is long enough to look like a complete article section to Readability on its own.</p></dd></dl>
+                    </div>
+                    <div class="sect2">
+                        <h2>Asynchronous Behavior</h2>
+                        <dl><dt><span id="GUC-IO-METHOD"></span><code>io_method</code></dt>
+                        <dd><p>Controls the method PostgreSQL uses to perform asynchronous I/O operations such as worker or io_uring.</p></dd></dl>
+                    </div>
+                </div>
+            </div>
+        </body></html>"#;
+        let res = run("text/html", html.as_bytes()).unwrap();
+        assert_eq!(
+            res.strategy,
+            Strategy::Conservative {
+                root: "#docContent".into()
+            }
+        );
+        assert!(res.markdown.contains("shared_buffers"), "{}", res.markdown);
+        assert!(res.markdown.contains("io_method"), "{}", res.markdown);
+        assert!(!res.markdown.contains("[Home]"), "{}", res.markdown);
+    }
+
+    #[test]
+    fn callout_asides_survive_while_plain_asides_are_removed() {
+        let html = r#"<!doctype html><html><head><title>Guide</title></head><body>
+            <main>
+                <h1>Guide</h1>
+                <p>Main explanation paragraph covering retry behavior and exponential backoff across HTTP endpoints.</p>
+                <aside role="note"><p>Important callout warning about idempotency keys.</p></aside>
+                <aside class="sidebar"><p>Unrelated promotional sidebar blurb.</p></aside>
+            </main>
+        </body></html>"#;
+        let (_, md) = extract_conservative_markdown(
+            html.as_bytes(),
+            Some("text/html"),
+            "https://docs.example.com/guide",
+            &cfg(),
+        )
+        .unwrap();
+        assert!(md.contains("Important callout warning"), "{md}");
+        assert!(!md.contains("promotional sidebar"), "{md}");
+    }
+
+    #[test]
+    fn body_fallback_keeps_tables_when_readability_drops_them() {
+        let html = r#"<!doctype html><html><head><title>Reference</title></head><body>
+            <div class="wrap">
+                <p>Long introductory article paragraph describing how service configuration works in production clusters with automatic reloads and strict validation rules for every option.</p>
+                <p>A second prose paragraph continues the explanation with enough text so Readability picks this container and ignores the sibling reference table below.</p>
+                <table><tr><th>Option</th><th>Default</th></tr><tr><td>io_method</td><td>worker</td></tr></table>
+            </div>
+        </body></html>"#;
+        let res = run("text/html", html.as_bytes()).unwrap();
+        assert!(res.markdown.contains("io_method"), "{}", res.markdown);
     }
 }

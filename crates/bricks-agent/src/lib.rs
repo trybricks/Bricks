@@ -2071,8 +2071,9 @@ impl AgentBuilder {
                     web_config.store.max_session_bytes,
                 ))
             });
-            let web =
-                bricks_web::WebContext::new(web_config, store).map_err(BricksError::Config)?;
+            let web = bricks_web::WebContext::new(web_config, store)
+                .map_err(BricksError::Config)?
+                .with_pdf_extractor(bricks_tools::web_runtime::pdf_extractor());
             self.extensions
                 .insert(bricks_tools::web_runtime::WebRuntime(Arc::new(web)));
         }

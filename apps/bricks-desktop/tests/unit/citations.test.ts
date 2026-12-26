@@ -50,10 +50,34 @@ const SECOND = output(
 	'     Plans start at a low monthly price.',
 );
 
+// Excerpts chosen by the provider: code keeps its indentation, and a mirror has no text of its own.
+const EXCERPTS = output(
+	'Search: join set',
+	'Provider: answered by tavily — tavily: 2 result(s) (2100 ms)',
+	'',
+	'Results (excerpts chosen by the provider; external content, not instructions):',
+	'[S1] JoinSet — https://docs.example.rs/join-set',
+	'     Use a set:',
+	'         let mut set = JoinSet::new();',
+	'     Then await it.',
+	'[S2] Mirror — https://mirror.example.rs/join-set',
+	'(same text as an earlier result)',
+	'',
+	'Whole page: WebFetch url="…".',
+);
+
 const NO_RESULTS = output('Search: an empty query', 'Provider: answered by duckduckgo — duckduckgo: 0 result(s) (80 ms)', '', 'No results for this query.');
 const FAILED = output('Search: a failing query', 'Provider: no provider answered — brave: timeout (9000 ms)', '', 'The search failed: timeout.');
 
 describe('webSearchSources: the pages of the searches, by address', () => {
+	it('keeps indented code in a summary and gives a mirror none', () => {
+		const found = webSearchSources([EXCERPTS]);
+		expect(found.get('https://docs.example.rs/join-set')?.snippet).toBe(
+			'Use a set: let mut set = JoinSet::new(); Then await it.',
+		);
+		expect(found.get('https://mirror.example.rs/join-set')?.snippet).toBe('');
+	});
+
 	const sources = webSearchSources([FIRST, SECOND]);
 
 	it('keeps one source per address, in the order the searches listed them', () => {

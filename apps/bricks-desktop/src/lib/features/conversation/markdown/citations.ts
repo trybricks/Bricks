@@ -11,8 +11,8 @@ export interface CitationSource {
 
 /** One result line of the `WebSearch` tool: `[S1] Title — https://…`. */
 const RESULT = /^\[S\d+\] (.+) — (https?:\/\/\S+)\s*$/
-/** Its summary follows on lines indented by five spaces. */
-const SNIPPET = /^ {5}(\S.*)$/
+/** Its summary follows on lines indented by five spaces, more for code. */
+const SNIPPET = /^ {5}\s*(\S.*)$/
 
 /** The address a link and a result share: no fragment, no trailing slash. */
 export function citationKey(url: string): string {

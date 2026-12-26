@@ -43,6 +43,9 @@ pub struct SearchHit {
     /// Direct URL of the result (redirect wrappers removed).
     pub url: String,
     pub snippet: String,
+    /// What the provider chose in the page for this query, uncut (Tavily).
+    #[serde(skip)]
+    pub excerpt: Option<String>,
     pub provider: ProviderKind,
     /// Position given by the provider (1-based), before de-duplication.
     pub rank: usize,
@@ -380,6 +383,7 @@ pub struct RawHit {
     pub title: String,
     pub url: String,
     pub snippet: String,
+    pub excerpt: Option<String>,
     pub provider: ProviderKind,
     pub rank: usize,
     pub raw_content: Option<String>,
@@ -397,6 +401,7 @@ fn finish(hits: Vec<RawHit>, count: usize) -> Vec<SearchHit> {
             title: h.title,
             url: h.url,
             snippet: h.snippet,
+            excerpt: h.excerpt,
             provider: h.provider,
             rank: h.rank,
             raw_content: h.raw_content,

@@ -99,6 +99,7 @@ pub fn parse(v: &Value, count: usize) -> Result<Vec<RawHit>, SearchError> {
             title,
             url: url.to_string(),
             snippet: snippet.chars().take(500).collect(),
+            excerpt: None,
             provider: ProviderKind::Searxng,
             rank: i + 1,
             raw_content: None,

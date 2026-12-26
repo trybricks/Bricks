@@ -411,7 +411,11 @@ Execute a PowerShell command in the session's persistent `pwsh` (or Windows Powe
 
 ### WebFetch
 
-Fetch a URL and return readable text. HTML is converted to plain text via `html2text`.
+Read a web page as Markdown, in order, one window at a time. The page is downloaded once per session, then read from the stored copy.
+
+If the site refuses the page (`401`, `403`, `429`, `5xx`), times out, needs JavaScript, or serves an unreadable PDF or other binary file, `WebFetch` uses the full text Tavily gave for that URL in an earlier search of the same running session, when there is one. The output says so: layout and code may be damaged.
+
+When `pattern` finds nothing in the Readability extraction of a stored HTML page, `WebFetch` automatically searches the full conservative extraction and labels returned offsets with `full=true`. When `question` has weak or no matches, `WebFetch` returns the table of contents with offsets and at most one passage.
 
 **Permission:** Web. It only reads, so the Ask mode runs it.
 
@@ -419,13 +423,49 @@ Fetch a URL and return readable text. HTML is converted to plain text via `html2
   type={{
     url: {
       type: 'string',
-      description: 'The URL to fetch.',
-      required: true,
+      description: 'The URL to read. Give url or doc.',
+    },
+    doc: {
+      type: 'string',
+      description: 'A stored document id (D1, D2...) instead of url.',
     },
     max_chars: {
       type: 'integer',
-      description: 'Maximum characters to return.',
-      default: '50000',
+      description: 'Characters per window.',
+      default: '20000 (max 40000)',
+    },
+    offset: {
+      type: 'integer',
+      description: 'Character offset of the window.',
+      default: '0',
+    },
+    question: {
+      type: 'string',
+      description: 'Return the passages most related to this question instead of the page in order.',
+    },
+    pattern: {
+      type: 'string',
+      description: 'Return the lines that match a regex or text, with their character offsets.',
+    },
+    toc: {
+      type: 'boolean',
+      description: 'Return the headings with their character offsets.',
+      default: 'false',
+    },
+    full: {
+      type: 'boolean',
+      description: 'Read or search the full conservative HTML extraction instead of Readability output.',
+      default: 'false',
+    },
+    format: {
+      type: 'string',
+      description: 'markdown, raw or json_summary.',
+      default: 'markdown',
+    },
+    refresh: {
+      type: 'boolean',
+      description: 'Download again even if the page is stored.',
+      default: 'false',
     },
   }}
 />
@@ -433,6 +473,8 @@ Fetch a URL and return readable text. HTML is converted to plain text via `html2
 ### WebSearch
 
 Search the web. DuckDuckGo is used by default, with no key. A keyed provider (Brave, Tavily or Exa) is used only when `[web.search]` in `bricks.toml` names it; its key is read from the variable named by `api_key_env`, never written in the file.
+
+When Tavily answers, the result shows Tavily's own excerpts under each result and no page is downloaded. With the other providers, `WebSearch` reads the first pages and quotes the passages that best match the query.
 
 **Permission:** Web. It only reads, so the Ask mode runs it.
 
@@ -447,6 +489,23 @@ Search the web. DuckDuckGo is used by default, with no key. A keyed provider (Br
       type: 'integer',
       description: 'Number of results to return.',
       default: '8 (max 20)',
+    },
+    read_pages: {
+      type: 'integer',
+      description: 'Pages to read when the provider gives no excerpts. 0 gives short results only.',
+      default: '5 (web.fetch.max_pages)',
+    },
+    time_range: {
+      type: 'string',
+      description: 'Limit results to recent pages: day, week, month or year.',
+    },
+    include_domains: {
+      type: 'string[]',
+      description: 'Only return results from these domains.',
+    },
+    exclude_domains: {
+      type: 'string[]',
+      description: 'Exclude results from these domains.',
     },
   }}
 />

@@ -5,6 +5,9 @@
 //!
 //! 1. **search** — the configured provider, with a visible fallback cascade
 //!    ([`search`]);
+//!    When the provider returns its own excerpts (Tavily), the search stops
+//!    there: they are shown as they are ([`excerpt`]) and no page is
+//!    downloaded;
 //! 2. **download** — the first pages, concurrently, bounded globally and per
 //!    host, in time and in decoded bytes, under the network policy
 //!    ([`fetch`], [`policy`]);
@@ -23,6 +26,7 @@
 
 pub mod chunk;
 pub mod config;
+pub mod excerpt;
 pub mod extract;
 pub mod fetch;
 pub mod policy;
@@ -33,14 +37,15 @@ pub mod store;
 pub use config::{LoadedWebConfig, ProviderKind, WebConfig};
 
 use chunk::Passage;
+use excerpt::Excerpt;
 use extract::{Extractor, Unreadable};
 use fetch::{FetchError, Fetcher};
 use rank::Selection;
 use search::{SearchHit, SearchOptions, SearchOutcome, Searcher};
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::sync::Arc;
 use std::time::Instant;
-use store::{DocEntry, NewDoc, WebStore};
+use store::{DocEntry, NewDoc, PROVIDER_CONTENT, WebStore};
 
 /// Everything a web call needs, shared across calls of a session.
 pub struct WebContext {
@@ -49,7 +54,13 @@ pub struct WebContext {
     pub fetcher: Arc<Fetcher>,
     pub extractor: Extractor,
     pub store: Option<Arc<WebStore>>,
+    pdf_extractor: Option<Arc<dyn extract::PdfExtractor>>,
+    provider_pages: parking_lot::Mutex<VecDeque<SearchHit>>,
 }
+
+/// Results whose page text is kept, for the sites that refuse a download.
+const MAX_PROVIDER_PAGES: usize = 40;
+const MAX_PROVIDER_BYTES: usize = 16 * 1024 * 1024;
 
 impl WebContext {
     pub fn new(config: WebConfig, store: Option<Arc<WebStore>>) -> Result<Self, String> {
@@ -59,8 +70,18 @@ impl WebContext {
             fetcher: Arc::new(Fetcher::new(config.fetch.clone())?),
             extractor: Extractor::new(config.extract.clone()),
             store,
+            pdf_extractor: None,
+            provider_pages: parking_lot::Mutex::default(),
             config,
         })
+    }
+
+    /// Register a PDF text extractor so downloaded PDFs are read instead of
+    /// reported as binary.
+    pub fn with_pdf_extractor(mut self, extractor: Arc<dyn extract::PdfExtractor>) -> Self {
+        self.fetcher.set_pdf_enabled(true);
+        self.pdf_extractor = Some(extractor);
+        self
     }
 }
 
@@ -113,6 +134,8 @@ pub struct Research {
     pub pages: Vec<PageResult>,
     /// `None` when no page was read.
     pub selection: Option<Selection>,
+    /// The provider's own excerpts. When present, no page was read.
+    pub excerpts: Vec<Excerpt>,
     pub timings: Timings,
 }
 
@@ -131,8 +154,9 @@ impl WebContext {
             .await
     }
 
-    /// Search with explicit domain/recency filters, read pages (filling up from
-    /// later hits when early ones fail), and select passages for `query`.
+    /// Search with explicit domain/recency filters. The provider's excerpts
+    /// are kept when it gives some; otherwise pages are read (filling up from
+    /// later hits when early ones fail) and passages selected for `query`.
     pub async fn research_with(
         &self,
         query: &str,
@@ -145,6 +169,29 @@ impl WebContext {
             .search_with_options(query, opts.results, search_opts)
             .await;
         let search_ms = t0.elapsed().as_millis() as u64;
+        if search.hits.iter().any(|h| h.excerpt.is_some()) {
+            self.remember_provider_pages(&search.hits);
+            let excerpts = if opts.read_pages == 0 {
+                Vec::new()
+            } else {
+                excerpt::select(
+                    query,
+                    &search.hits,
+                    self.config.passages.excerpt_budget_chars,
+                )
+            };
+            return Research {
+                search,
+                pages: Vec::new(),
+                selection: None,
+                excerpts,
+                timings: Timings {
+                    search_ms,
+                    total_ms: t0.elapsed().as_millis() as u64,
+                    ..Timings::default()
+                },
+            };
+        }
         let (pages, selection, mut timings) =
             self.read_and_rank_hits(query, opts, &search.hits).await;
         timings.search_ms = search_ms;
@@ -153,8 +200,34 @@ impl WebContext {
             search,
             pages,
             selection,
+            excerpts: Vec::new(),
             timings,
         }
+    }
+
+    fn remember_provider_pages(&self, hits: &[SearchHit]) {
+        let mut kept = self.provider_pages.lock();
+        for hit in hits.iter().filter(|h| h.raw_content.is_some()) {
+            let key = search::dedup_key(&hit.url);
+            kept.retain(|h| search::dedup_key(&h.url) != key);
+            kept.push_back(hit.clone());
+        }
+        let size = |h: &SearchHit| h.raw_content.as_ref().map_or(0, String::len);
+        let mut total: usize = kept.iter().map(size).sum();
+        while kept.len() > MAX_PROVIDER_PAGES || total > MAX_PROVIDER_BYTES {
+            let Some(oldest) = kept.pop_front() else {
+                break;
+            };
+            total -= size(&oldest);
+        }
+    }
+
+    fn provider_page(&self, url: &str) -> Option<SearchHit> {
+        let key = search::dedup_key(url);
+        let kept = self.provider_pages.lock();
+        kept.iter()
+            .find(|h| search::dedup_key(&h.url) == key && route(&h.url) == route(url))
+            .cloned()
     }
 
     /// Read and rank a slice of [`SearchHit`]s using the configured fetch,
@@ -338,7 +411,7 @@ impl WebContext {
             "retrieved from {} search result after direct fetch failed ({fetch_err})",
             hit.provider
         )];
-        let strategy = format!("{} (provider content)", hit.provider);
+        let strategy = format!("{}{PROVIDER_CONTENT}", hit.provider);
         let entry = match &self.store {
             Some(store) => store
                 .put(NewDoc {
@@ -399,6 +472,53 @@ impl WebContext {
         &self,
         page: &fetch::FetchedPage,
     ) -> Result<extract::Extracted, PageError> {
+        if let Some(pdf) = &self.pdf_extractor
+            && extract::is_pdf(page.content_type.as_deref(), &page.body)
+        {
+            if page.truncated {
+                return Err(PageError::Unreadable(Unreadable::Binary {
+                    mime: "application/pdf".into(),
+                    bytes: page.body.len(),
+                    truncated: true,
+                    declared: page.declared_length,
+                }));
+            }
+            let permit = self.extractor.acquire_permit().await;
+            let pdf = pdf.clone();
+            let body = page.body.clone();
+            let timeout = self
+                .config
+                .fetch
+                .page_timeout
+                .max(std::time::Duration::from_secs(10));
+            let res = tokio::time::timeout(
+                timeout,
+                tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    pdf.extract_pdf(&body)
+                }),
+            )
+            .await;
+            return match res {
+                Ok(Ok(Ok(parsed))) => Ok(extract::Extracted {
+                    title: parsed.title,
+                    markdown: parsed.markdown,
+                    kind: extract::DocKind::Pdf,
+                    strategy: extract::Strategy::Pdf,
+                    charset: "utf-8".into(),
+                    notes: parsed.notes,
+                }),
+                Ok(Ok(Err(detail))) => {
+                    Err(PageError::Unreadable(Unreadable::PdfFailed { detail }))
+                }
+                Ok(Err(join_err)) => Err(PageError::Unreadable(Unreadable::PdfFailed {
+                    detail: format!("PDF task failed: {join_err}"),
+                })),
+                Err(_) => Err(PageError::Unreadable(Unreadable::PdfFailed {
+                    detail: format!("PDF extraction timed out after {timeout:?}"),
+                })),
+            };
+        }
         self.extractor
             .extract(
                 page.final_url.clone(),
@@ -461,11 +581,39 @@ impl WebContext {
     }
 
     /// One page as a document: from the store unless `refresh`, else
-    /// downloaded and extracted (and stored).
+    /// downloaded and extracted (and stored). When the site refuses or cannot
+    /// be read, the text a search provider gave for it is used instead, for
+    /// this call only: the site is tried again next time, and a page already
+    /// read from the site is never hidden by that text.
     pub async fn read(&self, url: &str, refresh: bool) -> Result<PageDoc, PageError> {
-        if !refresh && let Some(doc) = self.stored_url(url) {
+        let (real, stand_in) = match self.stored_url(url) {
+            Some(d) if d.entry.is_provider_content() => (
+                None,
+                (route(&d.entry.requested_url) == route(url)).then_some(d),
+            ),
+            other => (other, None),
+        };
+        let has_real = real.is_some();
+        if !refresh && let Some(doc) = real {
             return Ok(doc);
         }
+        match self.download(url).await {
+            Err(e) if should_use_provider_content(&e) && !has_real => {
+                match (stand_in, self.provider_page(url)) {
+                    (Some(doc), _) => Ok(doc),
+                    (None, Some(hit)) => self.store_provider_content(
+                        &hit,
+                        hit.raw_content.as_deref().unwrap_or(""),
+                        &e,
+                    ),
+                    (None, None) => Err(e),
+                }
+            }
+            other => other,
+        }
+    }
+
+    async fn download(&self, url: &str) -> Result<PageDoc, PageError> {
         let page = self.fetcher.fetch(url).await.map_err(map_fetch_error)?;
         let (used_page, extracted) = self.extract_with_alternate(&page).await?;
         self.store_page(&used_page, extracted)
@@ -517,11 +665,22 @@ fn map_fetch_error(e: FetchError) -> PageError {
     }
 }
 
+/// The page a fragment names on the same address (`#/guide`), if any.
+fn route(url: &str) -> Option<&str> {
+    url.split_once('#')
+        .map(|(_, fragment)| fragment)
+        .filter(|f| f.starts_with(['/', '!']))
+}
+
 fn should_use_provider_content(err: &PageError) -> bool {
     matches!(
         err,
-        PageError::Unreadable(Unreadable::NeedsJavascript { .. })
-            | PageError::Fetch(FetchError::Http { status: 403 | 429 })
-            | PageError::Fetch(FetchError::Timeout(_))
+        PageError::Unreadable(
+            Unreadable::NeedsJavascript { .. }
+                | Unreadable::Binary { .. }
+                | Unreadable::PdfFailed { .. }
+        ) | PageError::Fetch(FetchError::Http {
+            status: 401 | 403 | 429 | 500..=599
+        }) | PageError::Fetch(FetchError::Timeout(_))
     )
 }

@@ -225,6 +225,9 @@ pub fn parse(kind: ProviderKind, v: &Value) -> Result<Vec<RawHit>, SearchError> 
                 })
                 .unwrap_or_default();
         }
+        let excerpt = (kind == ProviderKind::Tavily)
+            .then(|| crate::excerpt::clean(raw_text.unwrap_or_default()))
+            .filter(|e| !e.is_empty());
         let raw_content = match kind {
             ProviderKind::Tavily => r
                 .get("raw_content")
@@ -242,6 +245,7 @@ pub fn parse(kind: ProviderKind, v: &Value) -> Result<Vec<RawHit>, SearchError> 
             title: strip_tags(title),
             url: url.to_string(),
             snippet: snippet.chars().take(500).collect(),
+            excerpt,
             provider: kind,
             rank: i + 1,
             raw_content,

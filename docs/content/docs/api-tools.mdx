@@ -153,8 +153,8 @@ The permission column gives the group of each call: Read, Write, Execute or Web.
 
 | Tool | Permission | Description |
 |------|-----------|-------------|
-| `WebFetchTool` | Web (only reads) | Fetch a URL as paged Markdown, with a question, or read a stored document. |
-| `WebSearchTool` | Web (only reads) | Web search. DuckDuckGo by default; Brave, Tavily or Exa when `bricks.toml` names them in `[web.search]`. |
+| `WebFetchTool` | Web (only reads) | Fetch a URL as paged Markdown, with a question, or read a stored document. If the site refuses the page, it can use the text Tavily gave in an earlier search of the running session. |
+| `WebSearchTool` | Web (only reads) | Web search. DuckDuckGo by default; Brave, Tavily or Exa when `bricks.toml` names them in `[web.search]`. Shows Tavily's own excerpts, or passages of the pages it reads with the other providers. |
 
 **Planning (1 tool)**
 

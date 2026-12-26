@@ -194,7 +194,7 @@ jitter) or the server's `Retry-After` when that is longer. A `Retry-After`
 longer than `[agent] retry_after_max_wait_ms` (default `60000`; `0` means never
 wait for one) is not waited for: no retry is sent, and the run fails at once
 with a message naming that key. This budget belongs to the agent's runner. It
-is not `[web.search] max_retry_wait_ms` (default `2000` in the example file),
+is not `[web.search] max_retry_wait_secs` (default `2`),
 which bounds only the single rate-limit wait of a web-search provider.
 
 Two configurable timeouts in `[agent]` (bounds `1,000..=1,800,000` ms; out-of-bounds values fall back to defaults with a diagnostic) guard stalled requests:

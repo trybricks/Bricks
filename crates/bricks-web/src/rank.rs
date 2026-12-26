@@ -37,15 +37,20 @@ impl Tokenizer for LexTokenizer {
 
 const STOP: &[&str] = &[
     // English
-    "a", "an", "and", "are", "as", "at", "be", "by", "for", "from", "has", "have", "in", "is", "it",
-    "its", "of", "on", "or", "that", "the", "this", "to", "was", "were", "will", "with", "what",
-    "which", "how", "do", "does", "can", // French
-    "au", "aux", "ce", "ces", "cette", "dans", "de", "des", "du", "elle", "en", "est", "et", "il",
-    "la", "le", "les", "leur", "lui", "ou", "par", "pour", "qu", "que", "qui", "se", "sur", "un",
-    "une", "comment", "quel", "quelle", "quels", "quelles", "d", "l",
+    "a", "an", "and", "are", "as", "at", "be", "been", "being", "by", "can", "could", "did", "do",
+    "does", "for", "from", "had", "has", "have", "how", "in", "into", "is", "it", "its", "of",
+    "on", "or", "our", "should", "that", "the", "their", "them", "these", "they", "this", "those",
+    "to", "was", "were", "what", "when", "where", "which", "who", "whom", "whose", "why", "will",
+    "with", "would", "your", "about", "also", "after", "before", "during", "just", "very",
+    // French
+    "au", "aux", "avec", "ce", "ces", "cette", "comme", "dans", "de", "des", "du", "elle", "elles",
+    "en", "est", "et", "etre", "fait", "il", "ils", "la", "le", "les", "leur", "leurs", "lui",
+    "mais", "nos", "nous", "ou", "par", "pour", "pourquoi", "qu", "quand", "que", "quel", "quelle",
+    "quelles", "quels", "qui", "sa", "se", "ses", "son", "sont", "sur", "un", "une", "vos", "vous",
+    "comment", "apres", "avant", "aussi", "tres", "d", "l",
 ];
 
-pub fn tokenize(text: &str) -> Vec<String> {
+fn tokenize_groups(text: &str) -> Vec<(String, Vec<String>)> {
     let mut out = Vec::new();
     for raw in text.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-' || c == '.')) {
         let raw = raw.trim_matches(|c| c == '.' || c == '-' || c == '_');
@@ -54,7 +59,6 @@ pub fn tokenize(text: &str) -> Vec<String> {
         }
         let whole = norm(raw);
         let mut parts: Vec<String> = Vec::new();
-        // camelCase / PascalCase parts (on the original case).
         let camel = camel_parts(raw);
         if camel.len() > 1 {
             parts.extend(camel.iter().map(|p| norm(p)));
@@ -72,15 +76,26 @@ pub fn tokenize(text: &str) -> Vec<String> {
         }
         let keep_whole = !STOP.contains(&whole.as_str()) && whole.chars().count() >= 2
             || whole.chars().any(|c| c.is_ascii_digit());
-        if keep_whole {
-            out.push(stem(&whole));
-        }
+        let whole_stem = keep_whole.then(|| stem(&whole));
         let mut seen = HashSet::new();
+        let mut part_stems = Vec::new();
         for p in parts {
             if p != whole && !STOP.contains(&p.as_str()) && seen.insert(p.clone()) {
-                out.push(stem(&p));
+                part_stems.push(stem(&p));
             }
         }
+        if let Some(w) = whole_stem {
+            out.push((w, part_stems));
+        }
+    }
+    out
+}
+
+pub fn tokenize(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for (whole, parts) in tokenize_groups(text) {
+        out.push(whole);
+        out.extend(parts);
     }
     out
 }
@@ -247,6 +262,13 @@ fn score_prepared(query: &str, candidates: &[Candidate<'_>], prep: &[Prepared]) 
     }
     let q_embed = embedder.embed(query);
     let q_terms: BTreeSet<String> = tokenize(query).into_iter().collect();
+    // Coverage counts original query terms (identifiers such as `io_method`
+    // count as one term and match either whole or when all sub-parts appear).
+    let mut seen_groups = HashSet::new();
+    let q_groups: Vec<(String, Vec<String>)> = tokenize_groups(query)
+        .into_iter()
+        .filter(|(w, _)| seen_groups.insert(w.clone()))
+        .collect();
     let mut out: Vec<Scored> = candidates
         .iter()
         .zip(prep)
@@ -265,18 +287,21 @@ fn score_prepared(query: &str, candidates: &[Candidate<'_>], prep: &[Prepared]) 
                 }
                 score /= 1.0 + 0.03 * c.source as f32;
             }
-            let present = q_terms
+            let has = |t: &str| p.tokens.contains(t) || p.section_tokens.contains(t);
+            let present = q_groups
                 .iter()
-                .filter(|t| p.tokens.contains(*t) || p.section_tokens.contains(*t))
+                .filter(|(whole, parts)| {
+                    has(whole) || (parts.len() >= 2 && parts.iter().all(|pt| has(pt)))
+                })
                 .count();
             Scored {
                 source: c.source,
                 passage: c.passage.index,
                 score,
-                coverage: if q_terms.is_empty() {
+                coverage: if q_groups.is_empty() {
                     0.0
                 } else {
-                    present as f32 / q_terms.len() as f32
+                    present as f32 / q_groups.len() as f32
                 },
             }
         })
@@ -463,17 +488,36 @@ fn near_duplicate_tokens(a_text: &str, b_text: &str, a: &Prepared, b: &Prepared)
 
 /// Same content, give or take wording — and the same facts.
 pub fn near_duplicate(a: &str, b: &str) -> bool {
-    if facts(a) != facts(b) {
-        return false;
+    Fingerprint::new(a).same_content(&Fingerprint::new(b))
+}
+
+/// What [`near_duplicate`] compares, computed once per text.
+pub(crate) struct Fingerprint<'a> {
+    pub(crate) text: &'a str,
+    pub(crate) tokens: HashSet<String>,
+    facts: (BTreeSet<String>, usize),
+}
+
+impl<'a> Fingerprint<'a> {
+    pub(crate) fn new(text: &'a str) -> Self {
+        Self {
+            text,
+            tokens: tokenize(text).into_iter().collect(),
+            facts: facts(text),
+        }
     }
-    let ta: HashSet<String> = tokenize(a).into_iter().collect();
-    let tb: HashSet<String> = tokenize(b).into_iter().collect();
-    if ta.is_empty() || tb.is_empty() {
-        return a.trim() == b.trim();
+
+    pub(crate) fn same_content(&self, other: &Self) -> bool {
+        if self.facts != other.facts {
+            return false;
+        }
+        if self.tokens.is_empty() || other.tokens.is_empty() {
+            return self.text.trim() == other.text.trim();
+        }
+        let inter = self.tokens.intersection(&other.tokens).count() as f32;
+        let union = self.tokens.union(&other.tokens).count() as f32;
+        inter / union >= 0.85
     }
-    let inter = ta.intersection(&tb).count() as f32;
-    let union = ta.union(&tb).count() as f32;
-    inter / union >= 0.85
 }
 
 /// Numbers, versions, dates and negations of a text: what must match for two
@@ -591,6 +635,7 @@ mod tests {
             max_passages: 3,
             budget_chars: 900,
             per_source: 1,
+            excerpt_budget_chars: 900,
         }
     }
 
@@ -702,5 +747,46 @@ mod tests {
                 .any(|p| ps[p.scored.passage].text.contains("default is 3")),
             "{sel:?}"
         );
+    }
+
+    #[test]
+    fn identifier_subtokens_do_not_inflate_coverage() {
+        let p_only_method = split(
+            "# Notes\n\nThis method runs on Linux servers and logs every connection attempt.\n",
+            10,
+            300,
+        );
+        let sel = select(
+            "comment configurer io_method sur linux",
+            &[p_only_method],
+            &cfg(),
+        );
+        assert_eq!(sel.relevance, Relevance::Weak, "{sel:?}");
+
+        let p_whole = split(
+            "# Notes\n\nConfigure `io_method` on Linux servers to enable io_uring.\n",
+            10,
+            300,
+        );
+        let sel_whole = select("comment configurer io_method sur linux", &[p_whole], &cfg());
+        assert_eq!(sel_whole.relevance, Relevance::Found, "{sel_whole:?}");
+
+        let p_split = split(
+            "# Notes\n\nChoose the IO method on Linux servers for async reads.\n",
+            10,
+            300,
+        );
+        let sel_split = select("comment configurer io_method sur linux", &[p_split], &cfg());
+        assert_eq!(sel_split.relevance, Relevance::Found, "{sel_split:?}");
+
+        // Identifiers whose sub-tokens collapse to one word (e.g. `in_memory` -> `["memory"]`)
+        // must not count as present when only that single word appears.
+        let p_mem = split(
+            "# Notes\n\nMemory usage grows with active connections on Linux.\n",
+            10,
+            300,
+        );
+        let sel_mem = select("configure in_memory cache", &[p_mem], &cfg());
+        assert_eq!(sel_mem.relevance, Relevance::Weak, "{sel_mem:?}");
     }
 }
