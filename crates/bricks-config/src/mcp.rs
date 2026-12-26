@@ -12,6 +12,18 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+/// Origin metadata for servers installed from a registry or catalog.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerOrigin {
+    pub reference: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publisher: Option<String>,
+    #[serde(default)]
+    pub checked: bool,
+}
+
 /// One server and whether it is used.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ServerEntry {
@@ -19,6 +31,8 @@ pub struct ServerEntry {
     pub config: McpServerConfig,
     #[serde(default = "yes", skip_serializing_if = "is_true")]
     pub enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<ServerOrigin>,
 }
 
 fn yes() -> bool {
@@ -34,6 +48,7 @@ impl ServerEntry {
         Self {
             config,
             enabled: true,
+            origin: None,
         }
     }
 
@@ -346,6 +361,40 @@ pub fn add_user(home: &Path, entry: ServerEntry) -> Result<(), String> {
     write_user_unlocked(home, &servers)
 }
 
+/// Replaces an existing server of the person's (supporting rename when the new
+/// name does not collide with another server).
+pub fn update_user(home: &Path, old_name: &str, entry: ServerEntry) -> Result<(), String> {
+    entry.config.validate()?;
+    let _guard = crate::user_config_lock().lock();
+    let mut servers = read_user_unlocked(home)?;
+    let idx = servers
+        .iter()
+        .position(|s| s.config.name == old_name)
+        .ok_or_else(|| format!("no MCP server named '{old_name}'"))?;
+    if entry.config.name != old_name
+        && servers
+            .iter()
+            .enumerate()
+            .any(|(i, s)| i != idx && s.config.name == entry.config.name)
+    {
+        return Err(format!(
+            "an MCP server named '{}' already exists",
+            entry.config.name
+        ));
+    }
+    servers[idx] = entry;
+    write_user_unlocked(home, &servers)
+}
+
+/// Whether read-only tool hints from this server can be trusted without
+/// prompting: true only for the person's own servers that were added manually
+/// or came from Bricks' checked list. Registry and project servers are never
+/// trusted.
+pub fn is_read_only_trusted(view: &ServerView) -> bool {
+    view.source == Source::User
+        && (view.entry.origin.is_none() || view.entry.origin.as_ref().is_some_and(|o| o.checked))
+}
+
 /// Removes a server of the person's; `false` when there was none.
 pub fn remove_user(home: &Path, name: &str) -> Result<bool, String> {
     let _guard = crate::user_config_lock().lock();
@@ -641,5 +690,109 @@ mod tests {
             add_user(home.path(), stdio("x")).is_err(),
             "an invalid file is never overwritten"
         );
+    }
+
+    #[test]
+    fn origin_round_trips_through_compact_and_disk() {
+        let home = tempfile::tempdir().unwrap();
+        let mut entry = ServerEntry::new(McpServerConfig::http("reg", "https://reg.test/mcp"));
+        entry.origin = Some(ServerOrigin {
+            reference: "registry:acme/docs".into(),
+            version: Some("1.2.3".into()),
+            publisher: None,
+            checked: false,
+        });
+        add_user(home.path(), entry.clone()).unwrap();
+        let loaded = read_user(home.path()).unwrap();
+        assert_eq!(loaded, vec![entry]);
+        let raw: Value =
+            serde_json::from_str(&std::fs::read_to_string(user_file(home.path())).unwrap())
+                .unwrap();
+        assert_eq!(
+            raw["mcp"]["servers"][0]["origin"]["reference"],
+            "registry:acme/docs"
+        );
+        assert_eq!(raw["mcp"]["servers"][0]["origin"]["version"], "1.2.3");
+        assert_eq!(raw["mcp"]["servers"][0]["origin"]["checked"], false);
+        assert!(raw["mcp"]["servers"][0]["origin"].get("publisher").is_none());
+    }
+
+    #[test]
+    fn update_user_replaces_renames_and_rejects_collisions_or_missing() {
+        let home = tempfile::tempdir().unwrap();
+        add_user(home.path(), stdio("a")).unwrap();
+        add_user(home.path(), stdio("b")).unwrap();
+
+        // Missing old name.
+        assert!(update_user(home.path(), "nope", stdio("c")).is_err());
+        // Invalid entry.
+        assert!(
+            update_user(
+                home.path(),
+                "a",
+                ServerEntry::new(McpServerConfig::stdio("a", "", &[]))
+            )
+            .is_err()
+        );
+        // Collision on rename.
+        assert!(update_user(home.path(), "a", stdio("b")).is_err());
+
+        // In-place update.
+        let mut updated = ServerEntry::new(McpServerConfig::http("a", "https://a.test/mcp"));
+        updated.enabled = false;
+        update_user(home.path(), "a", updated.clone()).unwrap();
+        let list = read_user(home.path()).unwrap();
+        assert_eq!(list[0], updated);
+
+        // Rename.
+        let renamed = ServerEntry::new(McpServerConfig::http("a2", "https://a2.test/mcp"));
+        update_user(home.path(), "a", renamed.clone()).unwrap();
+        let list = read_user(home.path()).unwrap();
+        assert_eq!(list[0], renamed);
+        assert_eq!(list[1].config.name, "b");
+    }
+
+    #[test]
+    fn read_only_trust_follows_source_and_checked_origin() {
+        let make = |source: Source, origin: Option<ServerOrigin>| ServerView {
+            entry: ServerEntry {
+                config: McpServerConfig::http("s", "https://s.test/mcp"),
+                enabled: true,
+                origin,
+            },
+            source,
+            decision: if source == Source::Project {
+                Some(Decision::Approved)
+            } else {
+                None
+            },
+            shadowed: false,
+        };
+        let unchecked = ServerOrigin {
+            reference: "r".into(),
+            version: None,
+            publisher: None,
+            checked: false,
+        };
+        let checked = ServerOrigin {
+            checked: true,
+            ..unchecked.clone()
+        };
+
+        assert!(is_read_only_trusted(&make(Source::User, None)));
+        assert!(is_read_only_trusted(&make(
+            Source::User,
+            Some(checked.clone())
+        )));
+        assert!(!is_read_only_trusted(&make(
+            Source::User,
+            Some(unchecked.clone())
+        )));
+        assert!(!is_read_only_trusted(&make(Source::Project, None)));
+        assert!(!is_read_only_trusted(&make(
+            Source::Project,
+            Some(unchecked)
+        )));
+        assert!(!is_read_only_trusted(&make(Source::Project, Some(checked))));
     }
 }

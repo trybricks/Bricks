@@ -7,6 +7,7 @@
 
 pub mod attachments;
 pub mod catalog;
+pub mod extensions_tool;
 pub mod hub;
 pub mod live;
 pub mod memory;
@@ -54,6 +55,67 @@ pub(crate) struct CachedSessionText {
     pub(crate) texts: Vec<String>,
 }
 
+const MAX_SKILL_CACHE_ENTRIES: usize = 16;
+
+/// Short-lived cache of extracted GitHub skills keyed by `reference@digest`
+/// so installing from a preview card reuses the verified archive without
+/// downloading it twice.
+#[derive(Default)]
+pub(crate) struct SkillCache {
+    entries: HashMap<
+        String,
+        Arc<(
+            bricks_extensions::model::ResolvedExtension,
+            bricks_extensions::github::ExtractedSkill,
+        )>,
+    >,
+    order: std::collections::VecDeque<String>,
+}
+
+impl SkillCache {
+    pub(crate) fn insert(
+        &mut self,
+        key: String,
+        resolved: bricks_extensions::model::ResolvedExtension,
+        extracted: bricks_extensions::github::ExtractedSkill,
+    ) {
+        self.order.retain(|k| k != &key);
+        self.entries
+            .insert(key.clone(), Arc::new((resolved, extracted)));
+        self.order.push_back(key);
+        while self.entries.len() > MAX_SKILL_CACHE_ENTRIES {
+            if let Some(oldest) = self.order.pop_front() {
+                self.entries.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+    }
+
+    pub(crate) fn get(
+        &self,
+        key: &str,
+    ) -> Option<
+        Arc<(
+            bricks_extensions::model::ResolvedExtension,
+            bricks_extensions::github::ExtractedSkill,
+        )>,
+    > {
+        self.entries.get(key).cloned()
+    }
+
+    pub(crate) fn remove(&mut self, key: &str) {
+        self.order.retain(|k| k != key);
+        self.entries.remove(key);
+    }
+}
+
+/// Active OAuth sign-in cancellation handle.
+pub(crate) struct PendingAuthEntry {
+    pub(crate) id: u64,
+    pub(crate) cancel: tokio::sync::watch::Sender<bool>,
+}
+
 /// Shared application state, managed by Tauri.
 pub struct AppState {
     /// The model catalog every session reads: the provider registry, swapped
@@ -79,6 +141,12 @@ pub struct AppState {
     pub(crate) prefs: Arc<PrefsStore>,
     /// The built-in Computer Use extension, lent to every session's agent.
     pub(crate) computer_use: Arc<ComputerUse>,
+    /// Shared OAuth credential store (`<bricks_home>/auth.json`) for remote MCP servers.
+    pub(crate) auth_store: Arc<bricks_mcp::auth::McpAuthStore>,
+    /// In-flight OAuth sign-ins, keyed by server name, reference, or normalized URL.
+    pub(crate) pending_auth: Arc<Mutex<HashMap<String, PendingAuthEntry>>>,
+    /// Extracted GitHub skill folders awaiting digest-verified installation.
+    pub(crate) skill_cache: Arc<tokio::sync::Mutex<SkillCache>>,
     /// The long-term memory stores (global and per project).
     pub(crate) memory: Arc<bricks_config::MemoryService>,
     /// The skills catalogue of the settings page, outside any session.
@@ -141,6 +209,7 @@ impl AppState {
         let memory = Arc::new(bricks_config::MemoryService::in_home(&home));
         let hub = Arc::new(Hub::new(journal));
         let browser = BrowserService::new(Arc::clone(&hub), desktop.join("browser-profile"));
+        let auth_store = bricks_mcp::auth::McpAuthStore::new(&home);
         Self {
             catalog,
             catalog_store,
@@ -152,6 +221,9 @@ impl AppState {
             drafts_dir: desktop.join("drafts"),
             attachments_dir: desktop.join("attachments"),
             computer_use: ComputerUse::new(Arc::clone(&prefs)),
+            auth_store,
+            pending_auth: Arc::new(Mutex::new(HashMap::new())),
+            skill_cache: Arc::new(tokio::sync::Mutex::new(SkillCache::default())),
             prefs,
             memory,
             skills: Arc::new(SkillsCatalogStore::new(home.join("skills"))),
@@ -265,6 +337,10 @@ impl AppState {
     /// `<bricks_home>/desktop/drafts`: the copies of what is not sent yet.
     pub(crate) fn drafts_dir(&self) -> &Path {
         &self.drafts_dir
+    }
+
+    pub(crate) fn home_dir(&self) -> &Path {
+        &self.home
     }
 
     pub(crate) fn sessions_dir(&self) -> &Path {

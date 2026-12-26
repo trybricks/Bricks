@@ -111,8 +111,20 @@ impl AppState {
             lenders.push(Arc::new(super::session_tool::SessionLender {
                 app: app.clone(),
             }));
+            lenders.push(Arc::new(super::extensions_tool::ExtensionsLender {
+                app: app.clone(),
+            }));
         }
         cfg.tool_lender = Some(Arc::new(super::session_tool::Lenders(lenders)));
+        cfg.mcp_auth_store = Some(Arc::clone(&self.auth_store));
+        let mcp_selection = bricks_config::mcp::select(&self.home, Some(&working_dir));
+        let trusted: HashSet<String> = mcp_selection
+            .servers
+            .iter()
+            .filter(|s| bricks_config::mcp::is_read_only_trusted(s))
+            .map(|s| s.entry.config.name.clone())
+            .collect();
+        cfg.trusted_mcp_servers = Some(trusted);
         // Sessions are stored under this application state's home (tests use
         // a temporary one), never the global default.
         cfg.sessions_dir = self.sessions_dir().to_path_buf();

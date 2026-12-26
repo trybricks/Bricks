@@ -17,8 +17,8 @@ The engine never depends on any UI crate. Typed commands go in, and versioned ev
 Two things are read. Nothing is built in.
 
 * **Models**: `~/.bricks/providers.toml`, or `$BRICKS_HOME/providers.toml` when `BRICKS_HOME` is set (see `docs/providers.md`). A model is named `provider_id/model_id`. Its reasoning profiles, capabilities and prices come from this file.
-* **Project**: `bricks.toml` in the project folder. Sections: `[agent]`, `[agents]`, `[bash]`, `[background]`, `[semantic]`, `[memory]`, `[context]`, `[compression]`, `[web]` and `[[mcp.servers]]`. `docs/bricks.example.toml` lists the keys with their defaults. An invalid section or out-of-bounds field falls back to its defaults, and a warning is shown when the session opens.
-* **MCP servers** of your own are kept in `~/.bricks/mcp.toml` (see `docs/mcp.md`).
+* **Project**: `bricks.toml` in the project folder. Sections: `[agent]`, `[agents]`, `[bash]`, `[background]`, `[semantic]`, `[memory]`, `[context]`, `[compression]`, and `[web]`. `docs/bricks.example.toml` lists the keys with their defaults. An invalid section or out-of-bounds field falls back to its defaults, and a warning is shown when the session opens.
+* **MCP servers**: your own live under `mcp.servers` in `~/.bricks/config.json`, and project declarations live under `mcp.servers` in `<project>/.bricks/config.json` (see `docs/mcp.md`). OAuth tokens live in `~/.bricks/auth.json` (`0600` on Unix).
 * **Permissions** are not read from `bricks.toml`. Each session has its own policy (see [Permissions](#permissions)). A `[permissions]` section in an old `bricks.toml` is reported and ignored: delete it.
 
 ```toml
@@ -43,7 +43,8 @@ A session of Bricks Desktop or `Controller` has these tools:
 * **`Ask`**: lets the model ask you a question.
 * **When `[agents] enabled` is true (the default)**: `Agent`, `Managent`, and `Messagent`.
 * **With `memory` enabled**: no separate `memory_*` tools are registered; the agent reads and edits `MEMORY.md` directly with `Read`, `Edit`, and `Write` (when writable).
-* **MCP tools**, named `mcp__server__tool`.
+* **MCP tools**, named `mcp__server__tool`. When total MCP tool schema size exceeds 24,000 bytes (`DEFAULT_MCP_DEFER_THRESHOLD_BYTES`), the model receives only tool names and the `McpTools` tool (`describe` and `call`); `call` is rewritten back to `mcp__<server>__<tool>` before permissions, hooks, and display.
+* **`Extensions`**: lets the main agent search and propose MCP servers or GitHub skills via `bricks-extensions` (not available to sub-agents). Installing always requires a user click on the proposal card in every permission mode.
 
 Every call goes through the session's permission policy (see [Permissions](#permissions)). Each call is in one of four groups (read, write, execute, web), and the policy runs it, asks, or refuses it. The built-in tools page of the site (`docs/content/docs/built-in-tools.mdx`) describes each tool.
 
@@ -424,7 +425,7 @@ Short aliases: `/m` (model), `/s` (search), `/ctx` (context), `/usage` (cost), `
 * **Registry.** Each command has a name, aliases, arguments, a description and an action. Engine actions are contract commands. The others open a view of the application.
 * **`/diff`** shows three separate things: the change waiting for a decision, the changes the agent applied in this session, and the Git state of the working tree.
 * **`/config`** never shows keys or authentication headers.
-* **`/mcp`** shows the MCP servers and their state. Manage them in Settings or `~/.bricks/mcp.toml`.
+* **`/mcp`** shows the MCP servers and their state. Manage them in Settings > Extensions or `~/.bricks/config.json`.
 * **`/effort`.** The reasoning profiles of the current model, as `providers.toml` declares them. `/effort` lists them and `/effort <id>` selects one. `/effort default` goes back to the model's declared default. It is not "reasoning off". The change applies to the next request and is stored with the session. An unknown id is refused and nothing changes. A model without profiles says `No reasoning profiles configured for this model.`
 * **`/cost`.** The session's usage: requests, input, cache read, cache write, output and reasoning (a part of output, never added to it), and the price state: an estimate, `$0.00` for a known zero, `Not priced`, or `Not priced (partial)`. `/cost details` lists each response received since the session was opened or resumed.
 * **`/context`.** The active context: window, prompt budget, current usage, and what is safely left. `/context details` splits the measured and estimated parts and shows the output reserve, the margin and the session totals.

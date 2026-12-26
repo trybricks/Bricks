@@ -83,9 +83,9 @@ describe('the settings section', () => {
 		expect(page).toContain("import MemorySettings from './MemorySettings'");
 	});
 
-	it('sits in the agent group, before Skills', () => {
+	it('sits in the agent group, before Extensions', () => {
 		expect(agentGroup).toContain("id: 'memory'");
-		expect(agentGroup.indexOf("id: 'memory'")).toBeLessThan(agentGroup.indexOf("id: 'skills'"));
+		expect(agentGroup.indexOf("id: 'memory'")).toBeLessThan(agentGroup.indexOf("id: 'extensions'"));
 	});
 
 	it('loads the overview for the open project, or for no project', () => {

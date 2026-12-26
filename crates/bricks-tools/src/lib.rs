@@ -12,6 +12,7 @@ pub mod file_read;
 pub mod file_write;
 pub mod image_prep;
 pub mod jobs;
+pub mod mcp_deferred;
 pub mod mcp_tool;
 pub mod permissions;
 pub mod powershell;

@@ -482,17 +482,33 @@ export type * from './bindings/RunRecord'
 export type * from './bindings/RunFile'
 export type * from './bindings/RunCommand'
 
-// ─── MCP servers ─────────────────────────────────────────────────────────────
+// ─── Extensions & MCP servers ────────────────────────────────────────────────
 import type { McpServersView } from './bindings/McpServersView'
 import type { McpServerInput } from './bindings/McpServerInput'
 import type { McpTestResult } from './bindings/McpTestResult'
+import type { ExtensionInstallInput } from './bindings/ExtensionInstallInput'
+import type { ExtensionInstallResult } from './bindings/ExtensionInstallResult'
+import type { ExtensionResolveView } from './bindings/ExtensionResolveView'
+import type { ExtensionSearchResultView } from './bindings/ExtensionSearchResultView'
 export type { McpServersView, McpServerInput, McpTestResult }
 export type { McpServerItem } from './bindings/McpServerItem'
+export type * from './bindings/ExtensionAuthView'
+export type * from './bindings/ExtensionEnvKeyView'
+export type * from './bindings/ExtensionInstallInput'
+export type * from './bindings/ExtensionInstallResult'
+export type * from './bindings/ExtensionInstallStageEvent'
+export type * from './bindings/ExtensionMcpPreviewView'
+export type * from './bindings/ExtensionResolveView'
+export type * from './bindings/ExtensionSearchHitView'
+export type * from './bindings/ExtensionSearchResultView'
+export type * from './bindings/ExtensionSkillPreviewView'
 
 /** Your servers (~/.bricks/config.json) and those of the project `projectId`. */
 export const mcpServers = (projectId: string | null) => call<McpServersView>('mcp_servers', { projectId })
 export const mcpAdd = (input: McpServerInput, projectId: string | null) =>
   call<McpServersView>('mcp_add', { input, projectId })
+export const mcpUpdate = (oldName: string, input: McpServerInput, projectId: string | null) =>
+  call<McpServersView>('mcp_update', { oldName, input, projectId })
 export const mcpRemove = (name: string, projectId: string | null) =>
   call<McpServersView>('mcp_remove', { name, projectId })
 export const mcpSetEnabled = (name: string, enabled: boolean, projectId: string | null) =>
@@ -508,6 +524,25 @@ export const mcpAppCall = (name: string, tool: string, args: Record<string, unkn
   call<import('./bindings/McpAppCallResult').McpAppCallResult>('mcp_app_call', { name, tool, arguments: args, projectId })
 /** Connects to a server and lists its tools. */
 export const mcpTest = (name: string, projectId: string | null) => call<McpTestResult>('mcp_test', { name, projectId })
+/** Runs OAuth 2.1 sign-in for an HTTP MCP server in the system browser. */
+export const mcpSignIn = (name: string, projectId: string | null) =>
+  call<McpTestResult>('mcp_sign_in', { name, projectId })
+/** Signs out of an HTTP MCP server and removes its stored credentials. */
+export const mcpSignOut = (name: string, projectId: string | null) =>
+  call<McpServersView>('mcp_sign_out', { name, projectId })
+/** Cancels an in-flight OAuth sign-in for an MCP server. */
+export const mcpCancelSignIn = (name: string) => call<boolean>('mcp_cancel_sign_in', { name })
+/** Searches checked extensions, skills, and the official MCP registry. */
+export const extensionsSearch = (query: string, kind: 'mcp' | 'skill' | null) =>
+  call<ExtensionSearchResultView>('extensions_search', { query, kind })
+/** Resolves an extension reference into a verified install preview. */
+export const extensionsResolve = (reference: string) =>
+  call<ExtensionResolveView>('extensions_resolve', { reference })
+/** Installs a resolved extension reference after checking its digest. */
+export const extensionsInstall = (input: ExtensionInstallInput) =>
+  call<ExtensionInstallResult>('extensions_install', { input })
+/** Cancels an in-flight OAuth sign-in started by extension installation. */
+export const extensionsCancelAuth = (key: string) => call<boolean>('extensions_cancel_auth', { key })
 
 // ─── Integrated browser ──────────────────────────────────────────────────────
 

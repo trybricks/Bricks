@@ -16,7 +16,8 @@ use futures::stream::{BoxStream, StreamExt};
 use http::{HeaderName, HeaderValue, StatusCode};
 use rmcp::model::{ClientJsonRpcMessage, ClientRequest, ErrorData, ServerJsonRpcMessage};
 use rmcp::transport::streamable_http_client::{
-    StreamableHttpClient, StreamableHttpError, StreamableHttpPostResponse,
+    AuthRequiredError, InsufficientScopeError, StreamableHttpClient, StreamableHttpError,
+    StreamableHttpPostResponse,
 };
 use sse_stream::{Error as SseError, Sse, SseStream};
 use std::borrow::Cow;
@@ -72,6 +73,65 @@ type Error = StreamableHttpError<HttpClientError>;
 
 fn req_err(e: reqwest::Error) -> Error {
     StreamableHttpError::Client(HttpClientError::Request(e.without_url().to_string()))
+}
+
+/// Extract the `scope=` parameter from a `WWW-Authenticate` header value.
+/// Handles both quoted (`scope="a b"`) and unquoted (`scope=a`) forms.
+fn extract_scope_from_header(header: &str) -> Option<String> {
+    let lower = header.to_ascii_lowercase();
+    let key = "scope=";
+    let pos = lower.find(key)?;
+    let value = &header[pos + key.len()..];
+    if let Some(stripped) = value.strip_prefix('"') {
+        let end = stripped.find('"')?;
+        Some(stripped[..end].to_string())
+    } else {
+        let end = value
+            .find(|c: char| c == ',' || c == ';' || c.is_whitespace())
+            .unwrap_or(value.len());
+        (end > 0).then(|| value[..end].to_string())
+    }
+}
+
+/// Convert HTTP 401 and 403+scope/insufficient_scope responses into typed rmcp
+/// errors without retaining or logging any credential material.
+fn check_auth_status(status: StatusCode, headers: &http::HeaderMap) -> Result<(), Error> {
+    match status {
+        StatusCode::UNAUTHORIZED => {
+            let challenge = match headers.get(http::header::WWW_AUTHENTICATE) {
+                Some(v) => v
+                    .to_str()
+                    .map_err(|_| {
+                        StreamableHttpError::UnexpectedServerResponse(Cow::Borrowed(
+                            "invalid www-authenticate header value",
+                        ))
+                    })?
+                    .to_string(),
+                None => String::new(),
+            };
+            Err(StreamableHttpError::AuthRequired(AuthRequiredError::new(
+                challenge,
+            )))
+        }
+        StatusCode::FORBIDDEN => {
+            if let Some(v) = headers.get(http::header::WWW_AUTHENTICATE) {
+                let header = v.to_str().map_err(|_| {
+                    StreamableHttpError::UnexpectedServerResponse(Cow::Borrowed(
+                        "invalid www-authenticate header value",
+                    ))
+                })?;
+                let scope = extract_scope_from_header(header);
+                let lower = header.to_ascii_lowercase();
+                if lower.contains("insufficient_scope") || scope.is_some() {
+                    return Err(StreamableHttpError::InsufficientScope(
+                        InsufficientScopeError::new(header.to_string(), scope),
+                    ));
+                }
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
 }
 
 fn apply(
@@ -229,6 +289,7 @@ impl StreamableHttpClient for BoundedHttpClient {
             .await
             .map_err(req_err)?;
         let status = resp.status();
+        check_auth_status(status, resp.headers())?;
         if matches!(status, StatusCode::ACCEPTED | StatusCode::NO_CONTENT) {
             return Ok(StreamableHttpPostResponse::Accepted);
         }
@@ -270,7 +331,10 @@ impl StreamableHttpClient for BoundedHttpClient {
             {
                 return Ok(StreamableHttpPostResponse::Json(m, new_session));
             }
-            let preview: String = text.chars().take(200).collect();
+            let preview: String = crate::auth::redact_secrets(&text)
+                .chars()
+                .take(200)
+                .collect();
             return Err(StreamableHttpError::UnexpectedServerResponse(Cow::Owned(
                 format!("HTTP {status}: {preview}"),
             )));
@@ -315,6 +379,7 @@ impl StreamableHttpClient for BoundedHttpClient {
         if resp.status() == StatusCode::METHOD_NOT_ALLOWED {
             return Err(StreamableHttpError::ServerDoesNotSupportDeleteSession);
         }
+        check_auth_status(resp.status(), resp.headers())?;
         Ok(())
     }
 
@@ -364,6 +429,7 @@ impl StreamableHttpClient for BoundedHttpClient {
         if resp.status() == StatusCode::METHOD_NOT_ALLOWED {
             return Err(StreamableHttpError::ServerDoesNotSupportSse);
         }
+        check_auth_status(resp.status(), resp.headers())?;
         if !resp.status().is_success() {
             return Err(StreamableHttpError::UnexpectedServerResponse(Cow::Owned(
                 format!("HTTP {} on the event stream", resp.status()),

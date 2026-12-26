@@ -278,6 +278,7 @@ pub(super) fn call_future<'a>(
     let registered_tool_names = registered_tool_names.to_vec();
     let tool_ref = agent.tool_by_name(&tool_name);
     let repair_tool_call = agent.repair_tool_call.as_ref();
+    let (final_name, _) = super::dispatch::display_mcp_call(agent, &tool_name, &tool_input);
     Box::pin(async move {
         let start = Instant::now();
         let run = match tool_ref {
@@ -312,7 +313,7 @@ pub(super) fn call_future<'a>(
         FinishedCall {
             index,
             id: tool_id,
-            name: tool_name,
+            name: final_name,
             input: run.final_input,
             result: run.result,
             duration,

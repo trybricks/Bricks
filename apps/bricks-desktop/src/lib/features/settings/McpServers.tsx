@@ -7,11 +7,15 @@ import {
   CircleCheckIcon,
   CircleXIcon,
   GlobeIcon,
+  LogInIcon,
+  LogOutIcon,
+  PencilIcon,
   PlugZapIcon,
   PlusIcon,
   TerminalIcon,
   TrashIcon,
 } from 'lucide-react'
+import { Badge } from '$lib/components/ui/badge'
 import { Button } from '$lib/components/ui/button'
 import { Spinner } from '$lib/components/ui/spinner'
 import { Switch } from '$lib/components/ui/switch'
@@ -31,10 +35,15 @@ export function McpServers() {
   const [list, setList] = useState<McpServersView | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
+  const [editing, setEditing] = useState<McpServerItem | null>(null)
   /** The interface shown (MCP Apps prototype). */
   const [appView, setAppView] = useState<{ server: string; tool: string } | null>(null)
   /** Test results by server name; `null` while the test runs. */
   const [tests, setTests] = useState<Record<string, McpTestResult | null>>({})
+  /** Servers currently waiting for browser OAuth sign-in. */
+  const [signingIn, setSigningIn] = useState<Record<string, boolean>>({})
+  /** Servers currently signing out. */
+  const [signingOut, setSigningOut] = useState<Record<string, boolean>>({})
 
   const mine = list?.servers.filter((s) => s.source === 'user') ?? []
   const theirs = list?.servers.filter((s) => s.source === 'project') ?? []
@@ -59,6 +68,25 @@ export function McpServers() {
     }
   }
 
+  async function update(oldName: string, input: McpServerInput): Promise<string | null> {
+    try {
+      const next = await ipc.mcpUpdate(oldName, input, projectId)
+      setList(next)
+      if (oldName !== input.name) {
+        setTests((prev) => {
+          if (!(oldName in prev)) return prev
+          const copy = { ...prev }
+          delete copy[oldName]
+          return copy
+        })
+      }
+      setError(null)
+      return null
+    } catch (e) {
+      return ipc.errorMessage(e)
+    }
+  }
+
   async function test(server: McpServerItem) {
     setTests((prev) => ({ ...prev, [server.name]: null }))
     try {
@@ -67,8 +95,77 @@ export function McpServers() {
     } catch (e) {
       setTests((prev) => ({
         ...prev,
-        [server.name]: { ok: false, tools: [], apps: [], error: ipc.errorMessage(e) },
+        [server.name]: {
+          ok: false,
+          tools: [],
+          apps: [],
+          error: ipc.errorMessage(e),
+          auth_required: false,
+        },
       }))
+    }
+  }
+
+  async function signIn(server: McpServerItem) {
+    setSigningIn((prev) => ({ ...prev, [server.name]: true }))
+    setError(null)
+    try {
+      const result = await ipc.mcpSignIn(server.name, projectId)
+      setTests((prev) => ({ ...prev, [server.name]: result }))
+      if (result.ok) {
+        try {
+          const next = await ipc.mcpServers(projectId)
+          setList(next)
+        } catch (e) {
+          setError(ipc.errorMessage(e))
+        }
+      }
+    } catch (e) {
+      setTests((prev) => ({
+        ...prev,
+        [server.name]: {
+          ok: false,
+          tools: [],
+          apps: [],
+          error: ipc.errorMessage(e),
+          auth_required: false,
+        },
+      }))
+    } finally {
+      setSigningIn((prev) => {
+        const copy = { ...prev }
+        delete copy[server.name]
+        return copy
+      })
+    }
+  }
+
+  function cancelSignIn(server: McpServerItem) {
+    void ipc.mcpCancelSignIn(server.name).catch((e) => {
+      setError(ipc.errorMessage(e))
+    })
+  }
+
+  async function signOut(server: McpServerItem) {
+    setSigningOut((prev) => ({ ...prev, [server.name]: true }))
+    try {
+      const next = await ipc.mcpSignOut(server.name, projectId)
+      setList(next)
+      setError(null)
+      setTests((prev) => {
+        if (!(server.name in prev)) return prev
+        const copy = { ...prev }
+        delete copy[server.name]
+        return copy
+      })
+    } catch (e) {
+      setError(ipc.errorMessage(e))
+    } finally {
+      setSigningOut((prev) => {
+        const copy = { ...prev }
+        delete copy[server.name]
+        return copy
+      })
     }
   }
 
@@ -93,6 +190,11 @@ export function McpServers() {
 
   function renderRow(server: McpServerItem) {
     const result = tests[server.name]
+    const isSigningIn = Boolean(signingIn[server.name])
+    const isSigningOut = Boolean(signingOut[server.name])
+    const isHttpUser = server.source === 'user' && server.transport === 'http'
+    const showUntrustedHint =
+      !server.read_only_trusted && (server.source === 'user' || server.decision === 'approved')
     const Icon = server.transport === 'http' ? GlobeIcon : TerminalIcon
     return (
       <div
@@ -105,10 +207,31 @@ export function McpServers() {
             <Icon className="size-4" aria-hidden="true" />
           </div>
           <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <span className="truncate text-ui font-medium text-foreground">{server.name}</span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="truncate text-ui font-medium text-foreground">{server.name}</span>
+              {server.origin_checked === true && (
+                <Badge variant="secondary">{t('settings.mcpOriginChecked')}</Badge>
+              )}
+              {server.origin_checked === false && (
+                <Badge variant="outline">{t('settings.mcpOriginUnchecked')}</Badge>
+              )}
+              {server.origin_version && (
+                <Badge variant="outline" className="font-mono">
+                  {server.origin_version}
+                </Badge>
+              )}
+              {isHttpUser && server.has_auth && (
+                <Badge variant="secondary">{t('settings.mcpSignedIn')}</Badge>
+              )}
+            </div>
             <span className="truncate font-mono text-caption text-muted-foreground" title={server.target}>
               {server.target}
             </span>
+            {showUntrustedHint && (
+              <span className="text-caption text-pretty text-muted-foreground/80">
+                {t('settings.mcpReadOnlyUntrusted')}
+              </span>
+            )}
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
           {server.source === 'project' && server.decision !== 'approved' ? (
@@ -139,11 +262,37 @@ export function McpServers() {
             )
           ) : (
             <>
+              {isHttpUser && !isSigningIn &&
+                (server.has_auth ? (
+                  <Button
+                    size="icon-sm"
+                    variant="ghost"
+                    className="text-muted-foreground hover:text-foreground"
+                    disabled={isSigningOut}
+                    aria-label={t('settings.mcpSignOut')}
+                    title={t('settings.mcpSignOut')}
+                    onClick={() => void signOut(server)}
+                  >
+                    {isSigningOut ? <Spinner aria-hidden="true" /> : <LogOutIcon aria-hidden="true" />}
+                  </Button>
+                ) : (
+                  <Button
+                    size="icon-sm"
+                    variant="ghost"
+                    className="text-muted-foreground hover:text-foreground"
+                    disabled={result === null}
+                    aria-label={t('settings.mcpSignIn')}
+                    title={t('settings.mcpSignIn')}
+                    onClick={() => void signIn(server)}
+                  >
+                    <LogInIcon aria-hidden="true" />
+                  </Button>
+                ))}
               <Button
                 size="icon-sm"
                 variant="ghost"
                 className="text-muted-foreground hover:text-foreground"
-                disabled={result === null}
+                disabled={result === null || isSigningIn || isSigningOut}
                 aria-label={t('settings.mcpTest', { name: server.name })}
                 title={t('settings.mcpTest', { name: server.name })}
                 onClick={() => void test(server)}
@@ -155,7 +304,19 @@ export function McpServers() {
                   <Button
                     size="icon-sm"
                     variant="ghost"
+                    className="text-muted-foreground hover:text-foreground"
+                    disabled={isSigningIn || isSigningOut}
+                    aria-label={t('settings.mcpEdit')}
+                    title={t('settings.mcpEdit')}
+                    onClick={() => setEditing(server)}
+                  >
+                    <PencilIcon aria-hidden="true" />
+                  </Button>
+                  <Button
+                    size="icon-sm"
+                    variant="ghost"
                     className="text-muted-foreground hover:text-destructive"
+                    disabled={isSigningIn || isSigningOut}
                     aria-label={t('settings.mcpRemove', { name: server.name })}
                     title={t('settings.mcpRemove', { name: server.name })}
                     onClick={() => void run(() => ipc.mcpRemove(server.name, projectId))}
@@ -183,7 +344,17 @@ export function McpServers() {
           )}
           </div>
         </div>
-        {result &&
+        {isSigningIn && (
+          <div className="flex flex-wrap items-center gap-2 pl-11 text-caption text-muted-foreground">
+            <Spinner className="size-3.5 shrink-0" aria-hidden="true" />
+            <span>{t('settings.mcpWaitingForBrowser')}</span>
+            <Button size="compact" variant="outline" onClick={() => cancelSignIn(server)}>
+              {t('common.cancel')}
+            </Button>
+          </div>
+        )}
+        {!isSigningIn &&
+          result &&
           (result.ok ? (
             <>
               <p className="flex items-center gap-1.5 pl-11 text-caption text-foreground">
@@ -208,6 +379,17 @@ export function McpServers() {
                 </div>
               ))}
             </>
+          ) : result.auth_required ? (
+            <div className="flex flex-wrap items-center gap-2 pl-11 text-caption text-foreground">
+              <LogInIcon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+              <span>{t('settings.mcpSignInNeeded')}</span>
+              {server.transport === 'http' && (
+                <Button size="compact" variant="outline" onClick={() => void signIn(server)}>
+                  <LogInIcon aria-hidden="true" data-icon="inline-start" />
+                  {t('settings.mcpSignIn')}
+                </Button>
+              )}
+            </div>
           ) : (
             <p role="alert" className="flex items-start gap-1.5 pl-11 text-caption text-pretty text-destructive">
               <CircleXIcon className="mt-px size-3.5 shrink-0" aria-hidden="true" />
@@ -268,6 +450,14 @@ export function McpServers() {
       )}
 
       {adding && <McpServerDialog onSave={add} onClose={() => setAdding(false)} />}
+
+      {editing && (
+        <McpServerDialog
+          initial={editing}
+          onSave={(input) => update(editing.name, input)}
+          onClose={() => setEditing(null)}
+        />
+      )}
     </>
   )
 }

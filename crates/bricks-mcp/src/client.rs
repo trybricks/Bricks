@@ -227,7 +227,7 @@ impl McpClient {
     /// Connect to the configured server (stdio or Streamable HTTP), within
     /// `limits.connect_timeout_ms`, and list its tools.
     pub async fn connect(config: McpServerConfig) -> Result<Self, McpError> {
-        Self::connect_with_path(config, None).await
+        Self::connect_with_options(config, None, None).await
     }
 
     /// Like [`Self::connect`], supplying a default `PATH` for stdio servers
@@ -235,6 +235,17 @@ impl McpClient {
     pub async fn connect_with_path(
         config: McpServerConfig,
         default_path: Option<std::ffi::OsString>,
+    ) -> Result<Self, McpError> {
+        Self::connect_with_options(config, default_path, None).await
+    }
+
+    /// Like [`Self::connect_with_path`], also supplying an optional
+    /// [`crate::auth::McpAuthStore`] for Streamable HTTP servers that do not
+    /// already set an explicit `Authorization` header.
+    pub async fn connect_with_options(
+        config: McpServerConfig,
+        default_path: Option<std::ffi::OsString>,
+        auth: Option<Arc<crate::auth::McpAuthStore>>,
     ) -> Result<Self, McpError> {
         let cfg = expand_server_config(&config);
         cfg.validate().map_err(McpError::Config)?;
@@ -273,8 +284,9 @@ impl McpClient {
                         })?;
                         headers.insert(name, value);
                     }
+                    let url = cfg.url.clone().unwrap_or_default();
                     let mut tcfg = rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig::with_uri(
-                        cfg.url.clone().unwrap_or_default(),
+                        url.clone(),
                     );
                     tcfg.custom_headers = headers;
                     tcfg.max_concurrent_requests = cfg.limits.max_in_flight;
@@ -285,14 +297,28 @@ impl McpClient {
                     tcfg.retry_config =
                         Arc::new(rmcp::transport::common::client_side_sse::NeverRetry::default());
                     let reason = client.close_reason();
-                    let transport =
-                        rmcp::transport::StreamableHttpClientTransport::with_client(client, tcfg);
-                    Self::start(cfg.clone(), transport, "streamable_http", Owner::None)
-                        .await
-                        .map(|mut c| {
-                            c.close_reason = reason;
-                            c
-                        })
+                    let has_explicit_auth = cfg
+                        .headers
+                        .keys()
+                        .any(|k| k.eq_ignore_ascii_case("authorization"));
+                    let started = if let Some(store) = auth.filter(|_| !has_explicit_auth) {
+                        let manager = store.auth_manager_for(&url).await?;
+                        let auth_client = crate::auth::SharedAuthClient::new(client, manager);
+                        let transport = rmcp::transport::StreamableHttpClientTransport::with_client(
+                            auth_client,
+                            tcfg,
+                        );
+                        Self::start(cfg.clone(), transport, "streamable_http", Owner::None).await
+                    } else {
+                        let transport = rmcp::transport::StreamableHttpClientTransport::with_client(
+                            client, tcfg,
+                        );
+                        Self::start(cfg.clone(), transport, "streamable_http", Owner::None).await
+                    };
+                    started.map(|mut c| {
+                        c.close_reason = reason;
+                        c
+                    })
                 }
             }
         };
@@ -358,10 +384,7 @@ impl McpClient {
             .clone()
             .serve_with_lifecycle(transport, lifecycle)
             .await
-            .map_err(|e| McpError::Connect {
-                server: cfg.name.clone(),
-                reason: e.to_string(),
-            })?;
+            .map_err(|e| map_init_error(&cfg.name, &e))?;
         let peer = service.peer_info().ok_or_else(|| McpError::Connect {
             server: cfg.name.clone(),
             reason: "the server did not identify its protocol version".into(),
@@ -491,16 +514,22 @@ impl McpClient {
                 after: timeout,
                 total: timeout == self.config.limits.max_total_timeout(),
             },
-            ServiceError::TransportClosed | ServiceError::TransportSend(_) => self.lost(in_flight),
+            ServiceError::TransportSend(err) => {
+                if let Some(auth_err) = find_auth_required(&self.info.name, &err) {
+                    return auth_err;
+                }
+                self.lost(in_flight)
+            }
+            ServiceError::TransportClosed => self.lost(in_flight),
             ServiceError::McpError(err) => McpError::Server {
                 code: err.code.0,
-                message: err.message.to_string(),
+                message: crate::auth::redact_secrets(&err.message),
             },
             ServiceError::Cancelled { reason } => McpError::Cancelled(reason),
             ServiceError::InputRequiredRoundsExceeded { max_rounds } => {
                 McpError::RoundsExceeded(max_rounds)
             }
-            other => McpError::Protocol(other.to_string()),
+            other => McpError::Protocol(crate::auth::redact_secrets(&other.to_string())),
         }
     }
 
@@ -713,6 +742,58 @@ impl Drop for CancelOnDrop {
                 });
             }
         }
+    }
+}
+
+fn find_auth_required(server: &str, err: &(dyn std::error::Error + 'static)) -> Option<McpError> {
+    let mut cur = Some(err);
+    while let Some(e) = cur {
+        if let Some(auth_req) =
+            e.downcast_ref::<rmcp::transport::streamable_http_client::AuthRequiredError>()
+        {
+            let trimmed = auth_req.www_authenticate_header.trim();
+            let challenge = (!trimmed.is_empty()).then(|| trimmed.to_string());
+            return Some(McpError::AuthRequired {
+                server: server.to_string(),
+                challenge,
+            });
+        }
+        if matches!(
+            e.downcast_ref::<rmcp::transport::auth::AuthError>(),
+            Some(rmcp::transport::auth::AuthError::AuthorizationRequired)
+        ) {
+            return Some(McpError::AuthRequired {
+                server: server.to_string(),
+                challenge: None,
+            });
+        }
+        cur = e.source();
+    }
+    None
+}
+
+fn find_init_auth_required(
+    server: &str,
+    err: &rmcp::service::ClientInitializeError,
+) -> Option<McpError> {
+    use rmcp::service::ClientInitializeError;
+    match err {
+        ClientInitializeError::TransportError { error, .. } => find_auth_required(server, error),
+        ClientInitializeError::LegacyFallbackFailed { discover, fallback } => {
+            find_init_auth_required(server, fallback)
+                .or_else(|| find_init_auth_required(server, discover))
+        }
+        _ => None,
+    }
+}
+
+fn map_init_error(server: &str, err: &rmcp::service::ClientInitializeError) -> McpError {
+    if let Some(auth_err) = find_init_auth_required(server, err) {
+        return auth_err;
+    }
+    McpError::Connect {
+        server: server.to_string(),
+        reason: crate::auth::redact_secrets(&err.to_string()),
     }
 }
 

@@ -7,12 +7,17 @@ use crate::contract::{
     IpcResult, McpAppCallResult, McpAppView, McpServerInput, McpServerItem, McpServersView,
     McpTestResult,
 };
-use crate::engine::AppState;
+use crate::engine::{AppState, PendingAuthEntry};
 use crate::services::{invalid, not_found};
 use bricks_config::mcp::{self, Decision, Selection, ServerEntry, Source};
-use bricks_mcp::{McpManager, McpServerConfig, McpServerStatus};
+use bricks_mcp::auth::{McpAuthStore, normalize_service_url};
+use bricks_mcp::{McpClient, McpError, McpManager, McpServerConfig, McpServerStatus};
+use std::collections::HashSet;
 use std::path::PathBuf;
-use tauri::State;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use tauri::opener::OpenerExt;
+use tauri::{AppHandle, State};
 
 fn home() -> PathBuf {
     bricks_config::bricks_home()
@@ -39,36 +44,55 @@ fn target(config: &McpServerConfig) -> String {
     }
 }
 
-fn view(selection: Selection, project: Option<PathBuf>) -> McpServersView {
+fn view(
+    selection: Selection,
+    project: Option<PathBuf>,
+    auth_urls: &HashSet<String>,
+) -> McpServersView {
     McpServersView {
         project: project.map(|p| p.display().to_string()),
         servers: selection
             .servers
             .iter()
-            .map(|s| McpServerItem {
-                name: s.entry.config.name.clone(),
-                source: match s.source {
-                    Source::User => "user".into(),
-                    Source::Project => "project".into(),
-                },
-                transport: if s.entry.config.url.is_some() {
-                    "http"
-                } else {
-                    "stdio"
-                }
-                .into(),
-                target: target(&s.entry.config),
-                enabled: s.entry.enabled,
-                decision: s.decision.map(|d| {
-                    match d {
-                        Decision::Pending => "pending",
-                        Decision::Approved => "approved",
-                        Decision::Denied => "denied",
+            .map(|s| {
+                let has_auth = s
+                    .entry
+                    .config
+                    .url
+                    .as_deref()
+                    .is_some_and(|u| auth_urls.contains(&normalize_service_url(u)));
+                let origin = s.entry.origin.as_ref();
+                McpServerItem {
+                    name: s.entry.config.name.clone(),
+                    source: match s.source {
+                        Source::User => "user".into(),
+                        Source::Project => "project".into(),
+                    },
+                    transport: if s.entry.config.url.is_some() {
+                        "http"
+                    } else {
+                        "stdio"
                     }
-                    .into()
-                }),
-                active: s.active(),
-                shadowed: s.shadowed,
+                    .into(),
+                    target: target(&s.entry.config),
+                    enabled: s.entry.enabled,
+                    decision: s.decision.map(|d| {
+                        match d {
+                            Decision::Pending => "pending",
+                            Decision::Approved => "approved",
+                            Decision::Denied => "denied",
+                        }
+                        .into()
+                    }),
+                    active: s.active(),
+                    shadowed: s.shadowed,
+                    has_auth,
+                    read_only_trusted: mcp::is_read_only_trusted(s),
+                    origin_reference: origin.map(|o| o.reference.clone()),
+                    origin_version: origin.and_then(|o| o.version.clone()),
+                    origin_publisher: origin.and_then(|o| o.publisher.clone()),
+                    origin_checked: origin.map(|o| o.checked),
+                }
             })
             .collect(),
         errors: selection.errors,
@@ -77,7 +101,103 @@ fn view(selection: Selection, project: Option<PathBuf>) -> McpServersView {
 
 fn current(state: &AppState, project_id: Option<&str>) -> IpcResult<McpServersView> {
     let project = project_dir(state, project_id)?;
-    Ok(view(mcp::select(&home(), project.as_deref()), project))
+    let auth_urls: HashSet<String> = state
+        .auth_store
+        .auth_url_statuses()
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    Ok(view(
+        mcp::select(&home(), project.as_deref()),
+        project,
+        &auth_urls,
+    ))
+}
+
+/// Opens an OAuth authorization URL in the user's system browser.
+pub(crate) fn open_system_browser(app: &AppHandle, url: &str) -> Result<(), String> {
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
+static NEXT_AUTH_ID: AtomicU64 = AtomicU64::new(1);
+
+struct PendingAuthGuard<'a> {
+    state: &'a AppState,
+    id: u64,
+    keys: Vec<String>,
+}
+
+impl Drop for PendingAuthGuard<'_> {
+    fn drop(&mut self) {
+        let mut pending = self.state.pending_auth.lock();
+        for key in &self.keys {
+            if pending.get(key).is_some_and(|e| e.id == self.id) {
+                pending.remove(key);
+            }
+        }
+    }
+}
+
+/// Runs OAuth 2.1 sign-in with cancellation tracked in `state.pending_auth`
+/// under every key in `keys`.
+pub(crate) async fn cancellable_sign_in(
+    state: &AppState,
+    keys: &[String],
+    url: &str,
+    challenge: Option<&str>,
+    open_browser: impl FnOnce(&str) -> Result<(), String> + Send,
+) -> Result<(), McpError> {
+    let id = NEXT_AUTH_ID.fetch_add(1, Ordering::Relaxed);
+    let (cancel_tx, mut cancel_rx) = tokio::sync::watch::channel(false);
+    {
+        let mut pending = state.pending_auth.lock();
+        for key in keys {
+            pending.insert(
+                key.clone(),
+                PendingAuthEntry {
+                    id,
+                    cancel: cancel_tx.clone(),
+                },
+            );
+        }
+    }
+    let _guard = PendingAuthGuard {
+        state,
+        id,
+        keys: keys.to_vec(),
+    };
+    tokio::select! {
+        biased;
+        _ = async {
+            while !*cancel_rx.borrow() {
+                if cancel_rx.changed().await.is_err() {
+                    break;
+                }
+            }
+        } => Err(McpError::AuthCancelled),
+        res = state.auth_store.sign_in(url, challenge, open_browser, Default::default()) => res,
+    }
+}
+
+/// Cancels an in-flight OAuth sign-in matching `key` (or its normalized URL).
+pub(crate) fn cancel_pending_auth(state: &AppState, key: &str) -> bool {
+    let trimmed = key.trim();
+    let normalized = normalize_service_url(trimmed);
+    let pending = state.pending_auth.lock();
+    let mut cancelled = false;
+    if let Some(entry) = pending.get(trimmed) {
+        let _ = entry.cancel.send(true);
+        cancelled = true;
+    }
+    if normalized != trimmed
+        && let Some(entry) = pending.get(&normalized)
+    {
+        let _ = entry.cancel.send(true);
+        cancelled = true;
+    }
+    cancelled
 }
 
 fn rejected(message: String) -> crate::contract::IpcError {
@@ -141,12 +261,7 @@ fn pairs(lines: &[String], what: &str) -> IpcResult<std::collections::HashMap<St
         .collect()
 }
 
-#[tauri::command]
-pub fn mcp_add(
-    state: State<'_, AppState>,
-    input: McpServerInput,
-    project_id: Option<String>,
-) -> IpcResult<McpServersView> {
+fn build_config(input: &McpServerInput) -> IpcResult<McpServerConfig> {
     let name = input.name.trim().to_string();
     let mut config = if input.transport == "http" {
         McpServerConfig::http(&name, input.url.trim())
@@ -160,7 +275,64 @@ pub fn mcp_add(
     };
     config.headers = pairs(&input.headers, "header")?;
     config.env = pairs(&input.env, "env")?;
+    Ok(config)
+}
+
+#[tauri::command]
+pub fn mcp_add(
+    state: State<'_, AppState>,
+    input: McpServerInput,
+    project_id: Option<String>,
+) -> IpcResult<McpServersView> {
+    let config = build_config(&input)?;
     mcp::add_user(&home(), ServerEntry::new(config)).map_err(invalid)?;
+    current(&state, project_id.as_deref())
+}
+
+#[tauri::command]
+pub fn mcp_update(
+    state: State<'_, AppState>,
+    old_name: String,
+    input: McpServerInput,
+    project_id: Option<String>,
+) -> IpcResult<McpServersView> {
+    let existing = mcp::read_user(&home())
+        .map_err(rejected)?
+        .into_iter()
+        .find(|s| s.config.name == old_name)
+        .ok_or_else(|| not_found(format!("no MCP server of yours named '{old_name}'")))?;
+    let mut config = build_config(&input)?;
+    let same_transport = existing.config.server_type == config.server_type;
+    // Empty headers/env from the edit form keep the existing secret entries
+    // (the UI never receives raw header/env values).
+    if same_transport && config.headers.is_empty() && !existing.config.headers.is_empty() {
+        config.headers = existing.config.headers.clone();
+    }
+    if same_transport && config.env.is_empty() && !existing.config.env.is_empty() {
+        config.env = existing.config.env.clone();
+    }
+    let target_unchanged = same_transport
+        && existing.config.url == config.url
+        && existing.config.command == config.command
+        && existing.config.args == config.args;
+    let entry = ServerEntry {
+        config,
+        enabled: existing.enabled,
+        origin: if target_unchanged {
+            existing.origin
+        } else {
+            // Keep an unchecked origin unchecked so editing a registry server
+            // never silently promotes it to a trusted manual server.
+            existing
+                .origin
+                .filter(|o| !o.checked)
+                .map(|mut o| {
+                    o.version = None;
+                    o
+                })
+        },
+    };
+    mcp::update_user(&home(), &old_name, entry).map_err(invalid)?;
     current(&state, project_id.as_deref())
 }
 
@@ -218,7 +390,7 @@ fn runnable(state: &AppState, name: &str, project_id: Option<&str>) -> IpcResult
     Ok(server.entry.config)
 }
 
-async fn resolved_shell_path() -> Option<std::ffi::OsString> {
+pub(crate) async fn resolved_shell_path() -> Option<std::ffi::OsString> {
     let mut shell = bricks_tools::shell::ShellConfig::default();
     if let Some(rg_bin_dir) = crate::services::ripgrep::locate() {
         shell.prepend_path.push(rg_bin_dir);
@@ -233,19 +405,55 @@ async fn resolved_shell_path() -> Option<std::ffi::OsString> {
     bricks_tools::shell::session_path_waiting("desktop-mcp", &shell).await
 }
 
-/// One connection to `config`, or why it failed.
-async fn connect(config: &McpServerConfig) -> Result<McpManager, String> {
+enum ConnectOutcome {
+    Connected(McpManager),
+    AuthRequired,
+    Error(String),
+}
+
+/// One connection to `config`, distinguishing sign-in challenges from other errors.
+async fn connect(config: &McpServerConfig, auth_store: Option<Arc<McpAuthStore>>) -> ConnectOutcome {
     let shell_path = resolved_shell_path().await;
-    let manager = McpManager::connect_with_path(std::slice::from_ref(config), shell_path).await;
+    let manager =
+        McpManager::connect_with_options(std::slice::from_ref(config), shell_path, auth_store)
+            .await;
     match manager
         .statuses()
         .await
         .into_iter()
         .find(|(n, _)| *n == config.name)
     {
-        Some((_, McpServerStatus::Connected)) => Ok(manager),
-        Some((_, McpServerStatus::Error(e))) => Err(e),
-        _ => Err(format!("'{}' is not connected", config.name)),
+        Some((_, McpServerStatus::Connected)) => ConnectOutcome::Connected(manager),
+        Some((_, McpServerStatus::AuthRequired)) => ConnectOutcome::AuthRequired,
+        Some((_, McpServerStatus::Error(e))) => ConnectOutcome::Error(e),
+        _ => ConnectOutcome::Error(format!("'{}' is not connected", config.name)),
+    }
+}
+
+async fn connect_ok(
+    config: &McpServerConfig,
+    auth_store: Option<Arc<McpAuthStore>>,
+) -> Result<McpManager, String> {
+    match connect(config, auth_store).await {
+        ConnectOutcome::Connected(manager) => Ok(manager),
+        ConnectOutcome::AuthRequired => Err(format!("'{}' requires sign-in", config.name)),
+        ConnectOutcome::Error(e) => Err(e),
+    }
+}
+
+async fn test_result_from_manager(manager: McpManager) -> McpTestResult {
+    let tools = manager.tools().await;
+    manager.close().await;
+    McpTestResult {
+        ok: true,
+        apps: tools
+            .iter()
+            .filter(|(_, t)| t.ui_resource().is_some())
+            .map(|(_, t)| t.name.clone())
+            .collect(),
+        tools: tools.into_iter().map(|(_, t)| t.name).collect(),
+        error: None,
+        auth_required: false,
     }
 }
 
@@ -258,28 +466,146 @@ pub async fn mcp_test(
     project_id: Option<String>,
 ) -> IpcResult<McpTestResult> {
     let config = runnable(&state, &name, project_id.as_deref())?;
-    Ok(match connect(&config).await {
-        Ok(manager) => {
-            let tools = manager.tools().await;
-            manager.close().await;
-            McpTestResult {
-                ok: true,
-                apps: tools
-                    .iter()
-                    .filter(|(_, t)| t.ui_resource().is_some())
-                    .map(|(_, t)| t.name.clone())
-                    .collect(),
-                tools: tools.into_iter().map(|(_, t)| t.name).collect(),
-                error: None,
-            }
-        }
-        Err(e) => McpTestResult {
+    Ok(match connect(&config, Some(Arc::clone(&state.auth_store))).await {
+        ConnectOutcome::Connected(manager) => test_result_from_manager(manager).await,
+        ConnectOutcome::AuthRequired => McpTestResult {
+            ok: false,
+            tools: Vec::new(),
+            apps: Vec::new(),
+            error: Some(format!("'{}' requires sign-in", config.name)),
+            auth_required: true,
+        },
+        ConnectOutcome::Error(e) => McpTestResult {
             ok: false,
             tools: Vec::new(),
             apps: Vec::new(),
             error: Some(e),
+            auth_required: false,
         },
     })
+}
+
+/// Runs OAuth 2.1 sign-in for an HTTP MCP server in the system browser,
+/// then reconnects and returns its tool list.
+#[tauri::command]
+pub async fn mcp_sign_in(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    name: String,
+    project_id: Option<String>,
+) -> IpcResult<McpTestResult> {
+    let config = runnable(&state, &name, project_id.as_deref())?;
+    let Some(url) = config.url.clone() else {
+        return Err(invalid("only HTTP MCP servers support sign-in"));
+    };
+    let shell_path = resolved_shell_path().await;
+    let challenge = match McpClient::connect_with_options(
+        config.clone(),
+        shell_path,
+        Some(Arc::clone(&state.auth_store)),
+    )
+    .await
+    {
+        Ok(client) => {
+            let tools = client.tools();
+            client.close().await;
+            return Ok(McpTestResult {
+                ok: true,
+                apps: tools
+                    .iter()
+                    .filter(|t| t.ui_resource().is_some())
+                    .map(|t| t.name.clone())
+                    .collect(),
+                tools: tools.into_iter().map(|t| t.name).collect(),
+                error: None,
+                auth_required: false,
+            });
+        }
+        Err(McpError::AuthRequired { challenge, .. }) => challenge,
+        Err(e) => {
+            return Ok(McpTestResult {
+                ok: false,
+                tools: Vec::new(),
+                apps: Vec::new(),
+                error: Some(e.to_string()),
+                auth_required: false,
+            });
+        }
+    };
+
+    let keys = vec![name.clone(), normalize_service_url(&url)];
+    let app_for_open = app.clone();
+    if let Err(err) = cancellable_sign_in(
+        &state,
+        &keys,
+        &url,
+        challenge.as_deref(),
+        move |auth_url| open_system_browser(&app_for_open, auth_url),
+    )
+    .await
+    {
+        let cancelled = matches!(err, McpError::AuthCancelled);
+        return Ok(McpTestResult {
+            ok: false,
+            tools: Vec::new(),
+            apps: Vec::new(),
+            error: Some(if cancelled {
+                "Sign-in cancelled.".into()
+            } else {
+                err.to_string()
+            }),
+            auth_required: true,
+        });
+    }
+
+    Ok(match connect(&config, Some(Arc::clone(&state.auth_store))).await {
+        ConnectOutcome::Connected(manager) => test_result_from_manager(manager).await,
+        ConnectOutcome::AuthRequired => McpTestResult {
+            ok: false,
+            tools: Vec::new(),
+            apps: Vec::new(),
+            error: Some(format!("'{}' still requires sign-in", config.name)),
+            auth_required: true,
+        },
+        ConnectOutcome::Error(e) => McpTestResult {
+            ok: false,
+            tools: Vec::new(),
+            apps: Vec::new(),
+            error: Some(e),
+            auth_required: false,
+        },
+    })
+}
+
+/// Signs out of an HTTP MCP server, revoking tokens best-effort and deleting
+/// its entry from `auth.json`.
+#[tauri::command]
+pub async fn mcp_sign_out(
+    state: State<'_, AppState>,
+    name: String,
+    project_id: Option<String>,
+) -> IpcResult<McpServersView> {
+    let project = project_dir(&state, project_id.as_deref())?;
+    let server = mcp::select(&home(), project.as_deref())
+        .servers
+        .into_iter()
+        .find(|s| s.entry.config.name == name && !s.shadowed)
+        .ok_or_else(|| not_found(format!("no MCP server named '{name}'")))?;
+    let Some(url) = server.entry.config.url.as_deref() else {
+        return Err(invalid("only HTTP MCP servers support sign-out"));
+    };
+    state
+        .auth_store
+        .sign_out(url)
+        .await
+        .map_err(|e| rejected(e.to_string()))?;
+    current(&state, project_id.as_deref())
+}
+
+/// Cancels an in-flight OAuth sign-in for an MCP server.
+#[tauri::command]
+pub fn mcp_cancel_sign_in(state: State<'_, AppState>, name: String) -> IpcResult<bool> {
+    Ok(cancel_pending_auth(&state, &name))
 }
 
 /// The interface of `tool` (MCP Apps): the HTML of its `ui://` resource,
@@ -292,7 +618,9 @@ pub async fn mcp_app_load(
     project_id: Option<String>,
 ) -> IpcResult<McpAppView> {
     let config = runnable(&state, &name, project_id.as_deref())?;
-    let manager = connect(&config).await.map_err(rejected)?;
+    let manager = connect_ok(&config, Some(Arc::clone(&state.auth_store)))
+        .await
+        .map_err(rejected)?;
     let result = async {
         let def = manager
             .tools()
@@ -346,7 +674,9 @@ pub async fn mcp_app_call(
     project_id: Option<String>,
 ) -> IpcResult<McpAppCallResult> {
     let config = runnable(&state, &name, project_id.as_deref())?;
-    let manager = connect(&config).await.map_err(rejected)?;
+    let manager = connect_ok(&config, Some(Arc::clone(&state.auth_store)))
+        .await
+        .map_err(rejected)?;
     let known = manager.tools().await.iter().any(|(_, t)| t.name == tool);
     let result = if !known {
         Err(rejected(format!("'{tool}' is not a tool of '{name}'")))

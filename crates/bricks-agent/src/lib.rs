@@ -344,6 +344,12 @@ pub struct Agent {
     hooks: Vec<Arc<dyn Hook>>,
     /// MCP servers to connect at the first run.
     mcp_servers: Vec<McpServerConfig>,
+    /// Server names whose `readOnlyHint` annotation is trusted (`None`: trust all).
+    trusted_mcp_servers: Option<std::collections::HashSet<String>>,
+    /// Optional OAuth token store passed to `McpManager::connect_with_options`.
+    mcp_auth_store: Option<Arc<bricks_mcp::auth::McpAuthStore>>,
+    /// Byte threshold above which MCP tool schemas are deferred behind `McpTools`.
+    mcp_defer_threshold_bytes: usize,
     /// Their connections and tools, once connected.
     mcp: tokio::sync::OnceCell<McpState>,
     /// The host's lent tools ([`ToolLender`]) and those of the current run.
@@ -981,7 +987,10 @@ impl Agent {
             permissions,
             cost_tracker: Arc::clone(&self.cost_tracker),
             mcp_manager: self.mcp_manager(),
-            extensions: self.extensions.clone(),
+            extensions: self.extensions.with_local(InheritedMcpPolicy {
+                trusted: self.trusted_mcp_servers.clone(),
+                defer_threshold_bytes: self.mcp_defer_threshold_bytes,
+            }),
         }
     }
 
@@ -1082,16 +1091,17 @@ impl Agent {
         let _ = self
             .mcp
             .get_or_init(|| async {
-                let tools = mcp_tools(&manager).await;
+                let tools = mcp_tools(&manager, &self.trusted_mcp_servers).await;
                 let instructions = manager.instructions().await;
                 let seen = manager.tools_generation().await;
-                McpState {
-                    manager: Some(manager),
-                    tools: parking_lot::RwLock::new(tools),
+                init_mcp_state(
+                    Some(manager),
+                    tools,
                     instructions,
-                    seen: std::sync::atomic::AtomicU64::new(seen),
-                    shared: true,
-                }
+                    seen,
+                    true,
+                    self.mcp_defer_threshold_bytes,
+                )
             })
             .await;
     }
@@ -1099,6 +1109,34 @@ impl Agent {
     /// The MCP connections, once connected (after the first run starts).
     pub fn mcp_manager(&self) -> Option<Arc<bricks_mcp::McpManager>> {
         self.mcp.get().and_then(|s| s.manager.clone())
+    }
+
+    /// Whether this session's MCP tools are deferred behind `McpTools`.
+    pub(crate) fn is_mcp_deferred(&self) -> bool {
+        self.mcp.get().is_some_and(|s| s.deferred)
+    }
+
+    /// Looks up a real connected MCP tool by its `mcp__<server>__<tool>` name.
+    pub(crate) fn mcp_tool_by_name(&self, name: &str) -> Option<Arc<dyn Tool>> {
+        self.mcp
+            .get()?
+            .tools
+            .read()
+            .iter()
+            .find(|t| t.name() == name)
+            .cloned()
+    }
+
+    /// Returns the `McpTools` facade when MCP schemas are deferred.
+    pub(crate) fn mcp_deferred_tool(&self) -> Option<Arc<dyn Tool>> {
+        self.mcp.get().and_then(|s| s.deferred_tool.clone())
+    }
+
+    /// Whether `name` is one of this agent's connected MCP tools.
+    pub(crate) fn is_mcp_tool_name(&self, name: &str) -> bool {
+        self.mcp
+            .get()
+            .is_some_and(|s| s.tools.read().iter().any(|t| t.name() == name))
     }
 
     /// Connect the configured MCP servers once; returns what failed.
@@ -1122,30 +1160,44 @@ impl Agent {
                 let resolved_path =
                     bricks_tools::shell::session_path_waiting(&self.shell_session_id, &shell).await;
                 let manager = Arc::new(
-                    bricks_mcp::McpManager::connect_with_path(&self.mcp_servers, resolved_path)
-                        .await,
+                    bricks_mcp::McpManager::connect_with_options(
+                        &self.mcp_servers,
+                        resolved_path,
+                        self.mcp_auth_store.clone(),
+                    )
+                    .await,
                 );
-                let tools = mcp_tools(&manager).await;
+                let tools = mcp_tools(&manager, &self.trusted_mcp_servers).await;
                 let instructions = manager.instructions().await;
                 let seen = manager.tools_generation().await;
-                McpState {
-                    manager: Some(manager),
-                    tools: parking_lot::RwLock::new(tools),
+                init_mcp_state(
+                    Some(manager),
+                    tools,
                     instructions,
-                    seen: std::sync::atomic::AtomicU64::new(seen),
-                    shared: false,
-                }
+                    seen,
+                    false,
+                    self.mcp_defer_threshold_bytes,
+                )
             })
             .await;
         if let Some(m) = &state.manager {
             for (name, status) in m.statuses().await {
-                if let bricks_mcp::McpServerStatus::Error(e) = status {
-                    // The error usually names the server already.
-                    notes.push(if e.contains(&format!("'{name}'")) {
-                        e
-                    } else {
-                        format!("MCP server '{name}' unavailable: {e}")
-                    });
+                match status {
+                    bricks_mcp::McpServerStatus::Error(e) => {
+                        // The error usually names the server already.
+                        notes.push(if e.contains(&format!("'{name}'")) {
+                            e
+                        } else {
+                            format!("MCP server '{name}' unavailable: {e}")
+                        });
+                    }
+                    bricks_mcp::McpServerStatus::AuthRequired => {
+                        notes.push(format!(
+                            "MCP server '{name}' needs sign-in (open Settings > Extensions to sign in)."
+                        ));
+                    }
+                    bricks_mcp::McpServerStatus::Connected
+                    | bricks_mcp::McpServerStatus::Disconnected => {}
                 }
             }
         }
@@ -1170,7 +1222,7 @@ impl Agent {
             .swap(generation, std::sync::atomic::Ordering::SeqCst)
             != generation
         {
-            *state.tools.write() = mcp_tools(manager).await;
+            *state.tools.write() = mcp_tools(manager, &self.trusted_mcp_servers).await;
         }
     }
 
@@ -1378,8 +1430,14 @@ impl Agent {
             .collect()
     }
 
-    /// Looks up a tool in [`Self::tool_list`].
+    /// Looks up a tool in [`Self::tool_list`], or `McpTools` when MCP schemas
+    /// are deferred.
     pub fn tool_by_name(&self, name: &str) -> Option<ToolRef<'_>> {
+        if name == bricks_tools::mcp_deferred::MCP_TOOLS_NAME
+            && let Some(deferred) = self.mcp_deferred_tool()
+        {
+            return Some(ToolRef::Lent(deferred));
+        }
         self.tool_list().into_iter().find(|t| t.name() == name)
     }
 
@@ -1487,21 +1545,68 @@ impl std::ops::Deref for ToolRef<'_> {
 }
 
 /// The tools of the connected MCP servers, sorted deterministically by name.
-async fn mcp_tools(manager: &Arc<bricks_mcp::McpManager>) -> Vec<Arc<dyn Tool>> {
-    let mut tools: Vec<Arc<dyn Tool>> = bricks_tools::mcp_tool::tools_of(manager)
-        .await
-        .into_iter()
-        .map(Arc::from)
-        .collect();
+async fn mcp_tools(
+    manager: &Arc<bricks_mcp::McpManager>,
+    trusted: &Option<std::collections::HashSet<String>>,
+) -> Vec<Arc<dyn Tool>> {
+    let mut tools: Vec<Arc<dyn Tool>> = bricks_tools::mcp_tool::tools_of_with_trust(
+        manager,
+        |server| trusted.as_ref().is_none_or(|set| set.contains(server)),
+    )
+    .await
+    .into_iter()
+    .map(Arc::from)
+    .collect();
     tools.sort_by(|a, b| a.name().cmp(b.name()));
     tools
 }
 
+/// Computes whether MCP tool schemas are deferred once at initialization so
+/// prompt caching remains stable for the whole conversation.
+fn init_mcp_state(
+    manager: Option<Arc<bricks_mcp::McpManager>>,
+    tools: Vec<Arc<dyn Tool>>,
+    instructions: Vec<(String, String)>,
+    seen: u64,
+    shared: bool,
+    threshold_bytes: usize,
+) -> McpState {
+    let deferred = bricks_tools::mcp_deferred::should_defer_mcp_tools(&tools, threshold_bytes);
+    let tools = Arc::new(parking_lot::RwLock::new(tools));
+    let deferred_tool = deferred.then(|| {
+        Arc::new(bricks_tools::mcp_deferred::McpToolsTool::from_shared(
+            Arc::clone(&tools),
+        )) as Arc<dyn Tool>
+    });
+    McpState {
+        manager,
+        tools,
+        deferred,
+        deferred_tool,
+        instructions,
+        seen: std::sync::atomic::AtomicU64::new(seen),
+        shared,
+    }
+}
+
 /// Connected MCP servers and their tools.
+/// Propagated from a parent agent's `ToolContext` to its sub-agents so
+/// `adopt_mcp` enforces the same read-only trust and deferral settings.
+#[derive(Clone)]
+pub(crate) struct InheritedMcpPolicy {
+    pub(crate) trusted: Option<std::collections::HashSet<String>>,
+    pub(crate) defer_threshold_bytes: usize,
+}
+
 pub(crate) struct McpState {
     manager: Option<Arc<bricks_mcp::McpManager>>,
     /// Re-read when a server announces its tools changed.
-    tools: parking_lot::RwLock<Vec<Arc<dyn Tool>>>,
+    tools: Arc<parking_lot::RwLock<Vec<Arc<dyn Tool>>>>,
+    /// Computed once when `McpState` is initialized so the advertised tool
+    /// definitions stay stable for prompt caching.
+    deferred: bool,
+    /// The single `McpTools` facade when `deferred` is `true`.
+    deferred_tool: Option<Arc<dyn Tool>>,
     /// Server instructions read at connection.
     instructions: Vec<(String, String)>,
     /// The manager's tool generation these tools were built from.
@@ -1545,6 +1650,9 @@ pub struct AgentBuilder {
     session_id: Option<String>,
     hooks: Vec<Arc<dyn Hook>>,
     mcp_servers: Vec<McpServerConfig>,
+    trusted_mcp_servers: Option<std::collections::HashSet<String>>,
+    mcp_auth_store: Option<Arc<bricks_mcp::auth::McpAuthStore>>,
+    mcp_defer_threshold_bytes: usize,
     lender: Option<Arc<dyn ToolLender>>,
     event_handler: Option<EventHandler>,
     broadcast_capacity: Option<usize>,
@@ -1599,6 +1707,10 @@ impl Default for AgentBuilder {
             session_id: None,
             hooks: Vec::new(),
             mcp_servers: Vec::new(),
+            trusted_mcp_servers: None,
+            mcp_auth_store: None,
+            mcp_defer_threshold_bytes:
+                bricks_tools::mcp_deferred::DEFAULT_MCP_DEFER_THRESHOLD_BYTES,
             lender: None,
             event_handler: None,
             broadcast_capacity: None,
@@ -1799,6 +1911,26 @@ impl AgentBuilder {
 
     pub fn mcp_server(mut self, config: McpServerConfig) -> Self {
         self.mcp_servers.push(config);
+        self
+    }
+
+    /// Restrict `readOnlyHint` trust to the named MCP servers. When unset
+    /// (default `None`), all servers are trusted for direct SDK callers.
+    pub fn trusted_mcp_servers(mut self, servers: std::collections::HashSet<String>) -> Self {
+        self.trusted_mcp_servers = Some(servers);
+        self
+    }
+
+    /// Supply an OAuth token store for MCP server connections.
+    pub fn mcp_auth_store(mut self, store: Arc<bricks_mcp::auth::McpAuthStore>) -> Self {
+        self.mcp_auth_store = Some(store);
+        self
+    }
+
+    /// Override the serialized byte threshold above which MCP tool schemas are
+    /// deferred behind `McpTools`.
+    pub fn mcp_defer_threshold_bytes(mut self, bytes: usize) -> Self {
+        self.mcp_defer_threshold_bytes = bytes;
         self
     }
 
@@ -2173,6 +2305,9 @@ impl AgentBuilder {
             session_id: self.session_id,
             hooks: self.hooks,
             mcp_servers: self.mcp_servers,
+            trusted_mcp_servers: self.trusted_mcp_servers,
+            mcp_auth_store: self.mcp_auth_store,
+            mcp_defer_threshold_bytes: self.mcp_defer_threshold_bytes,
             mcp: tokio::sync::OnceCell::new(),
             lender: self.lender,
             lent: parking_lot::RwLock::new(Arc::new(Vec::new())),
@@ -2488,16 +2623,17 @@ mod tests {
             .build()
             .unwrap();
 
-        let _ = agent.mcp.set(McpState {
-            manager: None,
-            tools: parking_lot::RwLock::new(vec![
+        let _ = agent.mcp.set(init_mcp_state(
+            None,
+            vec![
                 Arc::new(NamedTool("mcp__srv__z")),
                 Arc::new(NamedTool("mcp__srv__a")),
-            ]),
-            instructions: Vec::new(),
-            seen: std::sync::atomic::AtomicU64::new(0),
-            shared: true,
-        });
+            ],
+            Vec::new(),
+            0,
+            true,
+            bricks_tools::mcp_deferred::DEFAULT_MCP_DEFER_THRESHOLD_BYTES,
+        ));
         agent.refresh_lent_tools();
 
         let names = |a: &Agent| -> Vec<String> {
@@ -2529,6 +2665,124 @@ mod tests {
             .map(|d| d.name)
             .collect();
         assert_eq!(defs, names(&agent));
+    }
+
+    #[test]
+    fn mcp_tools_below_and_above_defer_threshold() {
+        struct SchemaMcpTool {
+            name: &'static str,
+            desc: &'static str,
+            marker: &'static str,
+        }
+        #[async_trait::async_trait]
+        impl Tool for SchemaMcpTool {
+            fn name(&self) -> &str {
+                self.name
+            }
+            fn description(&self) -> &str {
+                self.desc
+            }
+            fn category(&self) -> bricks_tools::ToolCategory {
+                bricks_tools::ToolCategory::Mcp
+            }
+            fn input_schema(&self) -> serde_json::Value {
+                serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "payload": { "type": "string", "description": self.marker }
+                    }
+                })
+            }
+            async fn execute(
+                &self,
+                _input: serde_json::Value,
+                _ctx: &bricks_tools::ToolContext,
+            ) -> bricks_tools::ToolResult {
+                bricks_tools::ToolResult::success("ok")
+            }
+        }
+
+        let make_tools = || -> Vec<Arc<dyn Tool>> {
+            vec![
+                Arc::new(SchemaMcpTool {
+                    name: "mcp__linear__create_issue",
+                    desc: "Create issue",
+                    marker: "DEFER_MARKER_ONE",
+                }),
+                Arc::new(SchemaMcpTool {
+                    name: "mcp__github__list_prs",
+                    desc: "List PRs",
+                    marker: "DEFER_MARKER_TWO",
+                }),
+            ]
+        };
+
+        let tools = make_tools();
+        let total_bytes = bricks_tools::mcp_deferred::mcp_tools_schema_bytes(&tools);
+
+        // Below (or equal to) threshold: raw mcp__* defs sent, no McpTools.
+        let agent_raw = Agent::builder()
+            .provider(StubProvider)
+            .mcp_defer_threshold_bytes(total_bytes)
+            .build()
+            .unwrap();
+        let _ = agent_raw.mcp.set(init_mcp_state(
+            None,
+            make_tools(),
+            Vec::new(),
+            0,
+            true,
+            agent_raw.mcp_defer_threshold_bytes,
+        ));
+        assert!(!agent_raw.is_mcp_deferred());
+        let raw_names = runner::offered_tool_names(&agent_raw);
+        assert!(raw_names.contains(&"mcp__linear__create_issue".to_string()));
+        assert!(raw_names.contains(&"mcp__github__list_prs".to_string()));
+        assert!(!raw_names.contains(&bricks_tools::mcp_deferred::MCP_TOOLS_NAME.to_string()));
+
+        // Above threshold: only McpTools sent (with names, no schemas), frozen.
+        let agent_def = Agent::builder()
+            .provider(StubProvider)
+            .mcp_defer_threshold_bytes(total_bytes.saturating_sub(1))
+            .build()
+            .unwrap();
+        let _ = agent_def.mcp.set(init_mcp_state(
+            None,
+            make_tools(),
+            Vec::new(),
+            0,
+            true,
+            agent_def.mcp_defer_threshold_bytes,
+        ));
+        assert!(agent_def.is_mcp_deferred());
+        let defs = runner::tool_definitions(&agent_def);
+        let def_names: Vec<&str> = defs.iter().map(|d| d.name.as_str()).collect();
+        assert!(!def_names.contains(&"mcp__linear__create_issue"));
+        assert!(!def_names.contains(&"mcp__github__list_prs"));
+        assert!(def_names.contains(&bricks_tools::mcp_deferred::MCP_TOOLS_NAME));
+
+        let offered = runner::offered_tool_names(&agent_def);
+        assert!(!offered.contains(&"mcp__linear__create_issue".to_string()));
+        assert!(offered.contains(&bricks_tools::mcp_deferred::MCP_TOOLS_NAME.to_string()));
+
+        let facade = defs
+            .iter()
+            .find(|d| d.name == bricks_tools::mcp_deferred::MCP_TOOLS_NAME)
+            .unwrap();
+        assert!(facade.description.contains("mcp__github__list_prs"));
+        assert!(facade.description.contains("mcp__linear__create_issue"));
+        assert!(!facade.description.contains("DEFER_MARKER_ONE"));
+        assert!(!facade.description.contains("DEFER_MARKER_TWO"));
+
+        // Clearing McpState.tools later does not flip deferred or alter McpTools description.
+        let desc_before = facade.description.clone();
+        agent_def.mcp.get().unwrap().tools.write().clear();
+        assert!(agent_def.is_mcp_deferred());
+        let facade_after = runner::tool_definitions(&agent_def)
+            .into_iter()
+            .find(|d| d.name == bricks_tools::mcp_deferred::MCP_TOOLS_NAME)
+            .unwrap();
+        assert_eq!(facade_after.description, desc_before);
     }
 }
 

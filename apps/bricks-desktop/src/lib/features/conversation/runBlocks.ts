@@ -126,7 +126,8 @@ export function timelineBlocks(
     item.kind === 'run_end' ||
     // On the page of a sub-agent, what `main` writes is the request, not a step.
     (item.kind === 'agent_message' && item.sender === 'main') ||
-    (item.kind === 'notice' && item.separator === true)
+    (item.kind === 'notice' && item.separator === true) ||
+    isExtensionProposal(item)
 
   // The steps of each run in the window, segmented around user items (initial or steered)
   // so steps performed after mid-run steering stay below the steered bubble, pre-steer
@@ -255,6 +256,20 @@ export function timelineBlocks(
     }
   }
   return blocks
+}
+
+/** An `Extensions` proposal card: always shown directly outside folded work blocks. */
+export function isExtensionProposal(item: TimelineItem): boolean {
+  if (item.kind !== 'tool' || item.name !== 'Extensions' || item.status === 'error') {
+    return false
+  }
+  const input = item.input
+  return (
+    typeof input === 'object' &&
+    input !== null &&
+    (input as Record<string, unknown>).action === 'propose' &&
+    typeof (input as Record<string, unknown>).reference === 'string'
+  )
 }
 
 /** Items that ask the person something: shown even when the steps are folded. */

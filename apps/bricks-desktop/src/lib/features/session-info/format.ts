@@ -24,6 +24,9 @@ export interface McpStatusView {
 /** An MCP server state as the engine reports it (`Connected`, `Error("…")`, ...). */
 export function mcpStatusView(status: string): McpStatusView {
 	if (status === 'Connected') return { label: t('sessionInfo.connected'), detail: null, tone: 'success' };
+	if (status === 'AuthRequired') {
+		return { label: t('sessionInfo.signInNeeded'), detail: t('sessionInfo.signInInExtensions'), tone: 'error' };
+	}
 	if (status === 'Disconnected') return { label: t('sessionInfo.disconnected'), detail: null, tone: 'muted' };
 	const error = /^Error\((.*)\)$/s.exec(status);
 	if (error) return { label: t('common.error'), detail: unquote(error[1]), tone: 'error' };

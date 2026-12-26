@@ -5,7 +5,7 @@
  */
 export type McpServerItem = { name: string, 
 /**
- * `user` (`~/.bricks/mcp.toml`) or `project` (the project's `bricks.toml`).
+ * `user` (`~/.bricks/config.json`) or `project` (the project's `.bricks/config.json`).
  */
 source: string, 
 /**
@@ -27,4 +27,28 @@ active: boolean,
 /**
  * Hidden by a server of the person's with the same name.
  */
-shadowed: boolean, };
+shadowed: boolean, 
+/**
+ * Whether `auth.json` has stored credentials for this HTTP server's URL.
+ */
+has_auth: boolean, 
+/**
+ * Whether read-only tool hints from this server are trusted without prompting.
+ */
+read_only_trusted: boolean, 
+/**
+ * Origin extension reference when installed from a catalog or registry.
+ */
+origin_reference: string | null, 
+/**
+ * Origin version when installed from a catalog or registry.
+ */
+origin_version: string | null, 
+/**
+ * Origin publisher when installed from a catalog or registry.
+ */
+origin_publisher: string | null, 
+/**
+ * Whether the origin entry belongs to Bricks' checked catalog.
+ */
+origin_checked: boolean | null, };

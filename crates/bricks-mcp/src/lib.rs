@@ -10,16 +10,18 @@
 //! [`McpManager`] holds the connections of an agent, exposes their tools and
 //! routes calls; [`McpClient`] is one connection.
 
+pub mod auth;
 pub mod client;
 pub mod config;
 pub mod http;
 pub mod stdio;
 
+pub use auth::{McpAuthStore, normalize_service_url, redact_secrets};
 pub use client::{Era, McpCallResult, McpClient, McpContent, McpToolDef, ProgressFn, ServerInfo};
 pub use config::{McpLimits, McpServerConfig, ProtocolMode, expand_env_vars, expand_server_config};
 
 use bricks_types::ToolDefinition;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -28,6 +30,13 @@ use std::time::Duration;
 pub enum McpError {
     #[error("MCP configuration: {0}")]
     Config(String),
+    #[error("MCP server '{server}' needs sign-in")]
+    AuthRequired {
+        server: String,
+        challenge: Option<String>,
+    },
+    #[error("sign-in was cancelled")]
+    AuthCancelled,
     #[error("MCP server '{server}' could not be reached: {reason}")]
     Connect { server: String, reason: String },
     #[error("the MCP request {} after {after:?}", if *total { "hit its total time limit" } else { "got no answer" })]
@@ -67,6 +76,7 @@ impl From<McpError> for bricks_types::BricksError {
 #[derive(Debug, Clone, PartialEq)]
 pub enum McpServerStatus {
     Connected,
+    AuthRequired,
     Error(String),
     Disconnected,
 }
@@ -75,8 +85,10 @@ pub enum McpServerStatus {
 pub struct McpManager {
     configs: Vec<McpServerConfig>,
     default_path: Option<std::ffi::OsString>,
+    auth: Option<Arc<auth::McpAuthStore>>,
     clients: tokio::sync::RwLock<HashMap<String, Arc<McpClient>>>,
     errors: parking_lot::Mutex<HashMap<String, String>>,
+    auth_required: parking_lot::Mutex<HashSet<String>>,
     /// Closed for good ([`Self::close`]): no connection is re-opened.
     closed: std::sync::atomic::AtomicBool,
     /// Connections re-opened: a new connection brings its own tool list.
@@ -88,7 +100,7 @@ impl McpManager {
     /// timeout. A server that fails is reported in [`Self::statuses`]; the
     /// others are usable.
     pub async fn connect(configs: &[McpServerConfig]) -> Self {
-        Self::connect_with_path(configs, None).await
+        Self::connect_with_options(configs, None, None).await
     }
 
     /// Like [`Self::connect`], supplying a default `PATH` for stdio servers
@@ -98,18 +110,32 @@ impl McpManager {
         configs: &[McpServerConfig],
         default_path: Option<std::ffi::OsString>,
     ) -> Self {
-        let results = futures::future::join_all(
-            configs
-                .iter()
-                .map(|c| McpClient::connect_with_path(c.clone(), default_path.clone())),
-        )
+        Self::connect_with_options(configs, default_path, None).await
+    }
+
+    /// Like [`Self::connect_with_path`], also supplying an optional shared
+    /// [`auth::McpAuthStore`] for Streamable HTTP servers without an explicit
+    /// `Authorization` header (retained across reconnects).
+    pub async fn connect_with_options(
+        configs: &[McpServerConfig],
+        default_path: Option<std::ffi::OsString>,
+        auth: Option<Arc<auth::McpAuthStore>>,
+    ) -> Self {
+        let results = futures::future::join_all(configs.iter().map(|c| {
+            McpClient::connect_with_options(c.clone(), default_path.clone(), auth.clone())
+        }))
         .await;
         let mut clients = HashMap::new();
         let mut errors = HashMap::new();
+        let mut auth_required = HashSet::new();
         for (c, r) in configs.iter().zip(results) {
             match r {
                 Ok(client) => {
                     clients.insert(c.name.clone(), Arc::new(client));
+                }
+                Err(McpError::AuthRequired { .. }) => {
+                    tracing::info!(server = %c.name, "MCP server requires sign-in");
+                    auth_required.insert(c.name.clone());
                 }
                 Err(e) => {
                     tracing::warn!(server = %c.name, error = %e, "MCP server not connected");
@@ -120,8 +146,10 @@ impl McpManager {
         Self {
             configs: configs.to_vec(),
             default_path,
+            auth,
             clients: tokio::sync::RwLock::new(clients),
             errors: parking_lot::Mutex::new(errors),
+            auth_required: parking_lot::Mutex::new(auth_required),
             closed: Default::default(),
             reconnects: Default::default(),
         }
@@ -132,6 +160,7 @@ impl McpManager {
         Self {
             configs: clients.iter().map(|c| c.config.clone()).collect(),
             default_path: None,
+            auth: None,
             clients: tokio::sync::RwLock::new(
                 clients
                     .into_iter()
@@ -139,6 +168,7 @@ impl McpManager {
                     .collect(),
             ),
             errors: parking_lot::Mutex::new(HashMap::new()),
+            auth_required: parking_lot::Mutex::new(HashSet::new()),
             closed: Default::default(),
             reconnects: Default::default(),
         }
@@ -236,12 +266,24 @@ impl McpManager {
                     .cloned()
                     .ok_or_else(|| McpError::Config(format!("no MCP server named '{server}'")))?;
                 let fresh = Arc::new(
-                    McpClient::connect_with_path(config, self.default_path.clone())
-                        .await
-                        .inspect_err(|e| {
+                    McpClient::connect_with_options(
+                        config,
+                        self.default_path.clone(),
+                        self.auth.clone(),
+                    )
+                    .await
+                    .inspect_err(|e| match e {
+                        McpError::AuthRequired { .. } => {
+                            self.auth_required.lock().insert(server.to_string());
+                            self.errors.lock().remove(server);
+                        }
+                        _ => {
+                            self.auth_required.lock().remove(server);
                             self.errors.lock().insert(server.to_string(), e.to_string());
-                        })?,
+                        }
+                    })?,
                 );
+                self.auth_required.lock().remove(server);
                 self.errors.lock().remove(server);
                 self.reconnects
                     .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -277,14 +319,19 @@ impl McpManager {
     pub async fn statuses(&self) -> HashMap<String, McpServerStatus> {
         let clients = self.clients.read().await;
         let errors = self.errors.lock();
+        let auth_required = self.auth_required.lock();
         self.configs
             .iter()
             .map(|c| {
-                let status = match (clients.get(&c.name), errors.get(&c.name)) {
-                    (_, Some(e)) => McpServerStatus::Error(e.clone()),
-                    (Some(cl), None) if cl.is_closed() => McpServerStatus::Disconnected,
-                    (Some(_), None) => McpServerStatus::Connected,
-                    (None, None) => McpServerStatus::Disconnected,
+                let status = if auth_required.contains(&c.name) {
+                    McpServerStatus::AuthRequired
+                } else {
+                    match (clients.get(&c.name), errors.get(&c.name)) {
+                        (_, Some(e)) => McpServerStatus::Error(e.clone()),
+                        (Some(cl), None) if cl.is_closed() => McpServerStatus::Disconnected,
+                        (Some(_), None) => McpServerStatus::Connected,
+                        (None, None) => McpServerStatus::Disconnected,
+                    }
                 };
                 (c.name.clone(), status)
             })

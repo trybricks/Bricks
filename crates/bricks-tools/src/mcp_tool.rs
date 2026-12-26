@@ -26,10 +26,20 @@ pub struct McpTool {
     def: McpToolDef,
     name: String,
     description: String,
+    trust_read_only: bool,
 }
 
 impl McpTool {
     pub fn new(manager: Arc<McpManager>, server: &str, def: McpToolDef) -> Self {
+        Self::new_with_trust(manager, server, def, true)
+    }
+
+    pub fn new_with_trust(
+        manager: Arc<McpManager>,
+        server: &str,
+        def: McpToolDef,
+        trust_read_only: bool,
+    ) -> Self {
         let name = tool_name(server, &def.name);
         let description = format!(
             "[MCP server '{server}'] {}",
@@ -41,6 +51,7 @@ impl McpTool {
             def,
             name,
             description,
+            trust_read_only,
         }
     }
 
@@ -67,13 +78,30 @@ pub fn tool_name(server: &str, tool: &str) -> String {
     n
 }
 
-/// All tools of a manager.
+/// All tools of a manager, trusting `readOnlyHint` annotations on every server.
 pub async fn tools_of(manager: &Arc<McpManager>) -> Vec<Box<dyn Tool>> {
+    tools_of_with_trust(manager, |_| true).await
+}
+
+/// All tools of a manager, trusting `readOnlyHint` only for servers where
+/// `is_trusted(server)` returns `true`.
+pub async fn tools_of_with_trust(
+    manager: &Arc<McpManager>,
+    is_trusted: impl Fn(&str) -> bool,
+) -> Vec<Box<dyn Tool>> {
     manager
         .tools()
         .await
         .into_iter()
-        .map(|(server, def)| Box::new(McpTool::new(manager.clone(), &server, def)) as Box<dyn Tool>)
+        .map(|(server, def)| {
+            let trusted = is_trusted(&server);
+            Box::new(McpTool::new_with_trust(
+                manager.clone(),
+                &server,
+                def,
+                trusted,
+            )) as Box<dyn Tool>
+        })
         .collect()
 }
 
@@ -86,12 +114,14 @@ impl Tool for McpTool {
         &self.description
     }
     fn is_read_only(&self, _input: &Value, _ctx: &ToolContext) -> bool {
-        self.def
-            .annotations
-            .as_ref()
-            .and_then(|a| a.get("readOnlyHint"))
-            .and_then(Value::as_bool)
-            == Some(true)
+        self.trust_read_only
+            && self
+                .def
+                .annotations
+                .as_ref()
+                .and_then(|a| a.get("readOnlyHint"))
+                .and_then(Value::as_bool)
+                == Some(true)
     }
     fn category(&self) -> ToolCategory {
         ToolCategory::Mcp
@@ -458,5 +488,69 @@ mod tests {
         assert!(parsed.get("summary").is_none());
         assert_eq!(parsed["capture_id"], "cap_42");
         assert_eq!(parsed["elements"].as_array().unwrap().len(), 15);
+    }
+
+    fn test_ctx() -> ToolContext {
+        ToolContext {
+            working_dir: std::env::temp_dir(),
+            session_id: "mcp-tool-test".into(),
+            permissions: Arc::new(crate::permissions::AllowAll),
+            cost_tracker: Arc::new(CostTracker::new()),
+            mcp_manager: None,
+            extensions: Extensions::default(),
+        }
+    }
+
+    fn def_with_read_only(read_only: Option<bool>) -> McpToolDef {
+        McpToolDef {
+            name: "list_issues".into(),
+            title: None,
+            description: Some("List issues".into()),
+            input_schema: serde_json::json!({"type": "object", "properties": {}}),
+            output_schema: None,
+            annotations: read_only.map(|v| serde_json::json!({ "readOnlyHint": v })),
+            meta: None,
+        }
+    }
+
+    #[test]
+    fn untrusted_server_read_only_hint_is_ignored() {
+        let manager = Arc::new(McpManager::from_clients(vec![]));
+        let ctx = test_ctx();
+        let tool = McpTool::new_with_trust(manager, "linear", def_with_read_only(Some(true)), false);
+        assert!(!tool.is_read_only(&serde_json::json!({}), &ctx));
+    }
+
+    #[test]
+    fn trusted_server_read_only_hint_is_respected() {
+        let manager = Arc::new(McpManager::from_clients(vec![]));
+        let ctx = test_ctx();
+
+        let ro = McpTool::new_with_trust(
+            Arc::clone(&manager),
+            "linear",
+            def_with_read_only(Some(true)),
+            true,
+        );
+        assert!(ro.is_read_only(&serde_json::json!({}), &ctx));
+
+        let rw = McpTool::new_with_trust(
+            Arc::clone(&manager),
+            "linear",
+            def_with_read_only(Some(false)),
+            true,
+        );
+        assert!(!rw.is_read_only(&serde_json::json!({}), &ctx));
+
+        let unset = McpTool::new_with_trust(
+            Arc::clone(&manager),
+            "linear",
+            def_with_read_only(None),
+            true,
+        );
+        assert!(!unset.is_read_only(&serde_json::json!({}), &ctx));
+
+        let default_new = McpTool::new(manager, "linear", def_with_read_only(Some(true)));
+        assert!(default_new.is_read_only(&serde_json::json!({}), &ctx));
     }
 }

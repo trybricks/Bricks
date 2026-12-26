@@ -269,10 +269,12 @@ pub(super) async fn receive<'a>(
                                 && early.len() < super::MAX_CONCURRENT_TOOL_CALLS
                                 && early_ids.insert(id.clone())
                             {
+                                let (ev_name, ev_input) =
+                                    super::dispatch::display_mcp_call(agent, &name, &input);
                                 let start = AgentEvent::ToolStart {
-                                    name: name.clone(),
+                                    name: ev_name,
                                     id: id.clone(),
-                                    input: input.clone(),
+                                    input: ev_input,
                                 };
                                 let _ = event_tx.send(start.clone()).await;
                                 agent.emit(start);

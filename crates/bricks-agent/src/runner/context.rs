@@ -645,22 +645,32 @@ pub(super) fn raw_tool_result(raw: &[Message], id: &str) -> Option<String> {
 
 /// The definitions of the tools offered to the model now.
 pub(crate) fn tool_definitions(agent: &Agent) -> Vec<ToolDefinition> {
-    agent
+    let deferred = agent.is_mcp_deferred();
+    let mut defs: Vec<ToolDefinition> = agent
         .tool_list()
-        .iter()
-        .filter(|t| offered(agent, t.name()))
+        .into_iter()
+        .filter(|t| offered(agent, t.name()) && !(deferred && agent.is_mcp_tool_name(t.name())))
         .map(|t| t.to_definition())
-        .collect()
+        .collect();
+    if let Some(dt) = agent.mcp_deferred_tool() {
+        defs.push(dt.to_definition());
+    }
+    defs
 }
 
 /// Names of the tools currently offered to the model.
 pub(crate) fn offered_tool_names(agent: &Agent) -> Vec<String> {
-    agent
+    let deferred = agent.is_mcp_deferred();
+    let mut names: Vec<String> = agent
         .tool_list()
-        .iter()
-        .filter(|t| offered(agent, t.name()))
+        .into_iter()
+        .filter(|t| offered(agent, t.name()) && !(deferred && agent.is_mcp_tool_name(t.name())))
         .map(|t| t.name().to_string())
-        .collect()
+        .collect();
+    if let Some(dt) = agent.mcp_deferred_tool() {
+        names.push(dt.name().to_string());
+    }
+    names
 }
 
 /// Whether a tool is offered to the model now. `ReadSessionHistory` is only

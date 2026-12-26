@@ -1,0 +1,81 @@
+[
+  {
+    "id": "linear",
+    "name": "Linear",
+    "kind": "mcp",
+    "publisher": "Linear",
+    "description": "Manage Linear issues, projects, cycles, and team workflows.",
+    "url": "https://mcp.linear.app/mcp",
+    "auth": {
+      "type": "oauth"
+    },
+    "keywords": ["issues", "tickets", "projects", "roadmap", "tracking", "sprint"]
+  },
+  {
+    "id": "notion",
+    "name": "Notion",
+    "kind": "mcp",
+    "publisher": "Notion",
+    "description": "Search, read, create, and update Notion pages and databases.",
+    "url": "https://mcp.notion.com/mcp",
+    "auth": {
+      "type": "oauth"
+    },
+    "keywords": ["docs", "wiki", "notes", "pages", "databases", "knowledge"]
+  },
+  {
+    "id": "sentry",
+    "name": "Sentry",
+    "kind": "mcp",
+    "publisher": "Sentry",
+    "description": "Inspect Sentry errors, stack traces, issues, and release health.",
+    "url": "https://mcp.sentry.dev/mcp",
+    "auth": {
+      "type": "oauth"
+    },
+    "keywords": ["errors", "crashes", "exceptions", "monitoring", "observability", "bugs"]
+  },
+  {
+    "id": "github",
+    "name": "GitHub",
+    "kind": "mcp",
+    "publisher": "GitHub",
+    "description": "Work with GitHub repositories, pull requests, issues, and code search.",
+    "url": "https://api.githubcopilot.com/mcp/",
+    "auth": {
+      "type": "api_key",
+      "header": "Authorization",
+      "scheme": "Bearer",
+      "label": "GitHub personal access token",
+      "optional": false
+    },
+    "keywords": ["git", "repos", "prs", "pull requests", "issues", "code", "ci"]
+  },
+  {
+    "id": "context7",
+    "name": "Context7",
+    "kind": "mcp",
+    "publisher": "Upstash",
+    "description": "Fetch up-to-date, version-specific documentation and code examples for libraries.",
+    "url": "https://mcp.context7.com/mcp",
+    "auth": {
+      "type": "api_key",
+      "header": "CONTEXT7_API_KEY",
+      "label": "Context7 API key",
+      "optional": true
+    },
+    "keywords": ["docs", "documentation", "libraries", "sdk", "api", "examples", "upstash"]
+  },
+  {
+    "id": "microsoft-learn",
+    "name": "Microsoft Learn",
+    "kind": "mcp",
+    "publisher": "Microsoft",
+    "description": "Search official Microsoft Learn documentation, Azure guides, and .NET references.",
+    "url": "https://learn.microsoft.com/api/mcp",
+    "auth": {
+      "type": "none"
+    },
+    "keywords": ["docs", "documentation", "azure", "dotnet", "windows", "typescript", "microsoft"]
+  }
+]

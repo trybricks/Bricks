@@ -1,4 +1,4 @@
-// Adds a server of the person's: a command (stdio) or a URL (Streamable HTTP).
+// Adds or edits a server of the person's: a command (stdio) or a URL (Streamable HTTP).
 import { useId, useState, type FormEvent } from 'react'
 import { Button } from '$lib/components/ui/button'
 import {
@@ -15,10 +15,12 @@ import { ScrollArea } from '$lib/components/ui/scroll-area'
 import { Tabs, TabsList, TabsTrigger } from '$lib/components/ui/tabs'
 import { Textarea } from '$lib/components/ui/textarea'
 import { t, useLanguage } from '$lib/i18n/i18n'
-import type { McpServerInput } from '$lib/ipc/client'
+import type { McpServerInput, McpServerItem } from '$lib/ipc/client'
 
 export interface McpServerDialogProps {
-  /** Resolves with the refusal, or `null` once added. */
+  /** Existing server to edit; omitted when adding a new server. */
+  initial?: McpServerItem | null
+  /** Resolves with the refusal, or `null` once saved. */
   onSave: (input: McpServerInput) => Promise<string | null>
   onClose: () => void
 }
@@ -29,13 +31,18 @@ const lines = (text: string) =>
     .map((l) => l.trim())
     .filter((l) => l !== '')
 
-export function McpServerDialog({ onSave, onClose }: McpServerDialogProps) {
+export function McpServerDialog({ initial = null, onSave, onClose }: McpServerDialogProps) {
   useLanguage()
   const uid = useId()
-  const [name, setName] = useState('')
-  const [transport, setTransport] = useState<'stdio' | 'http'>('stdio')
-  const [command, setCommand] = useState('')
-  const [url, setUrl] = useState('')
+  const isEdit = initial !== null
+  const [name, setName] = useState(initial?.name ?? '')
+  const [transport, setTransport] = useState<'stdio' | 'http'>(
+    initial?.transport === 'http' ? 'http' : 'stdio',
+  )
+  const [command, setCommand] = useState(
+    initial && initial.transport !== 'http' ? initial.target : '',
+  )
+  const [url, setUrl] = useState(initial && initial.transport === 'http' ? initial.target : '')
   const [pairs, setPairs] = useState('')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -75,6 +82,8 @@ export function McpServerDialog({ onSave, onClose }: McpServerDialogProps) {
     else setError(nextError)
   }
 
+  const title = isEdit ? t('settings.mcpEditTitle') : t('settings.mcpAdd')
+
   return (
     <Dialog open onOpenChange={(next) => { if (!next && !saving) onClose() }}>
       <DialogContent
@@ -82,8 +91,8 @@ export function McpServerDialog({ onSave, onClose }: McpServerDialogProps) {
         className="flex max-h-[85vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-lg"
       >
         <DialogHeader className="shrink-0 border-b border-border-subtle px-5 py-3.5 pr-12">
-          <DialogTitle>{t('settings.mcpAdd')}</DialogTitle>
-          <DialogDescription className="sr-only">{t('settings.mcpAdd')}</DialogDescription>
+          <DialogTitle>{title}</DialogTitle>
+          <DialogDescription className="sr-only">{title}</DialogDescription>
         </DialogHeader>
         <form onSubmit={(e) => void submit(e)} className="flex min-h-0 flex-1 flex-col">
           <ScrollArea className="min-h-0 flex-1" viewportClass="max-h-[calc(85vh-7.5rem)]">
@@ -188,7 +197,7 @@ export function McpServerDialog({ onSave, onClose }: McpServerDialogProps) {
               {t('common.cancel')}
             </Button>
             <Button type="submit" size="compact" disabled={saving}>
-              {t('common.add')}
+              {isEdit ? t('common.save') : t('common.add')}
             </Button>
           </DialogFooter>
         </form>

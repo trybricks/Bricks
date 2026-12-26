@@ -17,6 +17,7 @@ tauri = { git = "https://github.com/trybricks/CTauri.git", branch = "ctauri", fe
 tauri-runtime-cef = { git = "https://github.com/trybricks/CTauri.git", branch = "ctauri", features = ["devtools", "unstable", "cdp-automation"] }
 bricks-config = { workspace = true }
 bricks-docs = { workspace = true }
+bricks-extensions = { workspace = true }
 bricks-skills = { workspace = true }
 bricks-agent = { workspace = true }
 bricks-compression = { workspace = true }

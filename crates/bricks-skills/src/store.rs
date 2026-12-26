@@ -56,14 +56,23 @@ pub struct InstallRecord {
     pub origin: InstallOrigin,
     /// Seconds since the Unix epoch.
     pub installed_at: u64,
+    /// Extension reference when installed from Bricks Extensions (e.g. `github:owner/repo/path`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+    /// Commit SHA or version recorded at install time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+}
+
+/// The full installation record in `dir`, when it has one.
+pub fn install_record(dir: &Path) -> Option<InstallRecord> {
+    let bytes = std::fs::read(dir.join(INSTALL_FILE)).ok()?;
+    serde_json::from_slice::<InstallRecord>(&bytes).ok()
 }
 
 /// The id of the installation in `dir`, when it has one.
 pub fn install_id(dir: &Path) -> Option<String> {
-    let bytes = std::fs::read(dir.join(INSTALL_FILE)).ok()?;
-    serde_json::from_slice::<InstallRecord>(&bytes)
-        .ok()
-        .map(|r| r.id)
+    install_record(dir).map(|r| r.id)
 }
 
 /// The part of a skill an error is about (for a form).
@@ -238,6 +247,18 @@ impl SkillStore {
     /// Copy `src` into the store under its skill's name. The copy is
     /// validated again before it is published.
     pub fn install(&self, src: &Path, origin: InstallOrigin) -> Result<Installed, StoreError> {
+        self.install_with_origin(src, origin, None, None)
+    }
+
+    /// Copy `src` into the store while recording an optional extension
+    /// `reference` and `version` (commit SHA) in `.bricks-install.json`.
+    pub fn install_with_origin(
+        &self,
+        src: &Path,
+        origin: InstallOrigin,
+        reference: Option<String>,
+        version: Option<String>,
+    ) -> Result<Installed, StoreError> {
         let checked = self.validate(src)?;
         let entries = plan(src)?;
         let stage = self.stage(&checked.name)?;
@@ -250,7 +271,7 @@ impl SkillStore {
                     copy_regular(&src.join(&e.rel), &to, &e.rel)?;
                 }
             }
-            self.publish(&stage, &checked.name, origin)
+            self.publish(&stage, &checked.name, origin, reference, version)
         })();
         self.unstage(&stage);
         result
@@ -270,7 +291,7 @@ impl SkillStore {
         let stage = self.stage(&name)?;
         let result = std::fs::write(stage.join("SKILL.md"), text)
             .map_err(|e| io("cannot write SKILL.md", e))
-            .and_then(|_| self.publish(&stage, &name, origin));
+            .and_then(|_| self.publish(&stage, &name, origin, None, None));
         self.unstage(&stage);
         result
     }
@@ -327,6 +348,8 @@ impl SkillStore {
         stage: &Path,
         name: &str,
         origin: InstallOrigin,
+        reference: Option<String>,
+        version: Option<String>,
     ) -> Result<Installed, StoreError> {
         let doc = read_document(stage, Some(name))?;
         let record = InstallRecord {
@@ -336,6 +359,8 @@ impl SkillStore {
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs())
                 .unwrap_or(0),
+            reference,
+            version,
         };
         let json = serde_json::to_vec_pretty(&record).map_err(|e| StoreError::Io {
             message: e.to_string(),

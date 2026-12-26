@@ -5,6 +5,7 @@ pub mod attachments;
 pub mod browser;
 pub mod changes;
 pub mod computer_use;
+pub mod extensions;
 pub mod files;
 pub mod inspect;
 pub mod mcp;
