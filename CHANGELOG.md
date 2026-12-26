@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Commit 307 (2026/12/26)
+
+- Move VirusTotal scanning in `.github/workflows/release.yml` to run post-publish (`scan_virustotal`) across nightly, on-demand, and official releases so releases publish as soon as ClamAV and tests pass, then update release notes in place via `gh release edit`.
+- Run `scan_macos` and `scan_windows` ClamAV checks concurrently without `vt-scan` serialization, consolidate `virustotal_scan.py` into one post-publish job, and make `--vt-summary-file` optional in `.github/scripts/render_release_notes.py` (showing a pending VirusTotal notice until links are added).
+- Verified with `python -m unittest discover -s .github/scripts -p "test_*.py" -v` (32/32 passed, including `test_pending_vt_notes_render_without_vt_summary`) and YAML validation.
+
 ### Commit 306 (2026/12/26)
 
 - Unify `PowerShell` with `Bash` on a single isolated, asynchronous execution model (`crates/bricks-tools/src/shell/{background,exec,mod,runner}.rs`, `crates/bricks-tools/src/{bash,powershell}.rs`) and enable `Job` (`list`, `status`, `output`, `send_input`, `stop`), automatic completion delivery, and periodic check-ins on Windows (`crates/bricks-tools/src/lib.rs`, `jobs.rs`).

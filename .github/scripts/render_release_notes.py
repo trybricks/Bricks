@@ -17,7 +17,7 @@ def render_notes(
     version: str,
     commit_sha: str,
     tests_status: str,
-    vt_summary: str,
+    vt_summary: str | None = None,
     repo: str = "trybricks/Bricks",
     extra_notes: str = "",
 ) -> str:
@@ -48,7 +48,16 @@ def render_notes(
     if extra_notes.strip():
         extra_block = f"\n---\n\n### Release Notes\n\n{extra_notes.strip()}\n"
 
-    vt_block = vt_summary.strip()
+    vt_block = vt_summary.strip() if vt_summary else ""
+    if vt_block:
+        antivirus_block = (
+            "- **Antivirus:** ClamAV (`0` infected) and VirusTotal (`malicious < 5`, Bitdefender & Kaspersky clean):\n"
+            f"{vt_block}"
+        )
+    else:
+        antivirus_block = (
+            "- **Antivirus:** ClamAV (`0` infected); VirusTotal scan in progress (results added automatically once complete)."
+        )
 
     return f"""## {title}
 
@@ -104,8 +113,7 @@ Bricks is also distributed as a `.zip` archive for both macOS and Windows, with 
 
 {code_tests_bullet}
 - **Secrets:** `scripts/check_secrets.py` and `gitleaks` passed.
-- **Antivirus:** ClamAV (`0` infected) and VirusTotal (`malicious < 5`, Bitdefender & Kaspersky clean):
-{vt_block}
+{antivirus_block}
 - **Integrity:** SHA-256 verified after build and after scan (`SHA256SUMS.txt` attached), with GitHub `attest-build-provenance`.
 """
 
@@ -119,13 +127,13 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--version", required=True)
     parser.add_argument("--commit-sha", required=True)
     parser.add_argument("--tests-status", required=True, choices=("passed", "skipped"))
-    parser.add_argument("--vt-summary-file", required=True, type=pathlib.Path)
+    parser.add_argument("--vt-summary-file", required=False, default=None, type=pathlib.Path)
     parser.add_argument("--repo", default="trybricks/Bricks")
     parser.add_argument("--extra-notes", default="")
     parser.add_argument("--out", required=True, type=pathlib.Path)
     args = parser.parse_args(argv)
 
-    vt_summary = args.vt_summary_file.read_text(encoding="utf-8")
+    vt_summary = args.vt_summary_file.read_text(encoding="utf-8") if args.vt_summary_file else None
     rendered = render_notes(
         release_kind=args.release_kind,
         title=args.title,

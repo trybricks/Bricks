@@ -103,6 +103,35 @@ class ReleaseNotesTests(unittest.TestCase):
         self.assertIn("git clone https://github.com/owner/my-repo.git", body)
         self.assertIn("cd my-repo", body)
 
+    def test_pending_vt_notes_render_without_vt_summary(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = pathlib.Path(tmp) / "notes.md"
+            rc = render_release_notes.main(
+                [
+                    "--release-kind",
+                    "release",
+                    "--title",
+                    "Bricks 2026.12.26",
+                    "--tag",
+                    "v2026.12.26",
+                    "--date-utc",
+                    "2026-12-26 18:00 UTC",
+                    "--version",
+                    "2026.12.26",
+                    "--commit-sha",
+                    "04699ce1234567890abcdef1234567890abcdef1",
+                    "--tests-status",
+                    "passed",
+                    "--out",
+                    str(out_path),
+                ]
+            )
+            self.assertEqual(rc, 0)
+            body = out_path.read_text(encoding="utf-8")
+            self.assertNotIn("\u2014", body)
+            self.assertIn("ClamAV (`0` infected); VirusTotal scan in progress", body)
+            self.assertNotIn("malicious < 5", body)
+
 
 class UpdaterManifestTests(unittest.TestCase):
     def test_builds_manifest_for_release_assets(self) -> None:
