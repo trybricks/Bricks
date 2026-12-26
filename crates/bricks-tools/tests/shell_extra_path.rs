@@ -4,7 +4,8 @@
 
 #![cfg(unix)]
 
-use bricks_tools::shell::bash::RunOutcome;
+use bricks_tools::shell::background::ShellProgram;
+use bricks_tools::shell::exec::{RunOutcome, RunStatus};
 use bricks_tools::shell::{self, ShellConfig, ShellSessions};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -49,6 +50,8 @@ impl Fixture {
         let mut c = self
             .sessions
             .spawn_command(
+                ShellProgram::Bash(PathBuf::from("bash")),
+                "Bash",
                 command,
                 None,
                 self.cwd.path(),
@@ -95,6 +98,8 @@ async fn a_background_task_has_the_extra_directory_too() {
     let task = f
         .sessions
         .start_task(
+            ShellProgram::Bash(PathBuf::from("bash")),
+            "Bash",
             &format!("{TOOL} > out.txt"),
             None,
             None,
@@ -159,7 +164,7 @@ async fn without_configuration_the_path_is_the_one_of_the_process() {
 
 fn code_of(o: &RunOutcome) -> i32 {
     match o.status {
-        bricks_tools::shell::bash::RunStatus::Exited { code } => code,
+        RunStatus::Exited { code } => code,
         ref s => panic!("not exited: {s:?}"),
     }
 }

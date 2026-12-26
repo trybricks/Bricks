@@ -55,7 +55,10 @@ const SUPPORTED_STRICT_FORMATS: &[&str] = &[
 const EXPECTED_STRICT_TOOLS: &[&str] = &[
     "Agent",
     "Ask",
+    #[cfg(unix)]
     "Bash",
+    #[cfg(not(unix))]
+    "PowerShell",
     "DocBuild",
     "Edit",
     "Managent",
@@ -560,9 +563,11 @@ async fn strict_tools_compliance_null_roundtrip_and_benchmark() {
     let ask_res = ask_tool
         .execute(
             json!({
-                "question": "Continue?",
-                "options": [{ "label": "Yes", "description": null }, { "label": "No", "description": null }],
-                "recommended": null
+                "questions": [{
+                    "question": "Continue?",
+                    "options": [{ "label": "Yes", "description": null }, { "label": "No", "description": null }],
+                    "recommended": null
+                }]
             }),
             &ctx,
         )

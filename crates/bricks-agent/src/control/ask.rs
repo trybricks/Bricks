@@ -200,12 +200,7 @@ impl AskBroker {
             ));
         }
         let mut cleaned = Vec::with_capacity(answer.answers.len());
-        for (idx, (item, single)) in request
-            .questions
-            .iter()
-            .zip(answer.answers.into_iter())
-            .enumerate()
-        {
+        for (idx, (item, single)) in request.questions.iter().zip(answer.answers).enumerate() {
             match single {
                 SingleAnswer::Choice { choice } if choice < item.options.len() => {
                     cleaned.push(SingleAnswer::Choice { choice });
@@ -528,19 +523,17 @@ impl Tool for AskTool {
         };
         let outcome = self.broker.ask(request).await;
         let text = match &outcome {
-            QuestionOutcome::Answered { answers } if questions.len() == 1 => {
-                match &answers[0] {
-                    SingleAnswer::Choice { choice } => {
-                        format!(
-                            "The person chose option {choice}: {}.",
-                            questions[0].options[*choice].label
-                        )
-                    }
-                    SingleAnswer::Other { text } => {
-                        format!("The person answered in their own words: {text}")
-                    }
+            QuestionOutcome::Answered { answers } if questions.len() == 1 => match &answers[0] {
+                SingleAnswer::Choice { choice } => {
+                    format!(
+                        "The person chose option {choice}: {}.",
+                        questions[0].options[*choice].label
+                    )
                 }
-            }
+                SingleAnswer::Other { text } => {
+                    format!("The person answered in their own words: {text}")
+                }
+            },
             QuestionOutcome::Answered { answers } => {
                 let mut lines = Vec::with_capacity(questions.len() + 1);
                 lines.push("The person answered:".to_string());
@@ -736,7 +729,10 @@ mod tests {
                 },
             )
             .unwrap_err();
-        assert!(bad_second.contains("item 1 has no choice 5"), "{bad_second}");
+        assert!(
+            bad_second.contains("item 1 has no choice 5"),
+            "{bad_second}"
+        );
 
         broker
             .respond(
@@ -995,7 +991,9 @@ mod tests {
             assert!(!result.is_error, "{timer:?}: {}", result.content);
             assert_eq!(
                 result.metadata,
-                Some(json!({ "state": "answered", "answers": [{ "kind": "choice", "choice": 1 }] }))
+                Some(
+                    json!({ "state": "answered", "answers": [{ "kind": "choice", "choice": 1 }] })
+                )
             );
         }
     }

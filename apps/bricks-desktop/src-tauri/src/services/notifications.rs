@@ -84,7 +84,7 @@ pub fn notify_if_unfocused(event: &Event) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bricks_agent::control::{ApprovalRequest, QuestionRequest, RunOutcome};
+    use bricks_agent::control::{ApprovalRequest, QuestionItem, QuestionRequest, RunOutcome};
 
     #[test]
     fn notifies_only_when_window_is_unfocused() {
@@ -135,9 +135,11 @@ mod tests {
         let question = QuestionRequest {
             question_id: "q1".into(),
             tool_call_id: "tc2".into(),
-            question: "Continue?".into(),
-            options: Vec::new(),
-            recommended: None,
+            questions: vec![QuestionItem {
+                question: "Continue?".into(),
+                options: Vec::new(),
+                recommended: None,
+            }],
             timeout_seconds: None,
             deadline_at: None,
         };

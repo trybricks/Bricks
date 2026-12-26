@@ -153,11 +153,9 @@ impl GithubClient {
             .filter(|id| !id.is_empty() && id != "NOASSERTION");
 
         // 2. Resolve default branch HEAD to an exact commit SHA.
-        let mut commit_url = url::Url::parse(&format!(
-            "{}/repos/{owner}/{repo}/commits",
-            self.api_base
-        ))
-        .map_err(|e| ExtensionError::Network(e.to_string()))?;
+        let mut commit_url =
+            url::Url::parse(&format!("{}/repos/{owner}/{repo}/commits", self.api_base))
+                .map_err(|e| ExtensionError::Network(e.to_string()))?;
         commit_url
             .path_segments_mut()
             .map_err(|_| ExtensionError::Network("invalid GitHub API URL".into()))?
@@ -213,7 +211,14 @@ impl GithubClient {
         let commit_s = commit_info.sha;
 
         tokio::task::spawn_blocking(move || {
-            extract_and_validate(&archive_bytes, &owner_s, &repo_s, &path_s, commit_s, license)
+            extract_and_validate(
+                &archive_bytes,
+                &owner_s,
+                &repo_s,
+                &path_s,
+                commit_s,
+                license,
+            )
         })
         .await
         .map_err(|e| ExtensionError::SkillInvalid(format!("extraction task failed: {e}")))?
@@ -254,9 +259,9 @@ fn validate_archive_components(path: &Path) -> Result<Vec<String>, ExtensionErro
     for comp in path.components() {
         match comp {
             Component::Normal(seg) => {
-                let s = seg
-                    .to_str()
-                    .ok_or_else(|| ExtensionError::UnsafeArchive("non-UTF-8 path in archive".into()))?;
+                let s = seg.to_str().ok_or_else(|| {
+                    ExtensionError::UnsafeArchive("non-UTF-8 path in archive".into())
+                })?;
                 parts.push(s.to_string());
             }
             Component::CurDir => {}
@@ -279,7 +284,9 @@ fn is_script_path(rel_parts: &[String], mode: u32) -> bool {
     }
     if let Some(filename) = rel_parts.last()
         && let Some(ext) = Path::new(filename).extension().and_then(|e| e.to_str())
-        && SCRIPT_EXTENSIONS.iter().any(|s| s.eq_ignore_ascii_case(ext))
+        && SCRIPT_EXTENSIONS
+            .iter()
+            .any(|s| s.eq_ignore_ascii_case(ext))
     {
         return true;
     }
@@ -517,19 +524,13 @@ mod tests {
         builder.append_data(&mut header, path, data).unwrap();
     }
 
-    fn append_symlink(
-        builder: &mut tar::Builder<GzEncoder<Vec<u8>>>,
-        path: &str,
-        target: &str,
-    ) {
+    fn append_symlink(builder: &mut tar::Builder<GzEncoder<Vec<u8>>>, path: &str, target: &str) {
         let mut header = tar::Header::new_gnu();
         header.set_entry_type(EntryType::Symlink);
         header.set_size(0);
         header.set_mode(0o777);
         header.set_cksum();
-        builder
-            .append_link(&mut header, path, target)
-            .unwrap();
+        builder.append_link(&mut header, path, target).unwrap();
     }
 
     #[test]
@@ -645,7 +646,8 @@ mod tests {
                     let req = String::from_utf8_lossy(&buf[..n]);
                     let first_line = req.lines().next().unwrap_or("");
                     if first_line.contains("/repos/acme/big/commits/") {
-                        let body = json!({ "sha": "0123456789abcdef0123456789abcdef01234567" }).to_string();
+                        let body = json!({ "sha": "0123456789abcdef0123456789abcdef01234567" })
+                            .to_string();
                         let resp = format!(
                             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                             body.len()
@@ -701,20 +703,25 @@ mod tests {
                     let req = String::from_utf8_lossy(&buf[..n]);
                     let first_line = req.lines().next().unwrap_or("");
                     if first_line.contains("/repos/acme/skills/commits/") {
-                        let body = json!({ "sha": "deadbeef0123456789abcdef0123456789abcdef" }).to_string();
+                        let body = json!({ "sha": "deadbeef0123456789abcdef0123456789abcdef" })
+                            .to_string();
                         let resp = format!(
                             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                             body.len()
                         );
                         let _ = s.write_all(resp.as_bytes()).await;
                     } else if first_line.contains("/repos/acme/skills") {
-                        let body = json!({ "default_branch": "main", "license": { "spdx_id": "MIT" } }).to_string();
+                        let body =
+                            json!({ "default_branch": "main", "license": { "spdx_id": "MIT" } })
+                                .to_string();
                         let resp = format!(
                             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                             body.len()
                         );
                         let _ = s.write_all(resp.as_bytes()).await;
-                    } else if first_line.contains("/tar.gz/deadbeef0123456789abcdef0123456789abcdef") {
+                    } else if first_line
+                        .contains("/tar.gz/deadbeef0123456789abcdef0123456789abcdef")
+                    {
                         let header = format!(
                             "HTTP/1.1 200 OK\r\nContent-Type: application/gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                             tarball.len()

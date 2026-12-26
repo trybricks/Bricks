@@ -42,8 +42,7 @@ const BUNDLE: &str = "CuaDriver.app";
 /// Canonical macOS install location where Cua Driver keeps stable TCC grants.
 const APPLICATIONS_BUNDLE: &str = "/Applications/CuaDriver.app";
 /// LaunchServices registration tool (macOS).
-const LSREGISTER: &str =
-    "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
+const LSREGISTER: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister";
 /// The executable Bricks looks for (Windows).
 const WINDOWS_EXE: &str = "cua-driver.exe";
 /// How long the daemon has to answer after its launch.
@@ -154,7 +153,9 @@ async fn ensure_applications_bundle(driver: Driver) -> Driver {
         .map(|o| o.status.success())
         .unwrap_or(false);
     if !copy_ok {
-        eprintln!("bricks-desktop: could not copy CuaDriver.app to /Applications, using bundled copy");
+        eprintln!(
+            "bricks-desktop: could not copy CuaDriver.app to /Applications, using bundled copy"
+        );
         let _ = std::fs::remove_dir_all(&staging);
         return driver;
     }
@@ -166,19 +167,19 @@ async fn ensure_applications_bundle(driver: Driver) -> Driver {
         .map(|o| o.status.success())
         .unwrap_or(false);
     if !sign_ok {
-        eprintln!("bricks-desktop: staged CuaDriver.app failed signature check, using bundled copy");
+        eprintln!(
+            "bricks-desktop: staged CuaDriver.app failed signature check, using bundled copy"
+        );
         let _ = std::fs::remove_dir_all(&staging);
         return driver;
     }
     let backup = PathBuf::from("/Applications/.CuaDriver.app.old");
     let _ = std::fs::remove_dir_all(&backup);
     let had_dest = dest.exists();
-    if had_dest {
-        if let Err(e) = std::fs::rename(&dest, &backup) {
-            eprintln!("bricks-desktop: could not replace /Applications/CuaDriver.app: {e}");
-            let _ = std::fs::remove_dir_all(&staging);
-            return driver;
-        }
+    if had_dest && let Err(e) = std::fs::rename(&dest, &backup) {
+        eprintln!("bricks-desktop: could not replace /Applications/CuaDriver.app: {e}");
+        let _ = std::fs::remove_dir_all(&staging);
+        return driver;
     }
     if let Err(e) = std::fs::rename(&staging, &dest) {
         eprintln!("bricks-desktop: could not finalize /Applications/CuaDriver.app: {e}");
@@ -191,7 +192,11 @@ async fn ensure_applications_bundle(driver: Driver) -> Driver {
     if had_dest {
         let _ = std::fs::remove_dir_all(&backup);
     }
-    let _ = Command::new(LSREGISTER).args(["-f"]).arg(&dest).output().await;
+    let _ = Command::new(LSREGISTER)
+        .args(["-f"])
+        .arg(&dest)
+        .output()
+        .await;
     Driver::at(dest, false).unwrap_or(driver)
 }
 
@@ -432,7 +437,12 @@ impl ComputerUse {
         let paths = duplicate_copy_paths(&driver.exe, &ignored).await;
         let mut last_err: Option<String> = None;
         for path in paths {
-            match Command::new(LSREGISTER).args(["-u"]).arg(&path).output().await {
+            match Command::new(LSREGISTER)
+                .args(["-u"])
+                .arg(&path)
+                .output()
+                .await
+            {
                 Ok(out) if out.status.success() => {}
                 Ok(out) => {
                     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -507,10 +517,8 @@ impl ComputerUse {
             if force_stop_daemon || r.launched_daemon {
                 let _ = driver_command(&r.driver.exe, &["stop"]).await;
             }
-        } else if force_stop_daemon {
-            if let Some(d) = locate() {
-                let _ = driver_command(&d.exe, &["stop"]).await;
-            }
+        } else if force_stop_daemon && let Some(d) = locate() {
+            let _ = driver_command(&d.exe, &["stop"]).await;
         }
     }
 
@@ -571,10 +579,10 @@ impl ComputerUse {
             exe: driver.exe.clone(),
             mtime,
         };
-        if let Some((cached_key, cached_version)) = self.version_cache.read().as_ref() {
-            if cached_key == &key {
-                return cached_version.clone();
-            }
+        if let Some((cached_key, cached_version)) = self.version_cache.read().as_ref()
+            && cached_key == &key
+        {
+            return cached_version.clone();
         }
         let version = driver_version(driver).await;
         *self.version_cache.write() = Some((key, version.clone()));
@@ -582,10 +590,11 @@ impl ComputerUse {
     }
 
     async fn cached_duplicate_copies(&self, driver: &Driver) -> u32 {
-        if let Some(cached) = self.duplicate_copies_cache.read().as_ref() {
-            if cached.exe == driver.exe && cached.checked_at.elapsed() < DUPLICATE_COPIES_TTL {
-                return cached.count;
-            }
+        if let Some(cached) = self.duplicate_copies_cache.read().as_ref()
+            && cached.exe == driver.exe
+            && cached.checked_at.elapsed() < DUPLICATE_COPIES_TTL
+        {
+            return cached.count;
         }
         let ignored = ignored_duplicate_apps(&driver.app);
         let count = duplicate_copy_paths(&driver.exe, &ignored).await.len() as u32;
@@ -824,10 +833,10 @@ async fn daemon_running(exe: &Path) -> bool {
 /// MCP tool check guards against stale surfaces.
 async fn daemon_probe(exe: &Path) -> DaemonProbe {
     if cfg!(target_os = "macos") {
-        if let Ok((_, out)) = driver_command(exe, &["permissions", "status", "--json"]).await {
-            if let Some(probe) = parse_macos_daemon_probe(exe, &out) {
-                return probe;
-            }
+        if let Ok((_, out)) = driver_command(exe, &["permissions", "status", "--json"]).await
+            && let Some(probe) = parse_macos_daemon_probe(exe, &out)
+        {
+            return probe;
         }
         return DaemonProbe {
             running: daemon_running(exe).await,
@@ -1480,7 +1489,11 @@ mod tests {
         let prefs = Arc::new(PrefsStore::at(path.clone()));
         let cu = ComputerUse::new(prefs);
         cu.set_cursor_overlay(false).await.unwrap();
-        assert!(!PrefsStore::at(path.clone()).get().computer_use_cursor_overlay);
+        assert!(
+            !PrefsStore::at(path.clone())
+                .get()
+                .computer_use_cursor_overlay
+        );
         cu.set_cursor_overlay(true).await.unwrap();
         assert!(PrefsStore::at(path).get().computer_use_cursor_overlay);
     }

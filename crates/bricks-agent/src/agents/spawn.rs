@@ -694,7 +694,10 @@ fn parent_ctx(ctx: &ToolContext) -> ParentCtx {
         working_dir: ctx.working_dir.clone(),
         permissions: Arc::clone(&ctx.permissions),
         mcp_manager: ctx.mcp_manager.clone(),
-        mcp_policy: ctx.extensions.get::<crate::InheritedMcpPolicy>().map(|p| (*p).clone()),
+        mcp_policy: ctx
+            .extensions
+            .get::<crate::InheritedMcpPolicy>()
+            .map(|p| (*p).clone()),
         web: ctx
             .extensions
             .get::<bricks_tools::web_runtime::WebRuntime>()

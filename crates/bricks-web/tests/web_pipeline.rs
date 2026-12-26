@@ -1383,8 +1383,9 @@ async fn pdf_extractor_reads_valid_pdf_reports_failures_and_never_truncates() {
             "/ok.pdf" => Reply::text(200, "application/pdf", b"%PDF-1.4\nVALID\n%%EOF".to_vec()),
             "/bad.pdf" => Reply::text(200, "application/pdf", b"%PDF-1.4\ncorrupt".to_vec()),
             "/huge.pdf" => Reply::text(200, "application/pdf", vec![b'x'; 5_000]),
-            "/huge-nolength.pdf" => Reply::text(200, "application/pdf", vec![b'y'; 5_000])
-                .length(Length::None),
+            "/huge-nolength.pdf" => {
+                Reply::text(200, "application/pdf", vec![b'y'; 5_000]).length(Length::None)
+            }
             _ => Reply::new(404),
         }
     })

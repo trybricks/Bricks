@@ -93,11 +93,7 @@ impl McpToolsTool {
     }
 
     fn find_tool(&self, name: &str) -> Option<Arc<dyn Tool>> {
-        self.tools
-            .read()
-            .iter()
-            .find(|t| t.name() == name)
-            .cloned()
+        self.tools.read().iter().find(|t| t.name() == name).cloned()
     }
 
     fn available_names(&self) -> Vec<String> {

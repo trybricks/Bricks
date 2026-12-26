@@ -225,23 +225,22 @@ pub async fn extensions_resolve(
             .await
             .map_err(ext_error)?;
             let view = resolve_view(&resolved_skill.resolved, None);
-            let key = cache_key(&resolved_skill.resolved.reference, &resolved_skill.resolved.digest);
-            state
-                .skill_cache
-                .lock()
-                .await
-                .insert(key, resolved_skill.resolved, resolved_skill.extracted);
+            let key = cache_key(
+                &resolved_skill.resolved.reference,
+                &resolved_skill.resolved.digest,
+            );
+            state.skill_cache.lock().await.insert(
+                key,
+                resolved_skill.resolved,
+                resolved_skill.extracted,
+            );
             Ok(view)
         }
         ExtensionRef::Bricks(_) | ExtensionRef::Registry(_) | ExtensionRef::Url(_) => {
-            let resolved = resolve::resolve(
-                trimmed,
-                state.home_dir(),
-                state.skills.store().dir(),
-                None,
-            )
-            .await
-            .map_err(ext_error)?;
+            let resolved =
+                resolve::resolve(trimmed, state.home_dir(), state.skills.store().dir(), None)
+                    .await
+                    .map_err(ext_error)?;
             let unsupported_reason = match &resolved.mcp {
                 Some(McpTransportSpec::Npm { .. }) => {
                     let shell_path = resolved_shell_path().await;
@@ -288,7 +287,10 @@ pub async fn extensions_install(
                     )
                     .await
                     {
-                        Ok(rs) => (rs.resolved.clone(), Some(Arc::new((rs.resolved, rs.extracted)))),
+                        Ok(rs) => (
+                            rs.resolved.clone(),
+                            Some(Arc::new((rs.resolved, rs.extracted))),
+                        ),
                         Err(err) => {
                             emit_stage(&app, &reference, "failed");
                             return Ok(ExtensionInstallResult {
@@ -349,7 +351,10 @@ pub async fn extensions_install(
                     emit_stage(&app, &reference, "failed");
                     return Ok(ExtensionInstallResult {
                         status: "failed".into(),
-                        name: input.server_name.clone().unwrap_or_else(|| parsed.default_id()),
+                        name: input
+                            .server_name
+                            .clone()
+                            .unwrap_or_else(|| parsed.default_id()),
                         kind: "mcp".into(),
                         tools: Vec::new(),
                         error: Some(err.to_string()),

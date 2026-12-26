@@ -1326,7 +1326,10 @@ mod tests {
             *allow_seen.lock(),
             vec![("mcp__linear__create_issue".to_string(), false)]
         );
-        assert_eq!(*seen_args.lock(), vec![serde_json::json!({ "title": "Bug" })]);
+        assert_eq!(
+            *seen_args.lock(),
+            vec![serde_json::json!({ "title": "Bug" })]
+        );
 
         // 3. Unknown target returns error without calling permissions.
         let miss_seen = Arc::new(parking_lot::Mutex::new(Vec::new()));

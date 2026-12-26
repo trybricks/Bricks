@@ -19,7 +19,9 @@ pub use model::{
     find_checked, verify_digest,
 };
 pub use reference::{ExtensionRef, parse as parse_reference};
-pub use registry::{DEFAULT_REGISTRY_BASE, MAX_REGISTRY_BYTES, RegistryClient, RegistryServerRecord};
+pub use registry::{
+    DEFAULT_REGISTRY_BASE, MAX_REGISTRY_BYTES, RegistryClient, RegistryServerRecord,
+};
 pub use resolve::{
     ResolvedSkill, resolve, resolve_skill, resolve_skill_with_base, resolve_with_bases, search,
     search_with_registry_base,
@@ -42,7 +44,9 @@ pub enum ExtensionError {
     UnsafeArchive(String),
     #[error("invalid skill: {0}")]
     SkillInvalid(String),
-    #[error("extension definition changed since preview (expected digest {expected}, got {actual})")]
+    #[error(
+        "extension definition changed since preview (expected digest {expected}, got {actual})"
+    )]
     DigestMismatch { expected: String, actual: String },
     #[error("server requires sign-in")]
     AuthRequired { challenge: Option<String> },

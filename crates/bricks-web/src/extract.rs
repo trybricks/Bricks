@@ -552,7 +552,9 @@ fn starts_with_tag(rest: &[u8], tag: &[u8]) -> bool {
 }
 
 fn is_ld_json_script(open_tag: &str) -> bool {
-    open_tag.to_ascii_lowercase().contains("application/ld+json")
+    open_tag
+        .to_ascii_lowercase()
+        .contains("application/ld+json")
 }
 
 fn find_closing_tag(bytes: &[u8], mut i: usize, tag: &[u8]) -> Option<usize> {
@@ -1242,7 +1244,10 @@ mod tests {
         assert!(out.contains("Kept JSON-LD"), "{out}");
         assert!(out.contains("58.5"), "{out}");
         assert!(out.contains("<p>Hello</p>"), "{out}");
-        assert_eq!(tidy(r"io\_method and \_italic\_"), "io_method and \\_italic\\_\n");
+        assert_eq!(
+            tidy(r"io\_method and \_italic\_"),
+            "io_method and \\_italic\\_\n"
+        );
     }
 
     #[test]

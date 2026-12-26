@@ -149,9 +149,10 @@ impl Index {
 /// One index per project. The map lock is never held while an index is
 /// built or searched: a project's walk does not block the others.
 type Shared = Arc<Mutex<Index>>;
+type CachedIndexMap = HashMap<String, (Vec<PathBuf>, Shared)>;
 
-fn cache() -> &'static Mutex<HashMap<String, (Vec<PathBuf>, Shared)>> {
-    static CACHE: OnceLock<Mutex<HashMap<String, (Vec<PathBuf>, Shared)>>> = OnceLock::new();
+fn cache() -> &'static Mutex<CachedIndexMap> {
+    static CACHE: OnceLock<Mutex<CachedIndexMap>> = OnceLock::new();
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 

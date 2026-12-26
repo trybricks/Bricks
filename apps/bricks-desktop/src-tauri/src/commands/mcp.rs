@@ -323,13 +323,10 @@ pub fn mcp_update(
         } else {
             // Keep an unchecked origin unchecked so editing a registry server
             // never silently promotes it to a trusted manual server.
-            existing
-                .origin
-                .filter(|o| !o.checked)
-                .map(|mut o| {
-                    o.version = None;
-                    o
-                })
+            existing.origin.filter(|o| !o.checked).map(|mut o| {
+                o.version = None;
+                o
+            })
         },
     };
     mcp::update_user(&home(), &old_name, entry).map_err(invalid)?;
@@ -406,13 +403,16 @@ pub(crate) async fn resolved_shell_path() -> Option<std::ffi::OsString> {
 }
 
 enum ConnectOutcome {
-    Connected(McpManager),
+    Connected(Box<McpManager>),
     AuthRequired,
     Error(String),
 }
 
 /// One connection to `config`, distinguishing sign-in challenges from other errors.
-async fn connect(config: &McpServerConfig, auth_store: Option<Arc<McpAuthStore>>) -> ConnectOutcome {
+async fn connect(
+    config: &McpServerConfig,
+    auth_store: Option<Arc<McpAuthStore>>,
+) -> ConnectOutcome {
     let shell_path = resolved_shell_path().await;
     let manager =
         McpManager::connect_with_options(std::slice::from_ref(config), shell_path, auth_store)
@@ -423,7 +423,7 @@ async fn connect(config: &McpServerConfig, auth_store: Option<Arc<McpAuthStore>>
         .into_iter()
         .find(|(n, _)| *n == config.name)
     {
-        Some((_, McpServerStatus::Connected)) => ConnectOutcome::Connected(manager),
+        Some((_, McpServerStatus::Connected)) => ConnectOutcome::Connected(Box::new(manager)),
         Some((_, McpServerStatus::AuthRequired)) => ConnectOutcome::AuthRequired,
         Some((_, McpServerStatus::Error(e))) => ConnectOutcome::Error(e),
         _ => ConnectOutcome::Error(format!("'{}' is not connected", config.name)),
@@ -435,7 +435,7 @@ async fn connect_ok(
     auth_store: Option<Arc<McpAuthStore>>,
 ) -> Result<McpManager, String> {
     match connect(config, auth_store).await {
-        ConnectOutcome::Connected(manager) => Ok(manager),
+        ConnectOutcome::Connected(manager) => Ok(*manager),
         ConnectOutcome::AuthRequired => Err(format!("'{}' requires sign-in", config.name)),
         ConnectOutcome::Error(e) => Err(e),
     }
@@ -466,23 +466,25 @@ pub async fn mcp_test(
     project_id: Option<String>,
 ) -> IpcResult<McpTestResult> {
     let config = runnable(&state, &name, project_id.as_deref())?;
-    Ok(match connect(&config, Some(Arc::clone(&state.auth_store))).await {
-        ConnectOutcome::Connected(manager) => test_result_from_manager(manager).await,
-        ConnectOutcome::AuthRequired => McpTestResult {
-            ok: false,
-            tools: Vec::new(),
-            apps: Vec::new(),
-            error: Some(format!("'{}' requires sign-in", config.name)),
-            auth_required: true,
+    Ok(
+        match connect(&config, Some(Arc::clone(&state.auth_store))).await {
+            ConnectOutcome::Connected(manager) => test_result_from_manager(*manager).await,
+            ConnectOutcome::AuthRequired => McpTestResult {
+                ok: false,
+                tools: Vec::new(),
+                apps: Vec::new(),
+                error: Some(format!("'{}' requires sign-in", config.name)),
+                auth_required: true,
+            },
+            ConnectOutcome::Error(e) => McpTestResult {
+                ok: false,
+                tools: Vec::new(),
+                apps: Vec::new(),
+                error: Some(e),
+                auth_required: false,
+            },
         },
-        ConnectOutcome::Error(e) => McpTestResult {
-            ok: false,
-            tools: Vec::new(),
-            apps: Vec::new(),
-            error: Some(e),
-            auth_required: false,
-        },
-    })
+    )
 }
 
 /// Runs OAuth 2.1 sign-in for an HTTP MCP server in the system browser,
@@ -535,14 +537,11 @@ pub async fn mcp_sign_in(
 
     let keys = vec![name.clone(), normalize_service_url(&url)];
     let app_for_open = app.clone();
-    if let Err(err) = cancellable_sign_in(
-        &state,
-        &keys,
-        &url,
-        challenge.as_deref(),
-        move |auth_url| open_system_browser(&app_for_open, auth_url),
-    )
-    .await
+    if let Err(err) =
+        cancellable_sign_in(&state, &keys, &url, challenge.as_deref(), move |auth_url| {
+            open_system_browser(&app_for_open, auth_url)
+        })
+        .await
     {
         let cancelled = matches!(err, McpError::AuthCancelled);
         return Ok(McpTestResult {
@@ -558,23 +557,25 @@ pub async fn mcp_sign_in(
         });
     }
 
-    Ok(match connect(&config, Some(Arc::clone(&state.auth_store))).await {
-        ConnectOutcome::Connected(manager) => test_result_from_manager(manager).await,
-        ConnectOutcome::AuthRequired => McpTestResult {
-            ok: false,
-            tools: Vec::new(),
-            apps: Vec::new(),
-            error: Some(format!("'{}' still requires sign-in", config.name)),
-            auth_required: true,
+    Ok(
+        match connect(&config, Some(Arc::clone(&state.auth_store))).await {
+            ConnectOutcome::Connected(manager) => test_result_from_manager(*manager).await,
+            ConnectOutcome::AuthRequired => McpTestResult {
+                ok: false,
+                tools: Vec::new(),
+                apps: Vec::new(),
+                error: Some(format!("'{}' still requires sign-in", config.name)),
+                auth_required: true,
+            },
+            ConnectOutcome::Error(e) => McpTestResult {
+                ok: false,
+                tools: Vec::new(),
+                apps: Vec::new(),
+                error: Some(e),
+                auth_required: false,
+            },
         },
-        ConnectOutcome::Error(e) => McpTestResult {
-            ok: false,
-            tools: Vec::new(),
-            apps: Vec::new(),
-            error: Some(e),
-            auth_required: false,
-        },
-    })
+    )
 }
 
 /// Signs out of an HTTP MCP server, revoking tokens best-effort and deleting

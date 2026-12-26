@@ -102,9 +102,9 @@ fn is_valid_registry_segment(seg: &str) -> bool {
         && seg != "."
         && seg != ".."
         && !seg.contains("..")
-        && seg.bytes().all(|b| {
-            b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_')
-        })
+        && seg
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
 }
 
 fn is_valid_github_ident(seg: &str) -> bool {
@@ -179,7 +179,9 @@ pub fn parse(raw: &str) -> Result<ExtensionRef, ExtensionError> {
                     "registry reference `{rest}` must have the form <namespace>/<name>"
                 )));
             };
-            if name.contains('/') || !is_valid_registry_segment(ns) || !is_valid_registry_segment(name)
+            if name.contains('/')
+                || !is_valid_registry_segment(ns)
+                || !is_valid_registry_segment(name)
             {
                 return Err(ExtensionError::InvalidReference(format!(
                     "invalid registry name `{rest}`"
@@ -318,7 +320,10 @@ mod tests {
         assert_eq!(u.to_string(), "url:https://mcp.example.com/mcp");
 
         let u_http = parse("url:http://127.0.0.1:8080/mcp").unwrap();
-        assert_eq!(u_http, ExtensionRef::Url("http://127.0.0.1:8080/mcp".into()));
+        assert_eq!(
+            u_http,
+            ExtensionRef::Url("http://127.0.0.1:8080/mcp".into())
+        );
     }
 
     #[test]

@@ -162,13 +162,10 @@ pub(crate) fn bricks_python_available(prepend_path: &[std::path::PathBuf]) -> bo
 }
 
 /// The request context from its parts (everything else known locally).
-/// `shell_dir` only applies to PowerShell's persistent directory; Bash starts
-/// each command fresh in the working directory.
 pub(crate) fn context(
     env: &RequestEnv,
     tools_dir: &Path,
     shell: Option<(Option<std::path::PathBuf>, bool)>,
-    shell_dir: Option<std::path::PathBuf>,
     bricks_python_available: bool,
     model: ModelIdentity,
 ) -> RequestContext {
@@ -186,9 +183,6 @@ pub(crate) fn context(
             .map(|p| p.display().to_string()),
         shell_persistent: shell.as_ref().map(|(_, persistent)| *persistent),
         tools_directory: Some(tools_dir.display().to_string()),
-        shell_directory: shell_dir
-            .filter(|d| d != tools_dir)
-            .map(|d| d.display().to_string()),
         bricks_python_available,
         model: Some(model),
     }
@@ -407,23 +401,9 @@ mod tests {
     fn request_context_timestamp_stays_fixed_within_an_instance() {
         let dir = tempfile::tempdir().unwrap();
         let env = RequestEnv::default();
-        let first = context(
-            &env,
-            dir.path(),
-            None,
-            None,
-            false,
-            ModelIdentity::default(),
-        );
+        let first = context(&env, dir.path(), None, false, ModelIdentity::default());
         std::thread::sleep(Duration::from_millis(10));
-        let second = context(
-            &env,
-            dir.path(),
-            None,
-            None,
-            false,
-            ModelIdentity::default(),
-        );
+        let second = context(&env, dir.path(), None, false, ModelIdentity::default());
         assert_eq!(first.now, second.now);
     }
 
@@ -444,7 +424,9 @@ mod tests {
         let unpaired_bin = unpaired.path().join("python-launcher").join("bin");
         std::fs::create_dir_all(&unpaired_bin).unwrap();
         std::fs::write(unpaired_bin.join(launcher_name), b"").unwrap();
-        assert!(!bricks_python_available(std::slice::from_ref(&unpaired_bin)));
+        assert!(!bricks_python_available(std::slice::from_ref(
+            &unpaired_bin
+        )));
 
         // Paired uv without launcher -> false.
         let uv_only = tempfile::tempdir().unwrap();

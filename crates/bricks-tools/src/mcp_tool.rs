@@ -517,7 +517,8 @@ mod tests {
     fn untrusted_server_read_only_hint_is_ignored() {
         let manager = Arc::new(McpManager::from_clients(vec![]));
         let ctx = test_ctx();
-        let tool = McpTool::new_with_trust(manager, "linear", def_with_read_only(Some(true)), false);
+        let tool =
+            McpTool::new_with_trust(manager, "linear", def_with_read_only(Some(true)), false);
         assert!(!tool.is_read_only(&serde_json::json!({}), &ctx));
     }
 

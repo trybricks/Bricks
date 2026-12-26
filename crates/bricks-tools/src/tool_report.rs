@@ -213,7 +213,7 @@ pub fn suggest(status: ToolStatus, exit_code: Option<i32>) -> Option<String> {
 
 /// A suggestion for a well-identified process failure of `tool`, or none.
 /// Based on the exit code only: a shell's messages follow the user's language.
-pub fn suggest_for_tool(tool: &str, status: ToolStatus, exit_code: Option<i32>) -> Option<String> {
+pub fn suggest_for_tool(_tool: &str, status: ToolStatus, exit_code: Option<i32>) -> Option<String> {
     match (status, exit_code) {
         (ToolStatus::Failure, Some(127)) => {
             Some("Check that the tool is installed and available on PATH.".into())
@@ -223,9 +223,6 @@ pub fn suggest_for_tool(tool: &str, status: ToolStatus, exit_code: Option<i32>) 
              or run it with its interpreter."
                 .into(),
         ),
-        (ToolStatus::TimedOut, _) if tool == "PowerShell" => {
-            Some("Raise `timeout_secs` if the command just needs more time.".into())
-        }
         _ => None,
     }
 }
@@ -296,10 +293,7 @@ mod tests {
         assert!(suggest(ToolStatus::Failure, Some(1)).is_none());
         assert!(suggest(ToolStatus::TimedOut, None).is_none());
         assert!(suggest_for_tool("Bash", ToolStatus::TimedOut, None).is_none());
-        assert_eq!(
-            suggest_for_tool("PowerShell", ToolStatus::TimedOut, None).as_deref(),
-            Some("Raise `timeout_secs` if the command just needs more time.")
-        );
+        assert!(suggest_for_tool("PowerShell", ToolStatus::TimedOut, None).is_none());
     }
 
     #[test]

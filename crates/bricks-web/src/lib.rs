@@ -508,9 +508,7 @@ impl WebContext {
                     charset: "utf-8".into(),
                     notes: parsed.notes,
                 }),
-                Ok(Ok(Err(detail))) => {
-                    Err(PageError::Unreadable(Unreadable::PdfFailed { detail }))
-                }
+                Ok(Ok(Err(detail))) => Err(PageError::Unreadable(Unreadable::PdfFailed { detail })),
                 Ok(Err(join_err)) => Err(PageError::Unreadable(Unreadable::PdfFailed {
                     detail: format!("PDF task failed: {join_err}"),
                 })),

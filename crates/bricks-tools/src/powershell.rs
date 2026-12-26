@@ -1,21 +1,45 @@
-//! PowerShell tool: read-only commands run statelessly in parallel without
-//! locking the session; stateful or mutative commands run in this session's
-//! persistent PowerShell (`pwsh`, or Windows PowerShell) where `$env:…`,
-//! `Set-Location`, variables, functions and aliases persist.
+//! PowerShell tool: run isolated PowerShell commands (`pwsh`, or Windows
+//! PowerShell on Windows) with automatic background promotion for long-running
+//! commands.
 //!
-//! The result separates PowerShell's own success, cmdlet errors and the exit
-//! code of a native program — which is reported only when one ran in that
-//! command. A timeout or cancellation replaces the persistent session
-//! (reported); see `crate::shell::powershell` and `docs/shell.md`.
+//! Each command runs in its own fresh PowerShell process (see [`crate::shell`])
+//! started in the tool context's working directory. No shell state (`$env:...`,
+//! `Set-Location`, variables, functions, aliases) carries over between calls.
+//! Stdin is empty unless `input` is given (or open for interactive `Job`
+//! `send_input` when started with `background: true` without `input`).
+//!
+//! When a job registry is attached, commands wait up to `wait_ms` (1..=10_000,
+//! default 10_000 ms) synchronously and automatically promote into a supervised
+//! background job if still running. `background: true` is for long-lived
+//! servers that must stay up. Use the `Job` tool (`list`, `status`, `output`,
+//! `send_input`, `stop`) to inspect or control background jobs.
 
 use super::*;
-use crate::shell::{self, powershell::PwshStatus};
 use crate::tool_primitives::bash_safety;
-use crate::tool_report::{ToolBody, ToolReport, ToolStatus};
-use serde::Deserialize;
-use std::time::Duration;
 
-pub struct PowerShellTool;
+/// The PowerShell tool. Built on a job registry ([`PowerShellTool::with_jobs`],
+/// what [`crate::shell_with_jobs`] does), `background: true` and long-running
+/// commands register jobs that [`crate::jobs::JobTool`] inspects and controls;
+/// without one ([`PowerShellTool::default`]), foreground commands run and
+/// background runs are refused.
+#[derive(Default, Clone)]
+pub struct PowerShellTool {
+    jobs: Option<Arc<crate::jobs::JobRegistry>>,
+}
+
+impl PowerShellTool {
+    /// PowerShell on the session's job registry.
+    pub fn with_jobs(registry: Arc<crate::jobs::JobRegistry>) -> Self {
+        Self {
+            jobs: Some(registry),
+        }
+    }
+
+    /// The registry its jobs are recorded in, if any.
+    pub fn registry(&self) -> Option<&Arc<crate::jobs::JobRegistry>> {
+        self.jobs.as_ref()
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum PsTokenKind {
@@ -580,9 +604,7 @@ fn is_ps_recursive_flag(flag: &str) -> bool {
 
 const RAW_DISK: &str = "raw disk operation";
 
-/// The obvious accident a segment would cause, if any (see
-/// `bash_safety`: the root or home folder, a raw disk).
-fn segment_catastrophe(tokens: &[PsToken]) -> Option<&'static str> {
+fn command_and_args(tokens: &[PsToken]) -> Option<(String, &[PsToken])> {
     let mut idx = 0;
     while idx < tokens.len() && matches!(tokens[idx].unquoted.as_str(), "&" | ".") {
         idx += 1;
@@ -597,8 +619,13 @@ fn segment_catastrophe(tokens: &[PsToken]) -> Option<&'static str> {
                 .flatten()
         })
         .unwrap_or(raw_first);
-    let cmd = normalize_ps_cmd(stripped);
-    let args = &tokens[idx + 1..];
+    Some((normalize_ps_cmd(stripped), &tokens[idx + 1..]))
+}
+
+/// The obvious accident a segment would cause, if any (see
+/// `bash_safety`: the root or home folder, a raw disk).
+fn segment_catastrophe(tokens: &[PsToken]) -> Option<&'static str> {
+    let (cmd, args) = command_and_args(tokens)?;
 
     match cmd.as_str() {
         // The privileges are the system's business, not the accident they run.
@@ -987,10 +1014,102 @@ pub fn catastrophe_of(command: &str) -> Option<&'static str> {
 }
 
 fn only_reads(input: &Value) -> bool {
+    if input.get("background").and_then(Value::as_bool) == Some(true) {
+        return false;
+    }
     input
         .get("command")
         .and_then(Value::as_str)
         .is_some_and(is_read_only_command)
+}
+
+fn is_ps_shell_cmd(cmd: &str) -> bool {
+    matches!(
+        cmd,
+        "pwsh" | "powershell" | "bash" | "sh" | "zsh" | "cmd" | "eval"
+    )
+}
+
+/// Whether `command` invokes an interactive shell (`pwsh`, `powershell`,
+/// `bash`, `sh`, `zsh`, `cmd`, `eval`, or wrappers/nested blocks invoking one),
+/// so `Job` `send_input` can inspect stdin written to it.
+pub fn runs_shell(command: &str) -> bool {
+    runs_shell_at(command, 0)
+}
+
+fn runs_shell_at(command: &str, depth: usize) -> bool {
+    if depth > 4 {
+        return false;
+    }
+    let scan = scan_powershell(command);
+    if scan
+        .nested_scripts
+        .iter()
+        .any(|n| runs_shell_at(n, depth + 1))
+    {
+        return true;
+    }
+    for seg in &scan.segments {
+        let Some(tokens) = tokenize_segment(seg) else {
+            continue;
+        };
+        if tokens.iter().any(|tok| {
+            matches!(&tok.kind, PsTokenKind::Brace(inner) | PsTokenKind::Paren(inner) if runs_shell_at(inner, depth + 1))
+        }) {
+            return true;
+        }
+        if segment_runs_shell(&tokens, depth) {
+            return true;
+        }
+    }
+    false
+}
+
+fn segment_runs_shell(tokens: &[PsToken], depth: usize) -> bool {
+    if depth > 4 {
+        return false;
+    }
+    let Some((cmd, args)) = command_and_args(tokens) else {
+        return false;
+    };
+    if is_ps_shell_cmd(&cmd) {
+        return true;
+    }
+    match cmd.as_str() {
+        "sudo" | "doas" | "pkexec" | "su" => {
+            if bash_safety::runs_shell(&as_bash_line(&cmd, args)) {
+                return true;
+            }
+            let mut program = 0;
+            while let Some(a) = args.get(program)
+                && a.unquoted.starts_with('-')
+            {
+                let takes_value = matches!(a.unquoted.as_str(), "-u" | "-g" | "-D" | "-h");
+                program += if takes_value { 2 } else { 1 };
+            }
+            args.get(program..)
+                .is_some_and(|rest| segment_runs_shell(rest, depth + 1))
+        }
+        "env" => {
+            if bash_safety::runs_shell(&as_bash_line(&cmd, args)) {
+                return true;
+            }
+            let mut program = 0;
+            while let Some(a) = args.get(program) {
+                let u = a.unquoted.as_str();
+                if u == "-u" || u == "-C" {
+                    program += 2;
+                } else if u.starts_with('-') || u.contains('=') {
+                    program += 1;
+                } else {
+                    break;
+                }
+            }
+            args.get(program..)
+                .is_some_and(|rest| segment_runs_shell(rest, depth + 1))
+        }
+        _ => bash_safety::runs_shell(&as_bash_line(&cmd, args)),
+    }
 }
 
 fn find_bricks_python_in_powershell(command: &str) -> Option<bash_safety::BricksPythonCall> {
@@ -1022,33 +1141,34 @@ fn collect_bricks_python_ps(
                 collect_bricks_python_ps(inner, depth + 1, out, found);
             }
         }
-        let mut idx = 0;
-        while idx < tokens.len() && matches!(tokens[idx].unquoted.as_str(), "&" | ".") {
-            idx += 1;
-        }
-        let Some(first) = tokens.get(idx) else {
-            continue;
-        };
-        let raw_first = first.unquoted.as_str();
-        let stripped = raw_first
-            .strip_prefix('&')
-            .or_else(|| {
-                (first.raw.starts_with(".'") || first.raw.starts_with(".\""))
-                    .then(|| raw_first.strip_prefix('.'))
-                    .flatten()
-            })
-            .unwrap_or(raw_first);
-        let cmd = normalize_ps_cmd(stripped);
-        if cmd == "bricks-python" {
+        if let Some((cmd, args)) = command_and_args(&tokens)
+            && cmd == "bricks-python"
+        {
             *found = true;
-            let arg_strs: Vec<&str> = tokens[idx + 1..]
-                .iter()
-                .map(|t| t.unquoted.as_str())
-                .collect();
+            let arg_strs: Vec<&str> = args.iter().map(|t| t.unquoted.as_str()).collect();
             bash_safety::collect_bricks_python_args(&arg_strs, out);
         }
     }
 }
+
+pub(crate) fn is_rg_no_match(command: &str, exit_code: i32, stderr: &str) -> bool {
+    exit_code == 1 && stderr.trim().is_empty() && is_trailing_ripgrep(command)
+}
+
+const POWERSHELL_FLAVOR: crate::shell::runner::ShellFlavor = crate::shell::runner::ShellFlavor {
+    tool_name: "PowerShell",
+    resolve_program: |cfg| {
+        crate::shell::pwsh_path(cfg).map(crate::shell::background::ShellProgram::PowerShell)
+    },
+    is_rg_no_match,
+    not_found_suggestion: || {
+        if cfg!(windows) {
+            "Check that PowerShell is available on PATH."
+        } else {
+            "Install PowerShell (pwsh) or use the Bash tool."
+        }
+    },
+};
 
 #[async_trait]
 impl Tool for PowerShellTool {
@@ -1056,145 +1176,85 @@ impl Tool for PowerShellTool {
         "PowerShell"
     }
     fn description(&self) -> &str {
-        "Run a PowerShell command on Windows (or using `pwsh` on macOS/Linux if installed; use \
-         `Bash` for Unix shells). Read-only commands run statelessly in parallel without locking \
-         the session; stateful or mutative commands run in this session's persistent PowerShell \
-         ($env:, Set-Location, variables, functions and aliases persist). `timeout_secs` in \
-         seconds (default 120, max 600; supports run cancellation)."
+        "Run a PowerShell command in a fresh, isolated PowerShell process (no state carries over \
+         between calls; use `Set-Location dir; cmd` or absolute paths). Prefer rg for code search. \
+         Commands wait up to `wait_ms` (default and max 10000 ms) and auto-background as a job if \
+         still running: its result then reaches you automatically, so never launch a duplicate or \
+         run `Start-Sleep` to wait for it. Use `background: true` only for long-lived servers \
+         that must stay up (with optional `ready_pattern`, which waits up to 10s). `description` \
+         names what the command does in 2 to 5 words: the person reads it instead of the command."
     }
     fn is_read_only(&self, input: &Value, _ctx: &ToolContext) -> bool {
         only_reads(input)
     }
     fn catastrophe_guard(&self, input: &Value) -> Option<String> {
-        catastrophe_of(input.get("command")?.as_str()?).map(String::from)
+        let command = input.get("command")?.as_str()?;
+        if let Some(reason) = catastrophe_of(command) {
+            return Some(reason.to_string());
+        }
+        if let Some(stdin_text) = input.get("input").and_then(Value::as_str)
+            && (runs_shell(command) || bash_safety::runs_shell(command))
+            && let Some(reason) =
+                catastrophe_of(stdin_text).or_else(|| bash_safety::is_catastrophic(stdin_text))
+        {
+            return Some(reason.to_string());
+        }
+        None
     }
     fn is_concurrent_safe(&self, input: &Value) -> bool {
         only_reads(input)
     }
+    fn is_concurrent_safe_ctx(&self, input: &Value, ctx: &ToolContext) -> bool {
+        self.is_read_only(input, ctx)
+    }
     fn category(&self) -> ToolCategory {
         ToolCategory::Shell
+    }
+    fn job_registry(&self) -> Option<Arc<crate::jobs::JobRegistry>> {
+        self.jobs.clone()
+    }
+    fn on_job_registry(&self, registry: &Arc<crate::jobs::JobRegistry>) -> Option<Box<dyn Tool>> {
+        Some(Box::new(PowerShellTool::with_jobs(Arc::clone(registry))))
     }
 
     async fn permission_details(&self, input: &Value, _ctx: &ToolContext) -> Option<String> {
         let command = input.get("command").and_then(Value::as_str)?;
         let call = find_bricks_python_in_powershell(command)?;
-        Some(crate::bash::format_bricks_python_permission_details(
-            command, &call, None,
-        ))
+        let stdin_input = input.get("input").and_then(Value::as_str);
+        Some(
+            crate::shell::runner::format_bricks_python_permission_details(
+                command,
+                &call,
+                stdin_input,
+            ),
+        )
+    }
+
+    async fn preview(
+        &self,
+        input: &Value,
+        _ctx: &ToolContext,
+    ) -> Option<crate::preview::ChangePreview> {
+        crate::shell::runner::preview(self, input)
+    }
+
+    fn strict_schema(&self) -> bool {
+        true
     }
 
     fn input_schema(&self) -> Value {
-        serde_json::json!({
-            "type": "object",
-            "properties": {
-                "command": { "type": "string", "description": "PowerShell command to execute" },
-                "timeout_secs": {
-                    "type": "number",
-                    "exclusiveMinimum": 0,
-                    "maximum": crate::jobs::MAX_JOB_WAIT_SECS,
-                    "description": "Timeout in seconds (default 120, max 600)"
-                }
-            },
-            "required": ["command"],
-            "additionalProperties": false
-        })
+        crate::shell::runner::shell_input_schema("The PowerShell command to execute")
     }
 
     async fn execute(&self, input: Value, ctx: &ToolContext) -> ToolResult {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Input {
-            command: String,
-            timeout_secs: Option<f64>,
-        }
-        let parsed: Input = match crate::tool_feedback::parse_input(self, &input) {
-            Ok(i) => i,
-            Err(e) => return e,
-        };
-        if let Err(e) = crate::jobs::validate_timeout_secs(parsed.timeout_secs) {
-            return crate::tool_feedback::invalid_input(self, &input, e);
-        }
-        let config = crate::bash::shell_config(ctx);
-        let max_cap = Duration::from_secs(crate::jobs::MAX_JOB_WAIT_SECS);
-        let timeout = parsed
-            .timeout_secs
-            .map(Duration::from_secs_f64)
-            .unwrap_or(config.default_timeout)
-            .min(config.max_timeout)
-            .min(max_cap);
-        let cancel = ctx
-            .extensions
-            .get::<crate::RunCancel>()
-            .map(|c| c.0.clone());
-        if cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
-            let mut r = ToolReport::new(
-                ToolStatus::Cancelled,
-                ToolBody::Streams {
-                    stdout: String::new(),
-                    stderr: String::new(),
-                },
-            );
-            r.termination = Some("cancelled".into());
-            r.duration = Some(Duration::ZERO);
-            return ToolResult::from_report(r);
-        }
-
-        let started = std::time::Instant::now();
-        let sessions = shell::session(&ctx.session_id, &config);
-
-        if is_read_only_command(&parsed.command) {
-            let cwd = sessions
-                .pwsh_cwd()
-                .filter(|p| p.is_dir())
-                .unwrap_or_else(|| ctx.working_dir.clone());
-            let outcome = match shell::powershell::run_stateless_readonly(
-                &cwd,
-                &config,
-                &parsed.command,
-                timeout,
-                cancel,
-            )
-            .await
-            {
-                Ok(o) => o,
-                Err(e) => return launch_failure(e, started),
-            };
-            return ToolResult::from_report(report_from_outcome(
-                &parsed.command,
-                outcome,
-                timeout,
-                None,
-            ));
-        }
-
-        let session = match sessions.pwsh(&ctx.working_dir, &config).await {
-            Ok(s) => s,
-            Err(e) => return launch_failure(e, started),
-        };
-        let reset = sessions.take_reset_notice();
-        let outcome = match session
-            .run(
-                &parsed.command,
-                timeout,
-                crate::bash::progress_for(ctx, "PowerShell"),
-                cancel,
-            )
-            .await
-        {
-            Ok(o) => o,
-            Err(e) => return ToolResult::error(format!("PowerShell session failed: {e}")),
-        };
-        if let Some(cwd) = &outcome.cwd {
-            sessions.set_pwsh_cwd(Some(cwd.clone()));
-        } else if session.is_dead() {
-            sessions.set_pwsh_cwd(None);
-        }
-        ToolResult::from_report(report_from_outcome(
-            &parsed.command,
-            outcome,
-            timeout,
-            reset,
-        ))
+        crate::shell::runner::execute_shell(
+            self,
+            &POWERSHELL_FLAVOR,
+            self.jobs.as_ref(),
+            input,
+            ctx,
+        )
+        .await
     }
 }
 
@@ -1236,142 +1296,93 @@ fn is_trailing_ripgrep(command: &str) -> bool {
     true
 }
 
-fn launch_failure(e: std::io::Error, started: std::time::Instant) -> ToolResult {
-    let mut r = ToolReport::new(
-        ToolStatus::Failure,
-        ToolBody::Streams {
-            stdout: String::new(),
-            stderr: String::new(),
-        },
-    );
-    r.termination = Some(format!("cannot launch: {e}"));
-    r.duration = Some(started.elapsed());
-    if e.kind() == std::io::ErrorKind::NotFound {
-        r.suggestion = Some(if cfg!(windows) {
-            "Check that PowerShell is available on PATH.".into()
-        } else {
-            "Install PowerShell (pwsh) or use the Bash tool.".into()
-        });
-    }
-    ToolResult::from_report(r)
-}
-
-fn report_from_outcome(
-    command: &str,
-    outcome: crate::shell::powershell::PwshOutcome,
-    timeout: Duration,
-    reset: Option<String>,
-) -> ToolReport {
-    let mut report = ToolReport::new(
-        ToolStatus::Success,
-        ToolBody::Streams {
-            stdout: outcome.stdout.text.clone(),
-            stderr: outcome.stderr.text.clone(),
-        },
-    );
-    match outcome.status {
-        PwshStatus::Completed {
-            ok,
-            cmdlet_errors,
-            native_exit,
-        } => {
-            let rg_no_match = native_exit == Some(1)
-                && cmdlet_errors == 0
-                && outcome.stderr.text.trim().is_empty()
-                && is_trailing_ripgrep(command);
-            let failed = if rg_no_match {
-                false
-            } else {
-                !ok || cmdlet_errors > 0 || native_exit.is_some_and(|c| c != 0)
-            };
-            report.status = if failed {
-                ToolStatus::Failure
-            } else {
-                ToolStatus::Success
-            };
-            report.exit_code = native_exit;
-            if native_exit.is_none() {
-                report.termination = Some(format!(
-                    "no native program ran; PowerShell {} ({} cmdlet error(s))",
-                    if ok { "succeeded" } else { "failed" },
-                    cmdlet_errors
-                ));
-            } else if cmdlet_errors > 0 {
-                report.notes.push(format!(
-                    "{cmdlet_errors} cmdlet error(s) in addition to the native program"
-                ));
-            } else if rg_no_match {
-                report
-                    .notes
-                    .push("ripgrep found no matches (exit code 1)".to_string());
-            }
-        }
-        PwshStatus::TimedOut => {
-            report.status = ToolStatus::TimedOut;
-            report.timeout = Some(timeout);
-            report.termination = Some("no exit code (PowerShell session destroyed)".into());
-        }
-        PwshStatus::Cancelled => {
-            report.status = ToolStatus::Cancelled;
-            report.termination = Some("cancelled".into());
-        }
-        PwshStatus::SessionEnded { code } => {
-            report.status = ToolStatus::Failure;
-            report.exit_code = code;
-            if code.is_none() {
-                report.termination = Some("PowerShell session ended without a status".into());
-            }
-        }
-    }
-    report.duration = Some(outcome.duration);
-    if let Some(r) = reset {
-        report.notes.push(r);
-    }
-    report.notes.extend(outcome.notes);
-    report.data = Some(serde_json::json!({ "cwd": outcome.cwd }));
-    report
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::shell::capture::Captured;
-    use crate::shell::powershell::PwshOutcome;
+    use crate::jobs::{JobOwner, JobRegistry, JobsHandle};
+    use crate::tool_report::{ToolBody, ToolStatus};
     use std::path::PathBuf;
+    use std::time::Duration;
 
-    fn outcome(status: PwshStatus) -> PwshOutcome {
-        PwshOutcome {
-            status,
-            stdout: Captured::default(),
-            stderr: Captured::default(),
-            duration: Duration::from_millis(25),
-            cwd: Some(PathBuf::from("/tmp")),
-            notes: Vec::new(),
+    fn ctx(dir: &std::path::Path) -> ToolContext {
+        ToolContext {
+            working_dir: dir.to_path_buf(),
+            session_id: format!("pwsh-tool-{}", uuid::Uuid::new_v4()),
+            permissions: Arc::new(crate::permissions::AllowAll),
+            cost_tracker: Arc::new(CostTracker::new()),
+            mcp_manager: None,
+            extensions: Extensions::default(),
         }
     }
 
+    fn with_jobs(dir: &std::path::Path) -> (PowerShellTool, Arc<JobRegistry>, ToolContext) {
+        let registry = JobRegistry::new(Default::default(), None);
+        let c = ctx(dir);
+        c.extensions.insert(JobsHandle(Arc::clone(&registry)));
+        c.extensions.insert(JobOwner {
+            agent_id: "agent-pwsh-test".into(),
+            root_run_id: "run-pwsh-test".into(),
+            workspace: dir.to_path_buf(),
+        });
+        (
+            PowerShellTool::with_jobs(Arc::clone(&registry)),
+            registry,
+            c,
+        )
+    }
+
     #[test]
-    fn description_and_schema_document_timeout_default_and_max() {
-        let tool = PowerShellTool;
+    fn default_and_with_jobs_wire_registry() {
+        let plain = PowerShellTool::default();
+        assert!(plain.registry().is_none());
+        assert!(plain.job_registry().is_none());
+
+        let registry = JobRegistry::new(Default::default(), None);
+        let wired = PowerShellTool::with_jobs(Arc::clone(&registry));
+        assert!(wired.registry().is_some());
+        assert!(wired.job_registry().is_some());
+
+        let rebound = plain
+            .on_job_registry(&registry)
+            .expect("on_job_registry returns PowerShellTool");
+        assert!(rebound.job_registry().is_some());
+    }
+
+    #[test]
+    fn description_and_schema_document_isolated_powershell_surface() {
+        let tool = PowerShellTool::default();
         let desc = tool.description();
-        assert!(desc.contains("timeout_secs"), "{desc}");
-        assert!(desc.contains("default 120"), "{desc}");
-        assert!(desc.contains("max 600"), "{desc}");
+        assert!(desc.contains("isolated"), "{desc}");
+        assert!(desc.contains("no state carries over"), "{desc}");
+        assert!(desc.contains("rg"), "{desc}");
+        assert!(desc.contains("wait_ms"), "{desc}");
+        assert!(desc.contains("10000"), "{desc}");
+        assert!(desc.contains("background: true"), "{desc}");
+        assert!(desc.contains("ready_pattern"), "{desc}");
+        assert!(desc.contains("description"), "{desc}");
+        assert!(!desc.contains("timeout_secs"), "{desc}");
 
         let schema = tool.input_schema();
+        assert!(schema["properties"].get("timeout_secs").is_none());
         assert!(schema["properties"].get("timeout").is_none());
-        assert_eq!(schema["properties"]["timeout_secs"]["type"], "number");
-        assert_eq!(schema["properties"]["timeout_secs"]["maximum"], 600);
-        let timeout_desc = schema["properties"]["timeout_secs"]["description"]
-            .as_str()
-            .expect("timeout_secs description");
-        assert!(timeout_desc.contains("default 120"), "{timeout_desc}");
-        assert!(timeout_desc.contains("max 600"), "{timeout_desc}");
+        assert!(schema["properties"].get("description").is_some());
+        assert!(schema["properties"].get("command").is_some());
+        assert!(schema["properties"].get("wait_ms").is_some());
+        assert!(schema["properties"].get("background").is_some());
+        assert!(schema["properties"].get("input").is_some());
+        assert!(schema["properties"].get("ready_pattern").is_some());
+        assert_eq!(
+            schema["required"],
+            serde_json::json!(["description", "command"])
+        );
+        assert_eq!(schema["additionalProperties"], false);
+        assert!(tool.strict_schema());
+        assert_eq!(schema["properties"]["wait_ms"]["maximum"], 10_000);
     }
 
     #[test]
     fn powershell_classifier_covers_reads_accidents_and_the_rest() {
-        let tool = PowerShellTool;
+        let tool = PowerShellTool::default();
         let classify = |cmd: &str| (is_read_only_command(cmd), catastrophe_of(cmd).is_some());
 
         for cmd in [
@@ -1515,32 +1526,44 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn timeout_secs_validation_and_precancelled_run_cancel() {
+    async fn preview_and_execute_refuse_invalid_inputs_and_precancelled_run_cancel() {
         let dir = tempfile::tempdir().unwrap();
-        let ctx = ToolContext {
-            working_dir: dir.path().to_path_buf(),
-            session_id: format!("pwsh-val-{}", uuid::Uuid::new_v4()),
-            permissions: Arc::new(crate::permissions::AllowAll),
-            cost_tracker: Arc::new(CostTracker::new()),
-            mcp_manager: None,
-            extensions: Extensions::default(),
-        };
+        let c = ctx(dir.path());
+        let tool = PowerShellTool::default();
         for bad in [
-            serde_json::json!({ "command": "Get-Location", "timeout": 1000 }),
-            serde_json::json!({ "command": "Get-Location", "timeout_secs": 0 }),
-            serde_json::json!({ "command": "Get-Location", "timeout_secs": -1.0 }),
-            serde_json::json!({ "command": "Get-Location", "timeout_secs": 600.5 }),
-            serde_json::json!({ "command": "Get-Location", "timeout_secs": 3600.5 }),
+            serde_json::json!({ "command": "Get-Location" }),
+            serde_json::json!({ "command": "Get-Location", "description": "  " }),
+            serde_json::json!({ "command": "Get-Location", "description": "Get cwd", "timeout_secs": 10 }),
+            serde_json::json!({ "command": "Get-Location", "description": "Get cwd", "timeout": 1000 }),
+            serde_json::json!({ "command": "Get-Location", "description": "Get cwd", "wait_ms": 0 }),
+            serde_json::json!({ "command": "Get-Location", "description": "Get cwd", "wait_ms": 10_001 }),
+            serde_json::json!({ "command": "Get-Location", "description": "Get cwd", "background": true, "wait_ms": 100 }),
+            serde_json::json!({ "command": "Get-Location", "description": "Get cwd", "ready_pattern": "ready" }),
         ] {
-            let res = PowerShellTool.execute(bad.clone(), &ctx).await;
-            assert!(res.is_error, "{bad}: should fail");
+            let refusal = tool.preview(&bad, &c).await.and_then(|p| p.refusal);
+            assert!(refusal.is_some(), "{bad}: should refuse in preview");
+            let res = tool.execute(bad.clone(), &c).await;
+            assert!(res.is_error, "{bad}: should fail in execute");
         }
+
+        let nulls = serde_json::json!({
+            "command": "Get-Location",
+            "description": "Get location",
+            "wait_ms": null,
+            "background": null,
+            "input": null,
+            "ready_pattern": null,
+        });
+        assert!(tool.preview(&nulls, &c).await.is_none());
 
         let token = tokio_util::sync::CancellationToken::new();
         token.cancel();
-        ctx.extensions.insert(crate::RunCancel(token));
-        let cancelled = PowerShellTool
-            .execute(serde_json::json!({ "command": "Get-Location" }), &ctx)
+        c.extensions.insert(crate::RunCancel(token));
+        let cancelled = tool
+            .execute(
+                serde_json::json!({ "description": "Get location", "command": "Get-Location" }),
+                &c,
+            )
             .await;
         assert_eq!(
             cancelled.report.expect("report").status,
@@ -1548,24 +1571,100 @@ mod tests {
         );
     }
 
+    #[test]
+    fn only_reads_returns_false_for_background_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = ctx(dir.path());
+        let tool = PowerShellTool::default();
+        let fg = serde_json::json!({ "description": "List files", "command": "Get-ChildItem" });
+        let bg = serde_json::json!({
+            "description": "List files",
+            "command": "Get-ChildItem",
+            "background": true
+        });
+        assert!(tool.is_read_only(&fg, &c));
+        assert!(tool.is_concurrent_safe(&fg));
+        assert!(tool.is_concurrent_safe_ctx(&fg, &c));
+
+        assert!(!tool.is_read_only(&bg, &c));
+        assert!(!tool.is_concurrent_safe(&bg));
+        assert!(!tool.is_concurrent_safe_ctx(&bg, &c));
+    }
+
+    #[test]
+    fn catastrophe_guard_checks_stdin_when_command_runs_shell() {
+        let tool = PowerShellTool::default();
+        for cmd in ["pwsh -NoProfile", "powershell", "bash"] {
+            for dangerous in ["Remove-Item -Recurse -Force /", "rm -rf /"] {
+                let input = serde_json::json!({
+                    "description": "Run shell stdin",
+                    "command": cmd,
+                    "input": dangerous,
+                });
+                assert!(
+                    tool.catastrophe_guard(&input).is_some(),
+                    "expected catastrophe_guard for cmd={cmd:?} input={dangerous:?}"
+                );
+            }
+        }
+        let non_shell = serde_json::json!({
+            "description": "Echo text",
+            "command": "Write-Output ok",
+            "input": "Remove-Item -Recurse -Force /",
+        });
+        assert!(tool.catastrophe_guard(&non_shell).is_none());
+    }
+
+    #[test]
+    fn runs_shell_detects_nested_and_direct_shells() {
+        for yes in [
+            "pwsh",
+            "pwsh.exe -NoProfile",
+            "C:\\Program Files\\PowerShell\\7\\pwsh.exe",
+            "powershell",
+            "powershell.exe",
+            "bash",
+            "sh",
+            "zsh",
+            "cmd",
+            "cmd.exe /c echo hi",
+            "eval 'echo hi'",
+            "& 'pwsh'",
+            "sudo pwsh",
+            "env bash",
+            "Get-ChildItem | ForEach-Object { bash }",
+            "Write-Output \"$(pwsh)\"",
+        ] {
+            assert!(runs_shell(yes), "expected runs_shell true for {yes:?}");
+        }
+
+        for no in [
+            "Get-Location",
+            "Get-ChildItem",
+            "Write-Output \"pwsh\"",
+            "echo '$(bash)'",
+            "rg pwsh src/",
+        ] {
+            assert!(!runs_shell(no), "expected runs_shell false for {no:?}");
+        }
+    }
+
     #[tokio::test]
     async fn launch_failure_returns_english_error_and_suggestion() {
         let dir = tempfile::tempdir().unwrap();
-        let extensions = Extensions::default();
-        extensions.insert(crate::shell::ShellConfig {
+        let c = ctx(dir.path());
+        c.extensions.insert(crate::shell::ShellConfig {
             pwsh_path: Some(PathBuf::from("bricks-nonexistent-pwsh-binary")),
             ..Default::default()
         });
-        let ctx = ToolContext {
-            working_dir: dir.path().to_path_buf(),
-            session_id: format!("pwsh-missing-{}", uuid::Uuid::new_v4()),
-            permissions: Arc::new(crate::permissions::AllowAll),
-            cost_tracker: Arc::new(CostTracker::new()),
-            mcp_manager: None,
-            extensions,
-        };
-        let res = PowerShellTool
-            .execute(serde_json::json!({ "command": "Write-Output ok" }), &ctx)
+        let res = PowerShellTool::default()
+            .execute(
+                serde_json::json!({
+                    "description": "Write output",
+                    "command": "Write-Output ok"
+                }),
+                &c,
+            )
             .await;
         assert!(res.is_error);
         let report = res.report.expect("report");
@@ -1583,180 +1682,72 @@ mod tests {
     }
 
     #[test]
-    fn outcome_reports_use_english_messages() {
-        let r_ok = report_from_outcome(
-            "Write-Output ok",
-            outcome(PwshStatus::Completed {
-                ok: true,
-                cmdlet_errors: 0,
-                native_exit: None,
-            }),
-            Duration::from_secs(1),
-            None,
-        );
-        assert_eq!(r_ok.status, ToolStatus::Success);
-        assert_eq!(
-            r_ok.termination.as_deref(),
-            Some("no native program ran; PowerShell succeeded (0 cmdlet error(s))")
-        );
-
-        let r_cmdlet_err = report_from_outcome(
-            "Get-Item missing",
-            outcome(PwshStatus::Completed {
-                ok: false,
-                cmdlet_errors: 2,
-                native_exit: None,
-            }),
-            Duration::from_secs(1),
-            None,
-        );
-        assert_eq!(r_cmdlet_err.status, ToolStatus::Failure);
-        assert_eq!(
-            r_cmdlet_err.termination.as_deref(),
-            Some("no native program ran; PowerShell failed (2 cmdlet error(s))")
-        );
-
-        let r_native_and_cmdlet = report_from_outcome(
-            "rg foo; Get-Item missing",
-            outcome(PwshStatus::Completed {
-                ok: false,
-                cmdlet_errors: 1,
-                native_exit: Some(0),
-            }),
-            Duration::from_secs(1),
-            None,
-        );
-        assert_eq!(r_native_and_cmdlet.status, ToolStatus::Failure);
-        assert_eq!(r_native_and_cmdlet.exit_code, Some(0));
-        assert_eq!(
-            r_native_and_cmdlet.notes,
-            vec!["1 cmdlet error(s) in addition to the native program"]
-        );
-
-        let r_timeout = report_from_outcome(
-            "sleep 10",
-            outcome(PwshStatus::TimedOut),
-            Duration::from_secs(5),
-            None,
-        );
-        assert_eq!(r_timeout.status, ToolStatus::TimedOut);
-        assert_eq!(
-            r_timeout.termination.as_deref(),
-            Some("no exit code (PowerShell session destroyed)")
-        );
-
-        let r_cancelled = report_from_outcome(
-            "sleep 10",
-            outcome(PwshStatus::Cancelled),
-            Duration::from_secs(5),
-            None,
-        );
-        assert_eq!(r_cancelled.status, ToolStatus::Cancelled);
-        assert_eq!(r_cancelled.termination.as_deref(), Some("cancelled"));
-
-        let r_ended = report_from_outcome(
-            "exit",
-            outcome(PwshStatus::SessionEnded { code: None }),
-            Duration::from_secs(1),
-            None,
-        );
-        assert_eq!(r_ended.status, ToolStatus::Failure);
-        assert_eq!(
-            r_ended.termination.as_deref(),
-            Some("PowerShell session ended without a status")
-        );
-    }
-
-    #[test]
-    fn powershell_ripgrep_exit_1_is_success_only_for_trailing_rg_without_errors() {
-        // PowerShell sets `$? = $false` (`ok: false`) when native LASTEXITCODE == 1.
+    fn is_rg_no_match_only_matches_trailing_rg_with_empty_stderr() {
         for cmd in [
             "rg -n -- 'pattern' \"dir with spaces\"",
             "rg.exe --files -g '*.rs'",
             "Set-Location sub; rg NOMATCH",
             "cd sub && rg NOMATCH",
         ] {
-            let r = report_from_outcome(
-                cmd,
-                outcome(PwshStatus::Completed {
-                    ok: false,
-                    cmdlet_errors: 0,
-                    native_exit: Some(1),
-                }),
-                Duration::from_millis(10),
-                None,
-            );
-            assert_eq!(r.status, ToolStatus::Success, "{cmd}");
-            assert_eq!(r.exit_code, Some(1), "{cmd}");
-            assert_eq!(
-                r.notes,
-                vec!["ripgrep found no matches (exit code 1)"],
-                "{cmd}"
+            assert!(is_rg_no_match(cmd, 1, ""), "{cmd}");
+            assert!(!is_rg_no_match(cmd, 2, ""), "{cmd} exit 2");
+            assert!(!is_rg_no_match(cmd, 0, ""), "{cmd} exit 0");
+            assert!(
+                !is_rg_no_match(cmd, 1, "some error\n"),
+                "{cmd} non-empty stderr"
             );
         }
 
-        // Exit code 2 on rg is always Failure.
-        let r2 = report_from_outcome(
-            "rg '['",
-            outcome(PwshStatus::Completed {
-                ok: false,
-                cmdlet_errors: 0,
-                native_exit: Some(2),
-            }),
-            Duration::from_millis(10),
-            None,
-        );
-        assert_eq!(r2.status, ToolStatus::Failure);
-        assert_eq!(r2.exit_code, Some(2));
-
-        // Exit code 1 on non-rg or when cmdlet_errors > 0 or stderr non-empty stays Failure.
         for cmd in [
             "grep NOMATCH Cargo.toml",
             "cargo test",
             "rg foo && cargo test",
             "rg foo | grep bar",
         ] {
-            let r = report_from_outcome(
-                cmd,
-                outcome(PwshStatus::Completed {
-                    ok: false,
-                    cmdlet_errors: 0,
-                    native_exit: Some(1),
-                }),
-                Duration::from_millis(10),
-                None,
-            );
-            assert_eq!(r.status, ToolStatus::Failure, "{cmd}");
+            assert!(!is_rg_no_match(cmd, 1, ""), "{cmd}");
         }
+    }
 
-        let r_cmdlet = report_from_outcome(
-            "Set-Location missing; rg NOMATCH",
-            outcome(PwshStatus::Completed {
-                ok: false,
-                cmdlet_errors: 1,
-                native_exit: Some(1),
-            }),
-            Duration::from_millis(10),
-            None,
-        );
-        assert_eq!(r_cmdlet.status, ToolStatus::Failure);
-
-        let mut with_stderr = outcome(PwshStatus::Completed {
-            ok: false,
-            cmdlet_errors: 0,
-            native_exit: Some(1),
-        });
-        with_stderr.stderr = Captured {
-            text: "some error\n".into(),
-            ..Default::default()
-        };
-        let r_stderr = report_from_outcome("rg foo", with_stderr, Duration::from_millis(10), None);
-        assert_eq!(r_stderr.status, ToolStatus::Failure);
+    #[tokio::test]
+    async fn task_result_report_handles_powershell_background_task() {
+        if !crate::powershell_available() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (tool, reg, c) = with_jobs(dir.path());
+        let bg = tool
+            .execute(
+                serde_json::json!({
+                    "description": "Echo from PowerShell",
+                    "command": "Write-Output 'PS_TASK_OK'",
+                    "background": true
+                }),
+                &c,
+            )
+            .await;
+        assert!(!bg.is_error, "{}", bg.content);
+        let id = bg.metadata.as_ref().expect("metadata")["job_id"]
+            .as_str()
+            .expect("job_id")
+            .to_string();
+        let task = reg.view(&id, Some("agent-pwsh-test")).unwrap().task;
+        assert!(task.wait_finished(Duration::from_secs(10)).await);
+        let report = crate::shell::runner::task_result_report(&task);
+        assert_eq!(report.status, ToolStatus::Success);
+        assert_eq!(report.exit_code, Some(0));
+        match report.body {
+            ToolBody::Streams { stdout, .. } => {
+                assert!(stdout.contains("PS_TASK_OK"), "{stdout}");
+            }
+            other => panic!("expected streams, got {other:?}"),
+        }
+        reg.stop_all().await;
+        crate::shell::close_session(&c.session_id).await;
     }
 
     #[test]
     fn bricks_python_is_never_read_only_in_powershell() {
-        let tool = PowerShellTool;
+        let tool = PowerShellTool::default();
         let ctx = ToolContext {
             working_dir: PathBuf::from("."),
             session_id: "pwsh-bricks-python-ro".into(),
@@ -1785,7 +1776,7 @@ mod tests {
 
     #[tokio::test]
     async fn permission_details_surfaces_bricks_python_in_powershell() {
-        let tool = PowerShellTool;
+        let tool = PowerShellTool::default();
         let ctx = ToolContext {
             working_dir: PathBuf::from("."),
             session_id: "pwsh-bricks-python-pd".into(),
@@ -1814,5 +1805,19 @@ mod tests {
         assert!(details.contains("Packages: openpyxl, pandas"));
         assert!(details.contains("Script: report.py"));
         assert!(details.contains("May download Bricks Python on first use."));
+
+        let stdin_details = tool
+            .permission_details(
+                &serde_json::json!({
+                    "command": "bricks-python --with openpyxl -",
+                    "input": "import openpyxl\nprint('ok')"
+                }),
+                &ctx,
+            )
+            .await
+            .expect("details for bricks-python stdin");
+        assert!(stdin_details.contains("Packages: openpyxl"));
+        assert!(stdin_details.contains("May download Bricks Python on first use."));
+        assert!(stdin_details.contains("Source (stdin):\nimport openpyxl\nprint('ok')"));
     }
 }

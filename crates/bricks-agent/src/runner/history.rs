@@ -162,7 +162,7 @@ fn format_check_in(ci: &bricks_tools::jobs::JobCheckIn) -> String {
 }
 
 /// Format a finished job using the same `ToolReport` and
-/// output compression pipeline as a direct `Bash` tool result.
+/// output compression pipeline as a direct shell tool result.
 async fn format_finished_job(
     line: String,
     view: &bricks_tools::jobs::JobView,
@@ -177,7 +177,8 @@ async fn format_finished_job(
     let log_paths = view.effective_log_paths();
     let logs_note = bricks_tools::jobs::format_log_summary(&log_paths);
     let status = view.task.status();
-    let mut report = bricks_tools::bash::task_result_report(&view.task);
+    let tool_name = view.task.tool_name;
+    let mut report = bricks_tools::shell::runner::task_result_report(&view.task);
     let duration = report.duration.unwrap_or(status.elapsed);
     let output = report.render_output();
     let call_input = serde_json::json!({ "command": status.command });
@@ -186,7 +187,7 @@ async fn format_finished_job(
     let processed = tokio::task::spawn_blocking(move || {
         compressor.process(
             &bricks_compression::ToolOutput {
-                tool: "Bash",
+                tool: tool_name,
                 input: &call_input,
                 content: &output,
                 is_error,
@@ -209,7 +210,7 @@ async fn format_finished_job(
     {
         report.notes.push(format!("Full logs: {ln}"));
     }
-    let rendered = report.render("Bash", duration, Some(&processed.text));
+    let rendered = report.render(tool_name, duration, Some(&processed.text));
     let mut entry = format!("- {line}");
     if !processed.transformed
         && let Some(ln) = &logs_note

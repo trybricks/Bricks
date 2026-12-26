@@ -49,9 +49,7 @@ pub async fn computer_use_request_permission(
 #[tauri::command]
 pub async fn computer_use_restart(state: State<'_, AppState>) -> IpcResult<ComputerUseStatus> {
     let cu = Arc::clone(&state.computer_use);
-    cu.restart()
-        .await
-        .map_err(|e| error(IpcErrorCode::Io, e))?;
+    cu.restart().await.map_err(|e| error(IpcErrorCode::Io, e))?;
     Ok(cu.status().await)
 }
 

@@ -153,7 +153,8 @@ fn custom_fixes_the_duration_and_the_parameter_is_gone() {
     assert_eq!(required_names(&def), ["questions"]);
     assert!(!def.input_schema.to_string().contains("timeout_seconds"));
     assert!(
-        def.description.contains("fixed duration of 45 s per prompt"),
+        def.description
+            .contains("fixed duration of 45 s per prompt"),
         "{}",
         def.description
     );
@@ -168,8 +169,14 @@ fn every_definition_bounds_the_questions_and_choices_and_refuses_extra_fields() 
     ] {
         let schema = definition(timer).input_schema;
         assert_eq!(schema["additionalProperties"], false, "{timer:?}");
-        assert_eq!(schema["properties"]["questions"]["minItems"], 1, "{timer:?}");
-        assert_eq!(schema["properties"]["questions"]["maxItems"], 5, "{timer:?}");
+        assert_eq!(
+            schema["properties"]["questions"]["minItems"], 1,
+            "{timer:?}"
+        );
+        assert_eq!(
+            schema["properties"]["questions"]["maxItems"], 5,
+            "{timer:?}"
+        );
         let item = &schema["properties"]["questions"]["items"];
         assert_eq!(item["additionalProperties"], false, "{timer:?}");
         assert_eq!(item["properties"]["options"]["minItems"], 2, "{timer:?}");

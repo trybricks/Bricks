@@ -101,7 +101,7 @@ pub trait Tool: Send + Sync {
         None
     }
 
-    /// The job registry this tool records or reads jobs in (`Bash`).
+    /// The job registry this tool records or reads jobs in (`Bash`, `PowerShell`, `Job`).
     fn job_registry(&self) -> Option<Arc<jobs::JobRegistry>> {
         None
     }
@@ -527,19 +527,21 @@ mod tool_image_tests {
 
 // ─── Built-in tool sets ──────────────────────────────────────────────────────
 
-/// All built-in tools: the standard coding tools plus `TodoWrite`. On Unix,
-/// `Bash` is on a registry of its own (an agent built with a session's
-/// registry puts it on it). Worktree isolation is managed by the sub-agent
-/// runtime, independently of `all()`.
+/// All built-in tools: the standard coding tools plus `TodoWrite`. The native
+/// shell tool (`Bash` on Unix, `PowerShell` on non-Unix) and `Job` share a
+/// registry of their own (an agent built with a session's registry puts them on
+/// it). Worktree isolation is managed by the sub-agent runtime, independently
+/// of `all()`.
 pub fn all() -> Vec<Box<dyn Tool>> {
     let mut tools = coding();
     tools.extend(planning());
     tools
 }
 
-/// All coding-oriented tools (filesystem + shell with jobs + web). On Unix,
-/// `Bash` is on a registry of its own (an agent built with a session's
-/// registry puts it on it).
+/// All coding-oriented tools (filesystem + shell with jobs + web). The native
+/// shell tool (`Bash` on Unix, `PowerShell` on non-Unix) and `Job` share a
+/// registry of their own (an agent built with a session's registry puts them on
+/// it).
 pub fn coding() -> Vec<Box<dyn Tool>> {
     let mut tools: Vec<Box<dyn Tool>> = Vec::new();
     tools.extend(filesystem());
@@ -564,8 +566,8 @@ pub fn filesystem() -> Vec<Box<dyn Tool>> {
     ]
 }
 
-/// Native shell tools without jobs: `Bash` on Unix (background commands need a
-/// registry and are refused before starting), `PowerShell` on non-Unix.
+/// Native shell tools without jobs: `Bash` on Unix, `PowerShell` on non-Unix
+/// (background commands need a registry and are refused before starting).
 pub fn shell() -> Vec<Box<dyn Tool>> {
     #[cfg(unix)]
     {
@@ -573,12 +575,12 @@ pub fn shell() -> Vec<Box<dyn Tool>> {
     }
     #[cfg(not(unix))]
     {
-        vec![Box::new(powershell::PowerShellTool)]
+        vec![Box::new(powershell::PowerShellTool::default())]
     }
 }
 
 /// Native shell tools on one job registry: `Bash` and `Job` on Unix,
-/// `PowerShell` on non-Unix. What a session uses.
+/// `PowerShell` and `Job` on non-Unix. What a session uses.
 pub fn shell_with_jobs(registry: Arc<jobs::JobRegistry>) -> Vec<Box<dyn Tool>> {
     #[cfg(unix)]
     {
@@ -589,8 +591,10 @@ pub fn shell_with_jobs(registry: Arc<jobs::JobRegistry>) -> Vec<Box<dyn Tool>> {
     }
     #[cfg(not(unix))]
     {
-        let _ = registry;
-        vec![Box::new(powershell::PowerShellTool)]
+        vec![
+            Box::new(powershell::PowerShellTool::with_jobs(Arc::clone(&registry))),
+            Box::new(jobs::JobTool::with_jobs(registry)),
+        ]
     }
 }
 
@@ -698,10 +702,7 @@ mod unknown_parameter_policy {
     }
 
     /// The built-in tools with no required parameter, in `all()` order.
-    #[cfg(unix)]
     const UNPROBED: &[&str] = &["CodeStats", "Job", "WebFetch"];
-    #[cfg(not(unix))]
-    const UNPROBED: &[&str] = &["CodeStats", "WebFetch"];
 
     /// Every tool must reject a parameter it does not declare.
     ///
@@ -789,9 +790,29 @@ mod unknown_parameter_policy {
 
         for payload in [
             serde_json::json!({ UNKNOWN_KEY: "x" }),
-            serde_json::json!({ "command": "true", UNKNOWN_KEY: "x" }),
+            serde_json::json!({ "description": "Test", "command": "true", UNKNOWN_KEY: "x" }),
         ] {
             let res = bash.execute(payload.clone(), &ctx).await;
+            assert!(res.is_error, "{payload}: accepted unknown parameter");
+            assert!(
+                res.content.contains(REJECTION) && res.content.contains(UNKNOWN_KEY),
+                "{payload}: {}",
+                res.content
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn powershell_rejects_an_unknown_parameter() {
+        let tmp = tempfile::tempdir().unwrap();
+        let ctx = ctx_in(tmp.path());
+        let pwsh = powershell::PowerShellTool::default();
+
+        for payload in [
+            serde_json::json!({ UNKNOWN_KEY: "x" }),
+            serde_json::json!({ "description": "Test", "command": "Write-Output ok", UNKNOWN_KEY: "x" }),
+        ] {
+            let res = pwsh.execute(payload.clone(), &ctx).await;
             assert!(res.is_error, "{payload}: accepted unknown parameter");
             assert!(
                 res.content.contains(REJECTION) && res.content.contains(UNKNOWN_KEY),

@@ -1,19 +1,21 @@
 //! Supervised processes of a shell session: ordinary commands and background
 //! tasks.
 //!
-//! A [`Task`] is one fresh `bash --noprofile --norc <script>` process: its
-//! working directory and environment come from the caller's cwd and
-//! [`super::env::build_env`], with no shared shell state between calls. It runs
-//! in its own session and process group, with its own pipes, so it never blocks
-//! another command, its output never mixes with theirs, and it reads nothing
-//! from the caller's terminal. Extra inherited file descriptors (> 2) are
-//! marked `FD_CLOEXEC` before exec on Unix.
+//! A [`Task`] is one fresh `bash --noprofile --norc <script>` or
+//! `pwsh`/`powershell` (`-NoLogo -NoProfile -NonInteractive -ExecutionPolicy
+//! Bypass -File <script.ps1>`) process: its working directory and environment
+//! come from the caller's cwd and [`super::env::build_env`], with no shared
+//! shell state between calls. It runs in its own session and process group,
+//! with its own pipes, so it never blocks another command, its output never
+//! mixes with theirs, and it reads nothing from the caller's terminal. Extra
+//! inherited file descriptors (> 2) are marked `FD_CLOEXEC` before exec on
+//! Unix.
 //!
 //! Output is read continuously, whatever the limits (the pipes are always
-//! drained), into a bounded in-memory window of lines per stream — bounded
-//! in lines **and bytes**, a line without a newline is cut at
-//! `max_line_bytes` with a marker — (with absolute line numbers, so a reader
-//! can page with a cursor and is told what was dropped) and into a raw log
+//! drained), into a bounded in-memory window of lines per stream, bounded
+//! in lines **and bytes**, where a line without a newline is cut at
+//! `max_line_bytes` with a marker (with absolute line numbers, so a reader
+//! can page with a cursor and is told what was dropped), and into a raw log
 //! file capped in size (a write error is kept and reported).
 //!
 //! An *ordinary* task (an ordinary command, see [`Ordinary`]) also keeps its
@@ -291,6 +293,30 @@ pub struct Ordinary {
     pub grace: Duration,
 }
 
+/// Shell executable used to launch a supervised task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShellProgram {
+    Bash(PathBuf),
+    PowerShell(PathBuf),
+}
+
+impl ShellProgram {
+    /// Label replacing the temporary script path in stderr output.
+    pub fn mask_label(&self) -> &'static str {
+        match self {
+            ShellProgram::Bash(_) => "bash",
+            ShellProgram::PowerShell(_) => "powershell",
+        }
+    }
+
+    /// Path to the shell executable.
+    pub fn executable(&self) -> &Path {
+        match self {
+            ShellProgram::Bash(p) | ShellProgram::PowerShell(p) => p,
+        }
+    }
+}
+
 /// What to start.
 pub struct TaskSpec<'a> {
     pub id: String,
@@ -307,7 +333,8 @@ pub struct TaskSpec<'a> {
     pub ready_pattern: Option<regex::Regex>,
     /// The task's own directory (command, logs, optional pipestatus).
     pub dir: PathBuf,
-    pub bash: &'a Path,
+    pub program: ShellProgram,
+    pub tool_name: &'static str,
     pub limits: TaskLimits,
     /// When true and the command ends with a pipeline, capture per-stage
     /// `PIPESTATUS` codes so masked earlier failures can be reported.
@@ -318,6 +345,7 @@ pub struct TaskSpec<'a> {
 
 pub struct Task {
     pub id: String,
+    pub tool_name: &'static str,
     pub command: String,
     /// Optional short label provided by the caller.
     pub description: Option<String>,
@@ -338,7 +366,7 @@ pub struct Task {
     logs: [Arc<parking_lot::Mutex<Log>>; 2],
     /// Output kept for the result of an ordinary command (also retained if
     /// promoted to a background job so its completion report matches a direct
-    /// `Bash` result).
+    /// shell call).
     captures: Option<[parking_lot::Mutex<Option<StreamCapture>>; 2]>,
     /// The captures, once the task ended.
     captured: parking_lot::Mutex<Option<[Captured; 2]>>,
@@ -346,8 +374,10 @@ pub struct Task {
     leftovers: parking_lot::Mutex<Option<procs::Termination>>,
     /// Pipeline stages and the file where `PIPESTATUS` codes are recorded.
     pipeline: Option<(Vec<String>, PathBuf)>,
-    /// Path to the generated script file (masked to `bash` in stderr).
-    script_path: PathBuf,
+    /// Spellings of the generated script path (raw and canonicalized) masked to
+    /// `mask_label` in stderr.
+    script_paths: Vec<String>,
+    mask_label: &'static str,
     /// Whether processes left in the process group should be terminated when
     /// the shell exits (true for ordinary commands, cleared if promoted to a
     /// background job).
@@ -410,6 +440,56 @@ fn is_ignored_stage_failure(stage: &str, code: i32) -> bool {
     code == 1 && matches!(name, "grep" | "rg")
 }
 
+fn canonical_script_path(path: &Path) -> Option<PathBuf> {
+    let canon = std::fs::canonicalize(path).ok()?;
+    #[cfg(windows)]
+    {
+        if let Some(s) = canon.to_str()
+            && let Some(stripped) = s.strip_prefix(r"\\?\")
+        {
+            return Some(PathBuf::from(stripped));
+        }
+    }
+    Some(canon)
+}
+
+fn script_mask_candidates(raw: &Path, canonical: Option<&Path>) -> Vec<String> {
+    let mut paths = Vec::new();
+    for p in canonical.into_iter().chain(std::iter::once(raw)) {
+        let s = p.to_string_lossy().into_owned();
+        if !s.is_empty() && !paths.contains(&s) {
+            paths.push(s);
+        }
+    }
+    paths.sort_by_key(|p| std::cmp::Reverse(p.len()));
+    paths
+}
+
+fn build_ps1_script(command: &str) -> Vec<u8> {
+    let mut script = String::from(
+        "\u{FEFF}$OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n\
+try { [Console]::OutputEncoding = $OutputEncoding } catch {}\n\
+try { [Console]::InputEncoding = $OutputEncoding } catch {}\n\
+$Error.Clear()\n\
+$global:LASTEXITCODE = $null\n\
+$null = $true\n",
+    );
+    script.push_str(command);
+    if !script.ends_with('\n') {
+        script.push('\n');
+    }
+    // Use `$host.SetShouldExit(...)` instead of `exit` so PowerShell's
+    // host flushes `Out-Default` (including buffered `Format-Table` objects
+    // like `Get-Location` or `Get-ChildItem`) before exiting.
+    script.push_str(
+        "$__bricksOk = $?\n\
+$__bricksErrs = @($Error | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] -and $_.FullyQualifiedErrorId -notlike 'NativeCommandError*' }).Count\n\
+if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { $host.SetShouldExit($LASTEXITCODE) }\n\
+elseif (-not $__bricksOk -or $__bricksErrs -gt 0) { $host.SetShouldExit(1) }\n",
+    );
+    script.into_bytes()
+}
+
 impl Task {
     /// Start a task (see [`TaskSpec`]).
     pub async fn start(spec: TaskSpec<'_>) -> std::io::Result<Arc<Task>> {
@@ -423,35 +503,49 @@ impl Task {
             stdin,
             ready_pattern,
             dir,
-            bash,
+            program,
+            tool_name,
             limits,
             pipeline_capture,
             ordinary,
         } = spec;
         std::fs::create_dir_all(&dir)?;
-        let script = dir.join("command");
-        let (script_body, pipeline) = if pipeline_capture
-            && let Some(stages) =
-                crate::tool_primitives::bash_safety::trailing_pipeline_stages(command)
-            && stages.len() >= 2
-        {
-            let pipestatus_path = dir.join("pipestatus");
-            let mut body = command.to_string();
-            if !body.ends_with('\n') {
-                body.push('\n');
+        let mask_label = program.mask_label();
+        let (script, script_bytes, pipeline) = match &program {
+            ShellProgram::Bash(_) => {
+                let script = dir.join("command");
+                let (script_body, pipeline) = if pipeline_capture
+                    && let Some(stages) =
+                        crate::tool_primitives::bash_safety::trailing_pipeline_stages(command)
+                    && stages.len() >= 2
+                {
+                    let pipestatus_path = dir.join("pipestatus");
+                    let mut body = command.to_string();
+                    if !body.ends_with('\n') {
+                        body.push('\n');
+                    }
+                    // `$?` is read with the stage codes, before anything resets it, and
+                    // is what the script exits with: the shell's own verdict, so
+                    // `set -o pipefail` still turns a failed stage into a failure.
+                    body.push_str(&format!(
+                        "__bricks_ps=(\"$?\" \"${{PIPESTATUS[@]}}\"); builtin printf '%s\\n' \"${{__bricks_ps[@]:1}}\" > {}; builtin exit \"${{__bricks_ps[0]}}\"\n",
+                        shell_single_quote(&pipestatus_path.to_string_lossy())
+                    ));
+                    (body, Some((stages, pipestatus_path)))
+                } else {
+                    (command.to_string(), None)
+                };
+                (script, script_body.into_bytes(), pipeline)
             }
-            // `$?` is read with the stage codes, before anything resets it, and
-            // is what the script exits with: the shell's own verdict, so
-            // `set -o pipefail` still turns a failed stage into a failure.
-            body.push_str(&format!(
-                "__bricks_ps=(\"$?\" \"${{PIPESTATUS[@]}}\"); builtin printf '%s\\n' \"${{__bricks_ps[@]:1}}\" > {}; builtin exit \"${{__bricks_ps[0]}}\"\n",
-                shell_single_quote(&pipestatus_path.to_string_lossy())
-            ));
-            (body, Some((stages, pipestatus_path)))
-        } else {
-            (command.to_string(), None)
+            ShellProgram::PowerShell(_) => {
+                let script = dir.join("command.ps1");
+                (script, build_ps1_script(command), None)
+            }
         };
-        std::fs::write(&script, script_body)?;
+        std::fs::write(&script, script_bytes)?;
+        let canonical_script = canonical_script_path(&script);
+        let script_paths = script_mask_candidates(&script, canonical_script.as_deref());
+        let launch_script = canonical_script.as_deref().unwrap_or(&script);
         let is_ordinary = ordinary.is_some();
         let stdin_cfg = match stdin {
             Some(text) => {
@@ -462,16 +556,31 @@ impl Task {
             None if !is_ordinary => std::process::Stdio::piped(),
             None => std::process::Stdio::null(),
         };
-        let mut cmd = tokio::process::Command::new(bash);
-        cmd.args(["--noprofile", "--norc"])
-            .arg(&script)
-            .current_dir(cwd)
+        let mut cmd = tokio::process::Command::new(program.executable());
+        cmd.current_dir(cwd)
             .env_clear()
             .envs(env.iter().map(|(k, v)| (k.as_os_str(), v.as_os_str())))
-            .env("PWD", cwd)
             .stdin(stdin_cfg)
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
+        match &program {
+            ShellProgram::Bash(_) => {
+                cmd.args(["--noprofile", "--norc"])
+                    .arg(launch_script)
+                    .env("PWD", cwd);
+            }
+            ShellProgram::PowerShell(_) => {
+                cmd.args([
+                    "-NoLogo",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-File",
+                ])
+                .arg(launch_script);
+            }
+        }
         #[cfg(unix)]
         // SAFETY: setsid and mark_extra_fds_cloexec are async-signal-safe.
         unsafe {
@@ -518,6 +627,7 @@ impl Task {
             .map(str::to_string);
         let task = Arc::new(Task {
             id,
+            tool_name,
             command: command.to_string(),
             description: normalized_description,
             cwd: cwd.to_path_buf(),
@@ -539,7 +649,8 @@ impl Task {
             captured: parking_lot::Mutex::new(None),
             leftovers: parking_lot::Mutex::new(None),
             pipeline,
-            script_path: script,
+            script_paths,
+            mask_label,
             kill_leftovers: std::sync::atomic::AtomicBool::new(is_ordinary),
             stdin: tokio::sync::Mutex::new(child_stdin),
             finished: done_rx,
@@ -800,13 +911,14 @@ impl Task {
         self.last_output_at.lock().elapsed()
     }
 
-    /// Replace the temporary script path with `bash` in stderr output.
+    /// Replace the temporary script path with the shell label (`bash` or
+    /// `powershell`) in stderr output.
     pub fn mask_script_path(&self, text: &str) -> String {
-        let script = self.script_path.to_string_lossy();
-        if script.is_empty() {
-            return text.to_string();
+        let mut out = text.to_string();
+        for script in &self.script_paths {
+            out = out.replace(script.as_str(), self.mask_label);
         }
-        text.replace(script.as_ref(), "bash")
+        out
     }
 
     /// Note listing per-stage exit codes when an earlier stage of a trailing
@@ -1027,5 +1139,108 @@ mod log_limits {
         for line in &l.lines {
             assert!(std::str::from_utf8(line.as_bytes()).is_ok());
         }
+    }
+}
+
+#[cfg(test)]
+mod ps1_and_mask_tests {
+    use super::*;
+
+    #[test]
+    fn ps1_script_starts_with_utf8_bom_and_encoding_prelude() {
+        let bytes = build_ps1_script("Write-Output 'hi'");
+        assert!(bytes.starts_with(&[0xEF, 0xBB, 0xBF]));
+        let text = std::str::from_utf8(&bytes[3..]).unwrap();
+        assert!(text.starts_with("$OutputEncoding = [System.Text.UTF8Encoding]::new($false)\n"));
+        assert!(text.contains("try { [Console]::OutputEncoding = $OutputEncoding } catch {}\n"));
+        assert!(text.contains("try { [Console]::InputEncoding = $OutputEncoding } catch {}\n"));
+        assert!(text.contains("$Error.Clear()\n$global:LASTEXITCODE = $null\n$null = $true\n"));
+    }
+
+    #[test]
+    fn ps1_script_separates_trailing_comment_from_epilogue() {
+        let bytes = build_ps1_script("Write-Output 'hi' # trailing comment");
+        let text = std::str::from_utf8(&bytes[3..]).unwrap();
+        assert!(text.contains("Write-Output 'hi' # trailing comment\n$__bricksOk = $?\n"));
+        assert!(text.contains("$__bricksErrs = @($Error | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] -and $_.FullyQualifiedErrorId -notlike 'NativeCommandError*' }).Count\n"));
+        assert!(text.contains(
+            "if ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) { $host.SetShouldExit($LASTEXITCODE) }\n"
+        ));
+        assert!(text.contains(
+            "elseif (-not $__bricksOk -or $__bricksErrs -gt 0) { $host.SetShouldExit(1) }\n"
+        ));
+    }
+
+    fn dummy_task(dir: &Path, program: ShellProgram, script_path: PathBuf) -> Task {
+        let (_, done_rx) = tokio::sync::watch::channel(true);
+        let (settled, _) = tokio::sync::watch::channel(true);
+        let now = Instant::now();
+        let tool_name = match &program {
+            ShellProgram::Bash(_) => "Bash",
+            ShellProgram::PowerShell(_) => "PowerShell",
+        };
+        Task {
+            id: "bg-1".into(),
+            tool_name,
+            command: "echo hi".into(),
+            description: None,
+            cwd: dir.to_path_buf(),
+            launch_notes: Vec::new(),
+            pid: 0,
+            started_at: SystemTime::now(),
+            started: now,
+            ended: std::sync::OnceLock::new(),
+            last_output_at: parking_lot::Mutex::new(now),
+            state: parking_lot::Mutex::new(TaskState::Completed { code: 0 }),
+            ready: parking_lot::Mutex::new(Readiness::NotChecked),
+            ready_pattern: None,
+            logs: [
+                Arc::new(parking_lot::Mutex::new(Log::new(
+                    dir.join("stdout.log"),
+                    TaskLimits::default(),
+                ))),
+                Arc::new(parking_lot::Mutex::new(Log::new(
+                    dir.join("stderr.log"),
+                    TaskLimits::default(),
+                ))),
+            ],
+            captures: None,
+            captured: parking_lot::Mutex::new(None),
+            leftovers: parking_lot::Mutex::new(None),
+            pipeline: None,
+            script_paths: script_mask_candidates(&script_path, None),
+            mask_label: program.mask_label(),
+            kill_leftovers: std::sync::atomic::AtomicBool::new(false),
+            stdin: tokio::sync::Mutex::new(None),
+            finished: done_rx,
+            settled,
+            stop_requested: std::sync::atomic::AtomicBool::new(false),
+            dir: dir.to_path_buf(),
+        }
+    }
+
+    #[test]
+    fn mask_script_path_uses_shell_label() {
+        let dir = tempfile::tempdir().unwrap();
+        let bash_script = dir.path().join("command");
+        let bash_task = dummy_task(
+            dir.path(),
+            ShellProgram::Bash(PathBuf::from("bash")),
+            bash_script.clone(),
+        );
+        let msg = format!("{}: line 1: nope: command not found", bash_script.display());
+        assert_eq!(
+            bash_task.mask_script_path(&msg),
+            "bash: line 1: nope: command not found"
+        );
+
+        let ps_script = dir.path().join("command.ps1");
+        let ps_task = dummy_task(
+            dir.path(),
+            ShellProgram::PowerShell(PathBuf::from("pwsh")),
+            ps_script.clone(),
+        );
+        let ps_msg = format!("At {}:7 char:1", ps_script.display());
+        assert_eq!(ps_task.mask_script_path(&ps_msg), "At powershell:7 char:1");
     }
 }

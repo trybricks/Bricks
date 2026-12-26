@@ -411,11 +411,8 @@ fn raw_window(
         .ok_or("no session store: the raw page was not kept")?;
     let bytes = std::fs::read(store.raw_path(&doc.entry)).map_err(|e| e.to_string())?;
     let is_html = is_html_doc(doc);
-    let text = match bricks_web::extract::decode(
-        &bytes,
-        doc.entry.content_type.as_deref(),
-        is_html,
-    ) {
+    let text = match bricks_web::extract::decode(&bytes, doc.entry.content_type.as_deref(), is_html)
+    {
         Ok((decoded, _, _)) => decoded,
         Err(_) => String::from_utf8_lossy(&bytes).into_owned(),
     };
@@ -434,13 +431,21 @@ fn is_html_doc(doc: &PageDoc) -> bool {
         return false;
     }
     if let Some(ct) = doc.entry.content_type.as_deref() {
-        let m = ct.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+        let m = ct
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
         if matches!(m.as_str(), "text/html" | "application/xhtml+xml") {
             return true;
         }
     }
     doc.entry.strategy.starts_with("Readability")
-        || (doc.entry.strategy.starts_with("conservative extraction of <")
+        || (doc
+            .entry
+            .strategy
+            .starts_with("conservative extraction of <")
             && doc.entry.strategy != "conservative extraction of <metadata>")
 }
 
@@ -579,7 +584,10 @@ fn compile_pattern(pattern: &str) -> std::result::Result<regex::Regex, regex::Er
         })
 }
 
-fn find_matching_lines<'a>(text: &'a str, re: &regex::Regex) -> (Vec<&'a str>, Vec<usize>, Vec<usize>) {
+fn find_matching_lines<'a>(
+    text: &'a str,
+    re: &regex::Regex,
+) -> (Vec<&'a str>, Vec<usize>, Vec<usize>) {
     let lines: Vec<&str> = text.split_inclusive('\n').collect();
     let mut char_offsets = Vec::with_capacity(lines.len());
     let mut pos = 0usize;
@@ -785,7 +793,11 @@ fn passages_with_note(
     let has_toc = !headings.is_empty();
     let append_toc = |out: &mut String| {
         if has_toc {
-            let _ = writeln!(out, "--- table of contents ({} headings) ---", headings.len());
+            let _ = writeln!(
+                out,
+                "--- table of contents ({} headings) ---",
+                headings.len()
+            );
             for (off, h) in &headings {
                 let _ = writeln!(out, "offset={off} · {h}");
             }
@@ -1078,7 +1090,11 @@ Use Retry-After headers when provided by upstream servers.\n\n\
             )
             .await;
         assert!(!found.is_error, "{}", found.content);
-        assert!(found.content.contains("full=true, offset="), "{}", found.content);
+        assert!(
+            found.content.contains("full=true, offset="),
+            "{}",
+            found.content
+        );
         assert!(found.content.contains("io_uring"), "{}", found.content);
 
         // Extract the reported offset and verify `full: true` jumps straight there.
@@ -1110,7 +1126,11 @@ Use Retry-After headers when provided by upstream servers.\n\n\
                 &ctx,
             )
             .await;
-        assert!(missing.content.contains("No lines match"), "{}", missing.content);
+        assert!(
+            missing.content.contains("No lines match"),
+            "{}",
+            missing.content
+        );
     }
 
     #[test]

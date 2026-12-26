@@ -193,8 +193,8 @@ impl Tool for ExtensionsTool {
                     "hits": result.hits,
                     "warnings": result.warnings,
                 });
-                let text = serde_json::to_string_pretty(&payload)
-                    .unwrap_or_else(|_| payload.to_string());
+                let text =
+                    serde_json::to_string_pretty(&payload).unwrap_or_else(|_| payload.to_string());
                 ToolResult::success(text)
             }
             ExtensionsAction::Propose => {
@@ -293,6 +293,9 @@ mod tests {
         let tool = ExtensionsTool { app: None };
         let ctx = ctx_with(Extensions::default());
         assert!(tool.is_read_only(&json!({"action": "search", "query": "a"}), &ctx));
-        assert!(tool.is_read_only(&json!({"action": "propose", "reference": "bricks:linear", "reason": "x"}), &ctx));
+        assert!(tool.is_read_only(
+            &json!({"action": "propose", "reference": "bricks:linear", "reason": "x"}),
+            &ctx
+        ));
     }
 }

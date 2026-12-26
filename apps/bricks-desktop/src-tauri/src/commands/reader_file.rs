@@ -80,10 +80,10 @@ fn pick_root<'a>(roots: &'a [PathBuf], path: &str) -> Option<&'a Path> {
     }
     let p = Path::new(path);
     if p.is_absolute() {
-        if let Ok(canon) = std::fs::canonicalize(p) {
-            if let Some(found) = roots.iter().find(|r| canon.starts_with(r.as_path())) {
-                return Some(found.as_path());
-            }
+        if let Ok(canon) = std::fs::canonicalize(p)
+            && let Some(found) = roots.iter().find(|r| canon.starts_with(r.as_path()))
+        {
+            return Some(found.as_path());
         }
         return Some(roots[0].as_path());
     }

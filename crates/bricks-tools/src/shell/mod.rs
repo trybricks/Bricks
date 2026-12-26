@@ -1,13 +1,12 @@
-//! Shell execution of a session: isolated bash commands, background tasks and
-//! PowerShell.
+//! Shell execution of a session: isolated commands and background tasks for
+//! Bash and PowerShell.
 //!
 //! One [`ShellSessions`] per tool-context session id. It owns:
 //!
-//! * the ordinary bash commands ([`bash::Command`]): each one a fresh,
-//!   isolated `bash --noprofile --norc` process started from the caller's
+//! * the ordinary shell commands ([`exec::Command`]): each one a fresh,
+//!   isolated `bash` or `pwsh`/`powershell` process started from the caller's
 //!   directory and [`env::build_env`], running side by side;
-//! * the background tasks ([`background::Task`]): started the same way;
-//! * the persistent PowerShell ([`powershell::PwshSession`]), unchanged.
+//! * the background tasks ([`background::Task`]): started the same way.
 //!
 //! [`close_session`] stops everything, awaitably and within bounds; dropping
 //! the registry entry kills what is left (synchronous last resort).
@@ -15,14 +14,13 @@
 //! See `docs/shell.md` for the contracts and the per-OS guarantees.
 
 pub mod background;
-#[cfg(unix)]
-pub mod bash;
 pub mod capture;
 pub mod clean;
 pub mod env;
+pub mod exec;
 pub mod init_snapshot;
-pub mod powershell;
 pub mod procs;
+pub mod runner;
 
 use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
@@ -132,8 +130,8 @@ pub struct ShellConfig {
     /// Directories placed at the front of `PATH` (for bundled tools such as
     /// `rg`), ahead of inherited `PATH`, login-shell `PATH`, and `extra_path`.
     pub prepend_path: Vec<PathBuf>,
-    /// Directories added at the end of the `PATH` of a new Bash session
-    /// state. PowerShell does not use them.
+    /// Directories added at the end of the `PATH` of a new shell session
+    /// environment (`env::build_env`), used by both Bash and PowerShell.
     pub extra_path: Vec<PathBuf>,
     /// Foreground timeout when a call gives none.
     pub default_timeout: Duration,
@@ -174,19 +172,11 @@ impl Default for ShellConfig {
 pub struct ShellSessions {
     pub id: String,
     dir: PathBuf,
-    pwsh: tokio::sync::Mutex<Option<Arc<powershell::PwshSession>>>,
-    pwsh_cwd: parking_lot::Mutex<Option<PathBuf>>,
-    /// Set when the PowerShell of this session ended; reported once by the
-    /// next command, which runs in a new one.
-    reset_notice: parking_lot::Mutex<Option<String>>,
     /// Tasks the caller can read and stop: background tasks.
     tasks: parking_lot::Mutex<Vec<Arc<background::Task>>>,
     /// Ordinary commands in flight.
-    #[cfg(unix)]
-    commands: parking_lot::Mutex<Vec<Arc<bash::Run>>>,
-    #[cfg(unix)]
+    commands: parking_lot::Mutex<Vec<Arc<exec::Run>>>,
     next_task: AtomicU64,
-    generation: AtomicU64,
 }
 
 static REGISTRY: once_cell::sync::Lazy<dashmap::DashMap<String, Arc<ShellSessions>>> =
@@ -217,15 +207,9 @@ pub fn session(id: &str, config: &ShellConfig) -> Arc<ShellSessions> {
                 dir: config
                     .base_dir
                     .join(format!("{}-{}-{n}", sanitize(id), std::process::id())),
-                pwsh: tokio::sync::Mutex::new(None),
-                pwsh_cwd: parking_lot::Mutex::new(None),
-                reset_notice: parking_lot::Mutex::new(None),
                 tasks: parking_lot::Mutex::new(Vec::new()),
-                #[cfg(unix)]
                 commands: parking_lot::Mutex::new(Vec::new()),
-                #[cfg(unix)]
                 next_task: AtomicU64::new(1),
-                generation: AtomicU64::new(0),
             })
         })
         .clone()
@@ -245,12 +229,7 @@ pub fn close_session_now(id: &str) {
     }
 }
 
-/// The working directory of session `id`'s PowerShell, once a command set one.
-pub fn session_pwsh_cwd(id: &str) -> Option<PathBuf> {
-    REGISTRY.get(id).and_then(|s| s.pwsh_cwd())
-}
-
-/// The starting `PATH` a Bash command runs with under `config` (including
+/// The starting `PATH` a shell command runs with under `config` (including
 /// cached login-shell `PATH`, `prepend_path`, and `extra_path`).
 pub fn session_path(_id: &str, config: &ShellConfig) -> Option<OsString> {
     env::base_path(&config.prepend_path, &config.extra_path)
@@ -287,7 +266,7 @@ pub fn tool_shell(
 }
 
 /// The `bash` to run: configured, or the first on `PATH`.
-#[cfg(unix)]
+#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) fn bash_path(config: &ShellConfig) -> std::io::Result<PathBuf> {
     config
         .bash_path
@@ -298,64 +277,39 @@ pub(crate) fn bash_path(config: &ShellConfig) -> std::io::Result<PathBuf> {
         })
 }
 
+/// The PowerShell executable to run: configured, `pwsh` on `PATH`, or
+/// `powershell` on Windows. Never falls back to `%COMSPEC%` / `cmd.exe`.
+pub(crate) fn pwsh_path(config: &ShellConfig) -> std::io::Result<PathBuf> {
+    config
+        .pwsh_path
+        .clone()
+        .or_else(|| which::which("pwsh").ok())
+        .or_else(|| {
+            if cfg!(windows) {
+                which::which("powershell").ok()
+            } else {
+                None
+            }
+        })
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "PowerShell was not found (pwsh, or powershell on Windows)",
+            )
+        })
+}
+
 impl ShellSessions {
     pub fn dir(&self) -> &Path {
         &self.dir
     }
 
-    /// Take the pending reset notice, if a PowerShell ended since the last call.
-    pub fn take_reset_notice(&self) -> Option<String> {
-        self.reset_notice.lock().take()
-    }
-
-    pub fn note_reset(&self, what: &str) {
-        *self.reset_notice.lock() = Some(format!(
-            "{what} ended before this command; this command runs in a new {what} — the previous \
-             working directory, variables, functions and aliases are gone"
-        ));
-    }
-
-    /// Last known working directory of this session's PowerShell, if any.
-    pub fn pwsh_cwd(&self) -> Option<PathBuf> {
-        self.pwsh_cwd.lock().clone()
-    }
-
-    /// Updates (or clears) the last known working directory of PowerShell.
-    pub fn set_pwsh_cwd(&self, cwd: Option<PathBuf>) {
-        *self.pwsh_cwd.lock() = cwd;
-    }
-
-    /// The live PowerShell of this session.
-    pub async fn pwsh(
-        &self,
-        cwd: &Path,
-        config: &ShellConfig,
-    ) -> std::io::Result<Arc<powershell::PwshSession>> {
-        let mut slot = self.pwsh.lock().await;
-        if let Some(p) = slot.as_ref() {
-            if !p.is_dead() {
-                return Ok(p.clone());
-            }
-            p.close().await;
-            *slot = None;
-            self.set_pwsh_cwd(None);
-            self.note_reset("PowerShell session");
-        }
-        let generation = self.generation.fetch_add(1, Ordering::SeqCst);
-        let p = powershell::PwshSession::start(
-            cwd,
-            config.clone(),
-            self.dir.join(format!("pwsh-{generation}")),
-        )
-        .await?;
-        *slot = Some(p.clone());
-        Ok(p)
-    }
-
     /// Start an isolated background task in `cwd`.
-    #[cfg(unix)]
+    #[allow(clippy::too_many_arguments)]
     pub async fn start_task(
         &self,
+        program: background::ShellProgram,
+        tool_name: &'static str,
         command: &str,
         description: Option<&str>,
         stdin: Option<&str>,
@@ -366,7 +320,7 @@ impl ShellSessions {
         let n = self.next_task.fetch_add(1, Ordering::SeqCst);
         let dir = self.dir.join(format!("task-{n}"));
         let launch_env = env::build_env(&config.prepend_path, &config.extra_path);
-        let bash = bash_path(config)?;
+        let pipeline_capture = matches!(program, background::ShellProgram::Bash(_));
         match background::Task::start(background::TaskSpec {
             id: format!("bg-{n}"),
             command,
@@ -377,9 +331,10 @@ impl ShellSessions {
             stdin,
             ready_pattern,
             dir: dir.clone(),
-            bash: &bash,
+            program,
+            tool_name,
             limits: config.tasks.clone(),
-            pipeline_capture: true,
+            pipeline_capture,
             ordinary: None,
         })
         .await
@@ -398,19 +353,20 @@ impl ShellSessions {
 
     /// Keeps a task among the session's, and lets the finished ones go: the
     /// jobs that report them hold their own reference.
-    #[cfg(unix)]
     fn keep_task(&self, task: Arc<background::Task>) {
         let mut tasks = self.tasks.lock();
-        tasks.retain(|t| !t.state().is_finished());
+        tasks.retain(|t| !t.state().is_finished() && t.id != task.id);
         tasks.push(task);
     }
 
     /// Start an isolated ordinary command that can either settle synchronously
     /// if it finishes within the wait window or be promoted to a background job
     /// without killing it.
-    #[cfg(unix)]
+    #[allow(clippy::too_many_arguments)]
     pub async fn spawn_promotable(
         &self,
+        program: background::ShellProgram,
+        tool_name: &'static str,
         command: &str,
         description: Option<&str>,
         stdin: Option<&str>,
@@ -420,7 +376,7 @@ impl ShellSessions {
         let n = self.next_task.fetch_add(1, Ordering::SeqCst);
         let dir = self.dir.join(format!("task-{n}"));
         let launch_env = env::build_env(&config.prepend_path, &config.extra_path);
-        let bash = bash_path(config)?;
+        let pipeline_capture = matches!(program, background::ShellProgram::Bash(_));
         let ordinary = background::Ordinary {
             capture: config.capture.clone(),
             spill: [
@@ -439,9 +395,10 @@ impl ShellSessions {
             stdin,
             ready_pattern: None,
             dir: dir.clone(),
-            bash: &bash,
+            program,
+            tool_name,
             limits: config.tasks.clone(),
-            pipeline_capture: true,
+            pipeline_capture,
             ordinary: Some(ordinary),
         })
         .await
@@ -467,17 +424,12 @@ impl ShellSessions {
 
     pub async fn close(&self) {
         let tasks = self.tasks.lock().clone();
-        #[cfg(unix)]
         let runs = self.commands.lock().clone();
         for t in tasks {
             t.stop(Duration::from_secs(2)).await;
         }
-        #[cfg(unix)]
         for r in runs {
             r.task().stop(Duration::from_secs(2)).await;
-        }
-        if let Some(p) = self.pwsh.lock().await.take() {
-            p.close().await;
         }
         let _ = std::fs::remove_dir_all(&self.dir);
     }
@@ -486,14 +438,8 @@ impl ShellSessions {
         for t in self.tasks.lock().iter() {
             t.kill_now();
         }
-        #[cfg(unix)]
         for r in self.commands.lock().iter() {
             r.task().kill_now();
-        }
-        if let Ok(mut slot) = self.pwsh.try_lock()
-            && let Some(p) = slot.take()
-        {
-            p.kill_now();
         }
         let _ = std::fs::remove_dir_all(&self.dir);
     }
@@ -504,7 +450,6 @@ impl Drop for ShellSessions {
         for t in self.tasks.lock().iter() {
             t.kill_now();
         }
-        #[cfg(unix)]
         for r in self.commands.lock().iter() {
             r.task().kill_now();
         }
@@ -513,32 +458,30 @@ impl Drop for ShellSessions {
 
 /// Handle to an ordinary command started with [`ShellSessions::spawn_promotable`]
 /// that can finish synchronously or be promoted to a background job.
-#[cfg(unix)]
 pub struct PromotableCommand {
     task: Arc<background::Task>,
     armed: bool,
 }
 
-#[cfg(unix)]
 impl PromotableCommand {
     pub fn task(&self) -> &Arc<background::Task> {
         &self.task
     }
 
     /// Settle a finished promotable command synchronously, returning its
-    /// [`bash::RunOutcome`].
-    pub fn finish_sync(mut self) -> bash::RunOutcome {
+    /// [`exec::RunOutcome`].
+    pub fn finish_sync(mut self) -> exec::RunOutcome {
         self.armed = false;
         let status = match self.task.state() {
-            background::TaskState::Completed { code } => bash::RunStatus::Exited { code },
+            background::TaskState::Completed { code } => exec::RunStatus::Exited { code },
             background::TaskState::Failed {
                 code: Some(code),
                 signal: None,
-            } => bash::RunStatus::Exited { code },
-            background::TaskState::Failed { signal, .. } => bash::RunStatus::Killed { signal },
+            } => exec::RunStatus::Exited { code },
+            background::TaskState::Failed { signal, .. } => exec::RunStatus::Killed { signal },
             background::TaskState::Stopped
             | background::TaskState::Starting
-            | background::TaskState::Running => bash::RunStatus::Cancelled,
+            | background::TaskState::Running => exec::RunStatus::Cancelled,
         };
         let [stdout, mut stderr] = self
             .task
@@ -563,7 +506,7 @@ impl PromotableCommand {
                     .join(", ")
             ));
         }
-        bash::RunOutcome {
+        exec::RunOutcome {
             status,
             stdout,
             stderr,
@@ -589,7 +532,6 @@ impl PromotableCommand {
     }
 }
 
-#[cfg(unix)]
 impl Drop for PromotableCommand {
     fn drop(&mut self) {
         if self.armed {

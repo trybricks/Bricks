@@ -422,18 +422,12 @@ fn tools_bullet(has: &dyn Fn(&str) -> bool) -> Option<String> {
 
     let edit: Vec<&str> = ["Edit", "Write"].into_iter().filter(|t| has(t)).collect();
     let doc_build = has("DocBuild").then_some("DocBuild for office and PDF documents".to_string());
-    let shell_use = match (has("Bash"), has("PowerShell")) {
-        (true, true) => Some(
-            "Bash (isolated commands; auto-background after 10s) and PowerShell when dedicated tools do not fit"
-                .to_string(),
-        ),
-        (true, false) => Some(
-            "Bash (isolated commands; auto-background after 10s) when dedicated tools do not fit"
-                .to_string(),
-        ),
-        (false, true) => Some("PowerShell when dedicated tools do not fit".to_string()),
-        (false, false) => None,
-    };
+    let shell_use = (!shells.is_empty()).then(|| {
+        format!(
+            "{} (isolated commands; auto-background after 10s) when dedicated tools do not fit",
+            english_list(&shells)
+        )
+    });
     let job_use = has("Job").then_some(
         "Job for non-blocking background job output, status, input, and stop (results reach you automatically, even after you end your turn, so never poll or `sleep` to wait)"
             .to_string(),
@@ -685,9 +679,6 @@ pub struct RequestContext {
     pub shell_persistent: Option<bool>,
     /// Where file tools resolve relative paths.
     pub tools_directory: Option<String>,
-    /// The persistent shell's current directory (PowerShell), when it differs
-    /// from the tools'.
-    pub shell_directory: Option<String>,
     /// Whether a verified `bricks-python` launcher and its paired `uv` binary
     /// are reachable from the agent shell's `prepend_path` and shell access is
     /// available.
@@ -738,22 +729,6 @@ fn render_request_context(ctx: &RequestContext, tools_available: &[String]) -> V
         )),
         (None, Some(true | false)) => env.push("Bash shell: not found on this system".into()),
         _ => {}
-    }
-    if let Some(dir) = &ctx.shell_directory {
-        env.push(format!("Current shell directory: {}", escape_data(dir)));
-        if let Some(tools_dir) = &ctx.tools_directory
-            && tools_dir != dir
-        {
-            env.push(format!(
-                "Shell path note: `rg` in the shell resolves relative paths against the shell's \
-                 current directory ({}) rather than the file tools' directory ({}); pass an \
-                 explicit search directory (for example `rg -n -- '<pattern>' {}`) when searching \
-                 the project.",
-                escape_data(dir),
-                escape_data(tools_dir),
-                escape_data(tools_dir),
-            ));
-        }
     }
     if ctx.bricks_python_available {
         let has = |name: &str| tools_available.iter().any(|t| t == name);
@@ -910,7 +885,7 @@ mod tests {
         let pwsh_only = bricks_foundation(&tools(&["PowerShell"]));
         assert!(
             pwsh_only.contains(
-                "- Explore with ripgrep via PowerShell (`rg --files -g '<pattern>'` to find paths, `rg -n -- '<pattern>' <dir>` to search contents), batching independent lookups; use PowerShell when dedicated tools do not fit."
+                "- Explore with ripgrep via PowerShell (`rg --files -g '<pattern>'` to find paths, `rg -n -- '<pattern>' <dir>` to search contents), batching independent lookups; use PowerShell (isolated commands; auto-background after 10s) when dedicated tools do not fit."
             ) && !pwsh_only.contains("Bash")
                 && !pwsh_only.contains("Job"),
             "{pwsh_only}"
@@ -919,7 +894,7 @@ mod tests {
         assert!(
             both.contains("ripgrep via Bash and PowerShell")
                 && both.contains("and Read, batching independent lookups")
-                && both.contains("Bash (isolated commands; auto-background after 10s) and PowerShell when dedicated tools do not fit"),
+                && both.contains("Bash and PowerShell (isolated commands; auto-background after 10s) when dedicated tools do not fit"),
             "{both}"
         );
         let job_only = bricks_foundation(&tools(&["Job"]));
@@ -1516,7 +1491,6 @@ mod tests {
             shell: Some("/bin/bash".into()),
             shell_persistent: Some(true),
             tools_directory: Some("/w".into()),
-            shell_directory: Some("/w/sub".into()),
             bricks_python_available: false,
             model: Some(ModelIdentity {
                 selection: Some("local/fast".into()),
@@ -1540,8 +1514,6 @@ mod tests {
             "System: macos aarch64",
             "File tools directory (relative paths): /w",
             "Bash shell: /bin/bash; the working directory",
-            "Current shell directory: /w/sub",
-            "Shell path note: `rg` in the shell resolves relative paths against the shell's current directory (/w/sub) rather than the file tools' directory (/w); pass an explicit search directory (for example `rg -n -- '<pattern>' /w`)",
             "Bricks selection: local/fast",
             "API model name: vendor-model-2026",
             "Reasoning profile: high",
@@ -1664,25 +1636,6 @@ mod tests {
     }
 
     #[test]
-    fn shell_path_note_only_appears_when_shell_directory_differs_from_tools_directory() {
-        let mut same_ctx = context();
-        same_ctx.shell_directory = same_ctx.tools_directory.clone();
-        let same_prompt = build_system_prompt(&SystemPromptOptions {
-            request: Some(same_ctx),
-            ..default_opts()
-        });
-        assert!(!same_prompt.contains("Shell path note:"));
-
-        let mut none_ctx = context();
-        none_ctx.shell_directory = None;
-        let none_prompt = build_system_prompt(&SystemPromptOptions {
-            request: Some(none_ctx),
-            ..default_opts()
-        });
-        assert!(!none_prompt.contains("Shell path note:"));
-    }
-
-    #[test]
     fn non_persistent_bash_describes_fresh_working_directory() {
         let mut ctx = context();
         ctx.shell_persistent = Some(false);
@@ -1703,7 +1656,6 @@ mod tests {
     fn bricks_python_guidance_is_absent_when_unavailable_or_without_shell() {
         let mut ctx = context();
         ctx.shell_persistent = Some(false);
-        ctx.shell_directory = None;
         let prompt = build_system_prompt(&SystemPromptOptions {
             tools_available: tools(&["Bash"]),
             request: Some(ctx.clone()),
@@ -1768,7 +1720,6 @@ mod tests {
         ctx.os = Some("windows x86_64".into());
         ctx.shell = None;
         ctx.shell_persistent = None;
-        ctx.shell_directory = None;
         ctx.bricks_python_available = true;
         let prompt = build_system_prompt(&SystemPromptOptions {
             tools_available: tools(&["PowerShell"]),

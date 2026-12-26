@@ -338,7 +338,10 @@ mod tests {
                 "microsoft-learn"
             ]
         );
-        assert!(matches!(find_checked("linear").unwrap().auth, AuthRequirement::OAuth));
+        assert!(matches!(
+            find_checked("linear").unwrap().auth,
+            AuthRequirement::OAuth
+        ));
         assert!(matches!(
             find_checked("microsoft-learn").unwrap().auth,
             AuthRequirement::None
