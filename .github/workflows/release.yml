@@ -999,16 +999,11 @@ jobs:
           retention-days: 3
 
   scan_macos:
-    name: 5a. Scan (macos-arm64)
+    name: 5a. ClamAV scan (macos-arm64)
     needs: [init, build_macos]
     if: needs.init.outputs.should_run == 'true'
-    # Serialize VirusTotal API calls within a run to avoid free-tier 4 req/min 429 collisions
-    # while still starting Windows scanning as soon as build_windows finishes.
-    concurrency:
-      group: vt-scan-${{ github.run_id }}
-      cancel-in-progress: false
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
         with:
@@ -1019,37 +1014,12 @@ jobs:
           platform: macos-arm64
           calver: ${{ needs.init.outputs.calver }}
 
-      - name: Scan artifacts with VirusTotal API
-        env:
-          VT_API_KEY: ${{ secrets.VT_API_KEY }}
-          PYTHONUNBUFFERED: "1"
-        run: |
-          set -euo pipefail
-          python3 -u .github/scripts/virustotal_scan.py dist \
-            --summary-out vt-summary-macos-arm64.md \
-            --max-malicious 5
-
-      - name: Re-verify post-VirusTotal SHA-256 integrity
-        run: |
-          set -euo pipefail
-          (cd dist && sha256sum -c ../sha256sums-build-macos-arm64.txt)
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: vt-summary-macos-arm64
-          path: vt-summary-macos-arm64.md
-          if-no-files-found: error
-          retention-days: 3
-
   scan_windows:
-    name: 5b. Scan (windows-x64)
+    name: 5b. ClamAV scan (windows-x64)
     needs: [init, build_windows]
     if: needs.init.outputs.should_run == 'true'
-    concurrency:
-      group: vt-scan-${{ github.run_id }}
-      cancel-in-progress: false
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
         with:
@@ -1059,28 +1029,6 @@ jobs:
         with:
           platform: windows-x64
           calver: ${{ needs.init.outputs.calver }}
-
-      - name: Scan artifacts with VirusTotal API
-        env:
-          VT_API_KEY: ${{ secrets.VT_API_KEY }}
-          PYTHONUNBUFFERED: "1"
-        run: |
-          set -euo pipefail
-          python3 -u .github/scripts/virustotal_scan.py dist \
-            --summary-out vt-summary-windows-x64.md \
-            --max-malicious 5
-
-      - name: Re-verify post-VirusTotal SHA-256 integrity
-        run: |
-          set -euo pipefail
-          (cd dist && sha256sum -c ../sha256sums-build-windows-x64.txt)
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: vt-summary-windows-x64
-          path: vt-summary-windows-x64.md
-          if-no-files-found: error
-          retention-days: 3
 
   publish:
     name: 6. Attest & publish release
@@ -1115,12 +1063,6 @@ jobs:
           pattern: build-*
           merge-multiple: true
 
-      - uses: actions/download-artifact@v4
-        with:
-          path: vt-summaries
-          pattern: vt-summary-*
-          merge-multiple: true
-
       - name: Verify SHA-256 integrity & prepare assets
         run: |
           set -euo pipefail
@@ -1134,10 +1076,6 @@ jobs:
           (cd assets && sha256sum -c ../expected-sums.txt)
           (cd assets && sha256sum -- *) | LC_ALL=C sort -k2 > assets/SHA256SUMS.txt
           diff -u expected-sums.txt assets/SHA256SUMS.txt
-          test -s vt-summaries/vt-summary-macos-arm64.md
-          test -s vt-summaries/vt-summary-windows-x64.md
-          find vt-summaries -maxdepth 1 -type f -name 'vt-summary-*.md' | LC_ALL=C sort | xargs cat > vt-summary.md
-          test -s vt-summary.md
 
       - name: Generate Tauri updater manifest (latest.json)
         if: needs.init.outputs.release_kind == 'release'
@@ -1175,7 +1113,6 @@ jobs:
             --version "${{ needs.init.outputs.calver }}" \
             --commit-sha "${{ needs.init.outputs.commit_sha }}" \
             --tests-status "${{ needs.tests_gate.outputs.tests_status }}" \
-            --vt-summary-file vt-summary.md \
             --repo "$GITHUB_REPOSITORY" \
             --extra-notes="$EXTRA_NOTES" \
             --out release-notes.md
@@ -1215,3 +1152,77 @@ jobs:
           }
           prune_prefix "nightly-" 7
           prune_prefix "odr-" 5
+
+  scan_virustotal:
+    name: 7. VirusTotal scan & release notes
+    needs: [init, tests_gate, publish]
+    if: needs.init.outputs.should_run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.init.outputs.commit_sha }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: downloaded-builds
+          pattern: build-*
+          merge-multiple: true
+
+      - name: Verify pre-scan SHA-256 integrity
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cd downloaded-builds
+          sha256sum -c sha256sums-build-*.txt
+          cp sha256sums-build-*.txt ../
+          find . -maxdepth 1 -type f ! -name 'sha256sums-build-*.txt' -exec mv {} ../dist/ \;
+          cd ..
+          cat sha256sums-build-*.txt | LC_ALL=C sort -k2 > expected-sums.txt
+          (cd dist && sha256sum -c ../expected-sums.txt)
+
+      - name: Scan artifacts with VirusTotal API
+        env:
+          VT_API_KEY: ${{ secrets.VT_API_KEY }}
+          PYTHONUNBUFFERED: "1"
+        run: |
+          set -euo pipefail
+          python3 -u .github/scripts/virustotal_scan.py dist \
+            --summary-out vt-summary.md \
+            --max-malicious 5
+
+      - name: Re-verify post-VirusTotal SHA-256 integrity
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum -c ../expected-sums.txt)
+
+      - name: Render release notes with VirusTotal summary
+        env:
+          EXTRA_NOTES: ${{ inputs.release_notes }}
+        run: |
+          set -euo pipefail
+          test -s vt-summary.md
+          python3 .github/scripts/render_release_notes.py \
+            --release-kind "${{ needs.init.outputs.release_kind }}" \
+            --title "${{ needs.init.outputs.title }}" \
+            --tag "${{ needs.init.outputs.tag }}" \
+            --date-utc "${{ needs.init.outputs.date_utc }}" \
+            --version "${{ needs.init.outputs.calver }}" \
+            --commit-sha "${{ needs.init.outputs.commit_sha }}" \
+            --tests-status "${{ needs.tests_gate.outputs.tests_status }}" \
+            --vt-summary-file vt-summary.md \
+            --repo "$GITHUB_REPOSITORY" \
+            --extra-notes="$EXTRA_NOTES" \
+            --out release-notes.md
+
+      - name: Update GitHub Release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release edit "${{ needs.init.outputs.tag }}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --notes-file release-notes.md
