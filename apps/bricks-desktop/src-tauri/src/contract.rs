@@ -1522,7 +1522,7 @@ pub struct RunCommand {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct McpServerItem {
     pub name: String,
-    /// `user` (`~/.bricks/mcp.toml`) or `project` (the project's `bricks.toml`).
+    /// `user` (`~/.bricks/config.json`) or `project` (the project's `.bricks/config.json`).
     pub source: String,
     /// `stdio` or `http`.
     pub transport: String,
@@ -1535,6 +1535,18 @@ pub struct McpServerItem {
     pub active: bool,
     /// Hidden by a server of the person's with the same name.
     pub shadowed: bool,
+    /// Whether `auth.json` has stored credentials for this HTTP server's URL.
+    pub has_auth: bool,
+    /// Whether read-only tool hints from this server are trusted without prompting.
+    pub read_only_trusted: bool,
+    /// Origin extension reference when installed from a catalog or registry.
+    pub origin_reference: Option<String>,
+    /// Origin version when installed from a catalog or registry.
+    pub origin_version: Option<String>,
+    /// Origin publisher when installed from a catalog or registry.
+    pub origin_publisher: Option<String>,
+    /// Whether the origin entry belongs to Bricks' checked catalog.
+    pub origin_checked: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -1565,6 +1577,8 @@ pub struct McpTestResult {
     /// The tools that have an interface (MCP Apps).
     pub apps: Vec<String>,
     pub error: Option<String>,
+    /// True when the server responded that OAuth sign-in is required.
+    pub auth_required: bool,
 }
 
 /// The interface of a tool: its `ui://` resource and the HTML it holds.
@@ -1676,4 +1690,112 @@ pub struct WebSearchSettingsPatch {
     pub fallback: Option<Vec<String>>,
     #[serde(default)]
     pub providers: Vec<WebSearchProviderPatch>,
+}
+
+// ─── Extensions catalog & installation ───────────────────────────────────────
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ExtensionAuthView {
+    None,
+    #[serde(rename = "oauth")]
+    OAuth,
+    ApiKey {
+        header: String,
+        scheme: Option<String>,
+        label: String,
+        optional: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ExtensionSearchHitView {
+    pub reference: String,
+    pub name: String,
+    pub publisher: String,
+    pub description: String,
+    pub kind: String,
+    pub checked: bool,
+    pub installed: bool,
+    pub auth: ExtensionAuthView,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ExtensionSearchResultView {
+    pub hits: Vec<ExtensionSearchHitView>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ExtensionEnvKeyView {
+    pub name: String,
+    pub description: Option<String>,
+    pub required: bool,
+    pub secret: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ExtensionMcpPreviewView {
+    pub transport: String,
+    pub url: Option<String>,
+    pub command: Option<String>,
+    pub args: Vec<String>,
+    pub package: Option<String>,
+    pub version: Option<String>,
+    pub env_keys: Vec<ExtensionEnvKeyView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ExtensionSkillPreviewView {
+    pub repo: String,
+    pub path: String,
+    pub commit: String,
+    pub license: Option<String>,
+    pub file_count: u32,
+    pub has_scripts: bool,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ExtensionResolveView {
+    pub reference: String,
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub publisher: String,
+    pub description: String,
+    pub version: Option<String>,
+    pub checked: bool,
+    pub auth: ExtensionAuthView,
+    pub installed: bool,
+    pub digest: String,
+    pub mcp: Option<ExtensionMcpPreviewView>,
+    pub skill: Option<ExtensionSkillPreviewView>,
+    pub unsupported_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ExtensionInstallInput {
+    pub reference: String,
+    pub expected_digest: String,
+    pub server_name: Option<String>,
+    pub api_key: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ExtensionInstallResult {
+    /// `"installed"`, `"auth_required"`, `"cancelled"`, or `"failed"`.
+    pub status: String,
+    pub name: String,
+    pub kind: String,
+    pub tools: Vec<String>,
+    pub error: Option<String>,
+    pub challenge: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct ExtensionInstallStageEvent {
+    pub reference: String,
+    /// `"connecting"`, `"waiting_for_browser"`, `"installed"`, `"failed"`, or `"cancelled"`.
+    pub stage: String,
 }

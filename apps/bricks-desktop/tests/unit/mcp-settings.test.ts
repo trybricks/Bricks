@@ -39,6 +39,12 @@ function server(over: Partial<McpServerItem> = {}): McpServerItem {
 		decision: null,
 		active: true,
 		shadowed: false,
+		has_auth: false,
+		read_only_trusted: true,
+		origin_reference: null,
+		origin_version: null,
+		origin_publisher: null,
+		origin_checked: null,
 		...over
 	};
 }

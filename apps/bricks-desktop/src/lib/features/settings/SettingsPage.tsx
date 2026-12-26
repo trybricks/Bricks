@@ -1,4 +1,4 @@
-// Settings of Bricks: a compact icon rail on the left for the 11 categories, and a
+// Settings of Bricks: a compact icon rail on the left for the 10 categories, and a
 // rounded scrollable content panel on the right inside the AppShell route frame.
 import { Fragment, useEffect, useRef, useState, type ComponentType } from 'react'
 import {
@@ -11,7 +11,6 @@ import {
   PaletteIcon,
   PlugIcon,
   SlidersHorizontalIcon,
-  SparklesIcon,
   UsersIcon,
 } from 'lucide-react'
 import { Button } from '$lib/components/ui/button'
@@ -34,7 +33,6 @@ import ExtensionsSettings from './ExtensionsSettings'
 import GeneralSettings from './GeneralSettings'
 import MemorySettings from './MemorySettings'
 import ModelSettings from './ModelSettings'
-import SkillsSettings from './SkillsSettings'
 import UsageSettings from './UsageSettings'
 import WebSearchSettings from './WebSearchSettings'
 
@@ -47,7 +45,6 @@ type SectionId =
   | 'application'
   | 'profiles'
   | 'memory'
-  | 'skills'
   | 'extensions'
   | 'usage'
 
@@ -68,7 +65,6 @@ const SECTIONS: Section[] = [
   { id: 'application', get label() { return t('settings.application') }, icon: AppWindowIcon, content: ApplicationSettings },
   { id: 'profiles', get label() { return t('settings.profiles') }, icon: UsersIcon, content: AgentProfilesSettings, groupBreakBefore: true },
   { id: 'memory', get label() { return t('common.memory') }, icon: BrainIcon, content: MemorySettings },
-  { id: 'skills', get label() { return t('common.skills') }, icon: SparklesIcon, content: SkillsSettings },
   { id: 'extensions', get label() { return t('settings.extensions') }, icon: PlugIcon, content: ExtensionsSettings },
   { id: 'usage', get label() { return t('common.usage') }, icon: ChartColumnIcon, content: UsageSettings, groupBreakBefore: true },
 ]

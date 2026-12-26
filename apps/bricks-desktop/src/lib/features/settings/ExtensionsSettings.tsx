@@ -1,20 +1,28 @@
-// Extensions: the MCP servers of Bricks. Computer Use (Cua Driver) is built in: it can be
-// turned on and off, never removed. On macOS its permissions are those of the driver's own
-// process, read again when the window comes back to the front; Windows has none to ask for.
-import { useCallback, useEffect, useRef, useState } from 'react'
+// Extensions: Computer Use (Cua Driver) at the top, followed by tabs to discover new
+// extensions, manage MCP servers, and manage skills. On macOS, Computer Use permissions
+// are those of the driver's own process, read again when the window comes back to the front.
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   CircleCheckIcon,
   CircleXIcon,
   ExternalLinkIcon,
   MousePointerClickIcon,
   RotateCwIcon,
+  SearchIcon,
   TriangleAlertIcon,
 } from 'lucide-react'
 import { RefreshCWIcon, useIconHover, type RefreshCWIconHandle } from '$lib/components/icons'
+import { Alert, AlertDescription } from '$lib/components/ui/alert'
 import { Button } from '$lib/components/ui/button'
+import { Input } from '$lib/components/ui/input'
+import { Spinner } from '$lib/components/ui/spinner'
 import { Switch } from '$lib/components/ui/switch'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '$lib/components/ui/tabs'
+import { ExtensionCard } from '$lib/features/extensions/ExtensionCard'
 import { t, useLanguage } from '$lib/i18n/i18n'
 import * as ipc from '$lib/ipc/client'
+import type { ExtensionInstallResult } from '$lib/ipc/bindings/ExtensionInstallResult'
+import type { ExtensionSearchResultView } from '$lib/ipc/bindings/ExtensionSearchResultView'
 import type { ComputerUsePermission } from '$lib/ipc/bindings/ComputerUsePermission'
 import type { ComputerUseStatus } from '$lib/ipc/bindings/ComputerUseStatus'
 import { app, useApp } from '$lib/state/app'
@@ -22,7 +30,14 @@ import { FocusGate } from '$lib/state/focus-gate'
 import { cn } from '$lib/utils'
 import McpServers from './McpServers'
 import SettingsGroup from './SettingsGroup'
+import SkillsSettings from './SkillsSettings'
 import { computerUseLabel, permissionLabel } from './extensions'
+
+const DIRECT_REF_PREFIX = /^(bricks|registry|github|url):/i
+
+function isDirectReference(value: string): boolean {
+  return DIRECT_REF_PREFIX.test(value)
+}
 
 const PERMISSIONS: {
   id: ComputerUsePermission
@@ -45,6 +60,14 @@ export function ExtensionsSettings() {
   const [restarting, setRestarting] = useState(false)
   const [checking, setChecking] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
+
+  const [discoverQuery, setDiscoverQuery] = useState('')
+  const [appliedQuery, setAppliedQuery] = useState('')
+  const [directRef, setDirectRef] = useState<string | null>(null)
+  const [searchResult, setSearchResult] = useState<ExtensionSearchResultView | null>(null)
+  const [searching, setSearching] = useState(false)
+  const [searchError, setSearchError] = useState<string | null>(null)
+  const searchSeqRef = useRef(0)
 
   const inFlightRef = useRef<Promise<void> | null>(null)
   const focusGateRef = useRef(new FocusGate(1_500))
@@ -165,11 +188,59 @@ export function ExtensionsSettings() {
     return () => clearTimeout(timer)
   }, [status?.state, refresh])
 
+  const runSearch = useCallback(async (rawQuery: string) => {
+    const trimmed = rawQuery.trim()
+    setAppliedQuery(trimmed)
+    if (isDirectReference(trimmed)) {
+      searchSeqRef.current += 1
+      setDirectRef(trimmed)
+      setSearchError(null)
+      setSearchResult(null)
+      setSearching(false)
+      return
+    }
+    setDirectRef(null)
+    const seq = ++searchSeqRef.current
+    setSearching(true)
+    setSearchError(null)
+    try {
+      const next = await ipc.extensionsSearch(trimmed, null)
+      if (seq !== searchSeqRef.current) return
+      setSearchResult(next)
+    } catch (e) {
+      if (seq !== searchSeqRef.current) return
+      setSearchResult(null)
+      setSearchError(ipc.errorMessage(e))
+    } finally {
+      if (seq === searchSeqRef.current) setSearching(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void runSearch('')
+  }, [runSearch])
+
+  function handleSearchSubmit(event: FormEvent) {
+    event.preventDefault()
+    void runSearch(discoverQuery)
+  }
+
+  function handleSearchInputChange(next: string) {
+    setDiscoverQuery(next)
+    if (next.trim() === '' && (appliedQuery !== '' || directRef !== null)) {
+      void runSearch('')
+    }
+  }
+
+  function handleExtensionInstalled(result: ExtensionInstallResult) {
+    if (result.status === 'installed' && !directRef) {
+      void runSearch(appliedQuery)
+    }
+  }
+
   return (
     <div className="flex flex-col gap-6">
-      <McpServers />
-
-      <SettingsGroup title={t('common.mcpServers')}>
+      <SettingsGroup title={t('settings.extComputerUse')}>
         <div className="flex items-center gap-3 px-4 py-3">
           <div className="flex size-8 shrink-0 items-center justify-center rounded-xl border border-border-subtle/70 bg-muted/40 text-muted-foreground">
             <MousePointerClickIcon className="size-4" aria-hidden="true" />
@@ -343,6 +414,116 @@ export function ExtensionsSettings() {
           {actionError}
         </p>
       )}
+
+      <Tabs defaultValue="discover" className="gap-4">
+        <TabsList>
+          <TabsTrigger value="discover">{t('settings.extensionsDiscover')}</TabsTrigger>
+          <TabsTrigger value="mcp">{t('common.mcpServers')}</TabsTrigger>
+          <TabsTrigger value="skills">{t('common.skills')}</TabsTrigger>
+        </TabsList>
+
+        <TabsContent value="discover" className="flex flex-col gap-4">
+          <div className="flex flex-col gap-2">
+            <p className="text-caption text-pretty text-muted-foreground">
+              {t('settings.extDiscoverHint')}
+            </p>
+            <form onSubmit={handleSearchSubmit} className="flex items-center gap-2">
+              <div className="relative flex-1">
+                <SearchIcon
+                  className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-muted-foreground"
+                  aria-hidden="true"
+                />
+                <Input
+                  type="search"
+                  value={discoverQuery}
+                  onChange={(e) => handleSearchInputChange(e.currentTarget.value)}
+                  placeholder={t('settings.extensionsSearchPlaceholder')}
+                  aria-label={t('settings.extensionsSearchPlaceholder')}
+                  autoComplete="off"
+                  spellCheck={false}
+                  className="h-9 bg-surface pl-9 text-ui"
+                />
+              </div>
+              <Button type="submit" variant="outline" size="compact" disabled={searching}>
+                {searching ? (
+                  <Spinner aria-hidden="true" data-icon="inline-start" />
+                ) : (
+                  <SearchIcon aria-hidden="true" data-icon="inline-start" />
+                )}
+                {t('common.search')}
+              </Button>
+            </form>
+            <p className="text-caption text-pretty text-muted-foreground">
+              {t('settings.extensionsRegistryNotice')}
+            </p>
+          </div>
+
+          {directRef ? (
+            <ExtensionCard
+              key={directRef}
+              reference={directRef}
+              onInstalled={handleExtensionInstalled}
+            />
+          ) : (
+            <>
+              {searchResult &&
+                searchResult.warnings.map((warning, index) => (
+                  <Alert key={`${index}:${warning}`} className="rounded-2xl">
+                    <TriangleAlertIcon aria-hidden="true" />
+                    <AlertDescription className="text-pretty">{warning}</AlertDescription>
+                  </Alert>
+                ))}
+
+              {searchError ? (
+                <Alert variant="destructive" className="rounded-2xl">
+                  <TriangleAlertIcon aria-hidden="true" />
+                  <AlertDescription className="flex flex-col items-start gap-3">
+                    <p className="text-pretty">
+                      {t('settings.extensionsSearchError')}: {searchError}
+                    </p>
+                    <Button
+                      variant="outline"
+                      size="compact"
+                      disabled={searching}
+                      onClick={() => void runSearch(appliedQuery)}
+                    >
+                      {t('common.retry')}
+                    </Button>
+                  </AlertDescription>
+                </Alert>
+              ) : searching && !searchResult ? (
+                <div className="flex items-center gap-2 px-1 py-4 text-ui text-muted-foreground">
+                  <Spinner className="size-4" aria-hidden="true" />
+                  <span>{t('common.loading')}</span>
+                </div>
+              ) : searchResult && searchResult.hits.length === 0 ? (
+                <p className="rounded-2xl border border-border bg-card/75 px-4 py-6 text-center text-ui text-muted-foreground">
+                  {t('settings.extensionsNoResults')}
+                </p>
+              ) : searchResult ? (
+                <div className="flex flex-col gap-3">
+                  {searchResult.hits.map((hit) => (
+                    <ExtensionCard
+                      key={hit.reference}
+                      reference={hit.reference}
+                      initialHit={hit}
+                      onInstalled={handleExtensionInstalled}
+                    />
+                  ))}
+                </div>
+              ) : null}
+            </>
+          )}
+        </TabsContent>
+
+        <TabsContent value="mcp" className="flex flex-col gap-6">
+          <McpServers />
+        </TabsContent>
+
+        <TabsContent value="skills" className="flex flex-col gap-6">
+          <SkillsSettings />
+        </TabsContent>
+      </Tabs>
     </div>
   )
 }

@@ -156,6 +156,13 @@ pub struct EngineConfig {
     /// Space of that memory, recorded with the session.
     pub memory_space: Option<String>,
     pub mcp_servers: Vec<bricks_mcp::McpServerConfig>,
+    /// Server names whose `readOnlyHint` annotation is trusted (`None`: trust all).
+    pub trusted_mcp_servers: Option<std::collections::HashSet<String>>,
+    /// Optional OAuth token store passed to `McpManager::connect_with_options`.
+    pub mcp_auth_store: Option<Arc<bricks_mcp::auth::McpAuthStore>>,
+    /// Optional serialized byte threshold above which MCP tool schemas are
+    /// deferred behind `McpTools`.
+    pub mcp_defer_threshold_bytes: Option<usize>,
     pub queue_capacity: usize,
     pub attach_limits: AttachLimits,
     /// Where sub-agent profiles are read (default: the session's
@@ -337,6 +344,9 @@ impl EngineConfig {
             long_term_memory: None,
             memory_space: None,
             mcp_servers: Vec::new(),
+            trusted_mcp_servers: None,
+            mcp_auth_store: None,
+            mcp_defer_threshold_bytes: None,
             queue_capacity: 256,
             attach_limits: AttachLimits::default(),
             agent_profile_sources: None,
@@ -708,6 +718,15 @@ fn build_agent(
     }
     for s in &project.mcp_servers {
         b = b.mcp_server(s.clone());
+    }
+    if let Some(trusted) = &cfg.trusted_mcp_servers {
+        b = b.trusted_mcp_servers(trusted.clone());
+    }
+    if let Some(auth) = &cfg.mcp_auth_store {
+        b = b.mcp_auth_store(Arc::clone(auth));
+    }
+    if let Some(threshold) = cfg.mcp_defer_threshold_bytes {
+        b = b.mcp_defer_threshold_bytes(threshold);
     }
     if let Some(lender) = &cfg.tool_lender {
         b = b.tool_lender(Arc::clone(lender));

@@ -670,6 +670,25 @@ Activates an [Agent Skill](https://agentskills.io/specification) (reads its full
 
 See `docs/skills.md` in the repository for sources, the store, activation, withdrawal and limits.
 
+### Extensions
+
+Search and propose MCP servers and GitHub Agent Skills through `bricks-extensions` (not part of `bricks::tools::all()`, and not exposed to sub-agents).
+
+* References: `bricks:<id>`, `registry:<namespace>/<name>`, `github:<owner>/<repo>/<path>`, and `url:<https://...>`.
+* Checked MCP servers compiled into `bricks-extensions`: Linear, Notion, and Sentry (OAuth); GitHub (personal access token); Context7 (optional API key); and Microsoft Learn (no auth).
+* Registry searches query `https://registry.modelcontextprotocol.io`. Search words are sent to the registry, and results are marked "not checked by Bricks".
+* Local MCP servers support pinned npm packages only (`npx -y <pkg>@<ver>`). Python, Docker, and MCPB packages are not supported yet.
+* Installing always requires a user click on the proposal card in every permission mode (including Run) and verifies the definition SHA-256 digest before saving. This protects the normal tool path, not a sandbox.
+
+### McpTools
+
+Deferred discovery and dispatch facade for MCP tools when total serialized MCP tool definitions exceed `DEFAULT_MCP_DEFER_THRESHOLD_BYTES` (`24,000` bytes). Decided once when the conversation opens so prompt caching stays stable.
+
+* `action: "describe"`, `name: "<tool>"`: returns the tool's full description and JSON input schema.
+* `action: "call"`, `name: "<tool>"`, `arguments: {...}`: invokes the tool. The runner rewrites the call back to `mcp__<server>__<tool>` before permissions, hooks, and display so per-tool rules like `mcp__linear__create_issue` still apply.
+
+`readOnlyHint: true` is trusted only for checked-list servers or user servers added by hand in Settings. Registry and project servers are always asked in Ask mode. See `docs/mcp.md` in the repository.
+
 ### Session
 
 Manage other Bricks conversations in Bricks Desktop (not part of `bricks::tools::all()`). Projects are matched by unique project name (trimmed, case-insensitive) via the `project` parameter, not by folder path.

@@ -14,6 +14,7 @@ import {
 } from '$lib/state/conversation'
 import { formatToolName, isRecord, prettyJson } from '../format'
 import { isShellTool } from '../operations'
+import ExtensionCard from '$lib/features/extensions/ExtensionCard'
 import EditRow from './EditRow'
 import ToolImage from './ToolImage'
 import { TOOL_LINE_LABEL, commandTitle, toolLineState } from './toolLine'
@@ -143,6 +144,21 @@ export function ToolRow({ item, conversation, compact = false }: ToolRowProps) {
 
   // Folded until the person opens it.
   const [open, setOpen] = useState(false)
+
+  if (
+    currentItem.name === 'Extensions' &&
+    isRecord(currentItem.input) &&
+    currentItem.input.action === 'propose' &&
+    typeof currentItem.input.reference === 'string'
+  ) {
+    return (
+      <ExtensionCard
+        reference={currentItem.input.reference}
+        reason={typeof currentItem.input.reason === 'string' ? currentItem.input.reason : null}
+        inConversation
+      />
+    )
+  }
 
   const closed = questions.length > 0 && questions.every((q) => q.outcome)
   const answered = questions.filter(

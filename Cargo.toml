@@ -18,6 +18,7 @@ members = [
     "crates/bricks-testkit",
     "crates/bricks-config",
     "crates/bricks-python",
+    "crates/bricks-extensions",
     "apps/bricks-desktop/src-tauri",
 ]
 
@@ -110,6 +111,7 @@ bricks-web = { path = "crates/bricks-web", version = "2026.12.21" }
 bricks-testkit = { path = "crates/bricks-testkit" }
 bricks-config = { path = "crates/bricks-config", version = "2026.12.21" }
 bricks-python = { path = "crates/bricks-python", version = "2026.12.21" }
+bricks-extensions = { path = "crates/bricks-extensions", version = "2026.12.21" }
 clap = { version = "4.5", features = ["derive"] }
 nucleo-matcher = "0.3"
 

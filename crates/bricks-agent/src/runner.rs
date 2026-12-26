@@ -1549,17 +1549,19 @@ async fn run_loop(
                 if early_ids.contains(tool_id) {
                     continue;
                 }
+                let (ev_name, ev_input) =
+                    dispatch::display_mcp_call(agent, tool_name, tool_input);
                 let _ = event_tx
                     .send(AgentEvent::ToolStart {
-                        name: tool_name.clone(),
+                        name: ev_name.clone(),
                         id: tool_id.clone(),
-                        input: tool_input.clone(),
+                        input: ev_input.clone(),
                     })
                     .await;
                 agent.emit(AgentEvent::ToolStart {
-                    name: tool_name.clone(),
+                    name: ev_name,
                     id: tool_id.clone(),
-                    input: tool_input.clone(),
+                    input: ev_input,
                 });
             }
 

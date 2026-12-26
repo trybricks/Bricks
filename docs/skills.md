@@ -57,15 +57,33 @@ Bricks reads two places:
 
 ## Managing skills
 
-Your skills live in `<bricks_home>/skills/<name>/`. A hidden file, `.bricks-install.json`, records the installation. Other clients can still read the folder.
+Your skills live in `<bricks_home>/skills/<name>/`. A hidden file, `.bricks-install.json`, records the installation (including `reference` and `version` commit SHA when installed through Bricks Extensions). Other clients can still read the folder.
 
-### Desktop: Settings, Skills
+### Desktop: Settings, Extensions
+
+Settings merges `Skills` and `Extensions` into one **Extensions** section with Computer Use at the top and three tabs: **Discover**, **MCP servers**, and **Skills**.
+
+In the **Skills** tab:
 
 * **Add**: a form with a name, a description and the instructions. Errors show under the field, and your text is kept.
 * **Import**: choose a folder. Bricks copies all of it into a staging area, checks it, and then publishes it. Your folder is not changed. Symbolic links are refused. No script is run. `.git` and `.DS_Store` are not copied.
 * **Remove**: only for skills installed in the store. `create-skills` cannot be removed. You confirm in the list.
 
-Changes apply without a restart.
+Changes apply without a restart. Skills installed from a proposal card become available immediately.
+
+### Installing from GitHub (`bricks-extensions`)
+
+Bricks can propose and install skill folders referenced as `github:<owner>/<repo>/<path>` through `bricks-extensions` and the `Extensions` tool:
+
+* The branch is resolved to an exact commit SHA before download.
+* The tarball is downloaded with strict limits: 20 MiB compressed, 50 MiB extracted, and 500 files.
+* Only the target subfolder is extracted. Symlinks, hardlinks, and path traversal entries are refused.
+* Scripts are never run during install. The proposal card shows license, file count, and a warning when scripts are present.
+* Installing always requires a user click on the proposal card in every permission mode (including Run), and verifies the definition SHA-256 digest before saving.
+* Sub-agents cannot search or propose extensions.
+* `.bricks-install.json` records `reference` and `version` (the exact commit SHA).
+
+Limit: the card click protects the normal tool path, not a sandbox. In Run mode, a shell command can still edit `~/.bricks`.
 
 ### The `Skill` tool
 

@@ -145,6 +145,31 @@ async fn run_post_tool_use_hooks(
     injected
 }
 
+/// Unwraps `McpTools { action: "call", name, arguments }` into the real
+/// `mcp__<server>__<tool>` name and arguments for display events (`ToolStart`
+/// and `ToolEnd`) when `name` refers to a known connected MCP tool.
+pub(super) fn display_mcp_call(
+    agent: &crate::Agent,
+    name: &str,
+    input: &serde_json::Value,
+) -> (String, serde_json::Value) {
+    if name == bricks_tools::mcp_deferred::MCP_TOOLS_NAME
+        && input.get("action").and_then(serde_json::Value::as_str) == Some("call")
+        && let Some(target) = input.get("name").and_then(serde_json::Value::as_str)
+        && agent.is_mcp_tool_name(target)
+    {
+        return (
+            target.to_string(),
+            input
+                .get("arguments")
+                .filter(|v| !v.is_null())
+                .cloned()
+                .unwrap_or_else(|| serde_json::json!({})),
+        );
+    }
+    (name.to_string(), input.clone())
+}
+
 /// Decides a call and runs it.
 ///
 /// The decision is taken on the change the call would make, computed without
@@ -160,6 +185,47 @@ pub(super) async fn decide_and_run(
     tool_name: &str,
     input: serde_json::Value,
 ) -> CallRun {
+    // Intercept deferred MCP calls before validation, permissions, hooks, or
+    // execution so rules, readOnlyHint trust, and hooks apply to the real tool.
+    let (rewritten_tool, tool_name, input) = if tool_name
+        == bricks_tools::mcp_deferred::MCP_TOOLS_NAME
+        && input.get("action").and_then(serde_json::Value::as_str) == Some("call")
+    {
+        let Some(target_name) = input
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .filter(|n| !n.trim().is_empty())
+            .map(str::to_string)
+        else {
+            return CallRun::not_run(
+                ToolResult::error(
+                    "McpTools action 'call' requires a non-empty 'name' field specifying the target MCP tool.",
+                ),
+                input,
+            );
+        };
+        let Some(target_tool) = site
+            .repair_agent
+            .and_then(|a| a.mcp_tool_by_name(&target_name))
+        else {
+            return CallRun::not_run(
+                ToolResult::error(format!(
+                    "Unknown MCP tool '{target_name}'. Call McpTools with action='describe' or check the listed tool names."
+                )),
+                input,
+            );
+        };
+        let target_args = match input.get("arguments") {
+            None | Some(serde_json::Value::Null) => serde_json::json!({}),
+            Some(v) => v.clone(),
+        };
+        (Some(target_tool), target_name, target_args)
+    } else {
+        (None, tool_name.to_string(), input)
+    };
+    let tool: &dyn bricks_tools::Tool = rewritten_tool.as_deref().unwrap_or(tool);
+    let tool_name = tool_name.as_str();
+
     let schema = tool.input_schema();
     let mut input =
         bricks_tools::tool_feedback::repair_tool_input(&schema, &input).unwrap_or(input);
@@ -1098,5 +1164,220 @@ mod tests {
         assert_eq!(run.result.content, "ok");
         assert_eq!(repair_calls.load(Ordering::SeqCst), 1);
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn mcp_tools_call_rewrites_to_real_tool_before_permissions() {
+        struct RecordingMcpTool {
+            name: &'static str,
+            seen_args: Arc<parking_lot::Mutex<Vec<serde_json::Value>>>,
+        }
+        #[async_trait]
+        impl Tool for RecordingMcpTool {
+            fn name(&self) -> &str {
+                self.name
+            }
+            fn description(&self) -> &str {
+                "Create a Linear issue"
+            }
+            fn category(&self) -> bricks_tools::ToolCategory {
+                bricks_tools::ToolCategory::Mcp
+            }
+            fn input_schema(&self) -> serde_json::Value {
+                serde_json::json!({
+                    "type": "object",
+                    "properties": { "title": { "type": "string" } }
+                })
+            }
+            async fn execute(&self, input: serde_json::Value, _ctx: &ToolContext) -> ToolResult {
+                self.seen_args.lock().push(input);
+                ToolResult::success("created")
+            }
+        }
+
+        struct RecordingPolicy {
+            seen: Arc<parking_lot::Mutex<Vec<(String, bool)>>>,
+            deny_tool: Option<&'static str>,
+        }
+        #[async_trait]
+        impl PermissionPolicy for RecordingPolicy {
+            fn settle(&self, facts: &CallFacts<'_>) -> Option<PermissionDecision> {
+                self.seen
+                    .lock()
+                    .push((facts.tool_name.to_string(), facts.is_read_only));
+                if self.deny_tool == Some(facts.tool_name) {
+                    Some(PermissionDecision::Deny("denied by rule".into()))
+                } else {
+                    Some(PermissionDecision::Allow)
+                }
+            }
+            async fn check(&self, req: &PermissionRequest) -> PermissionDecision {
+                self.seen
+                    .lock()
+                    .push((req.tool_name.clone(), req.is_read_only));
+                if self.deny_tool == Some(req.tool_name.as_str()) {
+                    PermissionDecision::Deny("denied by rule".into())
+                } else {
+                    PermissionDecision::Allow
+                }
+            }
+        }
+
+        struct StubProvider;
+        #[async_trait]
+        impl bricks_provider::Provider for StubProvider {
+            fn name(&self) -> &str {
+                "stub"
+            }
+            fn context_window(&self, _model: &str) -> u64 {
+                10_000
+            }
+            async fn complete(
+                &self,
+                _request: bricks_provider::CompletionRequest,
+            ) -> bricks_types::Result<bricks_provider::CompletionStream> {
+                let (_tx, rx) = tokio::sync::mpsc::channel(1);
+                Ok(bricks_provider::CompletionStream::new(rx))
+            }
+        }
+
+        let seen_args = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let target: Arc<dyn Tool> = Arc::new(RecordingMcpTool {
+            name: "mcp__linear__create_issue",
+            seen_args: Arc::clone(&seen_args),
+        });
+        let agent = crate::Agent::builder()
+            .provider(StubProvider)
+            .mcp_defer_threshold_bytes(0)
+            .build()
+            .unwrap();
+        let _ = agent.mcp.set(crate::init_mcp_state(
+            None,
+            vec![target],
+            Vec::new(),
+            0,
+            true,
+            0,
+        ));
+        let facade = agent.mcp_deferred_tool().expect("deferred facade created");
+        let dir = tempfile::tempdir().unwrap();
+        let tool_ctx = ctx(&runtime(&[]), dir.path(), None);
+
+        // 1. Deny rule targeting real tool name blocks McpTools action="call".
+        let deny_seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let deny_policy = RecordingPolicy {
+            seen: Arc::clone(&deny_seen),
+            deny_tool: Some("mcp__linear__create_issue"),
+        };
+        let site = CallSite {
+            tool_id: "c1",
+            tool_ctx: &tool_ctx,
+            permissions: &deny_policy,
+            hooks: &[],
+            turn: 1,
+            cumulative_cost: 0.0,
+            message_count: 0,
+            repair_tool_call: None,
+            repair_agent: Some(&agent),
+        };
+        let denied = decide_and_run(
+            &site,
+            &*facade,
+            bricks_tools::mcp_deferred::MCP_TOOLS_NAME,
+            serde_json::json!({
+                "action": "call",
+                "name": "mcp__linear__create_issue",
+                "arguments": { "title": "Bug" }
+            }),
+        )
+        .await;
+        assert!(denied.result.is_error);
+        assert!(denied.result.content.contains("Permission denied"));
+        assert_eq!(
+            *deny_seen.lock(),
+            vec![("mcp__linear__create_issue".to_string(), false)]
+        );
+        assert!(seen_args.lock().is_empty());
+
+        // 2. When allowed, target tool executes with unwrapped arguments.
+        let allow_seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let allow_policy = RecordingPolicy {
+            seen: Arc::clone(&allow_seen),
+            deny_tool: None,
+        };
+        let allow_site = CallSite {
+            permissions: &allow_policy,
+            ..site
+        };
+        let ok = decide_and_run(
+            &allow_site,
+            &*facade,
+            bricks_tools::mcp_deferred::MCP_TOOLS_NAME,
+            serde_json::json!({
+                "action": "call",
+                "name": "mcp__linear__create_issue",
+                "arguments": { "title": "Bug" }
+            }),
+        )
+        .await;
+        assert!(!ok.result.is_error, "{}", ok.result.content);
+        assert_eq!(ok.result.content, "created");
+        assert_eq!(
+            *allow_seen.lock(),
+            vec![("mcp__linear__create_issue".to_string(), false)]
+        );
+        assert_eq!(*seen_args.lock(), vec![serde_json::json!({ "title": "Bug" })]);
+
+        // 3. Unknown target returns error without calling permissions.
+        let miss_seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let miss_policy = RecordingPolicy {
+            seen: Arc::clone(&miss_seen),
+            deny_tool: None,
+        };
+        let miss_site = CallSite {
+            permissions: &miss_policy,
+            ..site
+        };
+        let miss = decide_and_run(
+            &miss_site,
+            &*facade,
+            bricks_tools::mcp_deferred::MCP_TOOLS_NAME,
+            serde_json::json!({
+                "action": "call",
+                "name": "mcp__linear__does_not_exist",
+                "arguments": {}
+            }),
+        )
+        .await;
+        assert!(miss.result.is_error);
+        assert!(miss.result.content.contains("Unknown MCP tool"));
+        assert!(miss_seen.lock().is_empty());
+
+        // 4. action="describe" runs McpTools directly as read-only.
+        let desc_seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let desc_policy = RecordingPolicy {
+            seen: Arc::clone(&desc_seen),
+            deny_tool: Some("mcp__linear__create_issue"),
+        };
+        let desc_site = CallSite {
+            permissions: &desc_policy,
+            ..site
+        };
+        let desc = decide_and_run(
+            &desc_site,
+            &*facade,
+            bricks_tools::mcp_deferred::MCP_TOOLS_NAME,
+            serde_json::json!({
+                "action": "describe",
+                "name": "mcp__linear__create_issue"
+            }),
+        )
+        .await;
+        assert!(!desc.result.is_error, "{}", desc.result.content);
+        assert!(desc.result.content.contains("Create a Linear issue"));
+        assert_eq!(
+            *desc_seen.lock(),
+            vec![(bricks_tools::mcp_deferred::MCP_TOOLS_NAME.to_string(), true)]
+        );
     }
 }

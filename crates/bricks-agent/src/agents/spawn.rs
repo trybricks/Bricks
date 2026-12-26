@@ -694,6 +694,7 @@ fn parent_ctx(ctx: &ToolContext) -> ParentCtx {
         working_dir: ctx.working_dir.clone(),
         permissions: Arc::clone(&ctx.permissions),
         mcp_manager: ctx.mcp_manager.clone(),
+        mcp_policy: ctx.extensions.get::<crate::InheritedMcpPolicy>().map(|p| (*p).clone()),
         web: ctx
             .extensions
             .get::<bricks_tools::web_runtime::WebRuntime>()
@@ -740,6 +741,7 @@ struct ParentCtx {
     working_dir: PathBuf,
     permissions: Arc<dyn PermissionPolicy>,
     mcp_manager: Option<Arc<bricks_mcp::McpManager>>,
+    mcp_policy: Option<crate::InheritedMcpPolicy>,
     web: Option<bricks_tools::web_runtime::WebRuntime>,
     sink: Option<SubAgentSink>,
     jobs: Option<bricks_tools::jobs::JobsHandle>,
@@ -781,7 +783,7 @@ impl crate::ToolLender for ProfileFilteredLender {
         let mut seen = std::collections::HashSet::new();
         let mut out = Vec::new();
         for t in self.inner.tools() {
-            if t.name() == "browser_use" {
+            if t.name() == "browser_use" || t.name() == "Extensions" {
                 continue;
             }
             if t.name() == "Browser" && !explicit_allow {
@@ -935,6 +937,7 @@ impl AgentSpawner {
             working_dir,
             permissions,
             mcp_manager,
+            mcp_policy: None,
             web,
             sink,
             jobs,
@@ -1936,6 +1939,12 @@ impl AgentSpawner {
                 inner: Arc::clone(lender),
                 policy: profile.tools.clone(),
             }));
+        }
+        if let Some(mcp_policy) = &pc.mcp_policy {
+            if let Some(trusted) = &mcp_policy.trusted {
+                b = b.trusted_mcp_servers(trusted.clone());
+            }
+            b = b.mcp_defer_threshold_bytes(mcp_policy.defer_threshold_bytes);
         }
         let agent = Arc::new(
             b.build()
@@ -3054,6 +3063,7 @@ mod tests {
                     working_dir: dir.path().to_path_buf(),
                     permissions: Arc::new(bricks_tools::permissions::AllowAll),
                     mcp_manager: None,
+                    mcp_policy: None,
                     web: None,
                     sink: None,
                     jobs: None,

@@ -4,4 +4,8 @@ export type McpTestResult = { ok: boolean, tools: Array<string>,
 /**
  * The tools that have an interface (MCP Apps).
  */
-apps: Array<string>, error: string | null, };
+apps: Array<string>, error: string | null, 
+/**
+ * True when the server responded that OAuth sign-in is required.
+ */
+auth_required: boolean, };

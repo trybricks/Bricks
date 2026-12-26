@@ -51,13 +51,14 @@ Providers are configuration, not types: the facade exports
 | `bricks-types` | Messages, content blocks, errors (`BricksError`), stream events, and the shared HTTP client (`bricks_types::http`). It depends on no other workspace crate. |
 | `bricks-docs` | Pure-Rust document reading (`PDF`, `DOCX`, `ODT`, `XLSX`, `XLS`, `XLSB`, `ODS`, `PPTX`) and building/editing (`XLSX`, `DOCX`, `PPTX` with OOXML `notesMaster` support for speaker notes, and `PDF` creation) with zero external runtimes. |
 | `bricks-provider` | The `Provider` trait, the provider registry read from `providers.json` (or `.toml`), and the three protocol adapters: `chat_completions`, `responses` and `anthropic_messages` (with prompt `cache_control` breakpoints and `skip_cache_write`). Retries, prices and reasoning profiles. |
-| `bricks-tools` | The `Tool` trait and the built-in tools, grouped in sets: `all()`, `coding()`, `filesystem()`, `shell()`, `web()` and `planning()`. Also includes adaptive image compression (`image_prep`), `PermissionPolicy`, change previews, shell sessions, and background jobs. |
+| `bricks-tools` | The `Tool` trait and the built-in tools, grouped in sets: `all()`, `coding()`, `filesystem()`, `shell()`, `web()` and `planning()`. Also includes adaptive image compression (`image_prep`), `PermissionPolicy`, change previews, shell sessions, background jobs, and deferred `McpTools` discovery. |
 | `bricks-tools-derive` | The `#[derive(Tool)]` procedural macro. |
 | `bricks-memory` | The `Memory` and `LongTermMemory` traits and their backends: `JsonlMemory` for session transcripts, `InMemory` for tests, `session_storage` helpers, and `MarkdownMemoryStore` / `ScopedMarkdownMemory` for long-term memory (`MEMORY.md` in the `project` and `global` scopes). |
 | `bricks-compression` | Reduction of tool outputs (`CompressionLevel::Minimal` by default): command-aware rules and tree-sitter skeletons of long files. |
 | `bricks-lsp` | The language server client. |
 | `bricks-web` | Web search with provider fallback, bounded fetching with SSRF filtering, Markdown extraction and passage selection. |
-| `bricks-mcp` | The MCP client over stdio and Streamable HTTP. |
+| `bricks-mcp` | The MCP client over stdio and Streamable HTTP (`rmcp 3.17.0`), with OAuth 2.1 sign-in (`auth.json`, `auth.lock`, RFC 7009 revocation). |
+| `bricks-extensions` | Unified discovery, verification, and installation for MCP servers and GitHub Agent Skills (`checked.json`, official MCP registry search, tarball safety checks, SHA-256 digest checks). |
 | `bricks-skills` | Agent Skills (`SKILL.md`): format and validation, the skill store (`<bricks_home>/skills`), the built-in `create-skills`, trust of configured project sources, activation. Re-exported as `bricks::skills`. |
 | `bricks-hooks` | The `Hook` trait, hook events and actions, and `ShellHook`. |
 | `bricks-vms` | Sandboxes and VM isolation. |

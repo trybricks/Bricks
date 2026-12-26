@@ -71,6 +71,60 @@ const QUESTION: QuestionRequest = {
 };
 
 describe('timelineBlocks: the steps of a run gather under its message', () => {
+	it('keeps Extensions propose cards standalone outside the folded work block', () => {
+		const { conv, feed } = startedRun();
+		conv.apply(
+			feed.next({
+				type: 'tool_started',
+				tool_call_id: 'tc-ext-search',
+				name: 'Extensions',
+				input: { action: 'search', kind: 'mcp', query: 'shadcn' },
+			}),
+		);
+		conv.apply(
+			feed.next({
+				type: 'tool_finished',
+				tool_call_id: 'tc-ext-search',
+				name: 'Extensions',
+				is_error: false,
+				duration_ms: 40,
+				output: '{"hits":[]}',
+			}),
+		);
+		conv.apply(
+			feed.next({
+				type: 'tool_started',
+				tool_call_id: 'tc-ext-propose',
+				name: 'Extensions',
+				input: {
+					action: 'propose',
+					reference: 'registry:com.shadcndesign.manager/ds-manager',
+					reason: 'Design system manager for shadcn/ui',
+				},
+			}),
+		);
+		conv.apply(
+			feed.next({
+				type: 'tool_finished',
+				tool_call_id: 'tc-ext-propose',
+				name: 'Extensions',
+				is_error: false,
+				duration_ms: 2,
+				output: 'Proposed',
+			}),
+		);
+		conv.apply(feed.next({ type: 'text_delta', text: 'Click Install on the card.' }));
+		conv.apply(feed.next({ type: 'run_finished', outcome: 'succeeded', text: 'Click Install on the card.', turns: 2 }));
+
+		const blocks = blocksOf(conv);
+		expect(shape(blocks)).toEqual(['user', 'work:1', 'tool', 'answer', 'run_end']);
+		const proposal = blocks[2];
+		expect(proposal.kind).toBe('item');
+		if (proposal.kind === 'item' && proposal.item.kind === 'tool') {
+			expect(proposal.item.name).toBe('Extensions');
+		}
+	});
+
 	it('a run that has just started is a bar with no step, after its message', () => {
 		const { conv } = startedRun();
 		const blocks = blocksOf(conv);

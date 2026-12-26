@@ -1,11 +1,13 @@
 ---
 title: MCP (bricks-mcp)
-description: Model Context Protocol client, built on the official rmcp SDK, with stdio and Streamable HTTP transports.
+description: Model Context Protocol client built on rmcp 3.17.0, with stdio, Streamable HTTP, OAuth 2.1, and deferred tool discovery.
 ---
 
 # bricks-mcp
 
-MCP (Model Context Protocol) client for connecting to external tool servers. It is built on the official `rmcp` SDK and supports the stdio and Streamable HTTP transports.
+MCP (Model Context Protocol) client for connecting to external tool servers. It is built on the official `rmcp` 3.17.0 SDK and supports stdio, Streamable HTTP, and OAuth 2.1 sign-in.
+
+User MCP servers live under `mcp.servers` in `~/.bricks/config.json` (and project servers under `mcp.servers` in `<project>/.bricks/config.json`). Server entries may carry `origin` metadata (`reference`, `version`, `publisher`, `checked`) when installed through `bricks-extensions`.
 
 ## McpServerConfig
 
@@ -33,7 +35,7 @@ let mcp = McpManager::connect(&[
     McpServerConfig::stdio("docs", "npx", &["-y", "@my/docs-mcp"]),
 ]).await;   // never fails as a whole: each server is connected or reported
 
-// Status of every configured server, including the ones that failed
+// Status of every configured server, including the ones that failed or need sign-in
 for (name, status) in mcp.statuses().await {
     println!("{name}: {status:?}");
 }
@@ -42,9 +44,26 @@ for (name, status) in mcp.statuses().await {
 let tools = mcp.tool_definitions().await;
 ```
 
-`connect` connects to every server concurrently, each within its own connect timeout. A server that fails is reported by `statuses()`; the others remain usable.
+`connect` connects to every server concurrently, each within its own connect timeout. A server that fails or returns HTTP `401` (`McpServerStatus::AuthRequired`) is reported by `statuses()`; the others remain usable.
 
 `call(server, tool, arguments, progress)` runs a tool and returns an `McpCallResult` (content blocks, structured content, and `is_error`). Errors are `McpError`.
+
+## OAuth 2.1 (`bricks-mcp::auth`)
+
+Remote Streamable HTTP servers that return HTTP `401` enter `McpServerStatus::AuthRequired` ("sign-in needed"):
+
+- OAuth 2.1 with metadata discovery, dynamic client registration, PKCE, and token refresh via `rmcp` 3.17.0.
+- Loopback callback listener on `127.0.0.1` (`/callback`), opening the system browser (not the embedded browser) and closing on answer, cancel, or 5 minutes.
+- Tokens stored in `~/.bricks/auth.json` (mode `0600` on Unix, atomic writes, corrupt files never overwritten), keyed by normalized service URL rather than server name.
+- Cross-process refresh serialization uses `~/.bricks/auth.lock`; in-process, one shared manager per URL ensures concurrent conversations refresh once.
+- Bricks avoids the system keychain because ad hoc macOS signing causes re-prompts after each update.
+- Sign-out revokes tokens when the server supports RFC 7009 and deletes the entry. Tokens never enter conversations, logs, traces, or errors.
+
+## Trust and deferred tools
+
+- `readOnlyHint: true` is trusted only for checked-list servers or user servers added by hand in Settings. Registry and project servers are always asked in Ask mode.
+- When total serialized MCP tool definitions exceed `DEFAULT_MCP_DEFER_THRESHOLD_BYTES` (`24,000` bytes), the agent exposes only sorted MCP tool names and `McpTools` (`describe` and `call`). `McpTools` `call` is rewritten back to `mcp__<server>__<tool>` before permissions, hooks, and display so rules like `mcp__linear__create_issue` still apply. Deferral is decided once when the conversation opens to preserve prompt caching.
+- `bricks-extensions` unifies discovery, verification, and installation of MCP servers and GitHub skills (`bricks:<id>`, `registry:<namespace>/<name>`, `github:<owner>/<repo>/<path>`, `url:<https://...>`). See `docs/mcp.md` and `docs/skills.md` in the repository.
 
 ## Protocol
 
