@@ -5,7 +5,7 @@
 use bricks_agent::BricksConfig;
 use bricks_agent::control::scripted::{Reply, Script, ScriptedCatalog};
 use bricks_agent::control::*;
-use bricks_agent::permission::{PermissionMode, SessionPolicy};
+use bricks_agent::permission::{PermissionMode, PermissionStore, SessionPolicy};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -69,6 +69,12 @@ impl World {
             BricksConfig::default(),
             self.root.path().join("sessions"),
         );
+        let perm_path = self.root.path().join("default-permissions.json");
+        if !perm_path.exists() {
+            // Unreadable default file leaves new sessions on the unchosen Ask policy.
+            std::fs::write(&perm_path, "{").unwrap();
+        }
+        cfg.permissions = Some(PermissionStore::new(perm_path));
         cfg.project_loader = Some(Arc::new(Folders));
         Controller::open(
             cfg,

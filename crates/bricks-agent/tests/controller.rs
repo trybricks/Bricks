@@ -33,8 +33,11 @@ async fn open_with(
     let mut cfg = EngineConfig::new(dir.path(), catalog, bricks, dir.path().join(".sessions"));
     cfg.interactive = interactive;
     cfg.queue_capacity = capacity;
-    // No policy: the session starts unchosen (reads run, the rest is asked).
-    cfg.permissions = policy.map(|p| common::default_store(dir.path(), &p));
+    // No explicit policy in test: start unchosen (reads run, mutative actions ask).
+    cfg.permissions = Some(common::default_store(
+        dir.path(),
+        &policy.unwrap_or_else(SessionPolicy::unchosen),
+    ));
     let (ctl, events) = Controller::open(
         cfg,
         OpenOptions {

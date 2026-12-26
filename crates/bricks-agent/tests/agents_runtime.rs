@@ -1511,7 +1511,7 @@ async fn headless_delegation_needs_an_approval_and_a_sub_agent_runs_its_own_comm
             "Agent",
             json!({ "missions": [{ "task": "x" }] }),
         )],
-        None,
+        Some(SessionPolicy::unchosen()),
         false,
         |_| {},
     )
@@ -1534,7 +1534,7 @@ async fn headless_delegation_needs_an_approval_and_a_sub_agent_runs_its_own_comm
             "Bash",
             json!({ "description": "Test command", "command": "touch parent_ran" }),
         )],
-        None,
+        Some(SessionPolicy::unchosen()),
         false,
         |_| {},
     )

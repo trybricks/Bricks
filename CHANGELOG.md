@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Commit 308 (2026/12/26)
+
+- Fix `powershell::tests::runs_shell_detects_nested_and_direct_shells` in `crates/bricks-tools/src/powershell.rs` by quoting the Windows path with spaces (`& 'C:\Program Files\PowerShell\7\pwsh.exe'`) alongside an unquoted backslash path (`C:\PowerShell\7\pwsh.exe`).
+- Update `crates/bricks-agent/tests/{controller,projects,agents_runtime}.rs` to provide explicit unchosen `Ask` policies where tests assert approval prompts or `ApprovalRequired` outcomes after Commit 299 changed the default session policy to `Run`.
+- Verified with `cargo fmt --all -- --check`, `cargo clippy` on affected crates/targets, and `cargo nextest run -p bricks-agent --test projects --test controller` (16/16 passed).
+
 ### Commit 307 (2026/12/26)
 
 - Move VirusTotal scanning in `.github/workflows/release.yml` to run post-publish (`scan_virustotal`) across nightly, on-demand, and official releases so releases publish as soon as ClamAV and tests pass, then update release notes in place via `gh release edit`.
