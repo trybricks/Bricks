@@ -392,6 +392,11 @@ pub enum SubAgentEvent {
         agent_id: String,
         text: String,
     },
+    /// A live focus summary set by `UpdateFocus` inside the child.
+    FocusUpdated {
+        agent_id: String,
+        focus: String,
+    },
     /// A child's streaming response failed mid-stream before any tool ran and
     /// is being retried from the start.
     /// `main` or another sub-agent wrote to it, and it reads the message now.
@@ -2322,6 +2327,10 @@ async fn forward_child_events(
             AgentEvent::ThinkingDelta(text) => Some(SubAgentEvent::ThinkingDelta {
                 agent_id: agent_id.clone(),
                 text,
+            }),
+            AgentEvent::FocusUpdated { focus, .. } => Some(SubAgentEvent::FocusUpdated {
+                agent_id: agent_id.clone(),
+                focus,
             }),
             AgentEvent::StreamRetry {
                 attempt,

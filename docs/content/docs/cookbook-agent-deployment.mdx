@@ -167,12 +167,12 @@ Run this under a supervisor such as systemd or a container runtime, so that a cr
 
 ## Sub-agents and orchestration
 
-The agent builder does not add sub-agent tools by itself. `tools::all()` is `coding()` plus `TodoWrite`, and the isolation of sub-agent work is carried by `Agent` (`isolation`), not by a separate worktree tool. The sub-agent tools are not in `tools::all()`. The `bricks` command-line tool and desktop app add the native `Agent`, `Managent`, and `Messagent` tools when `[agents] enabled` is set in `bricks.toml`: those tools are backed by a spawner that the session controller creates. An agent built only with `Agent::builder()` does not get them.
+The agent builder does not add sub-agent tools by itself. `tools::all()` is `coding()` plus `TodoWrite` and `UpdateFocus`, and the isolation of sub-agent work is carried by `Agent` (`isolation`), not by a separate worktree tool. The sub-agent tools are not in `tools::all()`. The `bricks` command-line tool and desktop app add the native `Agent`, `Managent`, and `Messagent` tools when `[agents] enabled` is set in `bricks.toml`: those tools are backed by a spawner that the session controller creates. An agent built only with `Agent::builder()` does not get them.
 
 ```rust
 let agent = Agent::builder()
     .provider(bricks::provider_from_config(None, "my-provider/my-model")?)
-    .tools(bricks::tools::all())   // coding() + TodoWrite; no sub-agent tools
+    .tools(bricks::tools::all())   // coding() + TodoWrite + UpdateFocus; no sub-agent tools
     .system_prompt("You are a coordinator. Split the work and check the results.")
     .build()?;
 ```

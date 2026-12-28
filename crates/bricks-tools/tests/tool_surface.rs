@@ -84,7 +84,7 @@ fn the_built_in_surface_is_exactly_the_kept_tools() {
     } else {
         expected.extend(["PowerShell", "Job"]);
     }
-    expected.extend(["WebFetch", "WebSearch", "TodoWrite"]);
+    expected.extend(["WebFetch", "WebSearch", "TodoWrite", "UpdateFocus"]);
     assert_eq!(all, expected);
 
     // Only the platform-native shell is exposed by default; `shell_with_jobs`
@@ -108,8 +108,8 @@ fn the_built_in_surface_is_exactly_the_kept_tools() {
     assert_eq!(coding_and_plan.len(), 10);
     coding_and_plan.extend(names(&bricks_tools::planning()));
     assert_eq!(all, coding_and_plan);
-    assert_eq!(all.len(), 11);
-    assert_eq!(names(&bricks_tools::planning()), ["TodoWrite"]);
+    assert_eq!(all.len(), 12);
+    assert_eq!(names(&bricks_tools::planning()), ["TodoWrite", "UpdateFocus"]);
     for set in [
         bricks_tools::all(),
         bricks_tools::coding(),
@@ -140,7 +140,7 @@ fn built_in_tools_say_whether_they_only_read() {
     let input = serde_json::json!({});
     for tool in bricks_tools::all() {
         let expected = match tool.name() {
-            "Read" | "CodeStats" | "WebFetch" | "WebSearch" | "TodoWrite" | "Job" => true,
+            "Read" | "CodeStats" | "WebFetch" | "WebSearch" | "TodoWrite" | "UpdateFocus" | "Job" => true,
             "Write" | "Edit" | "apply_patch" | "DocBuild" | "Bash" | "PowerShell" => false,
             other => panic!("{other} is not classified"),
         };

@@ -58,7 +58,7 @@ async function settle(): Promise<void> {
 }
 
 function picture(): HTMLImageElement | null {
-	return target.querySelector('img');
+	return target.querySelector('img:not(.file-icon)');
 }
 
 beforeEach(() => {

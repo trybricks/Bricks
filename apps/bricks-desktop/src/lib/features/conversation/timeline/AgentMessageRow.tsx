@@ -21,8 +21,8 @@ export function AgentMessageRow({ item }: { item: AgentMessageItem }) {
     <Trace.Collapsible open={open} onOpenChange={setOpen}>
       <Trace.CollapsibleTrigger>{line}</Trace.CollapsibleTrigger>
       <Trace.CollapsibleContent>
-        <CodeBlock.Root size="sm">
-          <CodeBlock.Content wrap className="max-h-64" code={item.text} />
+        <CodeBlock.Root size="sm" className="rounded-xl border-border bg-card">
+          <CodeBlock.Content wrap className="max-h-64 bg-card px-3 py-2.5 text-foreground" code={item.text} />
         </CodeBlock.Root>
       </Trace.CollapsibleContent>
     </Trace.Collapsible>

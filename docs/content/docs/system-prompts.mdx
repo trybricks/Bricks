@@ -85,6 +85,10 @@ follow, then its preloaded skills.
 
 **Included when:** `TodoWrite` is announced (`TASK_MANAGEMENT`). It tells the model to call `TodoWrite` when carrying out an ordered checklist of 3 to 12 distinct steps (skipping it for 1-2 step tasks or pure questions), to send the full ordered list on each call, to allow multiple `in_progress` steps when working on several steps at once (marking the rest `pending`, `completed`, `skipped`, or `failed`), to call `TodoWrite` together with the first tool call of a step in the same turn instead of spending a turn just to update the list, and to mark every step in a terminal state (`completed`, `skipped`, or `failed`) before writing the final reply without faking completion for unfinished work. After a resume or compaction, it instructs the model to rely on the `<plan>` block provided in the conversation messages rather than assuming prior success.
 
+#### Focus (UpdateFocus)
+
+**Included when:** `UpdateFocus` is announced (both top-level and sub-agent prompts). It tells the model to call `UpdateFocus` on multi-step tasks (3+ tool calls) in the same turn as the first tool call of each distinct phase (such as investigating, editing, or verifying), skipping it for simple replies or 1-2 quick lookups, with a concise 3 to 8 word phrase in the user's language describing the goal rather than a single low-level tool call.
+
 #### Delegation
 
 **Included when:** `Agent` is announced (`system_prompt::SPAWNING_TOOLS`).
@@ -305,7 +309,7 @@ let opts = SystemPromptOptions {
 Bricks Desktop gives each project's session the prompt options (the working
 directory, `has_memory` when long-term memory is configured,
 `has_auto_compact`). The tools each request announces decide the conditional guidance:
-the engine's tools, the native sub-agent tools when `[agents] enabled`, and `TodoWrite`.
+the engine's tools, the native sub-agent tools when `[agents] enabled`, `TodoWrite`, and `UpdateFocus`.
 The environment, git state, and model are added for each request. The agent then
 adds the skills catalog and recalled memory after the built prompt.
 

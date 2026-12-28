@@ -1395,6 +1395,13 @@ impl Agent {
             .map(|h| Arc::clone(&h.0))
     }
 
+    /// The live focus summary UpdateFocus writes to.
+    pub fn focus(&self) -> Option<Arc<bricks_tools::update_focus::FocusService>> {
+        self.extensions
+            .get::<bricks_tools::update_focus::FocusHandle>()
+            .map(|h| Arc::clone(&h.0))
+    }
+
     pub(crate) fn mark_plan_needs_reinject(&self) {
         self.plan_needs_reinject
             .store(true, std::sync::atomic::Ordering::Release);
@@ -1471,6 +1478,18 @@ impl bricks_tools::todo_write::PlanObserver for PlanEvents {
     fn plan_updated(&self, plan: &bricks_tools::todo_write::PlanState, root_run_id: Option<&str>) {
         (self.0)(AgentEvent::PlanUpdated {
             plan: plan.clone(),
+            root_run_id: root_run_id.map(str::to_string),
+        });
+    }
+}
+
+/// Publishes the focus updates of an agent's own focus service as its events.
+struct FocusEvents(Box<dyn Fn(AgentEvent) + Send + Sync>);
+
+impl bricks_tools::update_focus::FocusObserver for FocusEvents {
+    fn focus_updated(&self, focus: &str, root_run_id: Option<&str>) {
+        (self.0)(AgentEvent::FocusUpdated {
+            focus: focus.to_string(),
             root_run_id: root_run_id.map(str::to_string),
         });
     }
@@ -2232,6 +2251,20 @@ impl AgentBuilder {
             own_plan = true;
         }
 
+        let mut own_focus = false;
+        if self.tools.iter().any(|t| t.name() == "UpdateFocus")
+            && self
+                .extensions
+                .get::<bricks_tools::update_focus::FocusHandle>()
+                .is_none()
+        {
+            self.extensions
+                .insert(bricks_tools::update_focus::FocusHandle(
+                    bricks_tools::update_focus::FocusService::in_memory(),
+                ));
+            own_focus = true;
+        }
+
         // Jobs: one registry for the agent. The session's (in the
         // extensions: a session, a sub-agent) takes every tool that works
         // with jobs; otherwise the tools' own one becomes the agent's.
@@ -2357,6 +2390,9 @@ impl AgentBuilder {
         // caller reports wherever the caller decided).
         if own_plan && let Some(plan) = agent.plan() {
             plan.set_observer(Some(Arc::new(PlanEvents(Box::new(agent.emit_handle())))));
+        }
+        if own_focus && let Some(focus) = agent.focus() {
+            focus.set_observer(Some(Arc::new(FocusEvents(Box::new(agent.emit_handle())))));
         }
         Ok(agent)
     }

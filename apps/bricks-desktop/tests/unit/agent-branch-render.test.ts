@@ -223,7 +223,7 @@ describe('AgentBranch: interactive composer and Stop button', () => {
 		expect(textarea.value).toBe('');
 	});
 
-	const working = () => /Réfléchit/.test(text());
+	const working = () => /Travaille/.test(text());
 	const state = (feed: EnvelopeFeed, value: 'running' | 'idle', last_outcome: 'completed' | null) =>
 		feed.next({ type: 'agent_state', name: AGENT, state: value, last_outcome, has_unapplied_changes: false });
 	const says = (feed: EnvelopeFeed, value: string) =>

@@ -11,9 +11,18 @@ export interface DiffStatProps extends ComponentProps<'span'> {
   deletions: number
   /** What the numbers count, e.g. "lignes" or "fichiers". Shown after the figures. */
   label?: string
+  /** Inherit the surrounding font and size instead of monospace compact text. */
+  plain?: boolean
 }
 
-export function DiffStat({ additions, deletions, label, className, ...restProps }: DiffStatProps) {
+export function DiffStat({
+  additions,
+  deletions,
+  label,
+  plain = false,
+  className,
+  ...restProps
+}: DiffStatProps) {
   useLanguage()
 
   const add = Math.max(0, Math.trunc(additions) || 0)
@@ -25,8 +34,15 @@ export function DiffStat({ additions, deletions, label, className, ...restProps 
     .join(', ')
 
   return (
-    <span className={cn('inline-flex items-baseline gap-1.5 whitespace-nowrap text-xs tabular-nums', className)} {...restProps}>
-      <span aria-hidden="true" className="inline-flex items-baseline gap-1 font-mono">
+    <span
+      className={cn(
+        'inline-flex items-baseline gap-1.5 whitespace-nowrap tabular-nums',
+        plain ? 'text-inherit' : 'text-xs',
+        className,
+      )}
+      {...restProps}
+    >
+      <span aria-hidden="true" className={cn('inline-flex items-baseline gap-1', !plain && 'font-mono')}>
         {/* A zero beside a non-zero count says nothing: « +12 », « −3 », « +0 » only when both are zero. */}
         {(add > 0 || del === 0) && (
           <span className={add > 0 ? 'text-diff-add' : 'text-muted-foreground'}>+{addText}</span>

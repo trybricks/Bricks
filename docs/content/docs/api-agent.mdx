@@ -359,13 +359,14 @@ Supporting modules in the same directory handle per-attempt execution (`attempt.
 | `PermissionRequired(PermissionRequest)` | tool name, input, description, is_read_only, category, id, policy_revision | The policy says to request the call, and the stream approver answers (`InteractivePolicy::via_stream`) |
 | `ApprovalRequested` / `ApprovalResolved` | approval and decision details | An approval is asked and answered (`control` contract) |
 | `EditApplied { tool_call_id, tool, files }` | call ID, tool, changed files | A file change was written |
+| `FocusUpdated { focus, root_run_id }` | normalized summary, optional run ID | `UpdateFocus` changed the ephemeral live status summary for the active run (forwarded as `focus_updated` for the top-level agent, or `SubAgentEvent::FocusUpdated` / `agent_delta` with `AgentDeltaStep::Focus` `{ kind: "focus", focus }` for a sub-agent) |
 | `CostUpdate { turn_cost, cumulative_cost, input_tokens, output_tokens }` | costs and token counts | After each model call |
 | `SubAgentSpawned { agent_id, prompt }` | sub-agent ID, task description | Sub-agent created |
 | `SubAgentComplete { agent_id, result }` | sub-agent ID, `AgentOutput` | Sub-agent finished |
 | `SkillActivated` / `SkillNotActivated` | skill name, source, revision or reason | An Agent Skill was activated, refused, or withdrawn because it was removed, reinstalled or changed |
 | `MemoryRecalled { items, tokens, omitted, budget }` | counts and token budget | The memory index was added to the run's prompt |
 | `MemoryMaintenanceStarted` / `MemoryMaintenanceFinished(result)` | maintenance report | Deferred memory work started, or ended with its report |
-| `SubAgent(SubAgentEvent)` | sub-agent event | A sub-agent was spawned, changed state (`running`, `idle` with `last_outcome`, `killed`), streamed `TextDelta` / `ThinkingDelta` / `StreamRetry`, ran a tool, or finished. In protocol schema v13, these map to `agent_spawned`, `agent_state`, `agent_delta`, and `agent_message`. |
+| `SubAgent(SubAgentEvent)` | sub-agent event | A sub-agent was spawned, changed state (`running`, `idle` with `last_outcome`, `killed`), streamed `TextDelta` / `ThinkingDelta` / `FocusUpdated` / `StreamRetry`, ran a tool, or finished. In protocol schema v13, these map to `agent_spawned`, `agent_state`, `agent_delta`, and `agent_message`. |
 
 ### Terminal Events
 

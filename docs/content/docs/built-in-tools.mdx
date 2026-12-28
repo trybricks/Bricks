@@ -11,13 +11,13 @@ import { Callout } from 'fumadocs-ui/components/callout';
 The built-in tools in `bricks::tools::all()` are in the categories below, and each is available through the composition functions in `bricks::tools`. `shell()` and `shell_with_jobs()` expose only the platform-native shell (`Bash` on Unix, `PowerShell` on Windows), `Skill` is added by an agent with a skills service, and `ReadSessionHistory` is mounted automatically by `Agent::builder().build()`. The sub-agent tools (`Agent`, `Managent`, `Messagent`) are not in those sets either: see [Sub-agent tools](#sub-agent-tools).
 
 ```text
-bricks::tools::all()                     // coding() + planning() (11 tools on Unix and Windows)
+bricks::tools::all()                     // coding() + planning() (12 tools on Unix and Windows)
 bricks::tools::coding()                  // filesystem() + shell_with_jobs() + web() (10 tools on Unix and Windows)
 bricks::tools::filesystem()              // 6 tools
 bricks::tools::shell()                   // Bash on Unix, PowerShell on Windows (no job registry)
 bricks::tools::shell_with_jobs(registry) // Bash and Job on Unix, PowerShell and Job on Windows
 bricks::tools::web()                     // 2 tools: WebFetch, WebSearch
-bricks::tools::planning()                // 1 tool: TodoWrite
+bricks::tools::planning()                // 2 tools: TodoWrite, UpdateFocus
 ```
 
 `all()` and `coding()` put the platform shell (`Bash` or `PowerShell`) and `Job` on a registry of their own. An agent
@@ -565,6 +565,27 @@ Create and update the plan of the conversation: the complete list of its steps, 
 - Legacy `plan.json` files that contain `activeForm` or `explanation` fields still deserialize cleanly for backward compatibility (unknown fields are ignored when reading stored plans).
 - A conversation has its own plan. A sub-agent never shares its parent's; a sub-agent that has TodoWrite keeps its own plan in memory.
 
+### UpdateFocus
+
+Update the short live status summary shown to the user while tool calls run. Each call replaces the previous summary for the active run. It is ephemeral (held in memory via `FocusHandle` / `FocusService`, never written to disk) and cleared when a run starts or finishes.
+
+**Permission:** Read
+
+<TypeTable
+  type={{
+    focus: {
+      type: 'string',
+      description: 'Concise single-line phrase describing the high-level goal in progress (guidance: 3 to 8 words; hard limits: 96 characters and 12 words).',
+      required: true,
+    },
+  }}
+/>
+
+- Rejects empty input, control characters (including newlines), unknown fields, strings over 96 characters (`MAX_FOCUS_CHARS`), and strings over 12 whitespace-separated words (`MAX_FOCUS_WORDS`). Extra whitespace is collapsed to single spaces.
+- Emits `AgentEvent::FocusUpdated` (`focus_updated` in the control protocol for the top-level agent) with the normalized string before returning `OK`.
+- Enabled for both the top-level agent and sub-agents (not stripped by `subagent::child_tools`). Each sub-agent keeps its own isolated focus state, and its updates are forwarded via `SubAgentEvent::FocusUpdated` as `agent_delta` (`{ kind: "focus", focus }`) into that sub-agent's own branch log.
+- Intended for multi-step tasks (3+ tool calls), called in parallel with the first tool call of each distinct phase so it adds no extra turn latency. Skipped for simple replies or 1 to 2 quick lookups.
+
 ---
 
 ## Sub-agent tools
@@ -654,6 +675,8 @@ Delegates a web browsing, inspection, or UI interaction task to Bricks' speciali
 />
 
 Removed parameters (`model`, `return_screenshot`) are refused as unknown fields. Use `Browser` `screenshot` when a screenshot image is needed.
+
+The `Browser` tool itself requires `description` alongside `action`: a short phrase of 2 to 5 words in the user's language naming what the browser action does. A call without `description` is refused, and the desktop timeline displays that description instead of the raw action (matching `Bash` and `PowerShell`). `browser_use` displays its `task` field without a verb.
 
 ---
 
@@ -840,7 +863,7 @@ The group decides which rule a call follows in the Choose mode. The Ask mode run
 
 | Group | Tools |
 |-------|-------|
-| **Read** | Read, CodeStats, TodoWrite, ReadSessionHistory, Messagent, Skill (except `install`), Bash and PowerShell commands that only read, Job (`list`, `status`, `output`, Unix and Windows), Managent actions that only read |
+| **Read** | Read, CodeStats, TodoWrite, UpdateFocus, ReadSessionHistory, Messagent, Skill (except `install`), Bash and PowerShell commands that only read, Job (`list`, `status`, `output`, Unix and Windows), Managent actions that only read |
 | **Write** | Write, Edit, apply_patch, DocBuild |
 | **Execute** | Bash, PowerShell (when available), Job (`send_input`, `stop`, Unix and Windows), Agent, Managent actions that change something, Skill `install` |
 | **Web** | WebFetch, WebSearch (both only read) |

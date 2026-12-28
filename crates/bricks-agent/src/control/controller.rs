@@ -600,6 +600,10 @@ fn session_tools(
     if !tools.iter().any(|t| t.name() == "TodoWrite") {
         tools.push(Box::new(bricks_tools::todo_write::TodoWriteTool));
     }
+    // Live focus summary shown while tools run.
+    if !tools.iter().any(|t| t.name() == "UpdateFocus") {
+        tools.push(Box::new(bricks_tools::update_focus::UpdateFocusTool));
+    }
     let mut spawner_out = None;
     if project.bricks.agents.enabled && !tools.iter().any(|t| t.name() == "Agent") {
         let factory = Arc::clone(&cfg.tools);
@@ -657,6 +661,10 @@ fn build_agent(
     // whatever agent is built for the session, never a sub-agent's.
     ext.insert(bricks_tools::todo_write::PlanHandle(
         bricks_tools::todo_write::PlanService::in_dir(&files_dir(cfg, &meta.id)),
+    ));
+    // Live ephemeral focus summary for this session's active run.
+    ext.insert(bricks_tools::update_focus::FocusHandle(
+        bricks_tools::update_focus::FocusService::in_memory(),
     ));
     // Content-addressed file checkpoints for undo that restores files.
     let checkpoints = bricks_tools::checkpoint::CheckpointsHandle(Arc::new(
@@ -1022,6 +1030,7 @@ impl Controller {
         }
         install_job_sink(&queue, &inner.agent.read(), Arc::downgrade(&inner));
         install_plan_sink(&queue, &inner.agent.read());
+        install_focus_sink(&queue, &inner.agent.read());
         queue.push(None, opened, None).await;
         let controller = Controller { inner };
         if controller
@@ -2517,6 +2526,7 @@ impl Controller {
         }
         install_job_sink(&self.inner.queue, &agent, Arc::downgrade(&self.inner));
         install_plan_sink(&self.inner.queue, &agent);
+        install_focus_sink(&self.inner.queue, &agent);
         let count = session_store(cfg)
             .load(&meta.id)
             .await
@@ -2526,6 +2536,9 @@ impl Controller {
         // The previous session's plan no longer reports here.
         if let Some(p) = old.plan() {
             p.set_observer(None);
+        }
+        if let Some(f) = old.focus() {
+            f.set_observer(None);
         }
         // The new session's last run is not known here.
         self.inner.last_run_succeeded.store(false, Ordering::SeqCst);
@@ -2708,6 +2721,9 @@ impl Controller {
         // Every event of the run is in the channel now (the agent keeps a
         // sender for tool progress, so the channel itself never closes).
         let _ = done_tx.send(());
+        if let Some(focus) = self.agent().focus() {
+            focus.clear();
+        }
         let (streamed, turns_done) = translator.await.unwrap_or_default();
         let unsatisfied = self.inner.broker.unsatisfied();
 
@@ -3010,6 +3026,9 @@ async fn translate(
             // The session's plan reports through its own observer
             // (`install_plan_sink`), never twice.
             AgentEvent::PlanUpdated { .. } => continue,
+            // The live focus reports through its own observer
+            // (`install_focus_sink`), never twice.
+            AgentEvent::FocusUpdated { .. } => continue,
             AgentEvent::SubAgentSpawned { agent_id, .. } => Event::Notice {
                 message: format!("sub-agent {agent_id} started"),
             },
@@ -3336,6 +3355,13 @@ pub(crate) async fn sub_agent_event(
                 delta: AgentDeltaStep::Thinking { text },
             },
         )),
+        S::FocusUpdated { agent_id, focus } => Some((
+            None,
+            Event::AgentDelta {
+                name: agent_id,
+                delta: AgentDeltaStep::Focus { focus },
+            },
+        )),
         S::StreamRetry {
             agent_id,
             attempt,
@@ -3503,6 +3529,24 @@ fn install_plan_sink(q: &Arc<EventQueue>, agent: &Agent) {
         }
     }
     plan.set_observer(Some(Arc::new(Forward(q.clone()))));
+}
+
+fn install_focus_sink(q: &Arc<EventQueue>, agent: &Agent) {
+    let Some(focus) = agent.focus() else {
+        return;
+    };
+    struct Forward(Arc<EventQueue>);
+    impl bricks_tools::update_focus::FocusObserver for Forward {
+        fn focus_updated(&self, focus: &str, root_run_id: Option<&str>) {
+            self.0.push_now(
+                root_run_id,
+                Event::FocusUpdated {
+                    focus: focus.to_string(),
+                },
+            );
+        }
+    }
+    focus.set_observer(Some(Arc::new(Forward(q.clone()))));
 }
 
 impl Controller {

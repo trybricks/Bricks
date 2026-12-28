@@ -45,7 +45,7 @@ impl Projects {
 
 /// The names of the tools the session agent announces when the controller
 /// builds it from the engine's tools (`bricks_tools::coding`): those,
-/// `TodoWrite`, and the native sub-agent tools when `[agents] enabled`.
+/// `TodoWrite`, `UpdateFocus`, and the native sub-agent tools when `[agents] enabled`.
 /// The prompt itself no longer relies on this list: its conditional
 /// guidance follows the definitions each request really carries.
 pub fn announced_tools(bricks: &BricksConfig) -> Vec<String> {
@@ -54,6 +54,7 @@ pub fn announced_tools(bricks: &BricksConfig) -> Vec<String> {
         .map(|t| t.name().to_string())
         .collect();
     names.push("TodoWrite".to_string());
+    names.push("UpdateFocus".to_string());
     if bricks.agents.enabled && !names.iter().any(|n| n == "Agent") {
         names.extend(["Agent", "Managent", "Messagent"].map(String::from));
     }

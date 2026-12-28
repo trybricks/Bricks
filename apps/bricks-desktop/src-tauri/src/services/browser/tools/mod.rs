@@ -228,7 +228,9 @@ impl Tool for BrowserTool {
          hover, scroll, wait, upload, cookies, storage, eval, and tabs. Only http, https, \
          and about:blank URLs are allowed (data: is blocked; use about:blank + eval or a \
          local HTTP server for fixtures). tab_id accepts both Bricks tab IDs and t1/t2 \
-         aliases from tabs list. get text/html default to the full document when target is omitted."
+         aliases from tabs list. get text/html default to the full document when target is omitted. \
+         `description` names what the browser action does in 2 to 5 words: the person reads it \
+         instead of the raw action."
     }
 
     fn strict_schema(&self) -> bool {
@@ -251,6 +253,10 @@ impl Tool for BrowserTool {
         json!({
             "type": "object",
             "properties": {
+                "description": {
+                    "type": "string",
+                    "description": "Short phrase of 2 to 5 words naming what the browser action does, in the user's language (e.g. \"Open login page\"). Shown instead of the raw action."
+                },
                 "action": {
                     "type": "string",
                     "description": "Action: open, navigate, back, forward, reload, snapshot, get, screenshot, pdf, click, fill, type, press, check, uncheck, select, hover, scroll, wait, upload, cookies, storage, eval, tabs."
@@ -269,7 +275,7 @@ impl Tool for BrowserTool {
                 "interactive": { "type": "boolean", "description": "For snapshot: interactive elements only (default true)." },
                 "path": { "type": "string", "description": "Output file path for pdf." }
             },
-            "required": ["action"]
+            "required": ["action", "description"]
         })
     }
 
@@ -439,6 +445,11 @@ async fn execute_browser_action(
         .to_ascii_lowercase();
     if action.is_empty() {
         return ToolResult::error("'action' is required for Browser.");
+    }
+    if str_field(&clean, &["description"]).is_none() {
+        return ToolResult::error(
+            "'description' is required for Browser (2 to 5 words naming what the action does).",
+        );
     }
 
     let raw_tab_id = str_field(&clean, &["tab_id"]);
@@ -1200,5 +1211,35 @@ mod tests {
         assert!(saw_agent_message, "expected AgentMessage report event");
         assert_eq!(resumed_text.as_deref(), Some("Got the browser report."));
         ctl.close().await;
+    }
+
+    #[tokio::test]
+    async fn browser_tool_requires_description_in_schema_and_execution() {
+        let dir = tempfile::tempdir().unwrap();
+        let hub = Arc::new(crate::engine::hub::Hub::new(Arc::new(
+            crate::services::changes::ChangeJournal::at(dir.path().join("changes")),
+        )));
+        let browser = BrowserService::new(hub, dir.path().join("profile"));
+        let tool = BrowserTool::new(browser);
+
+        let schema = tool.input_schema();
+        let required = schema["required"].as_array().unwrap();
+        assert!(required.iter().any(|v| v == "action"));
+        assert!(required.iter().any(|v| v == "description"));
+        assert!(schema["properties"]["description"].is_object());
+
+        let ctx = ToolContext {
+            working_dir: dir.path().to_path_buf(),
+            session_id: "s-browser-desc".into(),
+            permissions: Arc::new(bricks_tools::permissions::AllowAll),
+            cost_tracker: Arc::new(bricks_tools::CostTracker::new()),
+            mcp_manager: None,
+            extensions: bricks_tools::Extensions::default(),
+        };
+        let err = tool
+            .execute(json!({ "action": "snapshot" }), &ctx)
+            .await;
+        assert!(err.is_error);
+        assert!(err.content.contains("description"), "got: {}", err.content);
     }
 }

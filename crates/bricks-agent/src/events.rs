@@ -136,6 +136,12 @@ pub enum AgentEvent {
         plan: bricks_tools::todo_write::PlanState,
         root_run_id: Option<String>,
     },
+    /// UpdateFocus changed the live status summary (`root_run_id`: the run of
+    /// the tool call, when known).
+    FocusUpdated {
+        focus: String,
+        root_run_id: Option<String>,
+    },
 
     // Cost tracking (realtime)
     CostUpdate {

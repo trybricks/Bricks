@@ -37,7 +37,7 @@ Bricks never picks a model for you. Without a configured model, a session cannot
 
 A session of Bricks Desktop or `Controller` has these tools:
 
-* **Always**: `Read` (it also shows images), `Write`, `Edit`, `apply_patch`, `DocBuild`, `CodeStats`, `Bash` (with bundled `ripgrep 16.0.0` `rg` in desktop releases), `PowerShell`, `WebFetch`, `WebSearch` and `TodoWrite` (the plan).
+* **Always**: `Read` (it also shows images), `Write`, `Edit`, `apply_patch`, `DocBuild`, `CodeStats`, `Bash` (with bundled `ripgrep 16.0.0` `rg` in desktop releases), `PowerShell`, `WebFetch`, `WebSearch`, `TodoWrite` (the plan), and `UpdateFocus` (live focus summary).
 * **`CodeSearch`**: added when semantic search is set up (see `docs/semantic.md`).
 * **With skills** (both frontends): `Skill`.
 * **`Ask`**: lets the model ask you a question.
@@ -125,6 +125,7 @@ Events (`type`):
 | `session_saved` | | |
 | `title_changed` | `title` | the model named the session from its first prompt (the first title is that prompt, shortened); only when the frontend enables generated titles, and never over a rename |
 | `plan_updated` | `plan{version, revision, todos[{content, status}], updated_at}` | the conversation's plan (TodoWrite) was saved: the complete state, whose `revision` orders it against the session state and other updates; `status`: `pending`, `in_progress`, `completed`, `skipped`, `failed`; the envelope's `run_id` is the run whose tool call made the update, and the event comes before that call's `tool_finished`; never sent for a refused update |
+| `focus_updated` | `focus` | ephemeral live status summary set by `UpdateFocus` for the active top-level run; never written to disk, cleared when the run starts or ends, and not sent for a refused update; the envelope's `run_id` is the run whose tool call made the update (sub-agent updates are sent as `agent_delta` with `kind: "focus"`) |
 | `background_job_update` | `text` | the results of finished background jobs, or check-ins of running ones, as delivered to the model |
 | `agent_message` | `sender, recipients, text, report` | a sub-agent report or `Messagent` message delivered to the model (or waiting after a cancelled/failed run) |
 | `background_job_failed` | `job_id`, `label`, `output` | a background job failed after a cancelled or failed run: the model is not resumed and gets the result with the next message |
@@ -135,7 +136,7 @@ Events (`type`):
 | `search_results` | `query, status, hits[{path, line, column, text}], omitted, notes?, elapsed_ms` | answer to `search`; `line`/`column` 1-based, column in characters; `status`: `complete`, `partial` (a limit was reached: absence proves nothing), `cancelled`, `error` |
 | `agent_spawned` | `name, profile, model, effort?, workspace, task` | a sub-agent was created (see `docs/agents.md`) |
 | `agent_state` | `name, state, last_outcome?, reason?, has_unapplied_changes` | `state` is `running`, `idle`, or `killed`; `last_outcome` is `completed`, `incomplete`, `failed`, or `interrupted` |
-| `agent_delta` | `name, delta` | one streamed step inside `delta`: `message` (`sender`, `text`: what `main` or another sub-agent wrote to it), `text`, `thinking`, `tool_started`, `tool_finished` (`output` cut to 96 KiB), or `stream_retry` |
+| `agent_delta` | `name, delta` | one streamed step inside `delta`: `message` (`sender`, `text`: what `main` or another sub-agent wrote to it), `text`, `thinking`, `focus` (`focus`), `tool_started`, `tool_finished` (`output` cut to 96 KiB), or `stream_retry` |
 | `agent_profiles` | `profiles[{name, description, scope, source, valid, error?, shadows}], total, page, diagnostics?` | answer to `list_agent_profiles` / `reload_agent_profiles` |
 | `run_usage` | `root_run_id, own, descendants, total, final_total, pending_agents` | after a run, then once more when its last running descendant ends (`final_total: true`); each agent counted once; the usage objects may carry `billing`, as in `usage` |
 | `agent_control_result` | `action, ok, text` | answer to `agent_control` (and the dedicated agent commands) |
@@ -402,12 +403,13 @@ The interactive interface is the desktop application, `apps/bricks-desktop` (CTa
 * **Resume.** `/resume` opens the session picker. `/resume <id>` resumes that session (see [Sessions and resume](#sessions-and-resume)).
 * **Approvals.** A pending approval shows the change before anything is written. You answer Yes or No for this call. The policy is the one of [Permissions](#permissions).
 * **Questions.** When the model uses `Ask`, one or more questions appear together in the conversation. Pick an option or type your own answer for each one, then send them together.
-* **Runs and files.** Each run ends with a card: its duration, the files it changed (the sum of the applied edits, not a Git diff) and its commands. A reader in the right column shows the files, each read whole up to 2 MiB, with the source, a preview for Markdown, and the recorded patches. Sub-agent branches stream text and thinking deltas live, with thinking collapsed by default. Mid-stream retries show a notice while recovering.
+* **Runs and files.** Each run ends with a card: its duration, the files it changed (the sum of the applied edits, not a Git diff) and its commands. A reader in the right column shows the files, each read whole up to 2 MiB, with the source, a preview for Markdown, and the recorded patches. Sub-agent branches stream text and thinking deltas live, with thinking collapsed by default. Reasoning (`Thinking` / `Thought`) renders as plain unboxed muted prose without a brain icon and shows a live elapsed timer (`Thinking for <duration>` / `Réfléchit depuis <duration>`) while streaming. Mid-stream retries show a notice while recovering.
 * **Images.** A successful `Read` of an image shows a thumbnail under its line.
 * **Diagrams.** The conversation renders SVG and Vega-Lite diagrams.
 * **Code blocks.** A code block shows its file name or language, with line numbers and buttons to wrap, copy and download it. A block of more than 30 lines is shown as an artifact.
 * **HTML.** An `html` block runs in a sandboxed preview, with its console. While it streams, its source is shown.
-* **Work bar.** While a run works, the work bar shows its elapsed time.
+* **Work bar and live focus.** While a run is active, `WorkBlock` shows the ephemeral live status summary set by `UpdateFocus` (`focus_updated`). When no focus is set and no step is currently showing activity, it falls back to `Working` (`Travaille` in French), replacing the old static `Thinking` (`Réfléchit`) idle line. Accepted `UpdateFocus` calls are hidden from the step list (refused calls stay visible). Sub-agents also receive `UpdateFocus`, with focus updates isolated per child and appended to each sub-agent's own branch log via `agent_delta` (`{ kind: "focus", focus }`).
+* **Tool rows.** Each tool call renders as a minimal trace line in a uniform UI font and size, with color separating the verb, target, metadata, and diff stats. Terminal commands and `Browser` actions show only their required `description` (2 to 5 words, no verb), and `browser_use` shows its `task` field without a verb. `WebSearch` shows its result count as metadata only. `Read` of PDFs omits page ranges, and `DocBuild`, `CodeStats`, image reads (`ViewImage` and image `Read`), and `LSP` omit extra metadata. Single-file edits show their `FileIcon` and inline `DiffStat` directly on the row instead of repeating a nested `EditRow` below; light-mode diff colors use darker tokens (`diff-add` and `diff-del` at OKLCH lightness `0.42`) for readability.
 * **Usage.** Settings › Usage shows the token totals, the daily use as stacked bars, and each model's share as a donut.
 * **Plan.** While the model works, a card among its steps shows the plan (`TodoWrite`). Once it rests, the plan folds beside the first `Worked for <duration>` of the response as done out of total, and a click opens the steps.
 * **Memory view.** `/memory` opens the direct `MEMORY.md` Markdown editor for the `Project` or `Global` scope (see `docs/memory.md`).

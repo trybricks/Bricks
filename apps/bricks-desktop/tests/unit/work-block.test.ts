@@ -124,21 +124,64 @@ describe('WorkBlock while the run works', () => {
 		readCall(conv, feed, 'tc-1', 'Read');
 		conv.apply(feed.next({ type: 'tool_started', tool_call_id: 'tc-2', name: 'Bash', input: { description: 'Desktop build', command: 'npm run build' } }));
 		show(conv);
-		expect(text()).toContain('Read');
+		expect(text()).toContain('A lu');
+		expect(text()).toContain('a.ts');
 		expect(text()).toContain('Desktop build');
 		expect(text()).not.toContain('Bash');
+		expect(text()).not.toContain('A exécuté');
 		expect(text()).not.toMatch(/Travaille|A travaillé/);
 		expect(live()).toContain('Desktop build');
 		expect(text()).not.toContain('Réfléchit');
 	});
 
-	it('says « Réfléchit » before the first step, and between two steps', () => {
+	it('says « Travaille » before the first step, and between two steps', () => {
 		const { conv, feed } = runningRun();
 		show(conv);
-		expect(text()).toBe('Réfléchit');
+		expect(text()).toBe('Travaille');
 		sync(conv, () => readCall(conv, feed, 'tc-1', 'Read'));
-		expect(text()).toContain('Read');
-		expect(live()).toBe('Réfléchit');
+		expect(text()).toContain('A lu');
+		expect(live()).toBe('Travaille');
+	});
+
+	it('groups steps under collapsible UpdateFocus phase headers, folding earlier phases automatically', () => {
+		const { conv, feed } = runningRun();
+		show(conv);
+		sync(conv, () => {
+			conv.apply(feed.next({ type: 'tool_started', tool_call_id: 'tc-f1', name: 'UpdateFocus', input: { focus: 'Analyse du module auth' } }));
+			conv.apply(feed.next({ type: 'tool_finished', tool_call_id: 'tc-f1', name: 'UpdateFocus', is_error: false, duration_ms: 2, output: 'OK' }));
+			conv.apply(feed.next({ type: 'focus_updated', focus: 'Analyse du module auth' }));
+			readCall(conv, feed, 'tc-1', 'Read');
+		});
+		expect(text()).not.toContain('UpdateFocus');
+		expect(live()).toBe('Analyse du module auth');
+		expect(target.querySelector('[data-slot="run-focus"]')?.textContent).toBe('Travaille');
+		expect(text()).toContain('A lu');
+
+		// A second UpdateFocus folds the first phase and opens the new active phase.
+		sync(conv, () => {
+			conv.apply(feed.next({ type: 'tool_started', tool_call_id: 'tc-f2', name: 'UpdateFocus', input: { focus: 'Correction des tests' } }));
+			conv.apply(feed.next({ type: 'tool_finished', tool_call_id: 'tc-f2', name: 'UpdateFocus', is_error: false, duration_ms: 2, output: 'OK' }));
+			conv.apply(feed.next({ type: 'focus_updated', focus: 'Correction des tests' }));
+			conv.apply(feed.next({ type: 'tool_started', tool_call_id: 'tc-2', name: 'Bash', input: { description: 'Run unit tests', command: 'npm test' } }));
+		});
+		const sections = [...target.querySelectorAll<HTMLElement>('[data-slot="focus-section"]')];
+		expect(sections).toHaveLength(2);
+		expect(sections[0].dataset.active).toBe('false');
+		expect(sections[0].querySelector('button')?.getAttribute('aria-expanded')).toBe('false');
+		expect(sections[1].dataset.active).toBe('true');
+		expect(sections[1].querySelector('button')?.getAttribute('aria-expanded')).toBe('true');
+		expect(text()).toContain('Analyse du module auth');
+		expect(text()).toContain('Correction des tests');
+		expect(text()).toContain('Run unit tests');
+
+		sync(conv, () => {
+			conv.apply(feed.next({ type: 'run_finished', outcome: 'succeeded', text: '', turns: 1 }, { at: T0 + 4_000 }));
+		});
+		expect(text()).toBe('A travaillé 4s');
+		expect(conv.run(RUN)?.focus).toBeNull();
+		toggle();
+		expect(text()).toContain('Analyse du module auth');
+		expect(text()).toContain('Correction des tests');
 	});
 
 	it('does not say it works while it waits for an approval', () => {
@@ -147,7 +190,29 @@ describe('WorkBlock while the run works', () => {
 		conv.apply(feed.next({ type: 'approval_requested', approval: APPROVAL }, { at: T0 + 1_000 }));
 		show(conv);
 		expect(text()).toContain('Une commande attend votre approbation.');
+		expect(text()).not.toContain('Travaille');
 		expect(text()).not.toContain('Réfléchit');
+	});
+
+	it('shows running tasks instead of Travaille while waiting on background jobs', () => {
+		const { conv, feed } = runningRun();
+		readCall(conv, feed, 'tc-1', 'Read');
+		conv.apply(
+			feed.next({
+				type: 'job_started',
+				job_id: 'job-1',
+				agent_id: '',
+				root_run_id: RUN,
+				command: 'cargo build',
+				label: 'Build workspace',
+				cwd: '.',
+				pid: 1234,
+			}),
+		);
+		show(conv);
+		expect(target.querySelector('[data-slot="run-focus"]')).toBeNull();
+		expect(target.querySelector('[data-slot="running-tasks"]')).not.toBeNull();
+		expect(text()).not.toContain('Travaille');
 	});
 });
 
@@ -156,7 +221,7 @@ describe('WorkBlock once the run has ended', () => {
 		const { conv, feed } = runningRun();
 		readCall(conv, feed, 'tc-1', 'Read');
 		show(conv);
-		expect(text()).toContain('Read');
+		expect(text()).toContain('A lu');
 
 		sync(conv, () => {
 			conv.apply(feed.next({ type: 'run_finished', outcome: 'succeeded', text: '', turns: 1 }, { at: T0 + 6_000 }));
@@ -164,7 +229,7 @@ describe('WorkBlock once the run has ended', () => {
 		expect(text()).toBe('A travaillé 6s');
 		expect(expanded()).toBe('false');
 		toggle();
-		expect(text()).toContain('Read');
+		expect(text()).toContain('A lu');
 	});
 
 	it.each([
@@ -212,8 +277,36 @@ describe('WorkBlock with the plan', () => {
 		expect([...card.querySelectorAll('li')].map((li) => li.dataset.status)).toEqual(['completed', 'in_progress', 'skipped', 'failed']);
 		const shown = text();
 		expect(shown).not.toContain('TodoWrite');
-		expect(shown.indexOf('Read')).toBeLessThan(shown.indexOf('Remplacer Radix'));
+		expect(shown.indexOf('A lu')).toBeLessThan(shown.indexOf('Remplacer Radix'));
 		expect(shown.indexOf('Remplacer Radix')).toBeLessThan(shown.indexOf('Types check'));
+	});
+
+	it('hides UpdateFocus before TodoWrite without dropping subsequent steps in card mode', () => {
+		const { conv, feed } = runningRun();
+		conv.apply(feed.next({ type: 'tool_started', tool_call_id: 'tc-focus', name: 'UpdateFocus', input: { focus: 'Mise en place du plan' } }));
+		conv.apply(feed.next({ type: 'tool_finished', tool_call_id: 'tc-focus', name: 'UpdateFocus', is_error: false, duration_ms: 1, output: 'OK' }));
+		conv.apply(feed.next({ type: 'focus_updated', focus: 'Mise en place du plan' }));
+		readCall(conv, feed, 'tc-1', 'Read');
+		readCall(conv, feed, 'tc-plan', 'TodoWrite');
+		conv.apply(
+			feed.next({
+				type: 'plan_updated',
+				plan: {
+					version: 1,
+					revision: 1,
+					updated_at: T0 + 1,
+					todos: [{ content: 'Étape 1', status: 'in_progress' }],
+				},
+			}),
+		);
+		conv.apply(feed.next({ type: 'tool_started', tool_call_id: 'tc-after', name: 'Bash', input: { description: 'After plan step', command: 'echo ok' } }));
+
+		show(conv, 'card');
+		const shown = text();
+		expect(shown).not.toContain('UpdateFocus');
+		expect(shown).toContain('A lu');
+		expect(shown).toContain('Étape 1');
+		expect(shown).toContain('After plan step');
 	});
 
 	it('folds beside the line of the work once the run has ended, and opens on click', () => {

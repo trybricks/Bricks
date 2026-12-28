@@ -810,6 +810,9 @@ async fn run_loop(
     let mut notes = std::mem::take(&mut *agent.config_notes.lock());
     notes.extend(agent.connect_mcp().await);
     agent.refresh_lent_tools();
+    if let Some(focus) = agent.focus() {
+        focus.clear();
+    }
     // Long-term memory: snapshot the scoped markdown memory into `agent.recalled`
     // once (kept frozen in the top-level system prompt across turns).
     recall_memory_for_run(agent, Some(&event_tx), &mut notes).await;
@@ -1465,12 +1468,6 @@ async fn run_loop(
                     continue;
                 }
                 if jobs.0.has_pending_run_jobs(&identity.agent_id) {
-                    send(
-                        agent,
-                        Some(&event_tx),
-                        AgentEvent::Status("Waiting for background job(s) to finish...".into()),
-                    )
-                    .await;
                     let control_fut = async {
                         match controls {
                             Some(c) => loop {
@@ -1507,12 +1504,6 @@ async fn run_loop(
                 && let Some(rt) = agent.extensions.get::<crate::agents::RuntimeHandle>()
                 && rt.0.has_running_subagents()
             {
-                send(
-                    agent,
-                    Some(&event_tx),
-                    AgentEvent::Status("Waiting for sub-agent(s) to finish...".into()),
-                )
-                .await;
                 let control_fut = async {
                     match controls {
                         Some(c) => loop {

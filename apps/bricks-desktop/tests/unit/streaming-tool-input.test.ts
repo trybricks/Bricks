@@ -216,7 +216,7 @@ describe('ToolRow live streaming indicator', () => {
 			props: { item: initialItem, conversation: conv },
 		});
 
-		expect(plain(target.textContent ?? '')).toContain('Write');
+		expect(plain(target.textContent ?? '')).toContain('Crée');
 		expect(plain(target.textContent ?? '')).not.toMatch(/\b\d+\s*(o|B|Ko|KB|Mo|MB)\b/);
 
 		flushReact(() => {
@@ -231,7 +231,7 @@ describe('ToolRow live streaming indicator', () => {
 			);
 		});
 
-		expect(plain(target.textContent ?? '')).toContain('Write');
+		expect(plain(target.textContent ?? '')).toContain('hello.ts');
 		expect(plain(target.textContent ?? '')).not.toMatch(/\b\d+\s*(o|B|Ko|KB|Mo|MB)\b/);
 		expect(plain(target.textContent ?? '')).not.toContain('3 lignes');
 	});
