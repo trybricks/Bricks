@@ -22,6 +22,7 @@ pub use read_state::ReadFileState;
 pub mod shell;
 pub mod skill_tool;
 pub mod todo_write;
+pub mod update_focus;
 pub mod tool_feedback;
 pub mod tool_primitives;
 pub mod tool_report;
@@ -527,7 +528,8 @@ mod tool_image_tests {
 
 // ─── Built-in tool sets ──────────────────────────────────────────────────────
 
-/// All built-in tools: the standard coding tools plus `TodoWrite`. The native
+/// All built-in tools: the standard coding tools plus `TodoWrite` and
+/// `UpdateFocus`. The native
 /// shell tool (`Bash` on Unix, `PowerShell` on non-Unix) and `Job` share a
 /// registry of their own (an agent built with a session's registry puts them on
 /// it). Worktree isolation is managed by the sub-agent runtime, independently
@@ -629,9 +631,12 @@ pub fn web() -> Vec<Box<dyn Tool>> {
     ]
 }
 
-/// Planning tools: TodoWrite.
+/// Planning tools: TodoWrite, UpdateFocus.
 pub fn planning() -> Vec<Box<dyn Tool>> {
-    vec![Box::new(todo_write::TodoWriteTool)]
+    vec![
+        Box::new(todo_write::TodoWriteTool),
+        Box::new(update_focus::UpdateFocusTool),
+    ]
 }
 
 /// No tools (for pure chat agents).

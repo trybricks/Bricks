@@ -1,7 +1,6 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import { t, useLanguage } from '$lib/i18n/i18n'
-import { BrainIcon } from '$lib/components/icons'
 import * as Trace from '$lib/components/ui/trace'
 import { formatWorked } from '../runend'
 import { useConversation, type AssistantItem, type Conversation } from '$lib/state/conversation'
@@ -81,11 +80,30 @@ export function AssistantMessage({ item, conversation, part = 'all' }: Assistant
   /** The model is still reasoning: the message streams and no answer text has come yet. */
   const thinkingNow = currentItem.streaming && currentItem.text.trim().length === 0
   const throttledThinking = useThrottledValue(currentItem.thinking, thinkingNow, 16)
+  /** Live elapsed seconds while thinking; ticks only while `thinkingNow` and `thinkingStartedAt` are active. */
+  const thinkingStartedAt = currentItem.thinkingStartedAt
+  const [thinkingElapsedMs, setThinkingElapsedMs] = useState(0)
+  useEffect(() => {
+    if (!thinkingNow || thinkingStartedAt === undefined) {
+      setThinkingElapsedMs(0)
+      return
+    }
+    const update = () => setThinkingElapsedMs(Math.max(0, Date.now() - thinkingStartedAt))
+    update()
+    const timer = window.setInterval(update, 1000)
+    return () => window.clearInterval(timer)
+  }, [thinkingNow, thinkingStartedAt])
   /** Sub-agent branches keep reasoning collapsed by default while allowing manual open. */
   const isSubAgentBranch = conversation?.ownAgentId != null
-  /** « Réfléchit » while it lasts, then « A réfléchi pendant 5s » when it was followed live. */
+  /** « Réfléchit depuis 4s » while it lasts, then « A réfléchi pendant 5s » when it was followed live. */
   const thinkingLabel = (() => {
-    if (thinkingNow) return t('conversation.thinking')
+    if (thinkingNow) {
+      const elapsed =
+        thinkingStartedAt !== undefined && thinkingElapsedMs >= 1000
+          ? formatWorked(thinkingElapsedMs)
+          : null
+      return elapsed ? t('conversation.thinkingFor', { value: elapsed }) : t('conversation.thinking')
+    }
     const lasted =
       currentItem.thinkingMs !== undefined ? formatWorked(Math.max(1000, currentItem.thinkingMs)) : null
     return lasted ? t('conversation.thoughtFor', { value: lasted }) : t('conversation.thought')
@@ -127,10 +145,7 @@ export function AssistantMessage({ item, conversation, part = 'all' }: Assistant
             onOpenChange={setReasoningOpen}
           >
             <Trace.CollapsibleTrigger>
-              <Trace.Line status={thinkingNow ? 'running' : undefined}>
-                <Trace.Icon>
-                  <BrainIcon animating={thinkingNow} />
-                </Trace.Icon>
+              <Trace.Line status={thinkingNow ? 'running' : undefined} className="text-sm tabular-nums">
                 <Trace.Title>{thinkingLabel}</Trace.Title>
               </Trace.Line>
             </Trace.CollapsibleTrigger>

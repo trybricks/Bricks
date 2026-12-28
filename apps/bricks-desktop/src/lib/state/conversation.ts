@@ -324,6 +324,8 @@ export interface RunInfo {
   workedMs: number | null
   /** The response's cost; `null` when no total is known (an older record). */
   usage: RunUsageView | null
+  /** Live high-level focus summary set by `UpdateFocus` while the run is active. */
+  focus?: string | null
 }
 
 export interface AgentToolCall {
@@ -1575,6 +1577,13 @@ export class Conversation extends ObservableStore {
       case 'plan_updated':
         this.applyPlanInternal(env.plan)
         break
+      case 'focus_updated': {
+        const targetRun = this.run(runId ?? this.runningRunId ?? undefined)
+        if (targetRun && this.runningRunId === targetRun.runId) {
+          this.runs.set(targetRun.runId, { ...targetRun, focus: env.focus })
+        }
+        break
+      }
       case 'session_opened':
         this.workingDir = env.working_dir
         this.model = env.model
@@ -1975,6 +1984,7 @@ export class Conversation extends ObservableStore {
             finalText: env.text,
             turns: env.turns,
             approvalsUnsatisfied: env.approvals_unsatisfied ?? [],
+            focus: null,
           })
         }
         // One « bilan » per run: a replay of a stored run already placed it.
@@ -2122,6 +2132,19 @@ export class Conversation extends ObservableStore {
             this.agents.set(a.id, {
               ...a,
               log: appendAgentDelta(a, 'thinking_delta', d.text, env.at),
+            })
+            break
+          case 'focus':
+            this.agents.set(a.id, {
+              ...a,
+              log: [
+                ...a.log,
+                {
+                  event: { type: 'focus_updated', focus: d.focus },
+                  at: env.at,
+                  execution: a.execution,
+                },
+              ],
             })
             break
           case 'stream_retry':

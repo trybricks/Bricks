@@ -282,6 +282,11 @@ export function isPlanCall(item: TimelineItem): boolean {
   return item.kind === 'tool' && item.name === 'TodoWrite' && item.status !== 'error'
 }
 
+/** A call that updated the live focus line. A refused one keeps its own line. */
+export function isFocusCall(item: TimelineItem): boolean {
+  return item.kind === 'tool' && item.name === 'UpdateFocus' && item.status !== 'error'
+}
+
 /** Where the plan shows. */
 export interface PlanPlace {
   /** `card`: among the steps at work. `line`: folded beside the line of the first work. */

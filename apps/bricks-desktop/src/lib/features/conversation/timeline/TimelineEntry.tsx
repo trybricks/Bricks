@@ -8,7 +8,6 @@ import ApprovalCard from './ApprovalCard'
 import QuestionCard from './QuestionCard'
 import EditRow from './EditRow'
 import NoticeLine from './NoticeLine'
-import JobRows from './JobRows'
 import AgentMessageRow from './AgentMessageRow'
 import RunEndCard from './RunEndCard'
 import ResponseActions from './ResponseActions'
@@ -123,8 +122,6 @@ function TimelineEntryComponent({ item, conversation, answer = false }: Timeline
         showEdit ? <EditRow item={item} conversation={conversation} /> : null
       ) : item.kind === 'notice' ? (
         <NoticeLine item={item} />
-      ) : item.kind === 'jobs' ? (
-        <JobRows item={item} />
       ) : item.kind === 'agent_message' ? (
         <AgentMessageRow item={item} />
       ) : item.kind === 'run_end' ? (

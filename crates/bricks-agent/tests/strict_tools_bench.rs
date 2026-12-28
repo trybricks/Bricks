@@ -65,6 +65,7 @@ const EXPECTED_STRICT_TOOLS: &[&str] = &[
     "Messagent",
     "Read",
     "TodoWrite",
+    "UpdateFocus",
 ];
 
 const EXPECTED_LOOSE_TOOLS: &[&str] = &["Write", "mcp__custom_api"];

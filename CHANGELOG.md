@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Commit 309 (2026/12/28)
+
+- Add the built-in `UpdateFocus` tool (`crates/bricks-tools/src/update_focus.rs`) with strict schema validation (single line, no control chars, max 96 chars / 12 words), ephemeral `FocusService` / `FocusHandle`, `focus_updated` protocol event, system prompt guidance, and sub-agent forwarding via `SubAgentEvent::FocusUpdated` / `AgentDeltaStep::Focus`.
+- Group run steps under collapsible `UpdateFocus` phase headers inside `WorkBlock.tsx` (auto-folding earlier phases), replace the idle `Thinking` / `Réfléchit` line with `Working` / `Travaille`, and show `RunningTasks` instead of `Working` while waiting on background jobs or sub-agents.
+- Overhaul `ToolRow.tsx` into a uniform minimal line (`text-sm tabular-nums`, darker light-mode `diff-add` / `diff-del` tokens in `tokens.json`), remove generic verb prefixes on `Bash` / `PowerShell` / `Browser` / `browser_use`, show only result counts on `WebSearch`, omit extra metadata on PDF / `DocBuild` / `CodeStats` / image / `LSP`, render single-file edits inline with `FileIcon` and `DiffStat`, and replace stacked input/output boxes with a single unified `tool-detail-card` (shortened cwd prompt and Shiki highlighting).
+- Breaking: require `description` (2 to 5 words) on `Browser` calls (`apps/bricks-desktop/src-tauri/src/services/browser/tools/mod.rs`), remove generic `ActivityGroup` grouping (`ActivityGroup.tsx`, `groupActivities.ts`, `classifyTool.ts`) and `JobRows.tsx` timeline rows, remove the `"Waiting for background job(s)..."` / `"Waiting for sub-agent(s)..."` raw status notices in `crates/bricks-agent/src/runner.rs`, and remove the left vertical border rail from `Trace.CollapsibleContent`.
+- Simplify `AssistantMessage.tsx` reasoning display by removing `BrainIcon`, adding a live elapsed timer (`Thinking for <duration>` / `Réfléchit depuis <duration>`), and keeping plain unboxed muted prose.
+- Update i18n catalogues (`en.ts`, `fr.ts`), unit/integration tests (`tool-row-presentation.test.ts`, `work-block.test.ts`, `tool_surface.rs`, `strict_tools_bench.rs`, browser `description` test), and documentation (`docs/cli.md`, `docs/content/docs/`).
+
 ### Commit 308 (2026/12/26)
 
 - Fix `powershell::tests::runs_shell_detects_nested_and_direct_shells` in `crates/bricks-tools/src/powershell.rs` by quoting the Windows path with spaces (`& 'C:\Program Files\PowerShell\7\pwsh.exe'`) alongside an unquoted backslash path (`C:\PowerShell\7\pwsh.exe`).

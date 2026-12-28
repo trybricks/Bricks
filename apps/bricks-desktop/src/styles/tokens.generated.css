@@ -40,9 +40,9 @@
 	--warning-soft: oklch(0.96 0.05 90);
 	--info: oklch(0.48 0.11 250);
 	--info-soft: oklch(0.95 0.025 250);
-	--diff-add: oklch(0.5 0.17 148);
+	--diff-add: oklch(0.42 0.145 148);
 	--diff-add-bg: oklch(0.94 0.06 150);
-	--diff-del: oklch(0.56 0.21 27);
+	--diff-del: oklch(0.42 0.175 25);
 	--diff-del-bg: oklch(0.94 0.05 25);
 	--code-bg: oklch(0.968 0.002 286);
 	--code-foreground: oklch(0.16 0.004 286);

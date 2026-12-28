@@ -205,6 +205,9 @@ pub fn build_system_prompt(opts: &SystemPromptOptions) -> String {
     if has("TodoWrite") {
         parts.push(TASK_MANAGEMENT.to_string());
     }
+    if has("UpdateFocus") {
+        parts.push(FOCUS_GUIDANCE.to_string());
+    }
     // Figures, for a person reading the answers (never a sub-agent's report).
     if prefix != SystemPromptPrefix::SubAgent && !opts.is_non_interactive {
         parts.push(FIGURES_SECTION.to_string());
@@ -550,6 +553,15 @@ const TASK_MANAGEMENT: &str = "
 - Call TodoWrite together with the first tool call of a step in the same turn rather than spending a turn just to update the list.
 - Mark every step in a terminal state (`completed`, `skipped`, or `failed`) before writing your final reply. Leave unfinished work accurate rather than artificially completed.
 - After a resume or compaction, rely on the plan block Bricks provides in the conversation messages rather than assuming prior success.";
+
+/// When UpdateFocus is announced.
+const FOCUS_GUIDANCE: &str = "
+## Focus (UpdateFocus)
+
+- Call UpdateFocus on multi-step tasks (3+ tool calls) to show your high-level goal while working; skip it for simple replies or 1-2 quick lookups.
+- Call it in the same turn as the first tool call of a new phase so it adds no extra turn latency.
+- Update it whenever you move to a distinct new phase (for example investigating, editing, or verifying) so the displayed focus never goes stale.
+- Write a concise 3 to 8 word phrase in the user's language describing the goal rather than a single low-level tool call.";
 
 /// When a tool that starts a sub-agent is announced ([`SPAWNING_TOOLS`]).
 const DELEGATION_SECTION: &str = "
@@ -1066,6 +1078,7 @@ mod tests {
             "Managent",
             "Messagent",
             "TodoWrite",
+            "UpdateFocus",
             "Skill",
             "Bash",
             "Read",
@@ -1311,6 +1324,22 @@ mod tests {
         assert!(prompt.contains("skip it for 1-2 step tasks"));
         assert!(prompt.contains("before writing your final reply"));
         assert!(!prompt.contains("Use TaskCreate"));
+    }
+
+    #[test]
+    fn the_focus_section_appears_for_top_level_and_sub_agents_with_update_focus() {
+        let top = build_system_prompt(&SystemPromptOptions {
+            tools_available: tools(&["UpdateFocus"]),
+            ..default_opts()
+        });
+        assert!(top.contains("## Focus (UpdateFocus)"));
+
+        let sub = build_system_prompt(&SystemPromptOptions {
+            tools_available: tools(&["UpdateFocus"]),
+            prefix: Some(SystemPromptPrefix::SubAgent),
+            ..default_opts()
+        });
+        assert!(sub.contains("## Focus (UpdateFocus)"));
     }
 
     #[test]

@@ -341,6 +341,7 @@ export interface WorkspaceDiff {
 export type AgentDeltaStep =
   | { kind: 'text'; text: string }
   | { kind: 'thinking'; text: string }
+  | { kind: 'focus'; focus: string }
   | {
       kind: 'tool_started'
       tool_call_id: string
@@ -505,6 +506,7 @@ export type Event =
   | { type: 'session_saved' }
   | { type: 'title_changed'; title: string }
   | { type: 'plan_updated'; plan: PlanState }
+  | { type: 'focus_updated'; focus: string }
   | { type: 'message_queued'; id: string; text: string }
   | { type: 'message_dequeued'; id: string }
   | { type: 'message_injected'; id: string; text: string }

@@ -375,6 +375,10 @@ pub enum Event {
     PlanUpdated {
         plan: bricks_tools::todo_write::PlanState,
     },
+    /// The live focus summary (UpdateFocus) changed for the active run.
+    FocusUpdated {
+        focus: String,
+    },
     /// User steering message accepted into the pending queue of the active run.
     MessageQueued {
         id: String,
@@ -614,6 +618,7 @@ impl Event {
             Event::SessionSaved => "session_saved",
             Event::TitleChanged { .. } => "title_changed",
             Event::PlanUpdated { .. } => "plan_updated",
+            Event::FocusUpdated { .. } => "focus_updated",
             Event::MessageQueued { .. } => "message_queued",
             Event::MessageDequeued { .. } => "message_dequeued",
             Event::MessageInjected { .. } => "message_injected",
@@ -673,6 +678,9 @@ pub enum AgentDeltaStep {
     },
     Thinking {
         text: String,
+    },
+    Focus {
+        focus: String,
     },
     ToolStarted {
         tool_call_id: String,
