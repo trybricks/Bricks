@@ -105,7 +105,7 @@ error body that echoes the key back).
 | Field | Default | Meaning |
 |---|---|---|
 | `max_tokens_field` | `max_tokens` | `chat_completions`: name of the output-limit field (e.g. `max_completion_tokens`). |
-| `reasoning_field` | none | `chat_completions`: also echo reasoning back under this field on assistant turns that made tool calls. Reasoning is always *read* from `reasoning_content` or `reasoning`. |
+| `reasoning_field` | none | `chat_completions`: also echo reasoning back under this field on assistant turns that made tool calls. Reasoning is always *read* from `reasoning_content` or `reasoning`. The native `deepseek` template sets this to `"reasoning_content"`. |
 | `stream_usage` | `true` | `chat_completions`: send `stream_options.include_usage`. |
 | `prompt_cache_markers` | `true` | `anthropic_messages`: place `cache_control` breakpoints on the stable prefix (tools, system prompt). |
 
@@ -120,7 +120,7 @@ error body that echoes the key back).
 | `input_modalities`, `output_modalities` | no | Subsets of `text`, `image`, `audio`, `video`, `document`. Default `["text"]`. |
 | `document_mime_types` | with `document` | Accepted MIME types (`type/subtype`, `text/*`, `*/*`). |
 | `streaming` | no | **Default `false`**: `streaming = false` sends a blocking request. |
-| `limits` | yes | `max_input_tokens` (the input budget usable with the maximum output reserved; models imported from models.dev differ, see below) and `max_output_tokens`. |
+| `limits` | yes | `max_input_tokens` (the input budget usable with the maximum output reserved; models imported from models.dev use the formula below) and `max_output_tokens`. |
 | `pricing` | no | USD per million tokens, see §9. |
 | `reasoning` | no | Profiles, see §6. |
 | `parameters` | no | Request parameters sent with every request (JSON-compatible, nesting allowed). |
@@ -131,18 +131,19 @@ error body that echoes the key back).
 cap `max_tokens` at `max_output_tokens`, and to budget the prompt at
 `max_input_tokens`. For a window shared by input and output, declare the input
 that remains with the maximum output reserved (128 000 shared, 32 000 output:
-96 000 input); a smaller output frees nothing. A former `context_window_tokens`
-is still read and folded in once: `min(max_input_tokens, window −
-max_output_tokens)`; editing the model in the app removes it. Token counts
+96 000 input); a smaller output frees nothing. `limits` accepts only
+`max_input_tokens` and `max_output_tokens`; unknown fields such as the removed
+`context_window_tokens` are rejected. Token counts
 computed locally are **estimates** (a character-class heuristic calibrated on
 the model's reported usage); only the usage a server reports, or a configured
 counting endpoint, measures tokens. See `docs/context.md`.
 
 **Limits from models.dev.** A model imported from the models.dev catalogue (the OpenCode
-templates of §1) takes `max_input_tokens` from the input limit the catalogue declares, or
-else from the whole context window. The output limit is not deducted from it. An output
-limit as large as the window, or larger, is replaced by a quarter of the window. The values
-are written as they are read, and they can be edited afterwards.
+templates of §1) uses the catalogue's `limit.input` when present and greater than 0.
+When `limit.input` is missing or 0 and `context_window > max_output_tokens`,
+`max_input_tokens` is computed as `context_window - max_output_tokens` (saturating);
+otherwise it falls back to `context_window`. The values are written as they are read,
+and they can be edited afterwards.
 
 ## 4. Protocols, endpoints, authentication
 
@@ -245,13 +246,14 @@ A profile is an **id**, a **label** and **parameters**. Nothing more.
 
 ```toml
 [providers.models.reasoning]
-default = "approfondi"            # optional
 [[providers.models.reasoning.profiles]]
 id = "approfondi"
 label = "Approfondi"
 parameters = { reasoning = { effort = "high" } }   # what is actually sent
 remove = ["/temperature"]                          # JSON Pointers removed first
 ```
+
+`reasoning` accepts only `profiles`; unknown fields such as the removed `default` are rejected.
 
 * `low`, `medium`, `high`, `xhigh`, `max`, `ultra` are *suggestions*. There is no
   Rust enum and no list per model. Remove all profiles, remove some, rename them,
@@ -269,7 +271,7 @@ remove = ["/temperature"]                          # JSON Pointers removed first
   never overwrite content the engine built.
 * **Selection:** `Agent::builder().reasoning_profile(id)`, a per-request option
   `reasoning_profile`, or `provider().reasoning_profile(id)` at build time; else
-  the model's `default`; else none. An unknown id is an error naming the available
+  the first profile in `profiles`; else none (when `profiles` is empty). An unknown id is an error naming the available
   ones, a refused profile is never replaced silently.
 * Structure is validated locally; **values are the server's call.** Bricks keeps
   no list of accepted levels.
@@ -384,7 +386,9 @@ valid Anthropic history and is not sent.
 * Counters are normalized per protocol so nothing is counted twice:
   `input_tokens` is always the **uncached** prompt (cached tokens are moved to
   `input_token_details.cache_read_tokens`), `output_tokens` always **includes** reasoning
-  tokens (`output_token_details.reasoning_tokens` is an informational subset), and Anthropic cache
+  tokens (`output_token_details.reasoning_tokens` is an informational subset; on
+  `anthropic_messages`, it is read from `usage.output_tokens_details.thinking_tokens` and
+  defaults to `0` when absent), and Anthropic cache
   writes are kept per retention in `input_token_details.cache_write_by_variant` so each can be priced separately. See `docs/context.md` for `billable_non_cache_tokens()` vs `total_with_cache_tokens()`.
 * **Gateway billing.** OpenCode reports what it charged with each response. When that
   report is present, `Usage.billing` carries it: `source`, `charged_usd`, `list_usd`,
@@ -394,7 +398,8 @@ valid Anthropic history and is not sent.
   `byok`. Session totals add the billings and join different sources with `+`.
 * **Usage page (desktop).** Every model response is appended to
   `<BRICKS_HOME>/desktop/usage.jsonl`: time, conversation, provider, model, tokens, cost
-  and billing. A session's agent responses are recorded per turn; a sub-agent's usage is
+  and billing. Desktop run usage records (`RunUsageRecord`) also include `reasoning_tokens`
+  (`u64`, serialized as `number` in TypeScript). A session's agent responses are recorded per turn; a sub-agent's usage is
   recorded once, when it finishes. Settings › Usage reads this file. It filters by provider
   and shows the total tokens, the busiest day, the cost, the current and longest streaks of
   active days, a one-year activity grid (daily, weekly or cumulative), tokens per day

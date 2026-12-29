@@ -30,7 +30,6 @@ fn extra_models() -> Vec<Value> {
                 "reasoning": { "summary": "auto", "effort": "model-default" }
             },
             "reasoning": {
-                "default": "deep",
                 "profiles": [
                     { "id": "fast", "label": "Rapide", "parameters": { "reasoning": { "effort": "low" } } },
                     { "id": "deep", "parameters": { "reasoning": { "effort": "high" } } },

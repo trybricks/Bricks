@@ -577,4 +577,8 @@ impl bricks_tools::permissions::PermissionPolicy for StreamPermissions {
             result = rx => result.unwrap_or_else(|_| denied()),
         }
     }
+
+    fn requires_stream(&self) -> bool {
+        true
+    }
 }

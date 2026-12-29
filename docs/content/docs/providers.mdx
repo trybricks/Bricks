@@ -132,7 +132,7 @@ identifier the server receives), and optionally its own `protocol`, `endpoint`,
 | `input_modalities`, `output_modalities` | Subsets of `text`, `image`, `audio`, `video`, `document`. Default `["text"]`. |
 | `document_mime_types` | Accepted MIME types when `document` is an input. |
 | `streaming` | **Default `false`**: an undeclared streaming is a blocking request. |
-| `limits` | `max_input_tokens`, the input usable with the maximum output reserved (models imported from models.dev differ, see below), and `max_output_tokens`. |
+| `limits` | `max_input_tokens`, the input usable with the maximum output reserved (models imported from models.dev use the formula below), and `max_output_tokens`. `limits` accepts only these two fields; unknown fields such as the removed `context_window_tokens` are rejected. |
 | `pricing` | USD per million tokens (see *Prices and usage*). |
 | `reasoning` | Reasoning profiles (see *Reasoning profiles*). |
 | `parameters` | Request parameters sent with every request. |
@@ -144,10 +144,11 @@ them to cap `max_tokens` and to budget the prompt. Local token counts are
 estimates; only a usage reported by the server, or a configured counting
 endpoint, measures tokens.
 
-**Models imported from models.dev.** The OpenCode templates take `max_input_tokens` from
-the input limit the catalogue declares, or else from the whole context window, without
-deducting the output limit. An output limit as large as the window, or larger, is replaced
-by a quarter of the window.
+**Models imported from models.dev.** The OpenCode templates use the catalogue's
+`limit.input` when present and greater than 0. When `limit.input` is missing or 0
+and `context_window > max_output_tokens`, `max_input_tokens` is computed as
+`context_window - max_output_tokens` (saturating); otherwise it falls back to
+`context_window`.
 
 ## Protocols and authentication
 
@@ -173,7 +174,7 @@ of the conversation, which OpenCode uses for routing and prompt caching.
 | `compat` field | Default | Meaning |
 |---|---|---|
 | `max_tokens_field` | `max_tokens` | `chat_completions`: name of the output-limit field, for example `max_completion_tokens`. |
-| `reasoning_field` | none | `chat_completions`: also send reasoning back under this field on assistant turns with tool calls. |
+| `reasoning_field` | none | `chat_completions`: also send reasoning back under this field on assistant turns with tool calls. The native `deepseek` template sets this to `"reasoning_content"`. |
 | `stream_usage` | `true` | `chat_completions`: ask for usage in the stream. |
 | `prompt_cache_markers` | `true` | `anthropic_messages`: place cache breakpoints on the stable prefix. |
 
@@ -188,9 +189,6 @@ no list of levels: the ids are yours, and the server decides whether a value is
 valid.
 
 ```toml
-[providers.models.reasoning]
-default = "approfondi"
-
 [[providers.models.reasoning.profiles]]
 id = "approfondi"
 label = "Approfondi"
@@ -198,11 +196,14 @@ parameters = { reasoning = { effort = "high" } }
 remove = ["/temperature"]
 ```
 
+`reasoning` accepts only `profiles`; unknown fields such as the removed `default` are rejected.
+
 * The id is never sent under its local name: only `parameters` reach the server.
 * `profiles = []` exposes no choice for that model.
 * A profile is selected with `Agent::builder().reasoning_profile(id)`, with a
   per-request option, or with `provider().reasoning_profile(id)`. Without a
-  choice, the model's `default` applies. An unknown id is an error that lists
+  choice, the first profile in `profiles` applies (or none when `profiles` is
+  empty). An unknown id is an error that lists
   the available ids; it is never replaced silently.
 * Protected fields (model, messages, system prompt, tools, tool choice,
   streaming control) cannot be set or removed by `parameters`.
@@ -282,7 +283,9 @@ which bounds only the single rate-limit wait of a web-search provider.
   costs with `0` writes `0` for every missing one. The engine is unchanged: a missing
   price is unknown, not free, and a hand-written file may omit any of the three.
 * `input_tokens` is always the uncached prompt; cache reads and writes are
-  counted apart. `output_tokens` includes reasoning tokens.
+  counted apart. `output_tokens` includes reasoning tokens. On `anthropic_messages`,
+  `reasoning_tokens` is read from `usage.output_tokens_details.thinking_tokens`
+  (defaulting to `0` when absent).
 * Gateway billing: when OpenCode reports what it charged, `Usage.billing` carries it and
   `cost_usd` is that charged amount, not an estimate. Session totals add the billings.
 * The engine never downloads a price list or a catalogue. The desktop app reads models.dev

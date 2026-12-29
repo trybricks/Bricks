@@ -106,31 +106,27 @@ function mountComposer(conv: Conversation | null) {
 
 function setEditorText(editor: HTMLElement, value: string) {
 	editor.focus();
-	editor.replaceChildren(document.createTextNode(value));
-	const sel = window.getSelection();
-	if (sel && editor.firstChild) {
-		const range = document.createRange();
-		range.setStart(editor.firstChild, value.length);
-		range.collapse(true);
-		sel.removeAllRanges();
-		sel.addRange(range);
-	}
-	editor.dispatchEvent(new Event('input', { bubbles: true }));
+	const instance = (editor as HTMLElement & { editor?: { commands: { setContent: (content: unknown, opts?: { emitUpdate?: boolean }) => boolean; focus: (pos?: string) => boolean }; state: { doc: { content: { size: number } } } } }).editor;
+	if (!instance) throw new Error('Tiptap editor instance not found');
+	const lines = value.split('\n');
+	instance.commands.setContent(
+		{
+			type: 'doc',
+			content: lines.map((line) =>
+				line ? { type: 'paragraph', content: [{ type: 'text', text: line }] } : { type: 'paragraph' },
+			),
+		},
+		{ emitUpdate: true },
+	);
+	instance.commands.focus('end');
 }
 
 function appendTextAtEnd(editor: HTMLElement, text: string) {
 	editor.focus();
-	const node = document.createTextNode(text);
-	editor.append(node);
-	const sel = window.getSelection();
-	if (sel) {
-		const range = document.createRange();
-		range.setStart(node, text.length);
-		range.collapse(true);
-		sel.removeAllRanges();
-		sel.addRange(range);
-	}
-	editor.dispatchEvent(new Event('input', { bubbles: true }));
+	const instance = (editor as HTMLElement & { editor?: { commands: { focus: (pos?: string) => boolean; insertContent: (content: string) => boolean } } }).editor;
+	if (!instance) throw new Error('Tiptap editor instance not found');
+	instance.commands.focus('end');
+	instance.commands.insertContent(text);
 }
 
 describe('Composer `+` menu, `/` palette + skills, and bold skills indicator', () => {
@@ -361,7 +357,10 @@ describe('Composer `+` menu, `/` palette + skills, and bold skills indicator', (
 
 		expect(conv.draft.skills).toEqual(['pdf-reader']);
 		expect(editor.querySelector('[data-inline-token="skill"][data-token-name="pdf-reader"]')).not.toBeNull();
-		expect(editor.textContent).toBe('Review this file\nUse pdf-reader ');
+		expect(Array.from(editor.querySelectorAll('p'), (p) => p.textContent)).toEqual([
+			'Review this file',
+			'Use pdf-reader ',
+		]);
 		expect(target.querySelector('[role="listbox"]')).toBeNull();
 		expect(target.querySelector(`ul[aria-label="${t('composer.skillsForTheNextMessage')}"]`)).toBeNull();
 		expect(document.activeElement).toBe(editor);
@@ -538,7 +537,7 @@ describe('Composer `+` menu, `/` palette + skills, and bold skills indicator', (
 		}
 	});
 
-	it('lets part of a command label be selected and keeps edits as ordinary draft text', async () => {
+	it('renders command tokens as atomic inline nodes that delete and undo cleanly', async () => {
 		setupApp(null);
 		const rendered = mountComposer(null);
 		mounted = rendered.mounted;
@@ -551,30 +550,30 @@ describe('Composer `+` menu, `/` palette + skills, and bold skills indicator', (
 		});
 
 		const token = editor.querySelector('[data-inline-token="command"]');
-		expect(token?.classList.contains('select-text')).toBe(true);
-		expect(token?.hasAttribute('contenteditable')).toBe(false);
-		const label = token?.lastChild as Text;
-		await act(async () => {
-			token?.querySelector('svg')?.remove();
-			editor.dispatchEvent(new Event('input', { bubbles: true }));
-		});
+		expect(token).not.toBeNull();
 		expect(token?.querySelector('svg')).not.toBeNull();
+		expect(token?.closest('[contenteditable="false"]')).not.toBeNull();
+		expect(app.draftFor(PROJECT_ID).segments).toEqual([
+			{ kind: 'text', text: 'Use ' },
+			{ kind: 'token', tokenType: 'command', name: 'compact' },
+			{ kind: 'text', text: ' ' },
+		]);
 
-		const selection = window.getSelection()!;
-		const range = document.createRange();
-		range.setStart(label, 1);
-		range.setEnd(label, 3);
-		selection.removeAllRanges();
-		selection.addRange(range);
-		expect(selection.toString()).toBe('om');
-
+		// Delete trailing space (happy-dom lacks native contentEditable char deletion),
+		// then delete the atomic command token with a single Backspace.
 		await act(async () => {
-			range.deleteContents();
-			editor.dispatchEvent(new Event('input', { bubbles: true }));
+			const instance = (editor as HTMLElement & { editor?: { state: { selection: { from: number }; tr: { delete: (from: number, to: number) => unknown } }; view: { dispatch: (tr: unknown) => void } } }).editor!;
+			instance.view.dispatch(instance.state.tr.delete(instance.state.selection.from - 1, instance.state.selection.from));
+			editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true, cancelable: true }));
 		});
 		expect(editor.querySelector('[data-inline-token="command"]')).toBeNull();
-		expect(editor.querySelector('svg')).toBeNull();
-		expect(app.draftFor(PROJECT_ID).text).toBe('Use cpact ');
+
+		// Undo restores the command token cleanly.
+		const mod = /Mac|iP(hone|[oa]d)/.test(navigator.platform) ? { metaKey: true } : { ctrlKey: true };
+		await act(async () => {
+			editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ...mod, bubbles: true, cancelable: true }));
+		});
+		expect(editor.querySelector('[data-inline-token="command"][data-token-name="compact"]')).not.toBeNull();
 	});
 
 	it('fetches catalog skills without an open conversation and supports ArrowDown + Tab and click on skills', async () => {

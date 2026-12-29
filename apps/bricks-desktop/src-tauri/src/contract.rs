@@ -1452,6 +1452,9 @@ pub struct RunUsageRecord {
     #[serde(default)]
     #[ts(type = "number")]
     pub cache_creation_input_tokens: u64,
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub reasoning_tokens: u64,
     /// The estimated cost in USD. `None` when no price was known: unknown,
     /// never zero.
     #[serde(default)]

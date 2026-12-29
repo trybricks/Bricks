@@ -27,9 +27,10 @@ describe('top bar: the « Plus » menu sits to the left of side panel toggles', 
 		expect(rightToggle).toBeGreaterThan(trailing);
 	});
 
-	it('App passes PlusMenu as the trailing prop of the top bar', () => {
+	it('App passes PlusMenu and side panel toggle outside the home screen', () => {
 		const app = src(APP);
-		expect(app).toContain('trailing={<PlusMenu />}');
+		expect(app).toContain("onToggleRight={route === 'home' ? undefined : handleToggleRight}");
+		expect(app).toContain("trailing={route === 'home' ? null : <PlusMenu />}");
 		expect(app).toContain("import PlusMenu from '$lib/features/context/PlusMenu'");
 	});
 });

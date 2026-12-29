@@ -12,7 +12,7 @@ readme = "../../README.md"
 bricks-types = { workspace = true }
 bricks-docs = { workspace = true }
 bricks-provider = { workspace = true }
-bricks-tools = { workspace = true }
+bricks-tools = { workspace = true, default-features = false }
 bricks-skills = { workspace = true }
 bricks-hooks = { workspace = true }
 bricks-memory = { workspace = true }
@@ -41,6 +41,8 @@ ignore = { workspace = true }
 regex = { workspace = true }
 
 [features]
+default = ["code-mode"]
+code-mode = ["bricks-tools/code-mode"]
 # Benchmark features — opt-in for general_agent_bench example.
 jemalloc-bench = ["dep:tikv-jemallocator", "dep:tikv-jemalloc-ctl"]
 bench-full     = ["jemalloc-bench"]

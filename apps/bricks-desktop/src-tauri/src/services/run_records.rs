@@ -214,6 +214,7 @@ fn usage_record(total: &Usage, pending_agents: usize, final_total: bool) -> RunU
         output_tokens: total.output_tokens,
         cache_read_input_tokens: total.cache_read_tokens(),
         cache_creation_input_tokens: total.cache_write_tokens(),
+        reasoning_tokens: total.output_token_details.reasoning_tokens,
         cost_usd: total.cost_usd,
         partial: estimate.is_some_and(|e| e.partial || !e.unpriced.is_empty()),
         final_total,
@@ -1498,6 +1499,7 @@ mod tests {
             output_tokens: 2,
             cache_read_input_tokens: 5,
             cache_creation_input_tokens: 1,
+            reasoning_tokens: 7,
             cost_usd: None,
             partial: true,
             final_total: false,
@@ -1517,6 +1519,17 @@ mod tests {
         );
         assert_eq!(listed[1].usage, None);
         assert_eq!(listed[1].assistant_text, "deux");
+    }
+
+    #[test]
+    fn usage_record_preserves_reasoning_tokens() {
+        let total = Usage::from_counts(1_000, 300, 200, 50, 120);
+        let rec = usage_record(&total, 0, true);
+        assert_eq!(rec.input_tokens, 1_000);
+        assert_eq!(rec.output_tokens, 300);
+        assert_eq!(rec.cache_read_input_tokens, 200);
+        assert_eq!(rec.cache_creation_input_tokens, 50);
+        assert_eq!(rec.reasoning_tokens, 120);
     }
 
     #[test]

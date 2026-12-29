@@ -117,52 +117,6 @@ export function summarizeSegments(raw: readonly ComposerSegment[]): {
   }
 }
 
-/** Reads `ComposerSegment[]` from a `contentEditable` root element. */
-export function readSegmentsFromElement(root: HTMLElement): ComposerSegment[] {
-  const segments: ComposerSegment[] = []
-
-  function walk(node: Node, isRootChild: boolean) {
-    if (node.nodeType === Node.TEXT_NODE) {
-      const text = node.nodeValue ?? ''
-      if (text) segments.push({ kind: 'text', text })
-      return
-    }
-    if (!(node instanceof HTMLElement)) return
-
-    const tokenType = node.dataset.inlineToken
-    const tokenName = node.dataset.tokenName
-    if (
-      (tokenType === 'browser' || tokenType === 'skill' || tokenType === 'command') &&
-      tokenName
-    ) {
-      segments.push({ kind: 'token', tokenType, name: tokenName })
-      return
-    }
-
-    if (node.tagName === 'BR') {
-      if (isRootChild && root.childNodes.length === 1) return
-      segments.push({ kind: 'text', text: '\n' })
-      return
-    }
-
-    const isBlock = node.tagName === 'DIV' || node.tagName === 'P'
-    if (isBlock && segments.length > 0) {
-      const prev = segments[segments.length - 1]
-      if (!(prev.kind === 'text' && prev.text.endsWith('\n'))) {
-        segments.push({ kind: 'text', text: '\n' })
-      }
-    }
-    for (const child of node.childNodes) {
-      walk(child, false)
-    }
-  }
-
-  for (const child of root.childNodes) {
-    walk(child, true)
-  }
-  return normalizeSegments(segments)
-}
-
 /** Builds a clean `ComposerSegment[]` array when syncing from external draft fields. */
 export function segmentsFromDraftFields(
   text: string,

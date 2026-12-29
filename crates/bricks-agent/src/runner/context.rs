@@ -673,27 +673,9 @@ pub(crate) fn offered_tool_names(agent: &Agent) -> Vec<String> {
     names
 }
 
-/// Whether a tool is offered to the model now. `ReadSessionHistory` is only
-/// offered once the conversation has compaction snapshots, trimmed history, or
-/// a compaction summary, and not when the session's policy denies it.
+/// Whether a tool is offered to the model now.
 fn offered(agent: &Agent, name: &str) -> bool {
-    if name == crate::session_history_tool::READ_SESSION_HISTORY {
-        let has_snapshots = !agent.snapshots.lock().is_empty();
-        let raw_len = agent.raw_history.lock().len();
-        let (msgs_len, has_summary) = {
-            let msgs = agent.messages.lock();
-            (
-                msgs.len(),
-                msgs.first()
-                    .is_some_and(|m| m.get_all_text().contains(crate::compact::SUMMARY_OPEN)),
-            )
-        };
-        if !(has_snapshots || raw_len > msgs_len || has_summary) {
-            return false;
-        }
-        return agent.policy_cell().is_none_or(session_history_allowed);
-    }
-    true
+    agent.is_tool_offered(name)
 }
 
 pub(super) fn model_view(agent: &Agent) -> ModelView {
@@ -1318,22 +1300,12 @@ fn bounded_summary_max_tokens(policy_max: u32, model: &ModelView) -> u32 {
     cap.max(1)
 }
 
-/// Whether the session's policy lets `ReadSessionHistory` be called.
-fn session_history_allowed(cell: &crate::permission::PolicyCell) -> bool {
-    let call = bricks_tools::permissions::CallFacts::of_tool(
-        crate::session_history_tool::READ_SESSION_HISTORY,
-        bricks_tools::ToolCategory::Memory,
-        true,
-    );
-    cell.verdict(&call).effect != crate::permission::RuleEffect::Cannot
-}
-
 fn has_session_history_tool(agent: &Agent) -> bool {
     agent
         .tool_list()
         .iter()
         .any(|t| t.name() == crate::session_history_tool::READ_SESSION_HISTORY)
-        && agent.policy_cell().is_none_or(session_history_allowed)
+        && agent.session_history_allowed()
 }
 
 #[cfg(test)]

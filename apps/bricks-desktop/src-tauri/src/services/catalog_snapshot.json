@@ -371,7 +371,7 @@
         "release_date": "2026-11-09",
         "protocol": "anthropic_messages",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 872000,
         "max_output_tokens": 128000,
         "reasoning": true,
         "reasoning_efforts": [
@@ -410,7 +410,7 @@
         "release_date": "2026-10-07",
         "protocol": "anthropic_messages",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 872000,
         "max_output_tokens": 128000,
         "reasoning": true,
         "reasoning_efforts": [
@@ -449,7 +449,7 @@
         "release_date": "2026-09-28",
         "protocol": "anthropic_messages",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 872000,
         "max_output_tokens": 128000,
         "reasoning": true,
         "reasoning_efforts": [
@@ -488,7 +488,7 @@
         "release_date": "2026-09-22",
         "protocol": "anthropic_messages",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 872000,
         "max_output_tokens": 128000,
         "reasoning": true,
         "reasoning_efforts": [
@@ -527,7 +527,7 @@
         "release_date": "2026-09-01",
         "protocol": "anthropic_messages",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 872000,
         "max_output_tokens": 128000,
         "reasoning": true,
         "reasoning_efforts": [
@@ -566,7 +566,7 @@
         "release_date": "2026-07-24",
         "protocol": "anthropic_messages",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 872000,
         "max_output_tokens": 128000,
         "reasoning": true,
         "reasoning_efforts": [
@@ -607,7 +607,7 @@
         "release_date": "2026-12-14",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 655360,
         "max_output_tokens": 393216,
         "reasoning": true,
         "reasoning_efforts": [
@@ -643,7 +643,7 @@
         "release_date": "2026-08-13",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 655360,
         "max_output_tokens": 393216,
         "reasoning": true,
         "reasoning_efforts": [
@@ -680,7 +680,7 @@
         "release_date": "2026-11-23",
         "protocol": "chat_completions",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 868928,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -718,7 +718,7 @@
         "release_date": "2026-11-02",
         "protocol": "chat_completions",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 868928,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -756,7 +756,7 @@
         "release_date": "2026-09-18",
         "protocol": "chat_completions",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 868928,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -794,7 +794,7 @@
         "release_date": "2026-08-26",
         "protocol": "chat_completions",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 868928,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -832,7 +832,7 @@
         "release_date": "2026-08-14",
         "protocol": "chat_completions",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 868928,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -869,7 +869,7 @@
         "release_date": "2026-12-14",
         "protocol": "anthropic_messages",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 737856,
         "max_output_tokens": 262144,
         "reasoning": true,
         "reasoning_efforts": [
@@ -908,7 +908,7 @@
         "release_date": "2026-12-14",
         "protocol": "anthropic_messages",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 606784,
         "max_output_tokens": 393216,
         "reasoning": true,
         "reasoning_efforts": [
@@ -944,7 +944,7 @@
         "release_date": "2026-12-03",
         "protocol": "anthropic_messages",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 737856,
         "max_output_tokens": 262144,
         "reasoning": true,
         "reasoning_efforts": [
@@ -983,7 +983,7 @@
         "release_date": "2026-10-19",
         "protocol": "anthropic_messages",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 475712,
         "max_output_tokens": 524288,
         "reasoning": true,
         "reasoning_efforts": [
@@ -1022,7 +1022,7 @@
         "release_date": "2026-06-01",
         "protocol": "anthropic_messages",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 475712,
         "max_output_tokens": 524288,
         "reasoning": true,
         "reasoning_efforts": [],
@@ -1170,7 +1170,7 @@
         "release_date": "2026-12-14",
         "protocol": "chat_completions",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 606784,
         "max_output_tokens": 393216,
         "reasoning": true,
         "reasoning_efforts": [
@@ -1244,7 +1244,7 @@
         "release_date": "2026-11-23",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 917504,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -1280,7 +1280,7 @@
         "release_date": "2026-11-16",
         "protocol": "chat_completions",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 737856,
         "max_output_tokens": 262144,
         "reasoning": true,
         "reasoning_efforts": [
@@ -1393,7 +1393,7 @@
         "release_date": "2026-09-22",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 917504,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -1431,7 +1431,7 @@
         "release_date": "2026-09-22",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 917504,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -1468,7 +1468,7 @@
         "release_date": "2026-09-22",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 917504,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -1506,7 +1506,7 @@
         "release_date": "2026-09-17",
         "protocol": "chat_completions",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 868928,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -1547,7 +1547,7 @@
         "release_date": "2026-11-23",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 920576,
         "max_output_tokens": 128000,
         "reasoning": true,
         "reasoning_efforts": [
@@ -1583,7 +1583,7 @@
         "release_date": "2026-10-17",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 920576,
         "max_output_tokens": 128000,
         "reasoning": true,
         "reasoning_efforts": [
@@ -1620,7 +1620,7 @@
         "release_date": "2026-10-05",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 786432,
         "max_output_tokens": 262144,
         "reasoning": true,
         "reasoning_efforts": [
@@ -1657,7 +1657,7 @@
         "release_date": "2026-08-26",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 917504,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -1694,7 +1694,7 @@
         "release_date": "2026-08-14",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 917504,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -1729,7 +1729,7 @@
         "release_date": "2026-03-16",
         "protocol": "chat_completions",
         "context_window": 262144,
-        "max_input_tokens": 262144,
+        "max_input_tokens": 6144,
         "max_output_tokens": 256000,
         "reasoning": true,
         "reasoning_efforts": [
@@ -1767,7 +1767,7 @@
         "release_date": "2026-12-15",
         "protocol": "chat_completions",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 616000,
         "max_output_tokens": 384000,
         "reasoning": true,
         "reasoning_efforts": [
@@ -1803,7 +1803,7 @@
         "release_date": "2026-12-14",
         "protocol": "chat_completions",
         "context_window": 200000,
-        "max_input_tokens": 200000,
+        "max_input_tokens": 168000,
         "max_output_tokens": 32000,
         "reasoning": true,
         "reasoning_efforts": [
@@ -1839,7 +1839,7 @@
         "release_date": "2026-12-14",
         "protocol": "chat_completions",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 616000,
         "max_output_tokens": 384000,
         "reasoning": true,
         "reasoning_efforts": [
@@ -1915,7 +1915,7 @@
         "release_date": "2026-12-08",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 778576,
         "max_output_tokens": 270000,
         "reasoning": true,
         "reasoning_efforts": [
@@ -1956,7 +1956,7 @@
         "release_date": "2026-12-07",
         "protocol": "chat_completions",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 616000,
         "max_output_tokens": 384000,
         "reasoning": true,
         "reasoning_efforts": [
@@ -2060,7 +2060,7 @@
         "release_date": "2026-12-01",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 917504,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -2097,7 +2097,7 @@
         "release_date": "2026-11-18",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 917504,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -2248,7 +2248,7 @@
         "release_date": "2026-11-09",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 778576,
         "max_output_tokens": 270000,
         "reasoning": true,
         "reasoning_efforts": [
@@ -2289,7 +2289,7 @@
         "release_date": "2026-11-09",
         "protocol": "anthropic_messages",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 872000,
         "max_output_tokens": 128000,
         "reasoning": true,
         "reasoning_efforts": [
@@ -2329,7 +2329,7 @@
         "release_date": "2026-11-06",
         "protocol": "chat_completions",
         "context_window": 262144,
-        "max_input_tokens": 262144,
+        "max_input_tokens": 131072,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [],
@@ -2397,7 +2397,7 @@
         "release_date": "2026-10-15",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 917504,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -2436,7 +2436,7 @@
         "release_date": "2026-10-12",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 917504,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -2478,7 +2478,7 @@
         "release_date": "2026-10-07",
         "protocol": "anthropic_messages",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 872000,
         "max_output_tokens": 128000,
         "reasoning": true,
         "reasoning_efforts": [
@@ -2518,7 +2518,7 @@
         "release_date": "2026-10-05",
         "protocol": "chat_completions",
         "context_window": 524288,
-        "max_input_tokens": 524288,
+        "max_input_tokens": 262144,
         "max_output_tokens": 262144,
         "reasoning": true,
         "reasoning_efforts": [
@@ -2592,7 +2592,7 @@
         "release_date": "2026-09-28",
         "protocol": "anthropic_messages",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 872000,
         "max_output_tokens": 128000,
         "reasoning": true,
         "reasoning_efforts": [
@@ -2632,7 +2632,7 @@
         "release_date": "2026-09-22",
         "protocol": "chat_completions",
         "context_window": 200000,
-        "max_input_tokens": 200000,
+        "max_input_tokens": 168000,
         "max_output_tokens": 32000,
         "reasoning": true,
         "reasoning_efforts": [],
@@ -2746,7 +2746,7 @@
         "release_date": "2026-09-22",
         "protocol": "anthropic_messages",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 872000,
         "max_output_tokens": 128000,
         "reasoning": true,
         "reasoning_efforts": [
@@ -2823,7 +2823,7 @@
         "release_date": "2026-09-17",
         "protocol": "chat_completions",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 868928,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -2901,7 +2901,7 @@
         "release_date": "2026-09-02",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 917504,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -2942,7 +2942,7 @@
         "release_date": "2026-09-01",
         "protocol": "anthropic_messages",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 872000,
         "max_output_tokens": 128000,
         "reasoning": true,
         "reasoning_efforts": [
@@ -2982,7 +2982,7 @@
         "release_date": "2026-08-26",
         "protocol": "anthropic_messages",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 868928,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -3020,7 +3020,7 @@
         "release_date": "2026-08-26",
         "protocol": "chat_completions",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 868928,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -3057,7 +3057,7 @@
         "release_date": "2026-08-14",
         "protocol": "chat_completions",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 868928,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -3160,7 +3160,7 @@
         "release_date": "2026-08-05",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 917504,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -3201,7 +3201,7 @@
         "release_date": "2026-08-03",
         "protocol": "chat_completions",
         "context_window": 262144,
-        "max_input_tokens": 262144,
+        "max_input_tokens": 131072,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -3239,7 +3239,7 @@
         "release_date": "2026-12-16",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 778576,
         "max_output_tokens": 270000,
         "reasoning": true,
         "reasoning_efforts": [
@@ -3280,7 +3280,7 @@
         "release_date": "2026-12-15",
         "protocol": "chat_completions",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 616000,
         "max_output_tokens": 384000,
         "reasoning": true,
         "reasoning_efforts": [
@@ -3316,7 +3316,7 @@
         "release_date": "2026-12-14",
         "protocol": "chat_completions",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 616000,
         "max_output_tokens": 384000,
         "reasoning": true,
         "reasoning_efforts": [
@@ -3389,7 +3389,7 @@
         "release_date": "2026-12-03",
         "protocol": "chat_completions",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 737856,
         "max_output_tokens": 262144,
         "reasoning": true,
         "reasoning_efforts": [
@@ -3428,7 +3428,7 @@
         "release_date": "2026-12-03",
         "protocol": "chat_completions",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 868928,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -3465,7 +3465,7 @@
         "release_date": "2026-12-01",
         "protocol": "chat_completions",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 934464,
         "max_output_tokens": 65536,
         "reasoning": true,
         "reasoning_efforts": [
@@ -3504,7 +3504,7 @@
         "release_date": "2026-12-01",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 917504,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -3576,7 +3576,7 @@
         "release_date": "2026-11-16",
         "protocol": "anthropic_messages",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 737856,
         "max_output_tokens": 262144,
         "reasoning": true,
         "reasoning_efforts": [
@@ -3649,7 +3649,7 @@
         "release_date": "2026-11-02",
         "protocol": "chat_completions",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 737856,
         "max_output_tokens": 262144,
         "reasoning": true,
         "reasoning_efforts": [],
@@ -3681,7 +3681,7 @@
         "release_date": "2026-10-24",
         "protocol": "chat_completions",
         "context_window": 262144,
-        "max_input_tokens": 262144,
+        "max_input_tokens": 131072,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [],
@@ -3749,7 +3749,7 @@
         "release_date": "2026-10-19",
         "protocol": "chat_completions",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 475712,
         "max_output_tokens": 524288,
         "reasoning": true,
         "reasoning_efforts": [
@@ -3788,7 +3788,7 @@
         "release_date": "2026-10-07",
         "protocol": "anthropic_messages",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 872000,
         "max_output_tokens": 128000,
         "reasoning": true,
         "reasoning_efforts": [
@@ -3828,7 +3828,7 @@
         "release_date": "2026-09-22",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 917504,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [],
@@ -3862,7 +3862,7 @@
         "release_date": "2026-09-22",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 917504,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [],
@@ -3973,7 +3973,7 @@
         "release_date": "2026-08-26",
         "protocol": "anthropic_messages",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 868928,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -4011,7 +4011,7 @@
         "release_date": "2026-08-26",
         "protocol": "chat_completions",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 868928,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -4048,7 +4048,7 @@
         "release_date": "2026-08-14",
         "protocol": "chat_completions",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 868928,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -4083,7 +4083,7 @@
         "release_date": "2026-08-03",
         "protocol": "anthropic_messages",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 868928,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -4123,7 +4123,7 @@
         "release_date": "2026-12-14",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 664576,
         "max_output_tokens": 384000,
         "reasoning": true,
         "reasoning_efforts": [
@@ -4159,7 +4159,7 @@
         "release_date": "2026-12-01",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 917504,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -4195,7 +4195,7 @@
         "release_date": "2026-11-23",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 917504,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -4231,7 +4231,7 @@
         "release_date": "2026-11-05",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 786432,
         "max_output_tokens": 262144,
         "reasoning": true,
         "reasoning_efforts": [
@@ -4340,7 +4340,7 @@
         "release_date": "2026-10-19",
         "protocol": "chat_completions",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 475712,
         "max_output_tokens": 524288,
         "reasoning": true,
         "reasoning_efforts": [
@@ -4379,7 +4379,7 @@
         "release_date": "2026-10-17",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 664576,
         "max_output_tokens": 384000,
         "reasoning": true,
         "reasoning_efforts": [
@@ -4415,7 +4415,7 @@
         "release_date": "2026-10-15",
         "protocol": "chat_completions",
         "context_window": 262144,
-        "max_input_tokens": 262144,
+        "max_input_tokens": 253952,
         "max_output_tokens": 8192,
         "reasoning": true,
         "reasoning_efforts": [
@@ -4449,7 +4449,7 @@
         "release_date": "2026-10-15",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 917504,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -4486,7 +4486,7 @@
         "release_date": "2026-10-05",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 786432,
         "max_output_tokens": 262144,
         "reasoning": true,
         "reasoning_efforts": [
@@ -4521,7 +4521,7 @@
         "release_date": "2026-10-05",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 917504,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -4553,7 +4553,7 @@
         "release_date": "2026-09-22",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 917504,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [],
@@ -4585,7 +4585,7 @@
         "release_date": "2026-09-22",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 917504,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [],
@@ -4617,7 +4617,7 @@
         "release_date": "2026-09-10",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 664576,
         "max_output_tokens": 384000,
         "reasoning": true,
         "reasoning_efforts": [
@@ -4653,7 +4653,7 @@
         "release_date": "2026-08-26",
         "protocol": "chat_completions",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 868928,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -4690,7 +4690,7 @@
         "release_date": "2026-08-14",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 917504,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -4725,7 +4725,7 @@
         "release_date": "2026-08-13",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 983040,
         "max_output_tokens": 65536,
         "reasoning": true,
         "reasoning_efforts": [
@@ -4796,7 +4796,7 @@
         "release_date": "2026-06-16",
         "protocol": "chat_completions",
         "context_window": 976000,
-        "max_input_tokens": 976000,
+        "max_input_tokens": 844928,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -4862,7 +4862,7 @@
         "release_date": "2026-06-04",
         "protocol": "chat_completions",
         "context_window": 262144,
-        "max_input_tokens": 262144,
+        "max_input_tokens": 134144,
         "max_output_tokens": 128000,
         "reasoning": true,
         "reasoning_efforts": [],
@@ -4895,7 +4895,7 @@
         "release_date": "2026-12-17",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 786432,
         "max_output_tokens": 262144,
         "reasoning": true,
         "reasoning_efforts": [
@@ -4931,7 +4931,7 @@
         "release_date": "2026-12-17",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 786432,
         "max_output_tokens": 262144,
         "reasoning": true,
         "reasoning_efforts": [
@@ -4967,7 +4967,7 @@
         "release_date": "2026-12-15",
         "protocol": "chat_completions",
         "context_window": 100000,
-        "max_input_tokens": 100000,
+        "max_input_tokens": 10000,
         "max_output_tokens": 90000,
         "reasoning": false,
         "reasoning_efforts": [],
@@ -4998,7 +4998,7 @@
         "release_date": "2026-12-14",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 655360,
         "max_output_tokens": 393216,
         "reasoning": true,
         "reasoning_efforts": [
@@ -5075,7 +5075,7 @@
         "release_date": "2026-12-08",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 524288,
         "max_output_tokens": 524288,
         "reasoning": true,
         "reasoning_efforts": [
@@ -5117,7 +5117,7 @@
         "release_date": "2026-12-08",
         "protocol": "chat_completions",
         "context_window": 131072,
-        "max_input_tokens": 131072,
+        "max_input_tokens": 65536,
         "max_output_tokens": 65536,
         "reasoning": true,
         "reasoning_efforts": [
@@ -5154,7 +5154,7 @@
         "release_date": "2026-12-04",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 983040,
         "max_output_tokens": 65536,
         "reasoning": true,
         "reasoning_efforts": [
@@ -5192,7 +5192,7 @@
         "release_date": "2026-12-04",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 983040,
         "max_output_tokens": 65536,
         "reasoning": true,
         "reasoning_efforts": [
@@ -5230,7 +5230,7 @@
         "release_date": "2026-12-03",
         "protocol": "chat_completions",
         "context_window": 524288,
-        "max_input_tokens": 524288,
+        "max_input_tokens": 393216,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -5269,7 +5269,7 @@
         "release_date": "2026-12-03",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 524288,
         "max_output_tokens": 524288,
         "reasoning": true,
         "reasoning_efforts": [
@@ -5308,7 +5308,7 @@
         "release_date": "2026-12-02",
         "protocol": "chat_completions",
         "context_window": 262144,
-        "max_input_tokens": 262144,
+        "max_input_tokens": 26215,
         "max_output_tokens": 235929,
         "reasoning": true,
         "reasoning_efforts": [],
@@ -5378,7 +5378,7 @@
         "release_date": "2026-12-01",
         "protocol": "chat_completions",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 100000,
         "max_output_tokens": 900000,
         "reasoning": false,
         "reasoning_efforts": [],
@@ -5409,7 +5409,7 @@
         "release_date": "2026-12-01",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 917504,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -5446,7 +5446,7 @@
         "release_date": "2026-12-01",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 917504,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -5483,7 +5483,7 @@
         "release_date": "2026-11-30",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 355576,
         "max_output_tokens": 693000,
         "reasoning": true,
         "reasoning_efforts": [
@@ -5521,7 +5521,7 @@
         "release_date": "2026-11-30",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 104858,
         "max_output_tokens": 943718,
         "reasoning": true,
         "reasoning_efforts": [
@@ -5561,7 +5561,7 @@
         "release_date": "2026-11-30",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 104858,
         "max_output_tokens": 943718,
         "reasoning": true,
         "reasoning_efforts": [
@@ -5601,7 +5601,7 @@
         "release_date": "2026-11-30",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 104858,
         "max_output_tokens": 943718,
         "reasoning": true,
         "reasoning_efforts": [
@@ -5640,7 +5640,7 @@
         "release_date": "2026-11-24",
         "protocol": "chat_completions",
         "context_window": 524288,
-        "max_input_tokens": 524288,
+        "max_input_tokens": 393216,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -5679,7 +5679,7 @@
         "release_date": "2026-11-24",
         "protocol": "chat_completions",
         "context_window": 262144,
-        "max_input_tokens": 262144,
+        "max_input_tokens": 229376,
         "max_output_tokens": 32768,
         "reasoning": true,
         "reasoning_efforts": [],
@@ -5711,7 +5711,7 @@
         "release_date": "2026-11-23",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 917504,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -5748,7 +5748,7 @@
         "release_date": "2026-11-20",
         "protocol": "chat_completions",
         "context_window": 262144,
-        "max_input_tokens": 262144,
+        "max_input_tokens": 196608,
         "max_output_tokens": 65536,
         "reasoning": true,
         "reasoning_efforts": [
@@ -5787,7 +5787,7 @@
         "release_date": "2026-11-20",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 983040,
         "max_output_tokens": 65536,
         "reasoning": true,
         "reasoning_efforts": [
@@ -5863,7 +5863,7 @@
         "release_date": "2026-11-18",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 983040,
         "max_output_tokens": 65536,
         "reasoning": true,
         "reasoning_efforts": [
@@ -6091,7 +6091,7 @@
         "release_date": "2026-11-16",
         "protocol": "chat_completions",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 868928,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -6129,7 +6129,7 @@
         "release_date": "2026-11-12",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 983040,
         "max_output_tokens": 65536,
         "reasoning": true,
         "reasoning_efforts": [
@@ -6169,7 +6169,7 @@
         "release_date": "2026-11-10",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 983040,
         "max_output_tokens": 65536,
         "reasoning": true,
         "reasoning_efforts": [
@@ -6208,7 +6208,7 @@
         "release_date": "2026-11-10",
         "protocol": "chat_completions",
         "context_window": 1024000,
-        "max_input_tokens": 1024000,
+        "max_input_tokens": 892928,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -6244,7 +6244,7 @@
         "release_date": "2026-11-10",
         "protocol": "chat_completions",
         "context_window": 1024000,
-        "max_input_tokens": 1024000,
+        "max_input_tokens": 102400,
         "max_output_tokens": 921600,
         "reasoning": true,
         "reasoning_efforts": [
@@ -6280,7 +6280,7 @@
         "release_date": "2026-11-09",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 524288,
         "max_output_tokens": 524288,
         "reasoning": true,
         "reasoning_efforts": [
@@ -6322,7 +6322,7 @@
         "release_date": "2026-11-09",
         "protocol": "chat_completions",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 872000,
         "max_output_tokens": 128000,
         "reasoning": true,
         "reasoning_efforts": [
@@ -6361,7 +6361,7 @@
         "release_date": "2026-11-05",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 786432,
         "max_output_tokens": 262144,
         "reasoning": true,
         "reasoning_efforts": [
@@ -6399,7 +6399,7 @@
         "release_date": "2026-11-05",
         "protocol": "chat_completions",
         "context_window": 261795,
-        "max_input_tokens": 261795,
+        "max_input_tokens": 26180,
         "max_output_tokens": 235615,
         "reasoning": true,
         "reasoning_efforts": [],
@@ -6430,7 +6430,7 @@
         "release_date": "2026-11-05",
         "protocol": "chat_completions",
         "context_window": 262144,
-        "max_input_tokens": 262144,
+        "max_input_tokens": 229376,
         "max_output_tokens": 32768,
         "reasoning": true,
         "reasoning_efforts": [],
@@ -6498,7 +6498,7 @@
         "release_date": "2026-11-02",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 917504,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -6535,7 +6535,7 @@
         "release_date": "2026-11-02",
         "protocol": "chat_completions",
         "context_window": 262144,
-        "max_input_tokens": 262144,
+        "max_input_tokens": 26215,
         "max_output_tokens": 235929,
         "reasoning": true,
         "reasoning_efforts": [],
@@ -6566,7 +6566,7 @@
         "release_date": "2026-10-28",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 917504,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -6606,7 +6606,7 @@
         "release_date": "2026-10-27",
         "protocol": "chat_completions",
         "context_window": 262144,
-        "max_input_tokens": 262144,
+        "max_input_tokens": 253952,
         "max_output_tokens": 8192,
         "reasoning": true,
         "reasoning_efforts": [],
@@ -6637,7 +6637,7 @@
         "release_date": "2026-10-27",
         "protocol": "chat_completions",
         "context_window": 262144,
-        "max_input_tokens": 262144,
+        "max_input_tokens": 253952,
         "max_output_tokens": 8192,
         "reasoning": true,
         "reasoning_efforts": [],
@@ -6747,7 +6747,7 @@
         "release_date": "2026-10-23",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 278576,
         "max_output_tokens": 770000,
         "reasoning": true,
         "reasoning_efforts": [
@@ -6785,7 +6785,7 @@
         "release_date": "2026-10-19",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 524288,
         "max_output_tokens": 524288,
         "reasoning": true,
         "reasoning_efforts": [
@@ -6824,7 +6824,7 @@
         "release_date": "2026-10-17",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 664576,
         "max_output_tokens": 384000,
         "reasoning": true,
         "reasoning_efforts": [
@@ -6861,7 +6861,7 @@
         "release_date": "2026-10-17",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 664576,
         "max_output_tokens": 384000,
         "reasoning": true,
         "reasoning_efforts": [
@@ -6898,7 +6898,7 @@
         "release_date": "2026-10-16",
         "protocol": "chat_completions",
         "context_window": 262144,
-        "max_input_tokens": 262144,
+        "max_input_tokens": 196608,
         "max_output_tokens": 65536,
         "reasoning": true,
         "reasoning_efforts": [],
@@ -6930,7 +6930,7 @@
         "release_date": "2026-10-16",
         "protocol": "chat_completions",
         "context_window": 262144,
-        "max_input_tokens": 262144,
+        "max_input_tokens": 6144,
         "max_output_tokens": 256000,
         "reasoning": true,
         "reasoning_efforts": [],
@@ -6963,7 +6963,7 @@
         "release_date": "2026-10-15",
         "protocol": "chat_completions",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 868928,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [],
@@ -6996,7 +6996,7 @@
         "release_date": "2026-10-15",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 1040384,
         "max_output_tokens": 8192,
         "reasoning": true,
         "reasoning_efforts": [],
@@ -7029,7 +7029,7 @@
         "release_date": "2026-10-15",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 917504,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -7069,7 +7069,7 @@
         "release_date": "2026-10-13",
         "protocol": "chat_completions",
         "context_window": 128000,
-        "max_input_tokens": 128000,
+        "max_input_tokens": 119808,
         "max_output_tokens": 8192,
         "reasoning": true,
         "reasoning_efforts": [],
@@ -7100,7 +7100,7 @@
         "release_date": "2026-10-13",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 983040,
         "max_output_tokens": 65536,
         "reasoning": true,
         "reasoning_efforts": [
@@ -7139,7 +7139,7 @@
         "release_date": "2026-10-12",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 917504,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -7181,7 +7181,7 @@
         "release_date": "2026-10-07",
         "protocol": "chat_completions",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 872000,
         "max_output_tokens": 128000,
         "reasoning": true,
         "reasoning_efforts": [
@@ -7221,7 +7221,7 @@
         "release_date": "2026-10-06",
         "protocol": "chat_completions",
         "context_window": 65536,
-        "max_input_tokens": 65536,
+        "max_input_tokens": 32768,
         "max_output_tokens": 32768,
         "reasoning": true,
         "reasoning_efforts": [
@@ -7258,7 +7258,7 @@
         "release_date": "2026-10-05",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 917504,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -7295,7 +7295,7 @@
         "release_date": "2026-10-05",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 786432,
         "max_output_tokens": 262144,
         "reasoning": true,
         "reasoning_efforts": [
@@ -7409,7 +7409,7 @@
         "release_date": "2026-09-29",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 786432,
         "max_output_tokens": 262144,
         "reasoning": true,
         "reasoning_efforts": [],
@@ -7440,7 +7440,7 @@
         "release_date": "2026-09-28",
         "protocol": "chat_completions",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 872000,
         "max_output_tokens": 128000,
         "reasoning": true,
         "reasoning_efforts": [
@@ -7479,7 +7479,7 @@
         "release_date": "2026-09-27",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 1015808,
         "max_output_tokens": 32768,
         "reasoning": true,
         "reasoning_efforts": [],
@@ -7513,7 +7513,7 @@
         "release_date": "2026-09-25",
         "protocol": "chat_completions",
         "context_window": 36864,
-        "max_input_tokens": 36864,
+        "max_input_tokens": 28672,
         "max_output_tokens": 8192,
         "reasoning": true,
         "reasoning_efforts": [
@@ -7553,7 +7553,7 @@
         "release_date": "2026-09-23",
         "protocol": "chat_completions",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 868928,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -7588,7 +7588,7 @@
         "release_date": "2026-09-23",
         "protocol": "chat_completions",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 868928,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -7627,7 +7627,7 @@
         "release_date": "2026-09-23",
         "protocol": "chat_completions",
         "context_window": 262144,
-        "max_input_tokens": 262144,
+        "max_input_tokens": 229376,
         "max_output_tokens": 32768,
         "reasoning": true,
         "reasoning_efforts": [
@@ -7662,7 +7662,7 @@
         "release_date": "2026-09-23",
         "protocol": "chat_completions",
         "context_window": 262144,
-        "max_input_tokens": 262144,
+        "max_input_tokens": 229376,
         "max_output_tokens": 32768,
         "reasoning": true,
         "reasoning_efforts": [
@@ -7697,7 +7697,7 @@
         "release_date": "2026-09-22",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 917504,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [],
@@ -7731,7 +7731,7 @@
         "release_date": "2026-09-22",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 917504,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [],
@@ -7765,7 +7765,7 @@
         "release_date": "2026-09-22",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 917504,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [],
@@ -7959,7 +7959,7 @@
         "release_date": "2026-09-22",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 917504,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -7996,7 +7996,7 @@
         "release_date": "2026-09-22",
         "protocol": "chat_completions",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 872000,
         "max_output_tokens": 128000,
         "reasoning": true,
         "reasoning_efforts": [
@@ -8073,7 +8073,7 @@
         "release_date": "2026-09-18",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 917504,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -8110,7 +8110,7 @@
         "release_date": "2026-09-18",
         "protocol": "chat_completions",
         "context_window": 262144,
-        "max_input_tokens": 262144,
+        "max_input_tokens": 229376,
         "max_output_tokens": 32768,
         "reasoning": true,
         "reasoning_efforts": [
@@ -8146,7 +8146,7 @@
         "release_date": "2026-09-17",
         "protocol": "chat_completions",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 868928,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [],
@@ -8180,7 +8180,7 @@
         "release_date": "2026-09-14",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 655360,
         "max_output_tokens": 393216,
         "reasoning": true,
         "reasoning_efforts": [
@@ -8216,7 +8216,7 @@
         "release_date": "2026-09-14",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 104858,
         "max_output_tokens": 943718,
         "reasoning": true,
         "reasoning_efforts": [
@@ -8253,7 +8253,7 @@
         "release_date": "2026-09-14",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 655360,
         "max_output_tokens": 393216,
         "reasoning": true,
         "reasoning_efforts": [
@@ -8290,7 +8290,7 @@
         "release_date": "2026-09-11",
         "protocol": "chat_completions",
         "context_window": 1050000,
-        "max_input_tokens": 1050000,
+        "max_input_tokens": 922000,
         "max_output_tokens": 128000,
         "reasoning": true,
         "reasoning_efforts": [
@@ -8330,7 +8330,7 @@
         "release_date": "2026-09-11",
         "protocol": "chat_completions",
         "context_window": 1050000,
-        "max_input_tokens": 1050000,
+        "max_input_tokens": 922000,
         "max_output_tokens": 128000,
         "reasoning": true,
         "reasoning_efforts": [
@@ -8369,7 +8369,7 @@
         "release_date": "2026-09-11",
         "protocol": "chat_completions",
         "context_window": 1050000,
-        "max_input_tokens": 1050000,
+        "max_input_tokens": 922000,
         "max_output_tokens": 128000,
         "reasoning": true,
         "reasoning_efforts": [
@@ -8409,7 +8409,7 @@
         "release_date": "2026-09-11",
         "protocol": "chat_completions",
         "context_window": 1050000,
-        "max_input_tokens": 1050000,
+        "max_input_tokens": 922000,
         "max_output_tokens": 128000,
         "reasoning": true,
         "reasoning_efforts": [
@@ -8449,7 +8449,7 @@
         "release_date": "2026-09-11",
         "protocol": "chat_completions",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 872000,
         "max_output_tokens": 128000,
         "reasoning": true,
         "reasoning_efforts": [
@@ -8486,7 +8486,7 @@
         "release_date": "2026-09-11",
         "protocol": "chat_completions",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 872000,
         "max_output_tokens": 128000,
         "reasoning": true,
         "reasoning_efforts": [
@@ -8523,7 +8523,7 @@
         "release_date": "2026-09-10",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 664576,
         "max_output_tokens": 384000,
         "reasoning": true,
         "reasoning_efforts": [
@@ -8638,7 +8638,7 @@
         "release_date": "2026-09-02",
         "protocol": "chat_completions",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 868928,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -8677,7 +8677,7 @@
         "release_date": "2026-09-02",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 104858,
         "max_output_tokens": 943718,
         "reasoning": true,
         "reasoning_efforts": [
@@ -8718,7 +8718,7 @@
         "release_date": "2026-09-02",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 917504,
         "max_output_tokens": 131072,
         "reasoning": true,
         "reasoning_efforts": [
@@ -8759,7 +8759,7 @@
         "release_date": "2026-09-02",
         "protocol": "chat_completions",
         "context_window": 1048576,
-        "max_input_tokens": 1048576,
+        "max_input_tokens": 983040,
         "max_output_tokens": 65536,
         "reasoning": true,
         "reasoning_efforts": [
@@ -8798,7 +8798,7 @@
         "release_date": "2026-09-01",
         "protocol": "chat_completions",
         "context_window": 1000000,
-        "max_input_tokens": 1000000,
+        "max_input_tokens": 872000,
         "max_output_tokens": 128000,
         "reasoning": true,
         "reasoning_efforts": [

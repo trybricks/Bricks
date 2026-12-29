@@ -8,6 +8,10 @@ repository.workspace = true
 description = "Tool trait, built-in tools, and permission system for the Bricks SDK"
 readme = "../../README.md"
 
+[features]
+default = ["code-mode"]
+code-mode = ["dep:rquickjs"]
+
 [dependencies]
 bricks-types = { workspace = true }
 bricks-mcp = { workspace = true }
@@ -45,3 +49,4 @@ base64 = { workspace = true }
 image = { workspace = true }
 ignore = { workspace = true }
 grep = { workspace = true }
+rquickjs = { version = "0.15.0", default-features = false, features = ["futures"], optional = true }

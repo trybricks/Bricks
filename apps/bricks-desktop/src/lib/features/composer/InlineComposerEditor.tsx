@@ -1,26 +1,53 @@
 import {
-  createElement,
   forwardRef,
   useCallback,
   useEffect,
   useImperativeHandle,
+  useMemo,
   useRef,
   useState,
-  type ClipboardEvent,
-  type KeyboardEvent,
+  type ClipboardEvent as ReactClipboardEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
 } from 'react'
-import { renderToStaticMarkup } from 'react-dom/server'
+import {
+  EditorContent,
+  Node,
+  NodeViewWrapper,
+  ReactNodeViewRenderer,
+  mergeAttributes,
+  useEditor,
+  type Editor,
+  type JSONContent,
+  type NodeViewProps,
+} from '@tiptap/react'
+import Document from '@tiptap/extension-document'
+import Paragraph from '@tiptap/extension-paragraph'
+import Text from '@tiptap/extension-text'
+import HardBreak from '@tiptap/extension-hard-break'
+import Bold from '@tiptap/extension-bold'
+import Italic from '@tiptap/extension-italic'
+import Code from '@tiptap/extension-code'
+import Link from '@tiptap/extension-link'
+import Heading from '@tiptap/extension-heading'
+import BulletList from '@tiptap/extension-bullet-list'
+import OrderedList from '@tiptap/extension-ordered-list'
+import ListItem from '@tiptap/extension-list-item'
+import { UndoRedo } from '@tiptap/extensions/undo-redo'
+import { DOMParser as PMDOMParser, Fragment, type Mark, type Node as PMNode } from '@tiptap/pm/model'
+import { TextSelection } from '@tiptap/pm/state'
+import { closeHistory } from '@tiptap/pm/history'
+import { Lexer, type Token, type Tokens } from 'marked'
 import { SparklesIcon } from 'lucide-react'
 import { commandIcon } from '$lib/features/commands/command-visuals'
+import { isOpenableUrl } from '$lib/features/conversation/links'
 import { cn } from '$lib/utils'
 import {
   normalizeSegments,
-  readSegmentsFromElement,
   type ComposerSegment,
   type InlineTokenKind,
 } from './inline-tokens'
-import { appendDraftMarkdown, clipboardMarkdown, MARKDOWN_OBJECT, pruneEmptyMarkdown } from './markdown-editing'
-import { formatDraft, segmentText, type BlockFormat, type DraftFormat, type DraftRange, type InlineBounds } from './draft-format'
+import { clipboardMarkdown } from './markdown-editing'
+import type { BlockFormat, DraftFormat } from './draft-format'
 import { FormattingToolbar, type FormattingSelection } from './FormattingToolbar'
 
 export interface InlineComposerHandle {
@@ -47,331 +74,171 @@ export interface InlineComposerEditorProps {
   className?: string
   onSegmentsChange: (segments: ComposerSegment[], caretInfo: { start: number; end: number; textBeforeCaret: string }) => void
   onCaretMove?: (caretInfo: { start: number; end: number; textBeforeCaret: string }) => void
-  onKeyDown?: (e: KeyboardEvent<HTMLDivElement>) => void
-  onPasteTextOrImage?: (e: ClipboardEvent<HTMLDivElement>) => boolean
+  onKeyDown?: (e: ReactKeyboardEvent<HTMLDivElement>) => void
+  onPasteTextOrImage?: (e: ReactClipboardEvent<HTMLDivElement>) => boolean
 }
 
-function createIconElement(kind: InlineTokenKind, name: string): Element {
-  const Icon = kind === 'skill' ? SparklesIcon : commandIcon(kind === 'browser' ? 'browser' : name)
-  const markup = renderToStaticMarkup(
-    createElement(Icon, {
-      className: cn(
-        'me-1 inline text-muted-foreground',
-        kind === 'command' ? 'size-[0.95em] align-[-0.15em]' : 'size-[1em] align-[-0.125em]',
-      ),
-    }),
+const HEADING_CLASSES: Record<1 | 2 | 3, string> = {
+  1: 'text-lg leading-6 font-semibold',
+  2: 'text-base leading-6 font-semibold',
+  3: 'text-sm leading-5 font-semibold',
+}
+
+const TOKEN_SENTINEL = '\uFFFC'
+
+function InlineTokenView({ node }: NodeViewProps) {
+  const tokenType = (node.attrs.tokenType as InlineTokenKind) || 'command'
+  const name = String(node.attrs.name ?? '')
+  const isCommand = tokenType === 'command'
+  const Icon = tokenType === 'skill' ? SparklesIcon : commandIcon(tokenType === 'browser' ? 'browser' : name)
+
+  return (
+    <NodeViewWrapper
+      as="span"
+      data-inline-token={tokenType}
+      data-token-name={name}
+      dir="auto"
+      className={
+        isCommand
+          ? 'inline cursor-text font-semibold text-foreground select-text'
+          : 'inline-block max-w-full align-baseline font-semibold text-foreground select-none'
+      }
+    >
+      <Icon
+        aria-hidden="true"
+        className={cn(
+          'me-1 inline text-muted-foreground',
+          isCommand ? 'size-[0.95em] align-[-0.15em]' : 'size-[1em] align-[-0.125em]',
+        )}
+      />
+      {isCommand ? name : <span>{name}</span>}
+    </NodeViewWrapper>
   )
-  const tpl = document.createElement('template')
-  tpl.innerHTML = markup
-  const icon = tpl.content.firstElementChild ?? document.createElement('span')
-  icon.setAttribute('aria-hidden', 'true')
-  if (kind === 'command') {
-    icon.setAttribute('data-command-icon', '')
-    icon.setAttribute('contenteditable', 'false')
-    icon.classList.add('pointer-events-none', 'select-none')
-  }
-  return icon
 }
 
-function createTokenElement(kind: InlineTokenKind, name: string): HTMLSpanElement {
-  const span = document.createElement('span')
-  const isCommand = kind === 'command'
-  if (!isCommand) span.contentEditable = 'false'
-  span.dataset.inlineToken = kind
-  span.dataset.tokenName = name
-  span.dir = 'auto'
-  span.className = isCommand
-    ? 'inline cursor-text font-semibold text-foreground select-text'
-    : 'inline-block max-w-full align-baseline font-semibold text-foreground select-none'
-  span.append(createIconElement(kind, name))
-  if (isCommand) {
-    span.append(document.createTextNode(name))
-  } else {
-    const label = document.createElement('span')
-    label.textContent = name
-    span.append(label)
-  }
-  return span
-}
+const InlineToken = Node.create({
+  name: 'inlineToken',
+  group: 'inline',
+  inline: true,
+  atom: true,
+  selectable: true,
 
-function reconcileCommandLabels(root: HTMLElement) {
-  for (const token of root.querySelectorAll<HTMLElement>('[data-inline-token="command"]')) {
-    const name = token.dataset.tokenName
-    const icons = Array.from(token.querySelectorAll(':scope > [data-command-icon]'))
-    if (name && token.textContent === name) {
-      // Backspace can delete the decorative SVG, and undo can bring it back.
-      if (icons.length === 0) token.prepend(createIconElement('command', name))
-      for (const duplicate of icons.slice(1)) duplicate.remove()
-      continue
+  addAttributes() {
+    return {
+      tokenType: {
+        default: 'command' as InlineTokenKind,
+        parseHTML: (el) => {
+          const val = el.getAttribute('data-inline-token')
+          return val === 'browser' || val === 'skill' || val === 'command' ? val : 'command'
+        },
+        renderHTML: (attrs) => ({ 'data-inline-token': attrs.tokenType }),
+      },
+      name: {
+        default: '',
+        parseHTML: (el) => el.getAttribute('data-token-name') ?? '',
+        renderHTML: (attrs) => ({ 'data-token-name': attrs.name }),
+      },
     }
+  },
 
-    // Editing the displayed name turns the command into ordinary draft text.
-    for (const icon of icons) icon.remove()
-    token.removeAttribute('data-inline-token')
-    token.removeAttribute('data-token-name')
-    token.removeAttribute('class')
-    token.removeAttribute('dir')
-  }
-}
+  parseHTML() {
+    return [{ tag: 'span[data-inline-token]' }]
+  },
 
-function isAtomicToken(node: Node): boolean {
-  return node instanceof HTMLElement && Boolean(node.dataset.inlineToken) && node.dataset.inlineToken !== 'command'
-}
+  renderHTML({ node, HTMLAttributes }) {
+    const tokenType = (node.attrs.tokenType as InlineTokenKind) || 'command'
+    const name = String(node.attrs.name ?? '')
+    return [
+      'span',
+      mergeAttributes(HTMLAttributes, {
+        'data-inline-token': tokenType,
+        'data-token-name': name,
+        dir: 'auto',
+      }),
+      name,
+    ]
+  },
 
-function isMarkdownSyntax(node: Node): boolean {
-  return node instanceof HTMLElement && node.hasAttribute('data-markdown-syntax')
-}
+  renderText() {
+    return ' '
+  },
 
-function measureSelection(root: HTMLElement, markdownSource = false, explicitRange?: Range): { start: number; end: number; textBeforeCaret: string } {
-  const sel = window.getSelection()
-  const range = explicitRange ?? (sel?.rangeCount ? sel.getRangeAt(0) : null)
-  if (!range || !root.contains(range.startContainer) || !root.contains(range.endContainer)) {
-    const fullText = readSegmentsFromElement(root).map(segmentText).join('')
-    return { start: fullText.length, end: fullText.length, textBeforeCaret: fullText }
-  }
-
-  function offsetUpTo(targetNode: Node, targetOffset: number): { offset: number; text: string } {
-    let out = ''
-    let done = false
-
-    function walk(node: Node) {
-      if (done) return
-      if (isMarkdownSyntax(node)) {
-        if (markdownSource) out += node.textContent ?? ''
-        if (node.contains(targetNode)) done = true
-        return
-      }
-      if (node === targetNode) {
-        if (node.nodeType === Node.TEXT_NODE) {
-          out += (node.nodeValue ?? '').slice(0, targetOffset)
-          done = true
-          return
+  addKeyboardShortcuts() {
+    return {
+      Backspace: ({ editor }) => {
+        const { selection } = editor.state
+        if (!selection.empty) return false
+        const { $from } = selection
+        const nodeBefore = $from.nodeBefore
+        if (nodeBefore?.type.name === this.name) {
+          editor
+            .chain()
+            .command(({ tr }) => {
+              closeHistory(tr)
+              return true
+            })
+            .deleteRange({ from: $from.pos - nodeBefore.nodeSize, to: $from.pos })
+            .run()
+          return true
         }
-        const limit = Math.min(targetOffset, node.childNodes.length)
-        for (let i = 0; i < limit && !done; i++) {
-          walkAll(node.childNodes[i])
-        }
-        done = true
-        return
-      }
-      if (node.nodeType === Node.TEXT_NODE) {
-        out += node.nodeValue ?? ''
-        return
-      }
-      if (isAtomicToken(node)) {
-        out += ' '
-        return
-      }
-      if (node instanceof HTMLElement && node.tagName === 'BR') {
-        out += '\n'
-        return
-      }
-      for (const child of node.childNodes) {
-        if (done) break
-        walk(child)
-      }
+        return false
+      },
     }
+  },
 
-    function walkAll(node: Node) {
-      if (isMarkdownSyntax(node)) {
-        if (markdownSource) out += node.textContent ?? ''
-        return
-      }
-      if (node.nodeType === Node.TEXT_NODE) {
-        out += node.nodeValue ?? ''
-        return
-      }
-      if (isAtomicToken(node)) {
-        out += ' '
-        return
-      }
-      if (node instanceof HTMLElement && node.tagName === 'BR') {
-        out += '\n'
-        return
-      }
-      for (const child of node.childNodes) {
-        walkAll(child)
-      }
+  addNodeView() {
+    return ReactNodeViewRenderer(InlineTokenView)
+  },
+})
+
+const ComposerBold = Bold.extend({
+  inclusive: false,
+})
+
+const ComposerItalic = Italic.extend({
+  inclusive: false,
+})
+
+const ComposerCode = Code.extend({
+  inclusive: false,
+})
+
+const ComposerHeading = Heading.extend({
+  renderHTML({ node, HTMLAttributes }) {
+    const level = (node.attrs.level as 1 | 2 | 3) || 1
+    return [
+      `h${level}`,
+      mergeAttributes(this.options.HTMLAttributes, HTMLAttributes, {
+        class: HEADING_CLASSES[level] ?? HEADING_CLASSES[1],
+      }),
+      0,
+    ]
+  },
+})
+
+const ComposerLink = Link.extend({
+  addAttributes() {
+    return {
+      ...this.parent?.(),
+      angleBrackets: {
+        default: false,
+        rendered: false,
+        parseHTML: () => false,
+      },
     }
-
-    walk(root)
-    return { offset: out.length, text: out }
-  }
-
-  const startRes = offsetUpTo(range.startContainer, range.startOffset)
-  const endRes = range.collapsed
-    ? startRes
-    : offsetUpTo(range.endContainer, range.endOffset)
-  return { start: startRes.offset, end: endRes.offset, textBeforeCaret: startRes.text }
-}
-
-function caretAtLinearOffset(root: HTMLElement, targetOffset: number, markdownSource = false): Range {
-  let remaining = Math.max(0, targetOffset)
-  const range = document.createRange()
-
-  function place(node: Node): boolean {
-    if (isMarkdownSyntax(node)) {
-      if (!markdownSource) return false
-      const length = node.textContent?.length ?? 0
-      if (remaining <= length) {
-        const wrapper = node.parentElement
-        if (wrapper?.hasAttribute('data-markdown-inline') && node === wrapper.lastChild) {
-          range.setStartAfter(wrapper)
-        } else {
-          range.setStartAfter(node)
-        }
-        range.collapse(true)
-        return true
-      }
-      remaining -= length
-      return false
-    }
-    if (node.nodeType === Node.TEXT_NODE) {
-      const len = (node.nodeValue ?? '').length
-      if (remaining <= len) {
-        range.setStart(node, remaining)
-        range.collapse(true)
-        return true
-      }
-      remaining -= len
-      return false
-    }
-    if (isAtomicToken(node)) {
-      if (remaining <= 1) {
-        if (remaining === 0) range.setStartBefore(node)
-        else range.setStartAfter(node)
-        range.collapse(true)
-        return true
-      }
-      remaining -= 1
-      return false
-    }
-    if (node instanceof HTMLElement && node.tagName === 'BR') {
-      if (remaining <= 1) {
-        range.setStartAfter(node)
-        range.collapse(true)
-        return true
-      }
-      remaining -= 1
-      return false
-    }
-    for (const child of node.childNodes) {
-      if (place(child)) return true
-    }
-    return false
-  }
-
-  if (!place(root)) {
-    range.selectNodeContents(root)
-    range.collapse(false)
-  }
-  return range
-}
-
-function selectRange(range: Range) {
-  const selection = window.getSelection()
-  selection?.removeAllRanges()
-  selection?.addRange(range)
-}
-
-function setDomCaretAtLinearOffset(root: HTMLElement, offset: number, markdownSource = false) {
-  selectRange(caretAtLinearOffset(root, offset, markdownSource))
-}
-
-function elementAt(node: Node): Element | null {
-  return node instanceof Element ? node : node.parentElement
-}
-
-function inlineMark(node: Node, kind: 'strong' | 'em' | 'link'): HTMLElement | null {
-  const selector = kind === 'link' ? '[data-markdown-content][title]' : `${kind}[data-markdown-content]`
-  const element = elementAt(node)
-  return element?.closest<HTMLElement>(selector)
-    ?? element?.closest('[data-markdown-inline]')?.querySelector<HTMLElement>(`:scope > ${selector}`)
-    ?? null
-}
-
-function commonMark(range: Range, kind: 'strong' | 'em' | 'link') {
-  const mark = inlineMark(range.startContainer, kind)
-  return mark === inlineMark(range.endContainer, kind) ? mark : null
-}
-
-function markBounds(root: HTMLElement, mark: HTMLElement): InlineBounds {
-  const range = document.createRange()
-  range.selectNode(mark.parentElement!)
-  const whole = measureSelection(root, true, range)
-  range.selectNodeContents(mark)
-  const content = measureSelection(root, true, range)
-  return { start: whole.start, end: whole.end, contentStart: content.start, contentEnd: content.end }
-}
-
-interface FormatSnapshot extends DraftRange {
-  segments: ComposerSegment[]
-}
-
-interface FormatChange {
-  before: FormatSnapshot
-  after: FormatSnapshot
-}
-
-/** Leave a completed inline style before appending text at its trailing edge. */
-function movePastInlineEnd(root: HTMLElement, range: Range): boolean {
-  if (!range.collapsed) return false
-  const point = range.startContainer
-  let boundary: ChildNode | undefined = point.childNodes[range.startOffset - 1]
-  if (!(boundary instanceof HTMLElement && boundary.hasAttribute('data-markdown-inline'))) boundary = undefined
-  let wrapper = elementAt(point)?.closest<HTMLElement>('[data-markdown-inline]') ?? null
-  while (wrapper && root.contains(wrapper)) {
-    const content = wrapper.querySelector(':scope > [data-markdown-content]')
-    if (!content) break
-    const remainder = range.cloneRange()
-    remainder.setEndAfter(content)
-    const tail = remainder.cloneContents()
-    for (const syntax of tail.querySelectorAll('[data-markdown-syntax]')) syntax.remove()
-    if (tail.textContent) break
-    boundary = wrapper
-    wrapper = wrapper.parentElement?.closest('[data-markdown-inline]') ?? null
-  }
-  if (!boundary) return false
-  range.setStartAfter(boundary)
-  range.collapse(true)
-  return true
-}
-
-function segmentMarkup(segments: readonly ComposerSegment[]): HTMLElement {
-  const markup = document.createElement('div')
-  const commands = segments.filter((segment) => segment.kind === 'token')
-  if (commands.length > 0 && !segments.some((segment) => segment.kind === 'text' && segment.text.includes(MARKDOWN_OBJECT))) {
-    // Let formatting span an inline token without treating its visible name as Markdown.
-    let tokenIndex = 0
-    const source = segments.map((segment) => segment.kind === 'text' ? segment.text : MARKDOWN_OBJECT).join('')
-    appendDraftMarkdown(markup, source, true, (parent, text) => {
-      for (const [index, rawText] of text.split(MARKDOWN_OBJECT).entries()) {
-        if (index > 0) {
-          const token = commands[tokenIndex++]
-          parent.append(createTokenElement(token.tokenType, token.name))
-        }
-        parent.append(document.createTextNode(rawText))
-      }
-    })
-    return markup
-  }
-
-  let startsLine = true
-  for (const seg of segments) {
-    if (seg.kind === 'text') {
-      appendDraftMarkdown(markup, seg.text, startsLine)
-      startsLine = seg.text.endsWith('\n')
-    } else {
-      markup.append(createTokenElement(seg.tokenType, seg.name))
-      startsLine = false
-    }
-  }
-  return markup
-}
-
-function renderSegmentsIntoElement(root: HTMLElement, segments: readonly ComposerSegment[]) {
-  root.replaceChildren(...segmentMarkup(segments).childNodes)
-}
+  },
+  renderHTML({ HTMLAttributes }) {
+    const href = typeof HTMLAttributes.href === 'string' ? HTMLAttributes.href : ''
+    return [
+      'a',
+      mergeAttributes(this.options.HTMLAttributes, HTMLAttributes, {
+        title: href || undefined,
+        rel: 'noopener noreferrer nofollow',
+      }),
+      0,
+    ]
+  },
+})
 
 function segmentsEqual(a: readonly ComposerSegment[], b: readonly ComposerSegment[]): boolean {
   if (a.length !== b.length) return false
@@ -389,6 +256,614 @@ function segmentsEqual(a: readonly ComposerSegment[], b: readonly ComposerSegmen
     }
   }
   return true
+}
+
+function escapeLinkLabel(label: string): string {
+  return label.replace(/(?<!\\)([[\]])/g, '\\$1')
+}
+
+function formatLinkDest(href: string, angleBrackets: boolean): string {
+  if (angleBrackets || /[<>\s]/.test(href)) {
+    return `<${href.replace(/[<>\s]/g, encodeURIComponent)}>`
+  }
+  return href
+}
+
+function markKey(mark: Mark): string {
+  if (mark.type.name === 'link') {
+    return `link:${String(mark.attrs.href ?? '')}:${mark.attrs.angleBrackets ? '1' : '0'}`
+  }
+  return mark.type.name
+}
+
+const MARK_ORDER = ['link', 'bold', 'italic', 'code'] as const
+
+function markRank(name: string): number {
+  const idx = MARK_ORDER.indexOf(name as (typeof MARK_ORDER)[number])
+  return idx === -1 ? MARK_ORDER.length : idx
+}
+
+function markOpen(mark: Mark): string {
+  switch (mark.type.name) {
+    case 'bold': return '**'
+    case 'italic': return '*'
+    case 'code': return '`'
+    case 'link': return '['
+    default: return ''
+  }
+}
+
+function markClose(mark: Mark): string {
+  switch (mark.type.name) {
+    case 'bold': return '**'
+    case 'italic': return '*'
+    case 'code': return '`'
+    case 'link':
+      return `](${formatLinkDest(String(mark.attrs.href ?? ''), Boolean(mark.attrs.angleBrackets))})`
+    default: return ''
+  }
+}
+
+function serializeInlineContent(parent: PMNode, out: ComposerSegment[]) {
+  const activeMarks: Mark[] = []
+
+  const closeFrom = (index: number) => {
+    for (let i = activeMarks.length - 1; i >= index; i--) {
+      const closing = markClose(activeMarks[i])
+      if (closing) out.push({ kind: 'text', text: closing })
+    }
+    activeMarks.length = index
+  }
+
+  parent.forEach((child) => {
+    if (child.type.name === 'inlineToken') {
+      closeFrom(0)
+      const tokenType = child.attrs.tokenType as InlineTokenKind
+      const name = String(child.attrs.name ?? '')
+      out.push({ kind: 'token', tokenType, name })
+      return
+    }
+
+    if (child.type.name === 'hardBreak') {
+      closeFrom(0)
+      out.push({ kind: 'text', text: '\n' })
+      return
+    }
+
+    if (!child.isText) return
+
+    const desired = [...child.marks]
+      .filter((m) => markOpen(m) !== '')
+      .sort((a, b) => markRank(a.type.name) - markRank(b.type.name))
+
+    // Find longest shared mark prefix so adjacent text with matching marks merges cleanly.
+    let shared = 0
+    while (
+      shared < activeMarks.length &&
+      shared < desired.length &&
+      markKey(activeMarks[shared]) === markKey(desired[shared])
+    ) {
+      shared++
+    }
+    closeFrom(shared)
+
+    for (let i = shared; i < desired.length; i++) {
+      const opening = markOpen(desired[i])
+      if (opening) out.push({ kind: 'text', text: opening })
+      activeMarks.push(desired[i])
+    }
+
+    const insideLink = activeMarks.some((m) => m.type.name === 'link')
+    const raw = child.text ?? ''
+    const text = insideLink ? escapeLinkLabel(raw) : raw
+    if (text) out.push({ kind: 'text', text })
+  })
+
+  closeFrom(0)
+}
+
+function serializeBlocks(parent: PMNode, out: ComposerSegment[], state: { first: boolean }) {
+  const pushNewlineIfNeeded = () => {
+    if (!state.first) out.push({ kind: 'text', text: '\n' })
+    state.first = false
+  }
+
+  parent.forEach((block) => {
+    switch (block.type.name) {
+      case 'heading': {
+        pushNewlineIfNeeded()
+        const level = Math.min(3, Math.max(1, Number(block.attrs.level) || 1))
+        out.push({ kind: 'text', text: `${'#'.repeat(level)} ` })
+        serializeInlineContent(block, out)
+        break
+      }
+      case 'bulletList': {
+        block.forEach((item) => {
+          pushNewlineIfNeeded()
+          out.push({ kind: 'text', text: '- ' })
+          let itemFirst = true
+          item.forEach((child) => {
+            if (child.type.name === 'paragraph') {
+              if (!itemFirst) out.push({ kind: 'text', text: '\n' })
+              itemFirst = false
+              serializeInlineContent(child, out)
+            } else {
+              serializeBlocks(Fragment.from(child) as unknown as PMNode, out, state)
+            }
+          })
+        })
+        break
+      }
+      case 'orderedList': {
+        const start = typeof block.attrs.start === 'number' ? block.attrs.start : 1
+        let num = start
+        block.forEach((item) => {
+          pushNewlineIfNeeded()
+          out.push({ kind: 'text', text: `${num}. ` })
+          num += 1
+          let itemFirst = true
+          item.forEach((child) => {
+            if (child.type.name === 'paragraph') {
+              if (!itemFirst) out.push({ kind: 'text', text: '\n' })
+              itemFirst = false
+              serializeInlineContent(child, out)
+            } else {
+              serializeBlocks(Fragment.from(child) as unknown as PMNode, out, state)
+            }
+          })
+        })
+        break
+      }
+      case 'paragraph':
+      default: {
+        pushNewlineIfNeeded()
+        serializeInlineContent(block, out)
+        break
+      }
+    }
+  })
+}
+
+export function serializeDocToSegments(doc: PMNode): ComposerSegment[] {
+  const out: ComposerSegment[] = []
+  serializeBlocks(doc, out, { first: true })
+  return normalizeSegments(out)
+}
+
+interface InlineMarkSpec {
+  type: 'bold' | 'italic' | 'code' | 'link'
+  attrs?: Record<string, unknown>
+}
+
+function appendTextOrTokens(
+  text: string,
+  marks: readonly InlineMarkSpec[],
+  tokens: readonly ComposerSegment[],
+  tokenCursor: { index: number },
+  out: JSONContent[],
+) {
+  if (!text) return
+  if (!text.includes(TOKEN_SENTINEL)) {
+    const node: JSONContent = { type: 'text', text }
+    if (marks.length > 0) node.marks = marks.map((m) => (m.attrs ? { type: m.type, attrs: m.attrs } : { type: m.type }))
+    out.push(node)
+    return
+  }
+  const parts = text.split(TOKEN_SENTINEL)
+  for (let i = 0; i < parts.length; i++) {
+    if (i > 0) {
+      const token = tokens[tokenCursor.index++]
+      if (token && token.kind === 'token') {
+        out.push({
+          type: 'inlineToken',
+          attrs: { tokenType: token.tokenType, name: token.name },
+        })
+      }
+    }
+    if (parts[i]) {
+      const node: JSONContent = { type: 'text', text: parts[i] }
+      if (marks.length > 0) node.marks = marks.map((m) => (m.attrs ? { type: m.type, attrs: m.attrs } : { type: m.type }))
+      out.push(node)
+    }
+  }
+}
+
+function lexInlineToNodes(
+  source: string,
+  tokens: readonly ComposerSegment[],
+  tokenCursor: { index: number },
+  marks: readonly InlineMarkSpec[] = [],
+): JSONContent[] {
+  if (!source) return []
+  if (!/[*_`[<\\]/.test(source)) {
+    const out: JSONContent[] = []
+    appendTextOrTokens(source, marks, tokens, tokenCursor, out)
+    return out
+  }
+
+  const out: JSONContent[] = []
+  const lexed = Lexer.lexInline(source, { gfm: false })
+
+  const visit = (tok: Token, index: number, siblings: readonly Token[]) => {
+    const prev = siblings[index - 1]
+    // Keep an incomplete bold delimiter literal while typing (e.g. `**mot*$`).
+    if (tok.type === 'em' && prev?.type === 'text' && prev.raw.endsWith(tok.raw[0])) {
+      appendTextOrTokens(tok.raw, marks, tokens, tokenCursor, out)
+      return
+    }
+    if (tok.type === 'escape') {
+      const esc = tok as Tokens.Escape
+      appendTextOrTokens(esc.text, marks, tokens, tokenCursor, out)
+      return
+    }
+    if (tok.type === 'strong' || tok.type === 'em') {
+      const styled = tok as Tokens.Strong | Tokens.Em
+      const nextMark: InlineMarkSpec = { type: tok.type === 'strong' ? 'bold' : 'italic' }
+      const nextMarks = [...marks, nextMark]
+      styled.tokens.forEach((child, i) => {
+        const inner = lexInlineToNodesFromToken(child, i, styled.tokens, tokens, tokenCursor, nextMarks)
+        out.push(...inner)
+      })
+      return
+    }
+    if (tok.type === 'codespan') {
+      const code = tok as Tokens.Codespan
+      appendTextOrTokens(code.text, [...marks, { type: 'code' }], tokens, tokenCursor, out)
+      return
+    }
+    if (tok.type === 'link') {
+      const link = tok as Tokens.Link
+      const match = /^\[((?:\\.|[^\]\\]|\](?!\())*)\]\((<)?/s.exec(link.raw)
+      if (match && isOpenableUrl(link.href)) {
+        const label = match[1]
+        const angleBrackets = Boolean(match[2])
+        const nextMarks: InlineMarkSpec[] = [
+          ...marks,
+          { type: 'link', attrs: { href: link.href, angleBrackets } },
+        ]
+        out.push(...lexInlineToNodes(label, tokens, tokenCursor, nextMarks))
+        return
+      }
+      appendTextOrTokens(link.raw, marks, tokens, tokenCursor, out)
+      return
+    }
+    appendTextOrTokens(tok.raw, marks, tokens, tokenCursor, out)
+  }
+
+  lexed.forEach((tok, i) => visit(tok, i, lexed))
+  return out
+}
+
+function lexInlineToNodesFromToken(
+  tok: Token,
+  index: number,
+  siblings: readonly Token[],
+  tokens: readonly ComposerSegment[],
+  tokenCursor: { index: number },
+  marks: readonly InlineMarkSpec[],
+): JSONContent[] {
+  const prev = siblings[index - 1]
+  if (tok.type === 'em' && prev?.type === 'text' && prev.raw.endsWith(tok.raw[0])) {
+    const out: JSONContent[] = []
+    appendTextOrTokens(tok.raw, marks, tokens, tokenCursor, out)
+    return out
+  }
+  if (tok.type === 'escape') {
+    const out: JSONContent[] = []
+    appendTextOrTokens((tok as Tokens.Escape).text, marks, tokens, tokenCursor, out)
+    return out
+  }
+  if (tok.type === 'strong' || tok.type === 'em') {
+    const styled = tok as Tokens.Strong | Tokens.Em
+    const nextMarks = [...marks, { type: tok.type === 'strong' ? 'bold' : 'italic' } as InlineMarkSpec]
+    const out: JSONContent[] = []
+    styled.tokens.forEach((child, i) => {
+      out.push(...lexInlineToNodesFromToken(child, i, styled.tokens, tokens, tokenCursor, nextMarks))
+    })
+    return out
+  }
+  if (tok.type === 'codespan') {
+    const out: JSONContent[] = []
+    appendTextOrTokens((tok as Tokens.Codespan).text, [...marks, { type: 'code' }], tokens, tokenCursor, out)
+    return out
+  }
+  if (tok.type === 'link') {
+    const link = tok as Tokens.Link
+    const match = /^\[((?:\\.|[^\]\\]|\](?!\())*)\]\((<)?/s.exec(link.raw)
+    if (match && isOpenableUrl(link.href)) {
+      const nextMarks: InlineMarkSpec[] = [
+        ...marks,
+        { type: 'link', attrs: { href: link.href, angleBrackets: Boolean(match[2]) } },
+      ]
+      return lexInlineToNodes(match[1], tokens, tokenCursor, nextMarks)
+    }
+    const out: JSONContent[] = []
+    appendTextOrTokens(link.raw, marks, tokens, tokenCursor, out)
+    return out
+  }
+  const out: JSONContent[] = []
+  appendTextOrTokens(tok.raw, marks, tokens, tokenCursor, out)
+  return out
+}
+
+interface LineEntry {
+  text: string
+  tokens: ComposerSegment[]
+}
+
+function splitSegmentsIntoLines(segments: readonly ComposerSegment[]): LineEntry[] {
+  const lines: LineEntry[] = [{ text: '', tokens: [] }]
+  for (const seg of segments) {
+    if (seg.kind === 'token') {
+      const line = lines[lines.length - 1]
+      line.text += TOKEN_SENTINEL
+      line.tokens.push(seg)
+      continue
+    }
+    const parts = seg.text.split('\n')
+    for (let i = 0; i < parts.length; i++) {
+      if (i > 0) lines.push({ text: '', tokens: [] })
+      lines[lines.length - 1].text += parts[i]
+    }
+  }
+  return lines
+}
+
+export function segmentsToDoc(segments: readonly ComposerSegment[]): JSONContent {
+  const normalized = normalizeSegments(segments)
+  if (normalized.length === 0) {
+    return { type: 'doc', content: [{ type: 'paragraph' }] }
+  }
+
+  const lines = splitSegmentsIntoLines(normalized)
+  const content: JSONContent[] = []
+  let fence: string | null = null
+
+  let i = 0
+  while (i < lines.length) {
+    const line = lines[i]
+    const fenceMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line.text)
+    if (fence !== null || fenceMatch) {
+      if (fence === null) fence = fenceMatch![1]
+      else if (fenceMatch && fenceMatch[1].startsWith(fence) && fenceMatch[2].trim() === '') fence = null
+      const cursor = { index: 0 }
+      const nodes: JSONContent[] = []
+      appendTextOrTokens(line.text, [], line.tokens, cursor, nodes)
+      content.push(nodes.length > 0 ? { type: 'paragraph', content: nodes } : { type: 'paragraph' })
+      i++
+      continue
+    }
+
+    const headingMatch = /^( {0,3}(#{1,3})[ \t]+)(.*)$/.exec(line.text)
+    if (headingMatch && headingMatch[3].length > 0) {
+      const level = headingMatch[2].length as 1 | 2 | 3
+      const body = headingMatch[3].replace(/[ \t]+#+[ \t]*$/, '')
+      const inline = lexInlineToNodes(body, line.tokens, { index: 0 })
+      content.push(
+        inline.length > 0
+          ? { type: 'heading', attrs: { level }, content: inline }
+          : { type: 'heading', attrs: { level } },
+      )
+      i++
+      continue
+    }
+
+    const bulletMatch = /^( {0,3}[-+*][ \t]+)(.*)$/.exec(line.text)
+    if (bulletMatch) {
+      const items: JSONContent[] = []
+      while (i < lines.length) {
+        const cur = lines[i]
+        const m = /^( {0,3}[-+*][ \t]+)(.*)$/.exec(cur.text)
+        if (!m) break
+        const inline = lexInlineToNodes(m[2], cur.tokens, { index: 0 })
+        items.push({
+          type: 'listItem',
+          content: [inline.length > 0 ? { type: 'paragraph', content: inline } : { type: 'paragraph' }],
+        })
+        i++
+      }
+      content.push({ type: 'bulletList', content: items })
+      continue
+    }
+
+    const orderedMatch = /^( {0,3}(\d{1,9})[.)][ \t]+)(.*)$/.exec(line.text)
+    if (orderedMatch) {
+      const start = Number(orderedMatch[2])
+      const items: JSONContent[] = []
+      let expected = start
+      while (i < lines.length) {
+        const cur = lines[i]
+        const m = /^( {0,3}(\d{1,9})[.)][ \t]+)(.*)$/.exec(cur.text)
+        if (!m) break
+        const num = Number(m[2])
+        if (items.length > 0 && num !== expected) break
+        const inline = lexInlineToNodes(m[3], cur.tokens, { index: 0 })
+        items.push({
+          type: 'listItem',
+          content: [inline.length > 0 ? { type: 'paragraph', content: inline } : { type: 'paragraph' }],
+        })
+        expected = num + 1
+        i++
+      }
+      content.push({ type: 'orderedList', attrs: { start }, content: items })
+      continue
+    }
+
+    const inline = lexInlineToNodes(line.text, line.tokens, { index: 0 })
+    content.push(inline.length > 0 ? { type: 'paragraph', content: inline } : { type: 'paragraph' })
+    i++
+  }
+
+  return { type: 'doc', content: content.length > 0 ? content : [{ type: 'paragraph' }] }
+}
+
+function linearTextUpTo(doc: PMNode, targetPos: number): string {
+  const clamped = Math.max(0, Math.min(targetPos, doc.content.size))
+  let out = ''
+  let blockStarted = false
+
+  const walk = (node: PMNode, startPos: number) => {
+    let pos = startPos
+    node.forEach((child) => {
+      const childStart = pos
+      const childEnd = pos + child.nodeSize
+      if (childStart >= clamped) {
+        pos = childEnd
+        return
+      }
+      if (child.isText) {
+        const end = Math.min(clamped, childEnd)
+        out += (child.text ?? '').slice(0, end - childStart)
+      } else if (child.type.name === 'inlineToken') {
+        if (childEnd <= clamped) out += ' '
+      } else if (child.type.name === 'hardBreak') {
+        if (childEnd <= clamped) out += '\n'
+      } else if (child.type.name === 'paragraph' || child.type.name === 'heading') {
+        if (blockStarted) out += '\n'
+        blockStarted = true
+        walk(child, childStart + 1)
+      } else {
+        walk(child, childStart + 1)
+      }
+      pos = childEnd
+    })
+  }
+
+  walk(doc, 0)
+  return out
+}
+
+function measureEditorSelection(editor: Editor): { start: number; end: number; textBeforeCaret: string } {
+  const { doc, selection } = editor.state
+  const textBeforeCaret = linearTextUpTo(doc, selection.from)
+  const start = textBeforeCaret.length
+  const end = selection.empty ? start : linearTextUpTo(doc, selection.to).length
+  return { start, end, textBeforeCaret }
+}
+
+function pmPosFromLinearOffset(doc: PMNode, targetOffset: number): number {
+  let remaining = Math.max(0, targetOffset)
+  let found: number | null = null
+  let blockStarted = false
+  let lastValidInlinePos = 1
+
+  const walk = (node: PMNode, startPos: number) => {
+    let pos = startPos
+    node.forEach((child) => {
+      if (found !== null) return
+      const childStart = pos
+      const childEnd = pos + child.nodeSize
+      if (child.isText) {
+        const len = (child.text ?? '').length
+        lastValidInlinePos = childEnd
+        if (remaining <= len) {
+          found = childStart + remaining
+          return
+        }
+        remaining -= len
+      } else if (child.type.name === 'inlineToken') {
+        lastValidInlinePos = childEnd
+        if (remaining === 0) {
+          found = childStart
+          return
+        }
+        if (remaining === 1) {
+          found = childEnd
+          return
+        }
+        remaining -= 1
+      } else if (child.type.name === 'hardBreak') {
+        lastValidInlinePos = childEnd
+        if (remaining <= 1) {
+          found = childEnd
+          return
+        }
+        remaining -= 1
+      } else if (child.type.name === 'paragraph' || child.type.name === 'heading') {
+        if (blockStarted) {
+          if (remaining === 0) {
+            found = lastValidInlinePos
+            return
+          }
+          remaining -= 1
+        }
+        blockStarted = true
+        lastValidInlinePos = childStart + 1
+        if (child.content.size === 0 && remaining === 0) {
+          found = childStart + 1
+          return
+        }
+        walk(child, childStart + 1)
+      } else {
+        walk(child, childStart + 1)
+      }
+      pos = childEnd
+    })
+  }
+
+  walk(doc, 0)
+  return found ?? Math.min(lastValidInlinePos, doc.content.size)
+}
+
+function activeBlockFormat(editor: Editor): BlockFormat {
+  if (editor.isActive('heading', { level: 1 })) return 'h1'
+  if (editor.isActive('heading', { level: 2 })) return 'h2'
+  if (editor.isActive('heading', { level: 3 })) return 'h3'
+  if (editor.isActive('bulletList')) return 'ul'
+  if (editor.isActive('orderedList')) return 'ol'
+  return 'text'
+}
+
+function toReactKeyboardEvent(event: KeyboardEvent, target: HTMLElement): ReactKeyboardEvent<HTMLDivElement> {
+  let defaultPrevented = event.defaultPrevented
+  return {
+    nativeEvent: event,
+    currentTarget: target as HTMLDivElement,
+    target: event.target ?? target,
+    key: event.key,
+    code: event.code,
+    shiftKey: event.shiftKey,
+    ctrlKey: event.ctrlKey,
+    metaKey: event.metaKey,
+    altKey: event.altKey,
+    repeat: event.repeat,
+    get defaultPrevented() { return defaultPrevented },
+    preventDefault() {
+      defaultPrevented = true
+      event.preventDefault()
+    },
+    isDefaultPrevented() { return defaultPrevented },
+    stopPropagation() { event.stopPropagation() },
+    isPropagationStopped() { return false },
+  } as unknown as ReactKeyboardEvent<HTMLDivElement>
+}
+
+function toReactClipboardEvent(event: ClipboardEvent, target: HTMLElement): ReactClipboardEvent<HTMLDivElement> {
+  let defaultPrevented = event.defaultPrevented
+  return {
+    nativeEvent: event,
+    currentTarget: target as HTMLDivElement,
+    target: event.target ?? target,
+    clipboardData: event.clipboardData,
+    get defaultPrevented() { return defaultPrevented },
+    preventDefault() {
+      defaultPrevented = true
+      event.preventDefault()
+    },
+    isDefaultPrevented() { return defaultPrevented },
+    stopPropagation() { event.stopPropagation() },
+    isPropagationStopped() { return false },
+  } as unknown as ReactClipboardEvent<HTMLDivElement>
+}
+
+function deleteBackwardRange(editor: Editor, deleteChars: number): { from: number; to: number } {
+  const { selection } = editor.state
+  const to = selection.to
+  if (deleteChars <= 0) return { from: selection.from, to }
+  const textBefore = linearTextUpTo(editor.state.doc, selection.from)
+  const targetOffset = Math.max(0, textBefore.length - deleteChars)
+  const from = pmPosFromLinearOffset(editor.state.doc, targetOffset)
+  return { from: Math.min(from, selection.from), to }
 }
 
 export const InlineComposerEditor = forwardRef<InlineComposerHandle, InlineComposerEditorProps>(
@@ -412,384 +887,462 @@ export const InlineComposerEditor = forwardRef<InlineComposerHandle, InlineCompo
     },
     ref,
   ) {
-    const rootRef = useRef<HTMLDivElement | null>(null)
-    const lastSegmentsRef = useRef<ComposerSegment[]>([])
-    const formatHistory = useRef<{ undo: FormatChange[]; redo: FormatChange[] }>({ undo: [], redo: [] })
+    const initialSegments = useMemo(() => normalizeSegments(segments), []) // eslint-disable-line react-hooks/exhaustive-deps
+    const lastEmittedRef = useRef<ComposerSegment[]>(initialSegments)
     const toolbarEngaged = useRef(false)
     const [formatting, setFormatting] = useState<FormattingSelection | null>(null)
+    const [isEmpty, setIsEmpty] = useState(initialSegments.length === 0)
 
-    const updateFormatting = useCallback(() => {
-      if (disabled || readOnly || ariaExpanded) {
-        setFormatting(null)
+    const onSegmentsChangeRef = useRef(onSegmentsChange)
+    onSegmentsChangeRef.current = onSegmentsChange
+    const onCaretMoveRef = useRef(onCaretMove)
+    onCaretMoveRef.current = onCaretMove
+    const onKeyDownRef = useRef(onKeyDown)
+    onKeyDownRef.current = onKeyDown
+    const onPasteRef = useRef(onPasteTextOrImage)
+    onPasteRef.current = onPasteTextOrImage
+    const flagsRef = useRef({ disabled, readOnly, ariaExpanded: Boolean(ariaExpanded) })
+    flagsRef.current = { disabled, readOnly, ariaExpanded: Boolean(ariaExpanded) }
+
+    const editorRef = useRef<Editor | null>(null)
+
+    const updateFormatting = useCallback((instance: Editor | null = editorRef.current) => {
+      const { disabled: isDisabled, readOnly: isReadOnly, ariaExpanded: expanded } = flagsRef.current
+      if (!instance || isDisabled || isReadOnly || expanded) {
+        setFormatting((prev) => (prev === null ? prev : null))
         return
       }
       if (toolbarEngaged.current) return
-      const root = rootRef.current
-      const selection = window.getSelection()
-      const range = selection?.rangeCount ? selection.getRangeAt(0) : null
-      if (!root || !range || range.collapsed || !root.contains(range.startContainer) || !root.contains(range.endContainer)) {
-        setFormatting(null)
+      const { selection, doc } = instance.state
+      // Short-circuit immediately when collapsed so moving the caret never triggers layout reflows.
+      if (selection.empty) {
+        setFormatting((prev) => (prev === null ? prev : null))
         return
       }
-      const editorBounds = root.getBoundingClientRect()
-      const selectionBounds = range.getBoundingClientRect?.()
-      const bounds = selectionBounds?.height ? selectionBounds : editorBounds
-      if (bounds.bottom < editorBounds.top || bounds.top > editorBounds.bottom) {
-        setFormatting(null)
+      const view = instance.view
+      const editorBounds = view.dom.getBoundingClientRect()
+      let bounds = editorBounds
+      try {
+        const startCoords = view.coordsAtPos(selection.from)
+        const endCoords = view.coordsAtPos(selection.to)
+        const height = Math.max(endCoords.bottom - startCoords.top, 0)
+        if (height > 0) {
+          bounds = {
+            left: Math.min(startCoords.left, endCoords.left),
+            right: Math.max(startCoords.right, endCoords.right),
+            top: Math.min(startCoords.top, endCoords.top),
+            bottom: Math.max(startCoords.bottom, endCoords.bottom),
+            width: Math.abs(endCoords.right - startCoords.left),
+            height,
+          } as DOMRect
+        }
+      } catch {
+        // Fallback to editor bounds in non-layout environments such as happy-dom.
+      }
+      if (bounds.height > 0 && (bounds.bottom < editorBounds.top || bounds.top > editorBounds.bottom)) {
+        setFormatting((prev) => (prev === null ? prev : null))
         return
       }
       const center = bounds.left + bounds.width / 2
       const margin = Math.min(148, window.innerWidth / 2)
       const below = bounds.top < 56
-      const block = elementAt(range.startContainer)?.closest<HTMLElement>('[data-markdown-block]')?.dataset.markdownBlock
+      const hrefAttr = instance.getAttributes('link').href
       setFormatting({
-        range: range.cloneRange(),
         x: Math.max(margin, Math.min(window.innerWidth - margin, center)),
         y: below ? bounds.bottom + 5 : bounds.top - 5,
         below,
-        block: (block as BlockFormat | undefined) ?? 'text',
-        bold: commonMark(range, 'strong') !== null,
-        italic: commonMark(range, 'em') !== null,
-        href: commonMark(range, 'link')?.title ?? '',
-        linkable: !range.toString().includes('\n'),
+        block: activeBlockFormat(instance),
+        bold: instance.isActive('bold'),
+        italic: instance.isActive('italic'),
+        href: typeof hrefAttr === 'string' ? hrefAttr : '',
+        linkable: !doc.textBetween(selection.from, selection.to, '\n', ' ').includes('\n'),
       })
-    }, [ariaExpanded, disabled, readOnly])
+    }, [])
+
+    const extensions = useMemo(
+      () => [
+        Document,
+        Paragraph,
+        Text,
+        HardBreak,
+        ComposerBold.configure({
+          HTMLAttributes: { class: 'font-semibold' },
+        }),
+        ComposerItalic,
+        ComposerCode.configure({
+          HTMLAttributes: { class: 'rounded bg-muted px-1 py-0.5 font-mono text-[0.9em]' },
+        }),
+        ComposerLink.configure({
+          openOnClick: false,
+          autolink: false,
+          linkOnPaste: false,
+          markdownLinks: true,
+          isAllowedUri: (url) => isOpenableUrl(url),
+          HTMLAttributes: { class: 'text-foreground underline decoration-muted-foreground underline-offset-2' },
+        }),
+        ComposerHeading.configure({ levels: [1, 2, 3] }),
+        BulletList.configure({
+          HTMLAttributes: { class: 'list-disc ps-5' },
+        }),
+        OrderedList.configure({
+          HTMLAttributes: { class: 'list-decimal ps-5' },
+        }),
+        ListItem,
+        UndoRedo.configure({ depth: 100, newGroupDelay: 500 }),
+        InlineToken,
+      ],
+      [],
+    )
+
+    const editorClasses = useMemo(
+      () =>
+        cn(
+          'relative max-h-[200px] min-h-11 w-full overflow-y-auto py-3 pl-4 text-ui leading-5 whitespace-pre-wrap break-words text-start text-foreground focus:outline-none',
+          'data-[empty=true]:before:pointer-events-none data-[empty=true]:before:absolute data-[empty=true]:before:inset-x-0 data-[empty=true]:before:top-3 data-[empty=true]:before:truncate data-[empty=true]:before:px-[inherit] data-[empty=true]:before:text-muted-foreground data-[empty=true]:before:content-[attr(data-placeholder)]',
+          disabled && 'pointer-events-none opacity-50',
+          className,
+        ),
+      [className, disabled],
+    )
+
+    const buildAttributes = useCallback(
+      (empty: boolean): Record<string, string> => {
+        const attrs: Record<string, string> = {
+          role: 'combobox',
+          'aria-multiline': 'true',
+          'aria-label': ariaLabel,
+          'data-placeholder': placeholder,
+          dir: 'auto',
+          tabindex: disabled ? '-1' : '0',
+          class: editorClasses,
+        }
+        if (empty) attrs['data-empty'] = 'true'
+        if (disabled) attrs['aria-disabled'] = 'true'
+        if (readOnly) attrs['aria-readonly'] = 'true'
+        if (ariaAutocomplete) attrs['aria-autocomplete'] = ariaAutocomplete
+        if (ariaHaspopup) attrs['aria-haspopup'] = ariaHaspopup
+        if (ariaExpanded !== undefined) attrs['aria-expanded'] = String(ariaExpanded)
+        if (ariaControls) attrs['aria-controls'] = ariaControls
+        if (ariaActivedescendant) attrs['aria-activedescendant'] = ariaActivedescendant
+        return attrs
+      },
+      [
+        ariaActivedescendant,
+        ariaAutocomplete,
+        ariaControls,
+        ariaExpanded,
+        ariaHaspopup,
+        ariaLabel,
+        disabled,
+        editorClasses,
+        placeholder,
+        readOnly,
+      ],
+    )
+
+    const attributesRef = useRef<Record<string, string>>(buildAttributes(initialSegments.length === 0))
+    attributesRef.current = buildAttributes(isEmpty)
+
+    const editor = useEditor({
+      extensions,
+      content: segmentsToDoc(initialSegments),
+      editable: !(disabled || readOnly),
+      editorProps: {
+        attributes: () => attributesRef.current,
+        handleKeyDown(view, event) {
+          if (event.isComposing || view.composing) return false
+          const handler = onKeyDownRef.current
+          if (handler) {
+            const wrapped = toReactKeyboardEvent(event, view.dom as HTMLElement)
+            handler(wrapped)
+            if (wrapped.defaultPrevented) return true
+          }
+          if (event.key === 'Enter' && event.shiftKey && !event.altKey) {
+            event.preventDefault()
+            return editorRef.current?.commands.setHardBreak() ?? false
+          }
+          return false
+        },
+        handlePaste(view, event) {
+          const pasteHandler = onPasteRef.current
+          if (pasteHandler && pasteHandler(toReactClipboardEvent(event, view.dom as HTMLElement))) {
+            return true
+          }
+          const clipboard = event.clipboardData
+          if (!clipboard) return false
+          const html = clipboard.getData('text/html')
+          const markdown = clipboardMarkdown(html)
+          if (markdown) {
+            event.preventDefault()
+            const parsedDoc = segmentsToDoc([{ kind: 'text', text: markdown }])
+            const instance = editorRef.current
+            if (instance && parsedDoc.content) {
+              if (
+                parsedDoc.content.length === 1 &&
+                parsedDoc.content[0].type === 'paragraph' &&
+                parsedDoc.content[0].content
+              ) {
+                instance.commands.insertContent(parsedDoc.content[0].content)
+              } else {
+                instance.commands.insertContent(parsedDoc.content)
+              }
+            }
+            return true
+          }
+          // Strip unsafe HTML by inserting plain text directly when available.
+          const plain = clipboard.getData('text/plain')
+          if (plain && html) {
+            event.preventDefault()
+            view.dispatch(view.state.tr.insertText(plain).scrollIntoView())
+            return true
+          }
+          return false
+        },
+        clipboardTextParser(text, $context) {
+          // Preserve single newlines as paragraphs cleanly on plain paste.
+          const lines = text.split(/\r\n?|\n/)
+          const schema = $context.doc.type.schema
+          const nodes = lines.map((line) =>
+            line ? schema.nodes.paragraph.create(null, schema.text(line)) : schema.nodes.paragraph.create(),
+          )
+          return PMDOMParser.fromSchema(schema).parseSlice(
+            (() => {
+              const div = document.createElement('div')
+              for (const line of lines) {
+                const p = document.createElement('p')
+                p.textContent = line
+                div.append(p)
+              }
+              return div
+            })(),
+            { preserveWhitespace: 'full', context: $context },
+          ) || Fragment.from(nodes)
+        },
+      },
+      onUpdate({ editor: instance }) {
+        const next = serializeDocToSegments(instance.state.doc)
+        lastEmittedRef.current = next
+        const emptyNow = next.length === 0
+        setIsEmpty(emptyNow)
+        onSegmentsChangeRef.current(next, measureEditorSelection(instance))
+        updateFormatting(instance)
+      },
+      onSelectionUpdate({ editor: instance }) {
+        onCaretMoveRef.current?.(measureEditorSelection(instance))
+        updateFormatting(instance)
+      },
+      onBlur() {
+        if (!toolbarEngaged.current) {
+          setFormatting((prev) => (prev === null ? prev : null))
+        }
+      },
+    })
+
+    editorRef.current = editor
 
     useEffect(() => {
-      document.addEventListener('selectionchange', updateFormatting)
-      window.addEventListener('resize', updateFormatting)
-      window.addEventListener('scroll', updateFormatting, true)
-      updateFormatting()
+      if (!editor || editor.isDestroyed) return
+      editor.setEditable(!(disabled || readOnly), false)
+    }, [disabled, editor, readOnly])
+
+    useEffect(() => {
+      if (!editor || editor.isDestroyed) return
+      const el = editor.view.dom as HTMLElement
+      const nextAttrs = attributesRef.current
+      const knownKeys = [
+        'role',
+        'aria-multiline',
+        'aria-disabled',
+        'aria-readonly',
+        'aria-label',
+        'aria-autocomplete',
+        'aria-haspopup',
+        'aria-expanded',
+        'aria-controls',
+        'aria-activedescendant',
+        'data-placeholder',
+        'data-empty',
+        'dir',
+        'tabindex',
+        'class',
+      ]
+      for (const key of knownKeys) {
+        if (key in nextAttrs) el.setAttribute(key, nextAttrs[key])
+        else el.removeAttribute(key)
+      }
+    }, [buildAttributes, editor, isEmpty])
+
+    useEffect(() => {
+      if (!editor || editor.isDestroyed) return
+      updateFormatting(editor)
+    }, [ariaExpanded, disabled, editor, readOnly, updateFormatting])
+
+    useEffect(() => {
+      const handleViewportChange = () => updateFormatting(editorRef.current)
+      window.addEventListener('resize', handleViewportChange)
+      window.addEventListener('scroll', handleViewportChange, true)
       return () => {
-        document.removeEventListener('selectionchange', updateFormatting)
-        window.removeEventListener('resize', updateFormatting)
-        window.removeEventListener('scroll', updateFormatting, true)
+        window.removeEventListener('resize', handleViewportChange)
+        window.removeEventListener('scroll', handleViewportChange, true)
       }
     }, [updateFormatting])
 
     useEffect(() => {
-      const root = rootRef.current
-      if (!root) return
+      if (!editor || editor.isDestroyed) return
       const normalized = normalizeSegments(segments)
-      if (segmentsEqual(normalized, lastSegmentsRef.current)) return
-      const wasFocused = document.activeElement === root
-      formatHistory.current = { undo: [], redo: [] }
-      renderSegmentsIntoElement(root, normalized)
-      lastSegmentsRef.current = normalized
-      if (wasFocused) {
-        setDomCaretAtLinearOffset(
-          root,
-          normalized.reduce((acc, s) => acc + segmentText(s).length, 0),
-          true,
-        )
-      }
-    }, [segments])
+      if (segmentsEqual(normalized, lastEmittedRef.current)) return
+      lastEmittedRef.current = normalized
+      setIsEmpty(normalized.length === 0)
+      editor.commands.setContent(segmentsToDoc(normalized), { emitUpdate: false })
+    }, [editor, segments])
 
-    const emitFromDom = useCallback((projectMarkdown = true) => {
-      const root = rootRef.current
-      if (!root) return
-      reconcileCommandLabels(root)
-      pruneEmptyMarkdown(root)
-      const next = readSegmentsFromElement(root)
-      const selector = '[data-draft-markdown]'
-      const hasMarkup = root.querySelector(selector)
-      const hasSyntax = next.some((seg) => seg.kind === 'text' && /[*_\[]|(?:^|\n) {0,3}(?:[#\-+]|\d+[.)])/.test(seg.text))
-      if (projectMarkdown && (hasMarkup || hasSyntax)) {
-        const markup = segmentMarkup(next)
-        if ((hasMarkup || markup.querySelector(selector)) && root.innerHTML !== markup.innerHTML) {
-          const caret = measureSelection(root, true).start
-          root.replaceChildren(...markup.childNodes)
-          setDomCaretAtLinearOffset(root, caret, true)
-        }
-      }
-      lastSegmentsRef.current = next
-      const caret = measureSelection(root)
-      onSegmentsChange(next, caret)
-    }, [onSegmentsChange])
-
-    const insertNodeDeletingBackward = useCallback(
-      (deleteChars: number, insertNodes: () => Node[]) => {
-        const root = rootRef.current
-        if (!root) return
-        root.focus()
-        const sel = window.getSelection()
-        let inserted = false
-
-        if (sel && sel.rangeCount > 0) {
-          const range = sel.getRangeAt(0)
-          if (root.contains(range.startContainer) && root.contains(range.endContainer)) {
-            if (deleteChars === 0 || (range.startContainer.nodeType === Node.TEXT_NODE && range.startOffset >= deleteChars)) {
-              if (deleteChars > 0) range.setStart(range.startContainer, range.startOffset - deleteChars)
-              else movePastInlineEnd(root, range)
-              range.deleteContents()
-              const nodes = insertNodes()
-              let lastNode: Node | null = null
-              for (const n of nodes) {
-                range.insertNode(n)
-                range.setStartAfter(n)
-                range.collapse(true)
-                lastNode = n
-              }
-              if (lastNode) {
-                range.setStartAfter(lastNode)
-                range.collapse(true)
-                sel.removeAllRanges()
-                sel.addRange(range)
-              }
-              inserted = true
-            }
+    const applyFormatting = useCallback(
+      (format: DraftFormat) => {
+        const instance = editorRef.current
+        if (!instance || instance.isDestroyed) return
+        toolbarEngaged.current = false
+        const chain = instance.chain().focus()
+        if (format === 'strong') {
+          chain.toggleBold().run()
+        } else if (format === 'em') {
+          chain.toggleItalic().run()
+        } else if ('href' in format) {
+          const href = format.href.trim()
+          if (href && isOpenableUrl(href)) {
+            chain.extendMarkRange('link').setLink({ href }).run()
+          } else {
+            chain.extendMarkRange('link').unsetLink().run()
+          }
+        } else {
+          switch (format.block) {
+            case 'text':
+              if (instance.isActive('bulletList')) chain.toggleBulletList().run()
+              else if (instance.isActive('orderedList')) chain.toggleOrderedList().run()
+              else chain.setParagraph().run()
+              break
+            case 'h1':
+              chain.setHeading({ level: 1 }).run()
+              break
+            case 'h2':
+              chain.setHeading({ level: 2 }).run()
+              break
+            case 'h3':
+              chain.setHeading({ level: 3 }).run()
+              break
+            case 'ul':
+              chain.toggleBulletList().run()
+              break
+            case 'ol':
+              chain.toggleOrderedList().run()
+              break
           }
         }
-
-        if (!inserted) {
-          // Fallback (e.g. `+` menu click when unfocused, or unit-test DOM without selection range).
-          const current = readSegmentsFromElement(root)
-          const rawText = current.map((s) => (s.kind === 'text' ? s.text : '\0')).join('')
-          if (deleteChars > 0 && current.length > 0) {
-            const last = current[current.length - 1]
-            if (last.kind === 'text' && last.text.length >= deleteChars) {
-              last.text = last.text.slice(0, last.text.length - deleteChars)
-            }
-          }
-          renderSegmentsIntoElement(root, normalizeSegments(current))
-          const nodes = insertNodes()
-          const lastCur = root.lastChild
-          const needsLeadingSpace =
-            lastCur &&
-            ((lastCur.nodeType === Node.TEXT_NODE && !/\s$/.test(lastCur.nodeValue ?? '')) ||
-              (lastCur instanceof HTMLElement && Boolean(lastCur.dataset.inlineToken)))
-          if (needsLeadingSpace && deleteChars === 0 && rawText.length > 0) {
-            root.append(document.createTextNode(' '))
-          }
-          for (const n of nodes) root.append(n)
-          const range = document.createRange()
-          range.selectNodeContents(root)
-          range.collapse(false)
-          sel?.removeAllRanges()
-          sel?.addRange(range)
-        }
-
-        formatHistory.current.redo = []
-        emitFromDom()
+        updateFormatting(instance)
       },
-      [emitFromDom],
+      [updateFormatting],
     )
 
-    useEffect(() => {
-      const root = rootRef.current
-      if (!root) return
-      const beforeInput = (event: InputEvent) => {
-        if (event.isComposing || event.inputType !== 'insertText' || !event.data) return
-        const selection = window.getSelection()
-        const range = selection?.rangeCount ? selection.getRangeAt(0) : null
-        if (!range || !root.contains(range.startContainer) || !movePastInlineEnd(root, range)) return
-        if (!event.cancelable) return
-        event.preventDefault()
-        const text = event.data
-        insertNodeDeletingBackward(0, () => [document.createTextNode(text)])
-      }
-      root.addEventListener('beforeinput', beforeInput)
-      return () => root.removeEventListener('beforeinput', beforeInput)
-    }, [insertNodeDeletingBackward])
-
-    function showFormattedDraft(root: HTMLElement, draft: FormatSnapshot) {
+    const returnToSelection = useCallback(() => {
       toolbarEngaged.current = false
-      root.focus()
-      renderSegmentsIntoElement(root, draft.segments)
-      const updatedRange = caretAtLinearOffset(root, draft.start, true)
-      const end = caretAtLinearOffset(root, draft.end, true)
-      updatedRange.setEnd(end.startContainer, end.startOffset)
-      selectRange(updatedRange)
-      lastSegmentsRef.current = draft.segments
-      onSegmentsChange(draft.segments, measureSelection(root))
-      updateFormatting()
-    }
-
-    function applyFormatting(format: DraftFormat, range: Range) {
-      const root = rootRef.current
-      if (!root || !root.contains(range.startContainer) || !root.contains(range.endContainer)) return
-      const markKind = typeof format === 'string' ? format : 'href' in format ? 'link' : null
-      const mark = markKind && commonMark(range, markKind)
-      const active = mark ? markBounds(root, mark) : null
-      const existing = typeof format === 'string' && !active
-        ? Array.from(root.querySelectorAll<HTMLElement>('[data-markdown-inline] > [data-markdown-content]'), (element) => {
-            const tag = element.tagName
-            const kind = tag === 'STRONG' ? 'strong' : tag === 'EM' ? 'em' : 'link'
-            return { kind, ...markBounds(root, element) } as const
-          })
-        : []
-      const before = { ...measureSelection(root, true, range), segments: readSegmentsFromElement(root) }
-      const after = formatDraft(before.segments, before, format, active, existing)
-      if (!after) {
-        toolbarEngaged.current = false
-        root.focus()
-        selectRange(range)
-        updateFormatting()
-        return
-      }
-      const history = formatHistory.current
-      history.undo.push({ before, after })
-      if (history.undo.length > 30) history.undo.shift()
-      history.redo = []
-      showFormattedDraft(root, after)
-    }
-
-    function restoreFormatChange(redo: boolean): boolean {
-      const root = rootRef.current
-      const history = formatHistory.current
-      const stack = redo ? history.redo : history.undo
-      const change = stack.at(-1)
-      if (!root || !change || !segmentsEqual(readSegmentsFromElement(root), (redo ? change.before : change.after).segments)) {
-        return false
-      }
-      stack.pop()
-      const other = redo ? history.undo : history.redo
-      other.push(change)
-      showFormattedDraft(root, redo ? change.after : change.before)
-      return true
-    }
-
-    function returnToSelection() {
-      const root = rootRef.current
-      const range = formatting?.range
-      toolbarEngaged.current = false
-      if (!root || !range || !root.contains(range.startContainer) || !root.contains(range.endContainer)) return
-      root.focus()
-      selectRange(range)
-      updateFormatting()
-    }
+      const instance = editorRef.current
+      if (!instance || instance.isDestroyed) return
+      instance.commands.focus()
+      updateFormatting(instance)
+    }, [updateFormatting])
 
     useImperativeHandle(
       ref,
       () => ({
         focus: () => {
-          rootRef.current?.focus()
+          editorRef.current?.commands.focus()
         },
         getSelectionRange: () => {
-          const root = rootRef.current
-          if (!root) return { start: 0, end: 0, textBeforeCaret: '' }
-          return measureSelection(root)
+          const instance = editorRef.current
+          if (!instance || instance.isDestroyed) return { start: 0, end: 0, textBeforeCaret: '' }
+          return measureEditorSelection(instance)
         },
         setCaretToEnd: () => {
-          const root = rootRef.current
-          if (!root) return
-          const sel = window.getSelection()
-          if (!sel) return
-          const range = document.createRange()
-          range.selectNodeContents(root)
-          range.collapse(false)
-          sel.removeAllRanges()
-          sel.addRange(range)
+          const instance = editorRef.current
+          if (!instance || instance.isDestroyed) return
+          instance.commands.focus('end')
         },
         setCaretOffset: (offset: number) => {
-          const root = rootRef.current
-          if (!root) return
-          setDomCaretAtLinearOffset(root, offset)
+          const instance = editorRef.current
+          if (!instance || instance.isDestroyed) return
+          const pos = pmPosFromLinearOffset(instance.state.doc, offset)
+          const tr = instance.state.tr.setSelection(TextSelection.create(instance.state.doc, pos))
+          instance.view.dispatch(tr)
         },
         replaceBackwardWithToken: (deleteChars, tokenType, name) => {
-          insertNodeDeletingBackward(deleteChars, () => [
-            createTokenElement(tokenType, name),
-            document.createTextNode(' '),
-          ])
+          const instance = editorRef.current
+          if (!instance || instance.isDestroyed) return
+          const range = deleteBackwardRange(instance, deleteChars)
+          instance
+            .chain()
+            .focus()
+            .command(({ tr }) => {
+              closeHistory(tr)
+              return true
+            })
+            .insertContentAt(range, [
+              { type: 'inlineToken', attrs: { tokenType, name } },
+              { type: 'text', text: ' ' },
+            ])
+            .command(({ tr }) => {
+              closeHistory(tr)
+              return true
+            })
+            .run()
         },
         insertTokenAtCaret: (tokenType, name) => {
-          insertNodeDeletingBackward(0, () => [
-            createTokenElement(tokenType, name),
-            document.createTextNode(' '),
-          ])
+          const instance = editorRef.current
+          if (!instance || instance.isDestroyed) return
+          const { from, to } = instance.state.selection
+          const prevChar = from > 1 ? instance.state.doc.textBetween(Math.max(0, from - 1), from, '\n', ' ') : ''
+          const needsLeadingSpace = prevChar.length > 0 && !/\s/.test(prevChar)
+          const content: JSONContent[] = []
+          if (needsLeadingSpace) content.push({ type: 'text', text: ' ' })
+          content.push({ type: 'inlineToken', attrs: { tokenType, name } })
+          content.push({ type: 'text', text: ' ' })
+          instance
+            .chain()
+            .focus()
+            .command(({ tr }) => {
+              closeHistory(tr)
+              return true
+            })
+            .insertContentAt({ from, to }, content)
+            .command(({ tr }) => {
+              closeHistory(tr)
+              return true
+            })
+            .run()
         },
         replaceBackwardWithText: (deleteChars, replacement) => {
-          insertNodeDeletingBackward(deleteChars, () => [document.createTextNode(replacement)])
+          const instance = editorRef.current
+          if (!instance || instance.isDestroyed) return
+          const range = deleteBackwardRange(instance, deleteChars)
+          instance
+            .chain()
+            .focus()
+            .command(({ tr }) => {
+              closeHistory(tr)
+              return true
+            })
+            .insertContentAt(range, replacement)
+            .run()
         },
       }),
-      [insertNodeDeletingBackward],
+      [],
     )
-
-    function handlePaste(e: ClipboardEvent<HTMLDivElement>) {
-      if (onPasteTextOrImage?.(e)) return
-      const clipboard = e.clipboardData
-      if (!clipboard) return
-      const text = clipboardMarkdown(clipboard.getData('text/html')) ?? clipboard.getData('text/plain')
-      e.preventDefault()
-      if (text) insertNodeDeletingBackward(0, () => [document.createTextNode(text)])
-    }
-
-    function handleKeyDown(e: KeyboardEvent<HTMLDivElement>) {
-      const key = e.key.toLowerCase()
-      const shortcut = !disabled && !readOnly && !ariaExpanded
-        && !e.nativeEvent.isComposing && (e.metaKey || e.ctrlKey) && !e.altKey
-      if (shortcut && (key === 'z' || key === 'y') && restoreFormatChange(key === 'y' || e.shiftKey)) {
-        e.preventDefault()
-        return
-      }
-      if (shortcut && !e.shiftKey && (key === 'b' || key === 'i')) {
-        e.preventDefault()
-        const selection = window.getSelection()
-        const range = selection?.rangeCount ? selection.getRangeAt(0) : null
-        if (range && !range.collapsed) applyFormatting(key === 'b' ? 'strong' : 'em', range)
-        return
-      }
-      onKeyDown?.(e)
-      if (e.defaultPrevented) return
-      if (e.key === 'Enter' && e.shiftKey && !e.altKey) {
-        e.preventDefault()
-        insertNodeDeletingBackward(0, () => [document.createTextNode('\n')])
-      }
-    }
 
     return (
       <>
-        <div
-          ref={rootRef}
-          role="combobox"
-          contentEditable={disabled || readOnly ? false : 'true'}
-          suppressContentEditableWarning
-          aria-multiline="true"
-          aria-disabled={disabled || undefined}
-          aria-readonly={readOnly || undefined}
-          aria-label={ariaLabel}
-          aria-autocomplete={ariaAutocomplete}
-          aria-haspopup={ariaHaspopup}
-          aria-expanded={ariaExpanded}
-          aria-controls={ariaControls}
-          aria-activedescendant={ariaActivedescendant}
-          data-placeholder={placeholder}
-          data-empty={segments.length === 0 ? 'true' : undefined}
-          dir="auto"
-          tabIndex={disabled ? -1 : 0}
-          onInput={(event) => {
-            const input = event.nativeEvent as InputEvent
-            if (input.inputType !== 'historyUndo' && input.inputType !== 'historyRedo') formatHistory.current.redo = []
-            emitFromDom(!input.isComposing)
-          }}
-          onCompositionStart={() => {
-            const root = rootRef.current
-            const selection = window.getSelection()
-            const range = selection?.rangeCount ? selection.getRangeAt(0) : null
-            if (root && range && root.contains(range.startContainer)) movePastInlineEnd(root, range)
-          }}
-          onCompositionEnd={() => emitFromDom()}
-          onKeyUp={() => {
-            const root = rootRef.current
-            if (root) onCaretMove?.(measureSelection(root))
-          }}
-          onClick={() => {
-            const root = rootRef.current
-            if (root) onCaretMove?.(measureSelection(root))
-          }}
-          onPaste={handlePaste}
-          onKeyDown={handleKeyDown}
-          className={cn(
-            'relative max-h-[200px] min-h-11 w-full overflow-y-auto py-3 pl-4 text-ui leading-5 whitespace-pre-wrap break-words text-start text-foreground focus:outline-none',
-            'data-[empty=true]:before:pointer-events-none data-[empty=true]:before:absolute data-[empty=true]:before:inset-x-0 data-[empty=true]:before:top-3 data-[empty=true]:before:truncate data-[empty=true]:before:px-[inherit] data-[empty=true]:before:text-muted-foreground data-[empty=true]:before:content-[attr(data-placeholder)]',
-            disabled && 'pointer-events-none opacity-50',
-            className,
-          )}
-        />
+        <EditorContent editor={editor} />
         {formatting && !ariaExpanded && !disabled && !readOnly && (
           <FormattingToolbar
             selection={formatting}
-            onApply={(format) => applyFormatting(format, formatting.range)}
+            onApply={applyFormatting}
             onInteract={(active) => { toolbarEngaged.current = active }}
             onReturn={returnToSelection}
           />

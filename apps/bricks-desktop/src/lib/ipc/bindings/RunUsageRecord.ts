@@ -6,7 +6,7 @@
  * replaced when the engine sends a newer one; sub-agent results are never
  * added again.
  */
-export type RunUsageRecord = { input_tokens: number, output_tokens: number, cache_read_input_tokens: number, cache_creation_input_tokens: number, 
+export type RunUsageRecord = { input_tokens: number, output_tokens: number, cache_read_input_tokens: number, cache_creation_input_tokens: number, reasoning_tokens: number, 
 /**
  * The estimated cost in USD. `None` when no price was known: unknown,
  * never zero.

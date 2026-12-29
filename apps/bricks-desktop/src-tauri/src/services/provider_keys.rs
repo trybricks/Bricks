@@ -1,8 +1,7 @@
 //! Cleanup of former fields in `~/.bricks/config.json`, at startup: a key
 //! named through an environment variable (`api_key_env`) is written in the
 //! file as its `api_key` when the variable is set here, and the variable's
-//! name goes either way; former default reasoning levels go too. Nothing here
-//! prints or returns a key.
+//! name goes either way. Nothing here prints or returns a key.
 
 use super::providers::{self, revision_of};
 use super::providers_json::Edit;
@@ -16,8 +15,6 @@ pub struct Migration {
     pub moved: Vec<String>,
     /// Variable names removed with no key to write (the variable was unset).
     pub dropped: Vec<String>,
-    /// Former default levels were removed.
-    pub defaults_removed: bool,
 }
 
 /// Moves what a former file holds. A file that is absent, unreadable or
@@ -50,15 +47,6 @@ pub(crate) fn migrate_with(path: &Path, env: &dyn Fn(&str) -> Option<String>) ->
                 out.dropped.push(p.id.clone());
             }
         }
-    }
-    let has_defaults = read(path).is_some_and(|c| {
-        c.providers
-            .iter()
-            .flat_map(|p| p.models.iter())
-            .any(|m| m.reasoning.legacy_default.is_some())
-    });
-    if has_defaults {
-        out.defaults_removed = commit(path, &Edit::StripReasoningDefaults);
     }
     out
 }
@@ -97,7 +85,6 @@ mod tests {
           "api_model": "m",
           "limits": { "max_input_tokens": 1000, "max_output_tokens": 100 },
           "reasoning": {
-            "default": "high",
             "profiles": [{ "id": "low" }, { "id": "high" }]
           }
         }
@@ -138,12 +125,10 @@ mod tests {
         let report = migrate_with(&path, &env);
         assert_eq!(report.moved, vec!["env".to_string()]);
         assert_eq!(report.dropped, vec!["unset".to_string()]);
-        assert!(report.defaults_removed);
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("\"api_key\": \"sk-inline-123\""), "{text}");
         assert!(text.contains("\"api_key\": \"sk-env-456\""), "{text}");
         assert!(!text.contains("api_key_env"), "{text}");
-        assert!(!text.contains("\"default\""), "{text}");
         assert!(text.contains("\"id\": \"low\""));
         // A second pass changes nothing.
         let again = migrate_with(&path, &env);

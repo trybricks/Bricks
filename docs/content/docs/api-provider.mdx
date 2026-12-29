@@ -62,7 +62,7 @@ let provider = model
 |---|---|
 | `ProviderRegistry` | The loaded configuration. `models()` lists every model in file order; `resolve(selection)` returns a `ResolvedModel`. |
 | `ResolvedModel` | One configured model. `provider()` returns a `ProviderBuilder`; `build_provider()` builds with the defaults; `selection()` gives `provider_id/model_id`. |
-| `ProviderBuilder` | `reasoning_profile(id)`, `tariff(name)`, `api_key(key)`, `http_client(client)`, `build()`. |
+| `ProviderBuilder` | `reasoning_profile(id)`, `tariff(name)`, `api_key(key)`, `http_client(client)`, `build()`. Defaults to `bricks_types::http::shared_client()` unless `http_client(client)` overrides it. |
 | `ConfiguredProvider` | The `Provider` implementation for one model. `model()` returns its `ResolvedModel`; `estimate_cost(&Usage)` returns `Option<CostEstimate>`, `None` when no price is known (`crates/bricks-provider/src/provider.rs`). |
 
 ## Protocols
@@ -92,7 +92,7 @@ pub struct ModelLimits {
 }
 ```
 
-The limits are declared in the configuration. They never change what the server enforces; Bricks uses them to cap `max_tokens` and to budget the prompt. A model imported from models.dev takes its `max_input_tokens` from the catalogue's input limit, or else from the whole context window; an output limit as large as the window is replaced by a quarter of it.
+The limits are declared in the configuration (`max_input_tokens` and `max_output_tokens` only; unknown fields such as `context_window_tokens` are rejected). They never change what the server enforces; Bricks uses them to cap `max_tokens` and to budget the prompt. A model imported from models.dev uses the catalogue's `limit.input` when present and greater than 0; when `limit.input` is missing or 0 and `context_window > max_output_tokens`, `max_input_tokens` is computed as `context_window - max_output_tokens` (saturating), otherwise it falls back to `context_window`.
 
 ## CompletionRequest
 

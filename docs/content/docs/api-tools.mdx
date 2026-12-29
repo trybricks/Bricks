@@ -169,12 +169,13 @@ The permission column gives the group of each call: Read, Write, Execute or Web.
 |------|-----------|-------------|
 | `bricks_agent::agents::MessagentTool` | Read | Native runtime tool: `send`, `read` and `members` for the team mail of a session. Registered with the native agent tools, not by `bricks::tools::all()`. |
 
-**Other (2 tools)**
+**Other (3 tools)**
 
 | Tool | Permission | Description |
 |------|-----------|-------------|
 | `SkillTool` | Read (`install`: Execute) | Manage skills: list, activate (read instructions), resource (locate files), validate a folder, or install a checked copy in Bricks. Activation runs nothing and grants no permission. |
 | `bricks_agent::ReadSessionHistoryTool` (`ReadSessionHistory`) | Read | Search or paginate the session's unreduced `raw_history` and pre-compaction `snapshots` without secondary LLM calls. Mounted automatically by `Agent::builder().build()`. |
+| `bricks_tools::code_mode::CodeModeTool` (`CodeMode`) | Read | Run sandboxed async JavaScript in QuickJS (`rquickjs 0.15.0`) to batch, filter, and aggregate read-only tool calls. Behind the `code-mode` Cargo feature (default on in `bricks-tools` and `bricks-agent`). Auto-registered at the end of `Agent::tools` when `Read`, `CodeStats`, or `WebFetch` is present. |
 
 ---
 
@@ -482,3 +483,14 @@ When an agent is built, `AgentBuilder::build` looks at its job tools. If its ext
 A job belongs to the agent that started it: `Bash` and `Job` read the `JobOwner` in the tool context, which the runner sets for each agent. Without an owner, `Bash` refuses `background: true` and `Job` refuses job actions with an error.
 
 Code that reads a job's output uses `Task::read(stream, OutputPosition::Offset(n) | OutputPosition::Tail, limit)` (`bricks_tools::shell::background`). It returns a `Page`: its lines with their absolute line numbers, its totals, and `evicted`, the number of lines no longer in memory.
+
+---
+
+## CodeMode
+
+`bricks_tools::code_mode` provides `CodeModeTool`, behind the `code-mode` Cargo feature (enabled by default in both `bricks-tools` and `bricks-agent`). It uses `rquickjs` (`0.15.0`, `default-features = false`, `features = ["futures"]`, no `rust-alloc`) to execute sandboxed async JavaScript that calls read-only tools.
+
+- **Allowed tools (`is_allowed_in_code_mode`)**: strictly the read-only built-ins `Read`, `CodeStats`, `WebFetch`, and `ReadSessionHistory`, plus MCP tools whose server trusts `readOnlyHint` and whose annotation reports `readOnlyHint: true` (re-checked against the concrete input before each call). `WebSearch`, `Bash`, `PowerShell`, `Job`, `Write`, `Edit`, `apply_patch`, `DocBuild`, `Agent`, `Managent`, `Messagent`, `TodoWrite`, `UpdateFocus`, `Skill`, and nested `CodeMode` are excluded.
+- **Registry and auto-registration**: `AgentBuilder::build()` appends `CodeModeTool` at the end of `Agent::tools` (preserving canonical tool order) only when `CodeMode` is not already registered and at least one of `Read`, `CodeStats`, or `WebFetch` is present. At request time, the agent offers `CodeMode` only when at least one currently offered tool is eligible, and the dispatcher attaches a per-call `CodeModeRegistry` to `ToolContext::extensions`.
+- **Sandbox limits**: fresh `AsyncRuntime` and `AsyncContext` per call inside `tokio::task::spawn_blocking` (with its own `current_thread` Tokio runtime), 32 MiB memory limit, 256 KiB stack size, 30 s hard timeout (`set_interrupt_handler` plus a `tokio::select!` timer and cancellation token), max 32 inner tool calls per script, and a 64 KiB UTF-8-safe output cap.
+- **Permissions and isolation**: every inner tool call checks `catastrophe_guard` and `PermissionPolicy`. `Deny`, `AllowOnce`, and interactive `requires_stream()` requests are rejected without prompting. `Read` runs against an isolated `ReadFileState` so reads inside `CodeMode` never populate or contaminate the session's read-state cache.

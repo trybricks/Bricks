@@ -173,8 +173,7 @@ pub fn registry_for(
             "document_mime_types": ["application/pdf"],
             "limits": {
                 "max_input_tokens": 96000,
-                "max_output_tokens": 4000,
-                "context_window_tokens": 100000
+                "max_output_tokens": 4000
             },
             "pricing": {
                 "currency": "USD",

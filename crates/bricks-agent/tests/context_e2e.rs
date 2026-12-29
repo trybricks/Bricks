@@ -410,9 +410,8 @@ async fn the_output_reserve_counts_against_a_shared_window() {
                     "api_model": "m",
                     "streaming": true,
                     "limits": {
-                        "max_input_tokens": 8000,
-                        "max_output_tokens": 6000,
-                        "context_window_tokens": 8000
+                        "max_input_tokens": 2000,
+                        "max_output_tokens": 6000
                     }
                 }]
             }]
@@ -428,7 +427,7 @@ async fn the_output_reserve_counts_against_a_shared_window() {
         .build()
         .unwrap();
     let dir = raw_dir();
-    // ~3k tokens of prompt: fits 8000 alone, not with 6000 reserved for output.
+    // ~3k tokens of prompt: exceeds the 2000 input budget left after reserving 6000 for output.
     let agent = Agent::builder()
         .provider(provider)
         .max_tokens(6_000)

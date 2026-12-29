@@ -34,7 +34,6 @@
             "cache_write": "0.40"
           },
           "reasoning": {
-            "default": "approfondi",
             "profiles": [
               {
                 "id": "rapide",
@@ -111,7 +110,6 @@
             "max_output_tokens": 64000
           },
           "reasoning": {
-            "default": "medium",
             "profiles": [
               {
                 "id": "off",
@@ -177,7 +175,6 @@
             }
           },
           "reasoning": {
-            "default": "standard",
             "profiles": [
               {
                 "id": "standard",
@@ -242,7 +239,6 @@
           },
           "token_counting": {},
           "reasoning": {
-            "default": "adaptive",
             "profiles": [
               {
                 "id": "off",

@@ -672,6 +672,10 @@ impl PermissionPolicy for ChildPolicy {
             Err(refused) => Some(refused),
         }
     }
+
+    fn requires_stream(&self) -> bool {
+        self.inner.requires_stream()
+    }
 }
 
 // ─── The spawner ─────────────────────────────────────────────────────────────
