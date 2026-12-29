@@ -316,8 +316,8 @@ export function App() {
               systemButtons={systemButtons}
               windowControls={winControls}
               rightPressed={controls.rightPressed}
-              onToggleRight={handleToggleRight}
-              trailing={<PlusMenu />}
+              onToggleRight={route === 'home' ? undefined : handleToggleRight}
+              trailing={route === 'home' ? null : <PlusMenu />}
             />
           )}
           center={centerView}

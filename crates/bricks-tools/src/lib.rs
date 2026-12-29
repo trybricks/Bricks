@@ -3,6 +3,8 @@
 pub mod apply_patch;
 pub mod bash;
 pub mod checkpoint;
+#[cfg(feature = "code-mode")]
+pub mod code_mode;
 pub mod code_stats;
 pub use code_stats::RunCancel;
 pub mod doc_build;

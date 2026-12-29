@@ -449,6 +449,8 @@ pub struct Estimator {
 const PER_MESSAGE: u64 = 4;
 /// Framing tokens per request.
 const PER_REQUEST: u64 = 8;
+/// Smoothing factor for per-model calibration updates (EMA).
+const CALIBRATION_EMA_ALPHA: f64 = 0.3;
 
 impl Estimator {
     pub fn new(policy: &ContextPolicy, reasoning_resent: bool, calibration: f64) -> Self {
@@ -498,13 +500,7 @@ impl Estimator {
             }
             // Opaque protocol items (encrypted reasoning) are sent back as is;
             // their cost is not derivable from their encoded size.
-            ContentBlock::ProtocolItem { item, .. } => {
-                let e = self.text(&item.to_string()).scaled(0.5);
-                TokenEstimate {
-                    tokens: e.tokens,
-                    upper: e.upper * 3,
-                }
-            }
+            ContentBlock::ProtocolItem { item, .. } => self.text(&item.to_string()).scaled(0.5),
             ContentBlock::Image { source } => {
                 let cost = source
                     .as_data()
@@ -781,7 +777,14 @@ impl ContextManager {
         );
         if raw.tokens > 200 {
             let ratio = (prompt as f64 / raw.tokens as f64).clamp(0.5, 2.0);
-            self.calibration.insert(model.selection.clone(), ratio);
+            let next = match self.calibration.get(&model.selection).copied() {
+                Some(prev) => {
+                    (prev * (1.0 - CALIBRATION_EMA_ALPHA) + ratio * CALIBRATION_EMA_ALPHA)
+                        .clamp(0.5, 2.0)
+                }
+                None => ratio,
+            };
+            self.calibration.insert(model.selection.clone(), next);
         }
 
         // What the response will occupy once sent back: its output, minus
@@ -1302,6 +1305,65 @@ mod tests {
             calibrated.tokens
         );
         assert!(calibrated.method.contains("calibrated"));
+    }
+
+    #[test]
+    fn calibration_smooths_with_ema_after_first_observation() {
+        let mut mgr = ContextManager::default();
+        let m = model(100_000, 8_000, true);
+        let msgs = vec![Message::user("word ".repeat(2_000))];
+        let req = view(&msgs, &[]);
+        let raw = Estimator::new(&ContextPolicy::default(), true, 1.0)
+            .request(req.system, req.tools, req.messages)
+            .tokens;
+        assert!(raw > 200);
+
+        let first_prompt = raw;
+        let first_ratio = (first_prompt as f64 / raw as f64).clamp(0.5, 2.0);
+        mgr.record_response(&m, &req, &usage(first_prompt, 0, 0, 1), None);
+        assert!(
+            (mgr.estimator(&m).calibration - first_ratio).abs() < 1e-9,
+            "first observation initializes directly"
+        );
+
+        let second_prompt = raw * 2;
+        let second_ratio = (second_prompt as f64 / raw as f64).clamp(0.5, 2.0);
+        mgr.record_response(&m, &req, &usage(second_prompt, 0, 0, 1), None);
+        let expected =
+            first_ratio * (1.0 - CALIBRATION_EMA_ALPHA) + second_ratio * CALIBRATION_EMA_ALPHA;
+        let after_second = mgr.estimator(&m).calibration;
+        assert!(
+            (after_second - expected).abs() < 1e-9,
+            "expected {expected}, got {after_second}"
+        );
+        assert!(after_second > first_ratio && after_second < second_ratio);
+
+        mgr.record_response(&m, &req, &usage(second_prompt, 0, 0, 1), None);
+        let expected_third =
+            after_second * (1.0 - CALIBRATION_EMA_ALPHA) + second_ratio * CALIBRATION_EMA_ALPHA;
+        let after_third = mgr.estimator(&m).calibration;
+        assert!(
+            (after_third - expected_third).abs() < 1e-9,
+            "expected {expected_third}, got {after_third}"
+        );
+        assert!(after_third > after_second && after_third < second_ratio);
+    }
+
+    #[test]
+    fn protocol_item_estimate_does_not_inflate_upper_bound() {
+        let est = Estimator::new(&ContextPolicy::default(), true, 1.0);
+        let item = json!({
+            "type": "reasoning",
+            "encrypted_content": "a".repeat(200),
+        });
+        let expected = est.text(&item.to_string()).scaled(0.5);
+        let block = ContentBlock::ProtocolItem {
+            protocol: "responses".into(),
+            item,
+        };
+        let actual = est.block(&block);
+        assert_eq!(actual.tokens, expected.tokens);
+        assert_eq!(actual.upper, expected.upper);
     }
 
     #[test]

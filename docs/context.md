@@ -28,8 +28,12 @@ occupation of the request being sent.
 
 The local estimate (`bricks_types::tokens`, "local character-class heuristic
 (v1)") weighs ASCII letters, punctuation, whitespace and non-ASCII characters
-separately and carries an upper bound (+25 %). After a measurement it is
-calibrated per model on the request just measured (ratio bounded to 0.5 to 2).
+separately and carries an upper bound (+25 %). Opaque `ContentBlock::ProtocolItem`
+blocks use their scaled text estimate (`0.5×`) directly without inflating the
+upper bound by `3×`. After the first measurement for a model, its calibration
+ratio is initialized directly (clamped to `[0.5, 2.0]`); later observations
+smooth it with an exponential moving average (`alpha = 0.3`), clamped to
+`[0.5, 2.0]`.
 There is no universal tokenizer: the estimate is a fallback, not a count.
 
 ### What a measurement covers
@@ -84,9 +88,8 @@ The prompt budget of a request (`input_limit`) is the model's
 `max_input_tokens`: the input usable with the maximum output reserved. The
 output is a separate limit (the request's `max_tokens`, bounded by
 `max_output_tokens`, reasoning included); reserving less output frees nothing
-for the input. A former `context_window_tokens` is folded into the input once,
-when the configuration is read: `min(max_input_tokens, window −
-max_output_tokens)`. A margin is
+for the input. `limits` accepts only `max_input_tokens` and `max_output_tokens`;
+unknown fields such as the removed `context_window_tokens` are rejected. A margin is
 kept free: `max(safety_margin_tokens, safety_margin_ratio × budget)`.
 
 Before every request:

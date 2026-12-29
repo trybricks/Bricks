@@ -78,9 +78,6 @@ pub enum Edit {
         provider_id: String,
         key: Option<String>,
     },
-    /// Every model's former default level (`reasoning.default`) goes: the
-    /// first level applies when none is chosen.
-    StripReasoningDefaults,
 }
 
 /// The JSON text after `edit`, validated as a whole. `origin` labels errors
@@ -146,23 +143,6 @@ pub fn apply(text: &str, edit: &Edit, origin: &str) -> IpcResult<String> {
                 && !table.contains_key("api_key")
             {
                 set_str(table, "api_key", key.trim());
-            }
-        }
-        Edit::StripReasoningDefaults => {
-            if let Some(providers) = root.get_mut("providers").and_then(Value::as_array_mut) {
-                for provider in providers.iter_mut().filter_map(Value::as_object_mut) {
-                    let Some(models) = provider.get_mut("models").and_then(Value::as_array_mut)
-                    else {
-                        continue;
-                    };
-                    for model in models.iter_mut().filter_map(Value::as_object_mut) {
-                        if let Some(reasoning) =
-                            model.get_mut("reasoning").and_then(Value::as_object_mut)
-                        {
-                            reasoning.remove("default");
-                        }
-                    }
-                }
             }
         }
         Edit::ProviderDelete { provider_id } => {
@@ -252,6 +232,12 @@ pub fn apply(text: &str, edit: &Edit, origin: &str) -> IpcResult<String> {
             let mut table = Map::new();
             set_str(&mut table, "id", &id);
             apply_provider_patch(&mut table, &patch)?;
+            if let Some(field) = crate::services::provider_catalog::template_reasoning_field(base_id)
+            {
+                let mut compat = Map::new();
+                set_str(&mut compat, "reasoning_field", field);
+                table.insert("compat".into(), Value::Object(compat));
+            }
             let list = models_array_mut(&mut table)?;
             insert_catalog_models(list, models)?;
             providers.push(Value::Object(table));
@@ -535,27 +521,10 @@ fn apply_model_patch(table: &mut Map<String, Value>, patch: &ModelPatch) -> IpcR
         if let Some(v) = patch.max_output_tokens {
             limits.insert("max_output_tokens".into(), Value::from(v));
         }
-        // Fold a legacy shared window into `max_input_tokens` when untouched.
-        if let Some(window) = limits.remove("context_window_tokens")
-            && patch.max_input_tokens.is_none()
-            && let (Some(window), Some(input), Some(output)) = (
-                window.as_u64(),
-                limits.get("max_input_tokens").and_then(Value::as_u64),
-                limits.get("max_output_tokens").and_then(Value::as_u64),
-            )
-        {
-            limits.insert(
-                "max_input_tokens".into(),
-                Value::from(input.min(window.saturating_sub(output))),
-            );
-        }
     }
     if let Some(profiles) = &patch.profiles {
         check_profiles(profiles)?;
         write_profiles(table, profiles)?;
-        if let Some(reasoning) = table.get_mut("reasoning").and_then(Value::as_object_mut) {
-            reasoning.remove("default");
-        }
     }
     Ok(())
 }
@@ -734,7 +703,6 @@ pub(crate) mod fixtures {
             "max_output_tokens": 1000
           },
           "reasoning": {
-            "default": "fast",
             "profiles": [
               {
                 "id": "fast",
@@ -924,7 +892,7 @@ mod tests {
     }
 
     #[test]
-    fn profiles_edit_validates_and_strips_legacy_default() {
+    fn profiles_edit_validates_and_writes_profiles() {
         let next = apply(
             PROVIDERS,
             &model_update(
@@ -1001,6 +969,18 @@ mod tests {
 
         let reg = bricks_provider::ProviderRegistry::from_json_str(&raw, "test").unwrap();
         assert_eq!(reg.config().providers.len(), state.providers.len());
+
+        let parsed_raw: Value = serde_json::from_str(&raw).unwrap();
+        let deepseek = parsed_raw["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == "deepseek")
+            .expect("deepseek template provider created");
+        assert_eq!(
+            deepseek["compat"]["reasoning_field"],
+            json!("reasoning_content")
+        );
 
         // Appending another model to openai keeps existing ones and validates cleanly.
         let next = apply(

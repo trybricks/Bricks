@@ -6,9 +6,8 @@
 //! Covered here: a free-named profile with nested parameters is saved, read
 //! back after a restart and listed by the composer's catalogue; duplicate ids,
 //! a parameter that is not a JSON object and a protected field are refused
-//! with the file unchanged; the first level applies when none is chosen, so
-//! a former default is only legacy; a model edit from the form keeps the
-//! context window the form does not show.
+//! with the file unchanged; the first level applies when none is chosen; a
+//! model edit from the form keeps the profiles it does not touch.
 //!
 //! Nothing touches `~/.bricks`: every file is in a temporary folder.
 
@@ -21,9 +20,7 @@ use serde_json::{Value as Json, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// One provider, one model with a legacy context window inside its limits, and
-/// one profile. A former `default` key is still in the file: it is legacy and
-/// ignored, the first level applies.
+/// One provider, one model with declared limits, and one profile.
 const FILE: &str = r#"{
   "schema_version": 1,
   "providers": [
@@ -40,11 +37,9 @@ const FILE: &str = r#"{
           "api_model": "small-1",
           "limits": {
             "max_input_tokens": 8000,
-            "max_output_tokens": 1000,
-            "context_window_tokens": 8500
+            "max_output_tokens": 1000
           },
           "reasoning": {
-            "default": "fast",
             "profiles": [
               {
                 "id": "fast",
@@ -127,7 +122,7 @@ fn fresh_catalog(path: &Path) -> Arc<DesktopCatalog> {
 }
 
 #[test]
-fn a_model_edit_from_the_form_drops_the_former_window_and_keeps_the_profiles() {
+fn a_model_edit_from_the_form_updates_limits_and_keeps_the_profiles() {
     let s = setup();
     let rev = revision(&s.path);
     save(
@@ -139,12 +134,6 @@ fn a_model_edit_from_the_form_drops_the_former_window_and_keeps_the_profiles() {
 
     let model = model_view(&s.path);
     assert_eq!(model.max_input_tokens, 9000, "the edited field changed");
-    assert!(
-        !std::fs::read_to_string(&s.path)
-            .unwrap()
-            .contains("context_window_tokens"),
-        "the former window leaves the file"
-    );
     assert_eq!(
         model.profiles.len(),
         1,
@@ -188,9 +177,7 @@ fn a_free_named_profile_with_nested_values_is_read_back_after_a_restart() {
         json!({ "reasoning": { "effort": "high", "budget": 2048 }, "stop": ["fin"] })
     );
     assert_eq!(saved.remove, vec!["/temperature".to_string()]);
-    // The former window, still in the file, gives the budget it gave with
-    // the maximum output: min(8000, 8500 - 1000).
-    assert_eq!(model.max_input_tokens, 7500);
+    assert_eq!(model.max_input_tokens, 8000);
 
     // The next start: the composer's catalogue lists the saved profile.
     let catalog = fresh_catalog(&s.path);
@@ -210,7 +197,7 @@ fn a_free_named_profile_with_nested_values_is_read_back_after_a_restart() {
         Some("fast"),
         "the first level applies"
     );
-    assert_eq!(choice.max_input_tokens, 7500);
+    assert_eq!(choice.max_input_tokens, 8000);
 }
 
 #[test]
@@ -342,7 +329,7 @@ fn an_emptied_list_leaves_no_level_and_the_window_budget_stays() {
     save(&s.path, &rev, form_patch(json!({ "profiles": [] }))).expect("the list is emptied");
     let model = model_view(&s.path);
     assert!(model.profiles.is_empty());
-    assert_eq!(model.max_input_tokens, 7500);
+    assert_eq!(model.max_input_tokens, 8000);
     let catalog = fresh_catalog(&s.path);
     let choice = catalog
         .models()
@@ -353,19 +340,14 @@ fn an_emptied_list_leaves_no_level_and_the_window_budget_stays() {
 }
 
 #[test]
-fn a_former_default_outside_the_list_is_ignored_and_the_first_level_applies() {
-    // A file written before the change: the former default names no level.
-    let s = setup_with(
-        &FILE
-            .replace("\"default\": \"fast\"", "\"default\": \"fantome\"")
-            .replace("\"id\": \"fast\"", "\"id\": \"rapide\""),
-    );
+fn the_first_profile_is_used_as_default() {
+    let s = setup_with(&FILE.replace("\"id\": \"fast\"", "\"id\": \"rapide\""));
     let catalog = fresh_catalog(&s.path);
     let choice = catalog
         .models()
         .into_iter()
         .find(|m| m.selection == "local/small")
-        .expect("the file still loads");
+        .expect("the file loads");
     assert_eq!(choice.default_profile.as_deref(), Some("rapide"));
     assert_eq!(model_view(&s.path).profiles[0].id, "rapide");
 }

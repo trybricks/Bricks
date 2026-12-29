@@ -405,49 +405,15 @@ fn default_text_only() -> Vec<Modality> {
 /// reserved: for a window shared by input and output (128 000, output up to
 /// 32 000), it is 96 000. There is no third value.
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
-#[serde(try_from = "FileLimits")]
+#[serde(deny_unknown_fields)]
 pub struct Limits {
     pub max_input_tokens: u64,
     pub max_output_tokens: u64,
 }
 
-/// The limits as written, with the former shared window.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FileLimits {
-    max_input_tokens: u64,
-    max_output_tokens: u64,
-    /// Former total window: read once and folded into the input budget.
-    #[serde(default)]
-    context_window_tokens: Option<u64>,
-}
-
-impl TryFrom<FileLimits> for Limits {
-    type Error = String;
-
-    /// A former window keeps the budget it gave with the maximum output
-    /// reserved: `min(input, window - output)`.
-    fn try_from(f: FileLimits) -> Result<Self, String> {
-        let max_input_tokens = match f.context_window_tokens {
-            Some(window) => f
-                .max_input_tokens
-                .min(window.saturating_sub(f.max_output_tokens)),
-            None => f.max_input_tokens,
-        };
-        Ok(Self {
-            max_input_tokens,
-            max_output_tokens: f.max_output_tokens,
-        })
-    }
-}
-
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReasoningConfig {
-    /// Former « default » profile: read so older files still load, never
-    /// used. A model with no choice made uses its first level.
-    #[serde(default, rename = "default")]
-    pub legacy_default: Option<String>,
     /// Ordered, fully user-defined levels. The first applies when none is
     /// chosen. Empty = no choice is exposed.
     #[serde(default)]
@@ -1239,7 +1205,6 @@ pub(crate) mod tests_support {
             "cache_write": "0.40"
           },
           "reasoning": {
-            "default": "approfondi",
             "profiles": [
               {
                 "id": "rapide",
@@ -1536,31 +1501,22 @@ mod tests {
             .models[0]
             .limits;
         assert_eq!((l.max_input_tokens, l.max_output_tokens), (96000, 32000));
-        // A former shared window keeps the budget it gave with the maximum
-        // output reserved.
         let legacy = mutate(|v| {
             v["providers"][0]["models"][0]["limits"]["context_window_tokens"] = 100000.into();
         });
-        let l = ProvidersConfig::from_json_str(&legacy, "t")
-            .unwrap()
-            .providers[0]
-            .models[0]
-            .limits;
-        assert_eq!(l.max_input_tokens, 68000);
-        // A window too small for the output leaves no input: refused.
-        let tiny = mutate(|v| {
-            v["providers"][0]["models"][0]["limits"]["context_window_tokens"] = 1000.into();
-        });
-        assert_eq!(err(&tiny).field, "limits.max_input_tokens");
+        let e = err(&legacy);
+        assert_eq!(e.field, "limits.context_window_tokens");
+        assert!(e.message.contains("unknown field"));
     }
 
     #[test]
     fn reasoning_rules() {
-        // A former default, even unknown, is read and ignored.
-        let text = mutate(|v| {
+        let legacy = mutate(|v| {
             v["providers"][0]["models"][0]["reasoning"]["default"] = "ultra".into();
         });
-        assert!(ProvidersConfig::from_json_str(&text, "test.json").is_ok());
+        let e = err(&legacy);
+        assert_eq!(e.field, "reasoning.default");
+        assert!(e.message.contains("unknown field"));
         let dup = mutate(|v| {
             v["providers"][0]["models"][0]["reasoning"]["profiles"][0]["id"] = "approfondi".into();
         });

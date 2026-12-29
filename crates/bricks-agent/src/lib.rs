@@ -291,7 +291,7 @@ pub struct Agent {
     /// snapshot per request: a request never combines an old provider with
     /// a new profile.
     pub(crate) selection: Arc<parking_lot::RwLock<Selection>>,
-    tools: Vec<Box<dyn Tool>>,
+    tools: Vec<Arc<dyn Tool>>,
     system_prompt: Option<String>,
     /// The Bricks prompt, assembled for each request from its announced
     /// tools and its context (wins over `system_prompt`).
@@ -1412,6 +1412,84 @@ impl Agent {
             .swap(false, std::sync::atomic::Ordering::AcqRel)
     }
 
+    /// Whether `ReadSessionHistory` is permitted by this session's policy.
+    pub(crate) fn session_history_allowed(&self) -> bool {
+        self.policy_cell().is_none_or(|cell| {
+            let call = bricks_tools::permissions::CallFacts::of_tool(
+                session_history_tool::READ_SESSION_HISTORY,
+                bricks_tools::ToolCategory::Memory,
+                true,
+            );
+            cell.verdict(&call).effect != permission::RuleEffect::Cannot
+        })
+    }
+
+    /// Whether a tool is offered to the model now. `ReadSessionHistory` is only
+    /// offered once the conversation has compaction snapshots, trimmed history,
+    /// or a compaction summary, and not when the session's policy denies it.
+    /// `CodeMode` is only offered when at least one allowed tool is offered.
+    pub(crate) fn is_tool_offered(&self, name: &str) -> bool {
+        if name == session_history_tool::READ_SESSION_HISTORY {
+            let has_snapshots = !self.snapshots.lock().is_empty();
+            let raw_len = self.raw_history.lock().len();
+            let (msgs_len, has_summary) = {
+                let msgs = self.messages.lock();
+                (
+                    msgs.len(),
+                    msgs.first()
+                        .is_some_and(|m| m.get_all_text().contains(compact::SUMMARY_OPEN)),
+                )
+            };
+            if !(has_snapshots || raw_len > msgs_len || has_summary) {
+                return false;
+            }
+            return self.session_history_allowed();
+        }
+        #[cfg(feature = "code-mode")]
+        if name == bricks_tools::code_mode::CODE_MODE_TOOL_NAME {
+            let ctx = self.tool_context_with(Arc::clone(&self.permission_policy));
+            let sample = serde_json::json!({});
+            return self.tool_list().into_iter().any(|t| {
+                let inner_name = t.name();
+                inner_name != bricks_tools::code_mode::CODE_MODE_TOOL_NAME
+                    && self.is_tool_offered(inner_name)
+                    && bricks_tools::code_mode::is_allowed_in_code_mode(&*t, &sample, &ctx)
+            });
+        }
+        true
+    }
+
+    /// Build the per-call [`bricks_tools::code_mode::CodeModeRegistry`] containing
+    /// every currently offered tool allowed inside `CodeMode`.
+    #[cfg(feature = "code-mode")]
+    pub(crate) fn code_mode_registry(
+        &self,
+        ctx: &bricks_tools::ToolContext,
+    ) -> bricks_tools::code_mode::CodeModeRegistry {
+        let mut registry = bricks_tools::code_mode::CodeModeRegistry::new();
+        let sample = serde_json::json!({});
+        let push_if_allowed = |reg: &mut bricks_tools::code_mode::CodeModeRegistry,
+                               tool: Arc<dyn Tool>| {
+            if self.is_tool_offered(tool.name())
+                && bricks_tools::code_mode::is_allowed_in_code_mode(tool.as_ref(), &sample, ctx)
+            {
+                reg.register(tool, ctx);
+            }
+        };
+        for tool in &self.tools {
+            push_if_allowed(&mut registry, Arc::clone(tool));
+        }
+        if let Some(mcp) = self.mcp.get() {
+            for tool in mcp.tools.read().iter() {
+                push_if_allowed(&mut registry, Arc::clone(tool));
+            }
+        }
+        for tool in self.lent.read().iter() {
+            push_if_allowed(&mut registry, Arc::clone(tool));
+        }
+        registry
+    }
+
     /// Built-in tools (in registration order), then sorted MCP tools, then
     /// sorted lent tools.
     pub fn tool_list(&self) -> Vec<ToolRef<'_>> {
@@ -2297,6 +2375,23 @@ impl AgentBuilder {
             session
         });
 
+        // Auto-register CodeMode at the end (preserving canonical tool order)
+        // only when at least one eligible built-in read-only tool is present.
+        #[cfg(feature = "code-mode")]
+        {
+            let has_code_mode = tools
+                .iter()
+                .any(|t| t.name() == bricks_tools::code_mode::CODE_MODE_TOOL_NAME);
+            let has_eligible_builtin = tools
+                .iter()
+                .any(|t| matches!(t.name(), "Read" | "CodeStats" | "WebFetch"));
+            if !has_code_mode && has_eligible_builtin {
+                tools.push(Box::new(bricks_tools::code_mode::CodeModeTool::new()));
+            }
+        }
+
+        let tools: Vec<Arc<dyn Tool>> = tools.into_iter().map(Arc::from).collect();
+
         let cancel_token = self.cancel_token.unwrap_or_default();
         let run_cancel = cancel_token.child_token();
         let compact_cancel = cancel_token.child_token();
@@ -2816,6 +2911,353 @@ mod tests {
             .unwrap();
         assert_eq!(facade_after.description, desc_before);
     }
+
+    #[cfg(feature = "code-mode")]
+    #[tokio::test]
+    async fn code_mode_auto_registers_and_reads_in_parallel_without_polluting_read_state() {
+        struct SequenceProvider {
+            responses: parking_lot::Mutex<std::collections::VecDeque<Vec<StreamPart>>>,
+        }
+
+        impl SequenceProvider {
+            fn new(turns: Vec<Vec<StreamPart>>) -> Self {
+                Self {
+                    responses: parking_lot::Mutex::new(turns.into()),
+                }
+            }
+        }
+
+        #[async_trait::async_trait]
+        impl Provider for SequenceProvider {
+            fn name(&self) -> &str {
+                "sequence"
+            }
+            fn context_window(&self, _model: &str) -> u64 {
+                100_000
+            }
+            async fn complete(
+                &self,
+                _request: CompletionRequest,
+            ) -> bricks_types::Result<CompletionStream> {
+                let parts = self
+                    .responses
+                    .lock()
+                    .pop_front()
+                    .expect("unexpected extra model turn");
+                let (tx, rx) = tokio::sync::mpsc::channel(32);
+                tokio::spawn(async move {
+                    for part in parts {
+                        let _ = tx.send(part).await;
+                    }
+                });
+                Ok(CompletionStream::new(rx))
+            }
+        }
+
+        let tmp = tempfile::tempdir().unwrap();
+        let file_a = tmp.path().join("a.json");
+        let file_b = tmp.path().join("b.json");
+        std::fs::write(&file_a, r#"{"count":12}"#).unwrap();
+        std::fs::write(&file_b, r#"{"count":30}"#).unwrap();
+
+        let code = format!(
+            r#"
+            const [a, b] = await Promise.all([
+                tools.Read({{ file_path: {:?} }}),
+                tools.Read({{ file_path: {:?} }}),
+            ]);
+            const parse = (raw) => {{
+                const stripped = raw
+                    .split("\n")
+                    .map((line) => line.replace(/^\s*\d+\s*\|\s*/, ""))
+                    .join("\n");
+                return JSON.parse(stripped);
+            }};
+            return {{ sum: parse(a).count + parse(b).count }};
+            "#,
+            file_a.to_string_lossy(),
+            file_b.to_string_lossy(),
+        );
+
+        let provider = SequenceProvider::new(vec![
+            vec![
+                StreamPart::ToolCall {
+                    id: "call_cm_1".into(),
+                    tool_name: bricks_tools::code_mode::CODE_MODE_TOOL_NAME.into(),
+                    input: serde_json::json!({ "code": code }),
+                },
+                StreamPart::StepFinish {
+                    stop_reason: Some(StopReason::ToolUse),
+                    usage: Some(Usage::default()),
+                },
+                StreamPart::Finish,
+            ],
+            vec![
+                StreamPart::TextDelta {
+                    id: "t1".into(),
+                    delta: "done".into(),
+                },
+                StreamPart::StepFinish {
+                    stop_reason: Some(StopReason::EndTurn),
+                    usage: Some(Usage::default()),
+                },
+                StreamPart::Finish,
+            ],
+        ]);
+
+        let agent = Agent::builder()
+            .provider(provider)
+            .working_dir(tmp.path())
+            .tool(bricks_tools::file_read::FileReadTool)
+            .build()
+            .unwrap();
+
+        let tool_names: Vec<String> = agent
+            .tool_list()
+            .into_iter()
+            .map(|t| t.name().to_string())
+            .collect();
+        assert_eq!(
+            tool_names,
+            vec!["Read", "ReadSessionHistory", "CodeMode"],
+            "CodeMode must be appended at the end after ReadSessionHistory"
+        );
+        assert!(
+            runner::offered_tool_names(&agent).contains(&"CodeMode".to_string()),
+            "CodeMode must be offered when Read is present"
+        );
+
+        let output = agent.run("Sum the counts").await.unwrap();
+        assert_eq!(output.tool_calls.len(), 1);
+        let record = &output.tool_calls[0];
+        assert_eq!(record.name, "CodeMode");
+        assert!(!record.is_error, "CodeMode failed: {}", record.result);
+        assert!(
+            record.result.lines().last() == Some(r#"{"sum":42}"#),
+            "unexpected CodeMode output: {}",
+            record.result
+        );
+        assert!(
+            agent.read_file_state.recent_valid(10).is_empty(),
+            "CodeMode Read calls must not populate agent.read_file_state"
+        );
+    }
+
+    #[cfg(feature = "code-mode")]
+    #[test]
+    fn stub_agent_without_eligible_builtins_does_not_register_code_mode() {
+        struct PlainTool;
+        #[async_trait::async_trait]
+        impl Tool for PlainTool {
+            fn name(&self) -> &str {
+                "Plain"
+            }
+            fn description(&self) -> &str {
+                "plain"
+            }
+            fn input_schema(&self) -> serde_json::Value {
+                serde_json::json!({ "type": "object" })
+            }
+            async fn execute(
+                &self,
+                _input: serde_json::Value,
+                _ctx: &bricks_tools::ToolContext,
+            ) -> bricks_tools::ToolResult {
+                bricks_tools::ToolResult::success("ok")
+            }
+        }
+
+        let agent = Agent::builder()
+            .provider(StubProvider)
+            .tool(PlainTool)
+            .build()
+            .unwrap();
+        assert!(
+            agent.tool_by_name("CodeMode").is_none(),
+            "CodeMode must not be auto-registered without Read, CodeStats, or WebFetch"
+        );
+
+        // An agent explicitly given CodeMode with no eligible offered tools does not offer it.
+        let explicit = Agent::builder()
+            .provider(StubProvider)
+            .tool(bricks_tools::code_mode::CodeModeTool::new())
+            .build()
+            .unwrap();
+        assert!(
+            !runner::offered_tool_names(&explicit).contains(&"CodeMode".to_string()),
+            "CodeMode must not be offered when no allowed tool is offered"
+        );
+    }
+
+    #[cfg(feature = "code-mode")]
+    #[tokio::test]
+    async fn code_mode_rejects_bash_and_web_search_inside_agent_loop() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct SequenceProvider {
+            responses: parking_lot::Mutex<std::collections::VecDeque<Vec<StreamPart>>>,
+        }
+
+        impl SequenceProvider {
+            fn new(turns: Vec<Vec<StreamPart>>) -> Self {
+                Self {
+                    responses: parking_lot::Mutex::new(turns.into()),
+                }
+            }
+        }
+
+        #[async_trait::async_trait]
+        impl Provider for SequenceProvider {
+            fn name(&self) -> &str {
+                "sequence"
+            }
+            fn context_window(&self, _model: &str) -> u64 {
+                100_000
+            }
+            async fn complete(
+                &self,
+                _request: CompletionRequest,
+            ) -> bricks_types::Result<CompletionStream> {
+                let parts = self
+                    .responses
+                    .lock()
+                    .pop_front()
+                    .expect("unexpected extra model turn");
+                let (tx, rx) = tokio::sync::mpsc::channel(32);
+                tokio::spawn(async move {
+                    for part in parts {
+                        let _ = tx.send(part).await;
+                    }
+                });
+                Ok(CompletionStream::new(rx))
+            }
+        }
+
+        struct CountingTool {
+            name: &'static str,
+            category: bricks_tools::ToolCategory,
+            read_only: bool,
+            calls: Arc<AtomicUsize>,
+        }
+
+        #[async_trait::async_trait]
+        impl Tool for CountingTool {
+            fn name(&self) -> &str {
+                self.name
+            }
+            fn description(&self) -> &str {
+                "counting tool"
+            }
+            fn input_schema(&self) -> serde_json::Value {
+                serde_json::json!({ "type": "object" })
+            }
+            fn category(&self) -> bricks_tools::ToolCategory {
+                self.category
+            }
+            fn is_read_only(
+                &self,
+                _input: &serde_json::Value,
+                _ctx: &bricks_tools::ToolContext,
+            ) -> bool {
+                self.read_only
+            }
+            async fn execute(
+                &self,
+                _input: serde_json::Value,
+                _ctx: &bricks_tools::ToolContext,
+            ) -> bricks_tools::ToolResult {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                bricks_tools::ToolResult::success("ran")
+            }
+        }
+
+        let bash_calls = Arc::new(AtomicUsize::new(0));
+        let search_calls = Arc::new(AtomicUsize::new(0));
+
+        let provider = SequenceProvider::new(vec![
+            vec![
+                StreamPart::ToolCall {
+                    id: "call_bash".into(),
+                    tool_name: "CodeMode".into(),
+                    input: serde_json::json!({
+                        "code": "return await tools.call('Bash', {});"
+                    }),
+                },
+                StreamPart::ToolCall {
+                    id: "call_search".into(),
+                    tool_name: "CodeMode".into(),
+                    input: serde_json::json!({
+                        "code": "return await tools.call('WebSearch', {});"
+                    }),
+                },
+                StreamPart::StepFinish {
+                    stop_reason: Some(StopReason::ToolUse),
+                    usage: Some(Usage::default()),
+                },
+                StreamPart::Finish,
+            ],
+            vec![
+                StreamPart::TextDelta {
+                    id: "t1".into(),
+                    delta: "done".into(),
+                },
+                StreamPart::StepFinish {
+                    stop_reason: Some(StopReason::EndTurn),
+                    usage: Some(Usage::default()),
+                },
+                StreamPart::Finish,
+            ],
+        ]);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let agent = Agent::builder()
+            .provider(provider)
+            .working_dir(tmp.path())
+            .tool(bricks_tools::file_read::FileReadTool)
+            .tool(CountingTool {
+                name: "Bash",
+                category: bricks_tools::ToolCategory::Shell,
+                read_only: false,
+                calls: Arc::clone(&bash_calls),
+            })
+            .tool(CountingTool {
+                name: "WebSearch",
+                category: bricks_tools::ToolCategory::Web,
+                read_only: true,
+                calls: Arc::clone(&search_calls),
+            })
+            .build()
+            .unwrap();
+
+        let output = agent.run("Try forbidden tools").await.unwrap();
+        assert_eq!(output.tool_calls.len(), 2);
+        let bash_res = output
+            .tool_calls
+            .iter()
+            .find(|r| r.id == "call_bash")
+            .unwrap();
+        assert!(bash_res.is_error, "Bash must fail inside CodeMode");
+        assert!(
+            bash_res.result.contains("Bash"),
+            "unexpected Bash error: {}",
+            bash_res.result
+        );
+
+        let search_res = output
+            .tool_calls
+            .iter()
+            .find(|r| r.id == "call_search")
+            .unwrap();
+        assert!(search_res.is_error, "WebSearch must fail inside CodeMode");
+        assert!(
+            search_res.result.contains("WebSearch"),
+            "unexpected WebSearch error: {}",
+            search_res.result
+        );
+
+        assert_eq!(bash_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(search_calls.load(Ordering::SeqCst), 0);
+    }
 }
 
 #[cfg(test)]
@@ -2853,5 +3295,15 @@ mod termination_history_tests {
         );
         assert!(serde_json::from_str::<Termination>(r#"{"kind":"no_progress"}"#).is_err());
         assert!(serde_json::from_str::<Termination>(r#"{"limit":3}"#).is_err());
+    }
+
+    #[test]
+    fn stream_permissions_reports_requires_stream() {
+        let (tx, _rx) = tokio::sync::mpsc::channel(1);
+        let controls = std::sync::Arc::new(crate::events::StreamControls::new(
+            tokio_util::sync::CancellationToken::new(),
+        ));
+        let perms = crate::events::StreamPermissions::new(controls, tx, std::sync::Arc::new(|_| {}));
+        assert!(bricks_tools::permissions::PermissionPolicy::requires_stream(&perms));
     }
 }

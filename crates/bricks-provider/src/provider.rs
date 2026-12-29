@@ -165,7 +165,7 @@ impl ProviderBuilder {
             key,
             profile: self.profile,
             tariff: self.tariff,
-            client: self.client.unwrap_or_else(bricks_types::http::client),
+            client: self.client.unwrap_or_else(bricks_types::http::shared_client),
         })
     }
 }

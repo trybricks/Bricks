@@ -166,11 +166,8 @@ mod tests {
         }
     }
 
-    fn cfg(default: Option<&str>, profiles: Vec<ReasoningProfile>) -> ReasoningConfig {
-        ReasoningConfig {
-            legacy_default: default.map(String::from),
-            profiles,
-        }
+    fn cfg(profiles: Vec<ReasoningProfile>) -> ReasoningConfig {
+        ReasoningConfig { profiles }
     }
 
     #[test]
@@ -327,14 +324,11 @@ mod tests {
 
     #[test]
     fn selection_rules() {
-        let c = cfg(
-            Some("deep"),
-            vec![
-                profile("fast", json!({}), &[]),
-                profile("deep", json!({}), &[]),
-            ],
-        );
-        // A former default is ignored: the first level applies.
+        let c = cfg(vec![
+            profile("fast", json!({}), &[]),
+            profile("deep", json!({}), &[]),
+        ]);
+        // The first level applies when none is requested.
         assert_eq!(select_profile(&c, None).unwrap().unwrap().id, "fast");
         assert_eq!(
             select_profile(&c, Some("fast")).unwrap().unwrap().id,
@@ -343,10 +337,10 @@ mod tests {
         let err = select_profile(&c, Some("ultra")).unwrap_err();
         assert!(err.contains("unknown reasoning profile `ultra`") && err.contains("fast, deep"));
         // No request -> the first level.
-        let c2 = cfg(None, vec![profile("fast", json!({}), &[])]);
+        let c2 = cfg(vec![profile("fast", json!({}), &[])]);
         assert_eq!(select_profile(&c2, None).unwrap().unwrap().id, "fast");
         // Empty list exposes nothing.
-        let empty = cfg(None, vec![]);
+        let empty = cfg(vec![]);
         assert!(select_profile(&empty, None).unwrap().is_none());
         assert!(
             select_profile(&empty, Some("x"))

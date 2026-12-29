@@ -348,7 +348,6 @@ async fn a_saved_profile_with_free_names_reaches_the_request_it_selects() {
                     "api_model": "small-1",
                     "limits": { "max_input_tokens": 8000, "max_output_tokens": 1000 },
                     "reasoning": {
-                        "default": "rapide",
                         "profiles": [{ "id": "rapide" }]
                     }
                 }]

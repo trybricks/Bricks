@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Commit 310 (2026/12/29)
+
+- Add `http2` to workspace `reqwest` (`0.13.5`), introduce `bricks_types::http::shared_client()` (`LazyLock`, `tcp_nodelay(true)`, `pool_idle_timeout(90s)`, `HickoryDns`), throttle `/etc/resolv.conf` re-reads to 5 s (immediate reload on lookup error), and default `ProviderBuilder::build()` to `shared_client()`.
+- Add the `CodeMode` sandboxed async JS tool behind the default `code-mode` Cargo feature using `rquickjs = "0.15.0"` (`features = ["futures"]`, no `rust-alloc`) in `crates/bricks-tools/src/code_mode.rs`, allowing only read-only built-ins (`Read` with isolated `ReadFileState`, `CodeStats`, `WebFetch`, `ReadSessionHistory`) and trusted read-only MCP tools (explicitly blocking `WebSearch`, shell, write, orchestration, and nested `CodeMode`). Enforce memory/stack/timeout/call-count/output caps, `settle()` permission checks, and `requires_stream()` on `StreamPermissions` and `ChildPolicy`.
+- Migrate `apps/bricks-desktop/src/lib/features/composer/InlineComposerEditor.tsx` from hand-rolled `contentEditable` to headless Tiptap v3 (`3.35.3`) / ProseMirror with atomic `InlineToken` NodeViews, native Markdown and Undo/Redo, and remove dead DOM helpers (`readSegmentsFromElement`, `MARKDOWN_OBJECT`, `appendDraftMarkdown`, `pruneEmptyMarkdown`, unused `FormattingSelection.range`).
+- Hide the `Show side panel` toggle and three-dots `PlusMenu` on the home screen (`route === 'home'`) in `apps/bricks-desktop/src/App.tsx` and update `layout-structure.test.ts`.
+- Fix `provider_catalog.rs` and `catalog_snapshot.json` (178 entries updated) to subtract `max_output_tokens` when `limit.input` is missing/0 and `context_window > max_output_tokens`, set `compat.reasoning_field = "reasoning_content"` on the native `deepseek` template, parse `usage.output_tokens_details.thinking_tokens` in `anthropic_messages.rs`, add `reasoning_tokens` to `RunUsageRecord` (`contract.rs`, `run_records.rs`, `RunUsageRecord.ts`), remove the `* 3` `ProtocolItem` upper multiplier, and smooth `calibration` with an EMA (`alpha = 0.3`) in `context.rs`.
+- Breaking: remove legacy `FileLimits` / `context_window_tokens` and `ReasoningConfig::legacy_default` (`reasoning.default`) from `crates/bricks-provider/src/config.rs`, updating affected tests, fixtures, `docs/providers.example.json`, and documentation (`docs/providers.md`, `docs/context.md`, `docs/content/docs/`).
+
 ### Commit 309 (2026/12/28)
 
 - Add the built-in `UpdateFocus` tool (`crates/bricks-tools/src/update_focus.rs`) with strict schema validation (single line, no control chars, max 96 chars / 12 words), ephemeral `FocusService` / `FocusHandle`, `focus_updated` protocol event, system prompt guidance, and sub-agent forwarding via `SubAgentEvent::FocusUpdated` / `AgentDeltaStep::Focus`.

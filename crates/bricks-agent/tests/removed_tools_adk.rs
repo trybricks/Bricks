@@ -151,11 +151,16 @@ async fn the_later_removed_tools_are_unknown_with_the_standard_error() {
     let results = tool_results(&agent);
     assert_eq!(results.len(), 6, "{results:?}");
     let total = bricks_tools::all().len();
-    let expected_total = 11;
+    let expected_total = 12;
     assert_eq!(
         total, expected_total,
         "the standard set exposes only the platform-native shell"
     );
+    let expected_offered = if cfg!(feature = "code-mode") {
+        total + 1
+    } else {
+        total
+    };
     for (id, name) in ["w1", "w2", "w3", "w4", "w5", "w6"].iter().zip(removed) {
         let (_, text, is_error) = result_of(&results, id);
         assert!(*is_error, "{name}: {text}");
@@ -164,7 +169,7 @@ async fn the_later_removed_tools_are_unknown_with_the_standard_error() {
             "{name}: {text}"
         );
         assert!(
-            text.contains(&format!("Available tools ({total}")),
+            text.contains(&format!("Available tools ({expected_offered}")),
             "{name}: {text}"
         );
         assert!(text.contains(UNKNOWN_HINT), "{name}: {text}");
@@ -210,8 +215,13 @@ async fn an_unknown_tool_message_lists_the_tools_and_never_mentions_tool_search(
     assert!(*is_error, "{text}");
     assert!(text.contains("Tool 'Readd' not found."), "{text}");
     assert!(text.contains("Did you mean: Read?"), "{text}");
+    let expected_offered = if cfg!(feature = "code-mode") {
+        bricks_tools::all().len() + 1
+    } else {
+        bricks_tools::all().len()
+    };
     assert!(
-        text.contains(&format!("Available tools ({})", bricks_tools::all().len())),
+        text.contains(&format!("Available tools ({expected_offered})")),
         "{text}"
     );
     assert!(text.contains(UNKNOWN_HINT), "{text}");

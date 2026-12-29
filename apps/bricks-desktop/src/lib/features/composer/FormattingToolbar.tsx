@@ -16,7 +16,6 @@ import { cn } from '$lib/utils'
 import type { BlockFormat, DraftFormat } from './draft-format'
 
 export interface FormattingSelection {
-  range: Range
   x: number
   y: number
   below: boolean

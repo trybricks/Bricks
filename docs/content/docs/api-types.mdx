@@ -271,3 +271,15 @@ pub enum BricksError {
 `BricksError::retry_after()` and `http_status()` expose the server's answer for a failed request. A `ProviderStatus` error keeps the `Retry-After` value; whether a request is retried is decided by the error's kind, not by the header.
 
 All errors implement `std::error::Error`. Use `Result<T>` which is `std::result::Result<T, BricksError>`.
+
+## Shared HTTP Client (`bricks_types::http`)
+
+Workspace `reqwest` (`0.13.5`) enables the `http2` feature alongside `json`, `stream`, and `rustls`. `bricks_types::http` centralizes client construction and DNS resolution so requests work reliably in static binaries and reuse connections:
+
+| Function | Behavior |
+|---|---|
+| `shared_client()` | Returns a clone of the process-wide pooled `reqwest::Client` (`LazyLock`) configured with `HickoryDns`, `tcp_nodelay(true)`, and a 90-second `pool_idle_timeout`. |
+| `client()` | Builds a new standalone `reqwest::Client` with `HickoryDns`. |
+| `client_builder()` | Returns a `reqwest::ClientBuilder` preconfigured with `HickoryDns` for custom client settings. |
+
+`HickoryDns` caches the system `TokioResolver` and throttles `/etc/resolv.conf` fingerprint checks to once every 5 seconds. If a DNS lookup fails, it forces an immediate reload rather than waiting for the interval to expire.

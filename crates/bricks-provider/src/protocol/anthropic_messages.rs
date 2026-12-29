@@ -304,7 +304,7 @@ pub(crate) fn parse_usage(u: &Value) -> Usage {
         n(&u["output_tokens"]),
         n(&u["cache_read_input_tokens"]),
         n(&u["cache_creation_input_tokens"]),
-        0,
+        n(&u["output_tokens_details"]["thinking_tokens"]),
     );
     usage.billing = bricks_types::Billing::from_usage(u);
     if let Some(by_ttl) = u["cache_creation"].as_object() {
@@ -1055,6 +1055,26 @@ mod tests {
                 .provider_usage
                 .is_null()
         );
+    }
+
+    #[test]
+    fn parse_usage_extracts_thinking_tokens_and_defaults_to_zero() {
+        let with_thinking = parse_usage(&json!({
+            "input_tokens": 100,
+            "output_tokens": 250,
+            "output_tokens_details": { "thinking_tokens": 180 }
+        }));
+        assert_eq!(with_thinking.output_tokens, 250);
+        assert_eq!(with_thinking.reasoning_tokens(), 180);
+        assert_eq!(with_thinking.output_token_details.text_tokens, 70);
+
+        let without_thinking = parse_usage(&json!({
+            "input_tokens": 100,
+            "output_tokens": 250
+        }));
+        assert_eq!(without_thinking.output_tokens, 250);
+        assert_eq!(without_thinking.reasoning_tokens(), 0);
+        assert_eq!(without_thinking.output_token_details.text_tokens, 250);
     }
 
     #[test]

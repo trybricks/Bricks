@@ -347,6 +347,14 @@ pub(super) async fn decide_and_run(
                 state
             });
         }
+        #[cfg(feature = "code-mode")]
+        if tool_name == bricks_tools::code_mode::CODE_MODE_TOOL_NAME
+            && let Some(agent) = site.repair_agent
+        {
+            exec_ctx.extensions = exec_ctx
+                .extensions
+                .with_local(agent.code_mode_registry(&exec_ctx));
+        }
         let result = execute_admitted(tool, effective.clone(), &exec_ctx, call.writes).await;
         if is_stale_approval(&result) {
             input = effective;

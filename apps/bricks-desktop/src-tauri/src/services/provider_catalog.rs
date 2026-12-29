@@ -81,6 +81,7 @@ struct NativeTemplateSpec {
     protocol: &'static str,
     key_url: &'static str,
     live_models_url: Option<&'static str>,
+    reasoning_field: Option<&'static str>,
 }
 
 const NATIVE_TEMPLATES: &[NativeTemplateSpec] = &[
@@ -93,6 +94,7 @@ const NATIVE_TEMPLATES: &[NativeTemplateSpec] = &[
         protocol: "responses",
         key_url: "https://platform.openai.com/api-keys",
         live_models_url: None,
+        reasoning_field: None,
     },
     NativeTemplateSpec {
         id: "anthropic",
@@ -103,6 +105,7 @@ const NATIVE_TEMPLATES: &[NativeTemplateSpec] = &[
         protocol: "anthropic_messages",
         key_url: "https://console.anthropic.com/settings/keys",
         live_models_url: None,
+        reasoning_field: None,
     },
     NativeTemplateSpec {
         id: "deepseek",
@@ -113,6 +116,7 @@ const NATIVE_TEMPLATES: &[NativeTemplateSpec] = &[
         protocol: "chat_completions",
         key_url: "https://platform.deepseek.com/api_keys",
         live_models_url: None,
+        reasoning_field: Some("reasoning_content"),
     },
     NativeTemplateSpec {
         id: "zai",
@@ -123,6 +127,7 @@ const NATIVE_TEMPLATES: &[NativeTemplateSpec] = &[
         protocol: "chat_completions",
         key_url: "https://z.ai/manage-apikey/apikey-list",
         live_models_url: None,
+        reasoning_field: None,
     },
     NativeTemplateSpec {
         id: "minimax",
@@ -133,6 +138,7 @@ const NATIVE_TEMPLATES: &[NativeTemplateSpec] = &[
         protocol: "anthropic_messages",
         key_url: "https://platform.minimax.io/user-center/basic-information/interface-key",
         live_models_url: None,
+        reasoning_field: None,
     },
     NativeTemplateSpec {
         id: "moonshotai",
@@ -143,6 +149,7 @@ const NATIVE_TEMPLATES: &[NativeTemplateSpec] = &[
         protocol: "chat_completions",
         key_url: "https://platform.moonshot.ai/console/api-keys",
         live_models_url: None,
+        reasoning_field: None,
     },
     NativeTemplateSpec {
         id: "alibaba",
@@ -153,6 +160,7 @@ const NATIVE_TEMPLATES: &[NativeTemplateSpec] = &[
         protocol: "chat_completions",
         key_url: "https://modelstudio.console.alibabacloud.com/?tab=api#/api",
         live_models_url: None,
+        reasoning_field: None,
     },
     NativeTemplateSpec {
         id: "mistral",
@@ -163,6 +171,7 @@ const NATIVE_TEMPLATES: &[NativeTemplateSpec] = &[
         protocol: "chat_completions",
         key_url: "https://console.mistral.ai/api-keys/",
         live_models_url: None,
+        reasoning_field: None,
     },
     NativeTemplateSpec {
         id: "opencode",
@@ -173,6 +182,7 @@ const NATIVE_TEMPLATES: &[NativeTemplateSpec] = &[
         protocol: "chat_completions",
         key_url: "https://opencode.ai/auth",
         live_models_url: Some(OPENCODE_ZEN_MODELS_URL),
+        reasoning_field: None,
     },
     NativeTemplateSpec {
         id: "opencode-go",
@@ -183,6 +193,7 @@ const NATIVE_TEMPLATES: &[NativeTemplateSpec] = &[
         protocol: "chat_completions",
         key_url: "https://opencode.ai/auth",
         live_models_url: Some(OPENCODE_GO_MODELS_URL),
+        reasoning_field: None,
     },
     NativeTemplateSpec {
         id: "ollama-cloud",
@@ -193,6 +204,7 @@ const NATIVE_TEMPLATES: &[NativeTemplateSpec] = &[
         protocol: "chat_completions",
         key_url: "https://ollama.com/settings/keys",
         live_models_url: None,
+        reasoning_field: None,
     },
     NativeTemplateSpec {
         id: "openrouter",
@@ -203,6 +215,7 @@ const NATIVE_TEMPLATES: &[NativeTemplateSpec] = &[
         protocol: "chat_completions",
         key_url: "https://openrouter.ai/settings/keys",
         live_models_url: None,
+        reasoning_field: None,
     },
 ];
 
@@ -546,6 +559,13 @@ pub fn template_auth(id: &str) -> (&'static str, Option<&'static str>) {
     }
 }
 
+pub fn template_reasoning_field(id: &str) -> Option<&'static str> {
+    NATIVE_TEMPLATES
+        .iter()
+        .find(|spec| spec.id == id)
+        .and_then(|spec| spec.reasoning_field)
+}
+
 pub fn template(id: &str) -> IpcResult<ProviderTemplate> {
     NATIVE_TEMPLATES
         .iter()
@@ -710,12 +730,18 @@ fn has_text_io(raw: &Value) -> bool {
 fn parse_model_record(provider_id: &str, id: &str, raw: &Value) -> Option<CatalogModelRecord> {
     let limit = raw.get("limit")?;
     let context_window = limit.get("context").and_then(Value::as_u64).unwrap_or(0);
+    let max_output_tokens = limit.get("output").and_then(Value::as_u64).unwrap_or(0);
     let max_input_tokens = limit
         .get("input")
         .and_then(Value::as_u64)
         .filter(|&n| n > 0)
-        .unwrap_or(context_window);
-    let max_output_tokens = limit.get("output").and_then(Value::as_u64).unwrap_or(0);
+        .unwrap_or_else(|| {
+            if context_window > max_output_tokens {
+                context_window.saturating_sub(max_output_tokens)
+            } else {
+                context_window
+            }
+        });
     if max_input_tokens == 0 || max_output_tokens == 0 {
         return None;
     }
@@ -1714,5 +1740,49 @@ mod tests {
         assert_eq!(logo_of("https://evil.example.com/api.openai.com"), None);
         assert_eq!(logo_of("https://notopencode.ai/v1"), None);
         assert_eq!(logo_of("https://notollama.com/v1"), None);
+    }
+
+    #[test]
+    fn parse_model_record_subtracts_output_when_input_missing_and_preserves_explicit_input() {
+        let missing_input = json!({
+            "name": "Implicit Budget",
+            "limit": { "context": 200_000, "output": 32_000 }
+        });
+        let rec = parse_model_record("deepseek", "m-implicit", &missing_input).unwrap();
+        assert_eq!(rec.context_window, 200_000);
+        assert_eq!(rec.max_input_tokens, 168_000);
+        assert_eq!(rec.max_output_tokens, 32_000);
+
+        let zero_input = json!({
+            "name": "Zero Input",
+            "limit": { "context": 200_000, "input": 0, "output": 32_000 }
+        });
+        let rec_zero = parse_model_record("deepseek", "m-zero", &zero_input).unwrap();
+        assert_eq!(rec_zero.max_input_tokens, 168_000);
+
+        let explicit_input = json!({
+            "name": "Explicit Budget",
+            "limit": { "context": 1_050_000, "input": 922_000, "output": 128_000 }
+        });
+        let rec_explicit = parse_model_record("openai", "m-explicit", &explicit_input).unwrap();
+        assert_eq!(rec_explicit.context_window, 1_050_000);
+        assert_eq!(rec_explicit.max_input_tokens, 922_000);
+
+        let small_context = json!({
+            "name": "Small Context",
+            "limit": { "context": 128_000, "output": 128_000 }
+        });
+        let rec_small = parse_model_record("deepseek", "m-small", &small_context).unwrap();
+        assert_eq!(rec_small.max_input_tokens, 128_000);
+    }
+
+    #[test]
+    fn deepseek_template_emits_reasoning_content_compat_field() {
+        assert_eq!(
+            template_reasoning_field("deepseek"),
+            Some("reasoning_content")
+        );
+        assert_eq!(template_reasoning_field("openai"), None);
+        assert_eq!(template_reasoning_field("anthropic"), None);
     }
 }

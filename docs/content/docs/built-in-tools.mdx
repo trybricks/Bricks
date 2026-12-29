@@ -8,7 +8,7 @@ import { Callout } from 'fumadocs-ui/components/callout';
 
 # Built-in Tools Reference
 
-The built-in tools in `bricks::tools::all()` are in the categories below, and each is available through the composition functions in `bricks::tools`. `shell()` and `shell_with_jobs()` expose only the platform-native shell (`Bash` on Unix, `PowerShell` on Windows), `Skill` is added by an agent with a skills service, and `ReadSessionHistory` is mounted automatically by `Agent::builder().build()`. The sub-agent tools (`Agent`, `Managent`, `Messagent`) are not in those sets either: see [Sub-agent tools](#sub-agent-tools).
+The built-in tools in `bricks::tools::all()` are in the categories below, and each is available through the composition functions in `bricks::tools`. `shell()` and `shell_with_jobs()` expose only the platform-native shell (`Bash` on Unix, `PowerShell` on Windows), `Skill` is added by an agent with a skills service, and `ReadSessionHistory` is mounted automatically by `Agent::builder().build()`. `CodeMode` (default `code-mode` Cargo feature) is appended automatically when `Read`, `CodeStats`, or `WebFetch` is present. The sub-agent tools (`Agent`, `Managent`, `Messagent`) are not in those sets either: see [Sub-agent tools](#sub-agent-tools).
 
 ```text
 bricks::tools::all()                     // coding() + planning() (12 tools on Unix and Windows)
@@ -855,6 +855,39 @@ Search or paginate through the session's unreduced `raw_history` and pre-compact
   }}
 />
 
+### CodeMode
+
+Execute async JavaScript in a fresh sandboxed QuickJS runtime (`rquickjs 0.15.0`) to batch, filter, and aggregate read-only tool calls (for example with `await Promise.all([...])`). Compiled behind the `code-mode` Cargo feature (enabled by default in `bricks-tools` and `bricks-agent`). `Agent::builder().build()` appends `CodeMode` at the end of `Agent::tools` only when at least one of `Read`, `CodeStats`, or `WebFetch` is present, and offers it only when at least one allowed tool is offered.
+
+**Permission:** Read (inner tool calls are checked individually against `PermissionPolicy`; `Deny`, `AllowOnce`, and interactive `requires_stream()` requests are rejected without prompting)
+
+<TypeTable
+  type={{
+    code: {
+      type: 'string',
+      description: 'Async JavaScript function body to run inside the QuickJS sandbox (minLength 1; unknown fields rejected). Supports await, Promise.all, and return.',
+      required: true,
+    },
+  }}
+/>
+
+**Sandbox API:** The frozen `globalThis.tools` object exposes:
+
+- `tools.list()`: returns a sorted array of available tool names.
+- `await tools.call(name, input)`: invokes an allowed tool by name.
+- Convenience wrappers such as `await tools.Read(...)`, `await tools.CodeStats(...)`, `await tools.WebFetch(...)`, and `await tools.ReadSessionHistory(...)`.
+
+No filesystem, process, network, environment, or module loader globals are available.
+
+**Allowed tools:** `Read`, `CodeStats`, `WebFetch`, `ReadSessionHistory`, and MCP tools whose server trusts `readOnlyHint` and whose tool annotation sets `readOnlyHint: true`. `WebSearch`, `Bash`, `PowerShell`, `Job`, `Write`, `Edit`, `apply_patch`, `DocBuild`, `Agent`, `Managent`, `Messagent`, `TodoWrite`, `UpdateFocus`, `Skill`, and nested `CodeMode` are excluded.
+
+**Limits and isolation:**
+
+- 32 MiB memory limit, 256 KiB stack size, and a 30 s hard timeout (enforced by QuickJS interrupt handler plus a runtime timer inside `spawn_blocking`).
+- Maximum 32 inner tool calls per script.
+- 64 KiB UTF-8-safe serialized output cap.
+- `Read` runs against an isolated `ReadFileState` so it never contaminates the session's read-state cache.
+
 ---
 
 ## Permission Summary
@@ -863,7 +896,7 @@ The group decides which rule a call follows in the Choose mode. The Ask mode run
 
 | Group | Tools |
 |-------|-------|
-| **Read** | Read, CodeStats, TodoWrite, UpdateFocus, ReadSessionHistory, Messagent, Skill (except `install`), Bash and PowerShell commands that only read, Job (`list`, `status`, `output`, Unix and Windows), Managent actions that only read |
+| **Read** | Read, CodeStats, TodoWrite, UpdateFocus, ReadSessionHistory, CodeMode, Messagent, Skill (except `install`), Bash and PowerShell commands that only read, Job (`list`, `status`, `output`, Unix and Windows), Managent actions that only read |
 | **Write** | Write, Edit, apply_patch, DocBuild |
 | **Execute** | Bash, PowerShell (when available), Job (`send_input`, `stop`, Unix and Windows), Agent, Managent actions that change something, Skill `install` |
 | **Web** | WebFetch, WebSearch (both only read) |
