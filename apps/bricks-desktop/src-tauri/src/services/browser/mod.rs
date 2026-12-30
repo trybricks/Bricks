@@ -256,9 +256,18 @@ fn unique_download_path(dir: &std::path::Path, filename: &str, active_paths: &[S
     candidate
 }
 
+/// Outcome of a native CTauri `webview.navigate` + `on_page_load` wait.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativeNavResult {
+    pub url: String,
+    pub title: String,
+    pub still_loading: bool,
+}
+
 struct BrowserTab {
     info: BrowserTabInfo,
     webview: tauri::Webview,
+    load_seq: u64,
 }
 
 struct BrowserInner {
@@ -400,6 +409,7 @@ pub struct BrowserService {
     approved_origins: Mutex<HashSet<(String, String)>>,
     cdp_server: OnceLock<Arc<CdpAutomationHandle<tauri::DynRuntime>>>,
     agent_runner: OnceLock<AgentBrowserRunner>,
+    load_notify: Arc<tokio::sync::Notify>,
 }
 
 impl BrowserService {
@@ -414,6 +424,7 @@ impl BrowserService {
             approved_origins: Mutex::new(HashSet::new()),
             cdp_server: OnceLock::new(),
             agent_runner: OnceLock::new(),
+            load_notify: Arc::new(tokio::sync::Notify::new()),
         })
     }
 
@@ -674,6 +685,7 @@ impl BrowserService {
                     controlled_by_agent: None,
                 },
                 webview: webview.clone(),
+                load_seq: 0,
             });
             inner.active_tab_id = Some(tab_id.clone());
             (prev, inner.snapshot())
@@ -830,6 +842,85 @@ impl BrowserService {
         })?;
         self.publish_state(state.clone());
         Ok(state)
+    }
+
+    /// Navigates `tab_id` natively via CTauri's `webview.navigate` and waits for
+    /// `PageLoadEvent::Finished` up to `timeout`. On timeout, returns the live
+    /// tab state with `still_loading` instead of failing falsely on SPA or
+    /// streaming pages that keep subresources open.
+    pub async fn navigate_and_wait(
+        self: &Arc<Self>,
+        tab_id: &str,
+        url: &str,
+        timeout: std::time::Duration,
+    ) -> Result<NativeNavResult, String> {
+        let validated = validate_browser_url(url)?;
+        let (start_seq, initial_url) = {
+            let inner = self.inner.lock();
+            let tab = inner
+                .find_tab(tab_id)
+                .ok_or_else(|| format!("Browser tab '{tab_id}' was not found."))?;
+            (tab.load_seq, tab.info.url.clone())
+        };
+        check_redirect_ssrf(&initial_url, validated.as_str())?;
+
+        self.navigate(Some(tab_id), validated.as_str())
+            .map_err(|e| e.message)?;
+
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let notified = self.load_notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+
+            let snap = {
+                let inner = self.inner.lock();
+                inner
+                    .find_tab(tab_id)
+                    .map(|t| (t.load_seq, t.info.loading, t.info.url.clone(), t.info.title.clone()))
+            };
+            let Some((seq, loading, live_url, live_title)) = snap else {
+                return Err("Browser tab was closed during navigation.".to_string());
+            };
+            if seq > start_seq && !loading {
+                if live_url.starts_with("chrome-error://") {
+                    return Err(format!("Navigation failed: {live_url}"));
+                }
+                check_redirect_ssrf(&initial_url, &live_url)?;
+                return Ok(NativeNavResult {
+                    url: live_url,
+                    title: live_title,
+                    still_loading: false,
+                });
+            }
+
+            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                let final_snap = {
+                    let inner = self.inner.lock();
+                    inner
+                        .find_tab(tab_id)
+                        .map(|t| (t.info.loading, t.info.url.clone(), t.info.title.clone()))
+                };
+                let Some((loading, live_url, live_title)) = final_snap else {
+                    return Err("Browser tab was closed during navigation.".to_string());
+                };
+                if live_url.starts_with("chrome-error://") {
+                    return Err(format!("Navigation failed: {live_url}"));
+                }
+                check_redirect_ssrf(&initial_url, &live_url)?;
+                if live_url != "about:blank" || validated.as_str() == "about:blank" {
+                    return Ok(NativeNavResult {
+                        url: live_url,
+                        title: live_title,
+                        still_loading: loading,
+                    });
+                }
+                return Err(format!(
+                    "Timed out after {}s waiting for navigation to '{validated}'",
+                    timeout.as_secs()
+                ));
+            }
+        }
     }
 
     pub fn go_back(&self, tab_id: Option<&str>) -> IpcResult<BrowserState> {
@@ -1212,6 +1303,7 @@ impl BrowserService {
         if let Some(cdp) = self.cdp_server.get() {
             cdp.update_target_meta(tab_id, Some(title), None);
         }
+        self.load_notify.notify_waiters();
         self.publish_state(state);
     }
 
@@ -1229,6 +1321,9 @@ impl BrowserService {
                 return;
             };
             tab.info.loading = loading;
+            if !loading {
+                tab.load_seq = tab.load_seq.saturating_add(1);
+            }
             let mut title_update = None;
             if !url.is_empty() {
                 if loading && tab.info.url != url {
@@ -1244,6 +1339,7 @@ impl BrowserService {
         {
             cdp.update_target_meta(tab_id, title_update, url_update);
         }
+        self.load_notify.notify_waiters();
         self.publish_state(state);
 
         // Refresh history flags off the CEF UI thread so `can_go_back`/`can_go_forward`

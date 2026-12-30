@@ -193,7 +193,7 @@ pub async fn provider_create_from_template(
     let template = provider_catalog::template(&template_id)?;
     let models = state
         .catalog_store
-        .models_for_template(&template, selected_model_ids.as_deref())
+        .models_for_template(&template, selected_model_ids.as_deref(), None)
         .await?;
     let (auth, auth_header) = provider_catalog::template_auth(&template.id);
     let patch = ProviderPatch {
@@ -232,9 +232,24 @@ pub async fn provider_add_catalog_models(
     revision: String,
 ) -> IpcResult<ProvidersFile> {
     let template = provider_catalog::template(&template_id)?;
+    let path = state.providers_path.clone();
+    let target_id = provider_id.clone();
+    let target_protocol = tokio::task::spawn_blocking(move || {
+        current_file(&path)
+            .providers
+            .into_iter()
+            .find(|p| p.id == target_id)
+            .map(|p| p.protocol)
+    })
+    .await
+    .map_err(join_error)?;
     let models = state
         .catalog_store
-        .models_for_template(&template, Some(&selected_model_ids))
+        .models_for_template(
+            &template,
+            Some(&selected_model_ids),
+            target_protocol.as_deref(),
+        )
         .await?;
     let entries = models
         .into_iter()

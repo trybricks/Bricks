@@ -7,7 +7,9 @@
 use crate::config::Secret;
 use crate::pricing::Pricing;
 use crate::registry::ResolvedModel;
-use crate::trace::{MAX_SSE_BYTES, MAX_SSE_CHUNKS, WireTraceCapture, WireTraceRecord};
+#[cfg(test)]
+use crate::trace::{MAX_SSE_BYTES, MAX_SSE_CHUNKS};
+use crate::trace::{WireTraceCapture, WireTraceRecord};
 use crate::{
     CompletionRequest, CompletionStream, ImageTransport, ModelInfo, Provider, ProviderOptions,
     RequestIdentity, StreamAccumulator, VideoTransport,
@@ -249,6 +251,7 @@ pub(crate) struct TraceRecorder {
     request_body: serde_json::Value,
     acc: StreamAccumulator,
     sse_chunks: Vec<String>,
+    #[cfg(test)]
     sse_bytes: usize,
     error: Option<String>,
     flushed: bool,
@@ -275,12 +278,14 @@ impl TraceRecorder {
             request_body,
             acc: StreamAccumulator::new(),
             sse_chunks: Vec::new(),
+            #[cfg(test)]
             sse_bytes: 0,
             error: None,
             flushed: false,
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn push_sse_chunk(&mut self, chunk: &str) {
         if self.sse_chunks.len() >= MAX_SSE_CHUNKS {
             return;
@@ -295,6 +300,33 @@ impl TraceRecorder {
     pub(crate) fn set_error(&mut self, message: String) {
         if self.error.is_none() {
             self.error = Some(message);
+        }
+    }
+
+    pub(crate) fn set_http_status(&mut self, status: Option<u16>) {
+        if self.http_status.is_none() {
+            self.http_status = status;
+        }
+    }
+
+    pub(crate) fn cancel(&mut self) {
+        self.flushed = true;
+    }
+
+    pub(crate) fn sync_captured(
+        &mut self,
+        request_body: Option<serde_json::Value>,
+        sse_chunks: Vec<String>,
+        error: Option<String>,
+    ) {
+        if let Some(body) = request_body {
+            self.request_body = body;
+        }
+        if !sse_chunks.is_empty() {
+            self.sse_chunks = sse_chunks;
+        }
+        if let Some(err) = error {
+            self.set_error(err);
         }
     }
 

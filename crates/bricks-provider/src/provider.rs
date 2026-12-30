@@ -14,21 +14,36 @@
 //! Keys are held in a [`Secret`], marked sensitive on the wire, and scrubbed
 //! from every error message this module produces.
 
-use crate::config::{AuthMode, Secret};
+use crate::config::{AuthMode, Protocol, ReasoningProfile, Secret};
 use crate::middleware::{
     PricingMiddleware, SecretRedactionMiddleware, TraceRecorder, redact_secrets,
 };
 use crate::modality::{validate_messages, validate_request_system_role};
-use crate::protocol::{self, BuildCtx, sse::SseDecoder};
+use crate::protocol;
 use crate::reasoning;
 use crate::registry::ResolvedModel;
+use crate::rig_convert::{
+    RigStreamAdapter, rig_error_to_bricks, rig_response_to_parts, to_rig_request,
+};
+use crate::rig_transport::{
+    BricksHttpClient, CapturedExchange, RequestPatch, patch_request_body,
+};
 use crate::{CompletionRequest, CompletionStream, Provider};
 use async_trait::async_trait;
 use bricks_types::{BricksError, Modality, Result, StreamErrorKind, StreamPart, Usage};
 use futures::StreamExt;
+use parking_lot::Mutex;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
+use rig_core::driver::Model as RigModel;
+use rig_core::providers::anthropic::AnthropicConfig;
+use rig_core::providers::openai::OpenAIConfig;
+use rig_core::providers::openai::responses_api::wire::Responses as RigResponses;
+use rig_core::providers::openai::wire::Chat as RigChat;
+use rig_core::providers::anthropic::wire::Messages as RigMessages;
+use rig_core::wire::{Body as RigBody, Mode as RigMode, Wire as RigWireTrait};
 use std::sync::Arc;
-use tokio::sync::mpsc;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use tokio::sync::{mpsc, oneshot};
 
 /// Option key a request can use to pick a reasoning profile for that call.
 pub const REASONING_PROFILE_OPTION: &str = "reasoning_profile";
@@ -263,9 +278,13 @@ impl ConfiguredProvider {
         Ok(map)
     }
 
-    /// Validate a request and build the body the protocol sends, with the
-    /// model's parameters and the selected reasoning profile applied.
-    fn request_body(&self, request: &CompletionRequest, stream: bool) -> Result<serde_json::Value> {
+    /// Validate a request, resolve the reasoning profile, and convert it to
+    /// a `rig-core` completion request.
+    fn prepare_rig_request(
+        &self,
+        request: &CompletionRequest,
+        stream: bool,
+    ) -> Result<(rig_core::completion::CompletionRequest, Option<ReasoningProfile>)> {
         let m = &self.model;
         validate_request_system_role(request)
             .map_err(|e| BricksError::Unsupported(format!("{}: {e}", m.selection())))?;
@@ -276,35 +295,68 @@ impl ConfiguredProvider {
             m.protocol,
         )
         .map_err(|e| BricksError::Unsupported(format!("{}: {e}", m.selection())))?;
-
-        let ctx = BuildCtx {
-            api_model: &m.api_model,
-            compat: &m.compat,
-            max_output_tokens: m.limits.max_output_tokens,
-            stream,
-        };
-        let mut body = match m.protocol {
-            crate::config::Protocol::ChatCompletions => {
-                protocol::chat_completions::build_body(&ctx, request)?
-            }
-            crate::config::Protocol::Responses => protocol::responses::build_body(&ctx, request)?,
-            crate::config::Protocol::AnthropicMessages => {
-                protocol::anthropic_messages::build_body(&ctx, request)?
-            }
-        };
-
         let profile = self
             .profile_for(&request.options)
-            .map_err(|e| BricksError::Config(format!("{}: {e}", m.selection())))?;
-        reasoning::apply(
-            &mut body,
-            m.protocol,
-            &m.parameters,
-            &m.remove_parameters,
+            .map_err(|e| BricksError::Config(format!("{}: {e}", m.selection())))?
+            .cloned();
+        let rig_req = to_rig_request(m, request, stream)?;
+        Ok((rig_req, profile))
+    }
+
+    fn build_rig_wire(&self, m: &ResolvedModel) -> RigWire {
+        let placeholder_key = match (m.auth, &self.key) {
+            (AuthMode::None, _) | (_, None) => "none",
+            (_, Some(k)) => k.expose(),
+        };
+        let base_url = m.url.as_str();
+        match m.protocol {
+            Protocol::ChatCompletions => {
+                let cfg = OpenAIConfig::new(placeholder_key).with_base_url(base_url);
+                RigWire::Chat(RigChat::new(cfg, &m.api_model))
+            }
+            Protocol::Responses => {
+                let cfg = OpenAIConfig::new(placeholder_key).with_base_url(base_url);
+                RigWire::Responses(RigResponses::new(cfg, &m.api_model))
+            }
+            Protocol::AnthropicMessages => {
+                let cfg = AnthropicConfig::new(placeholder_key).with_base_url(base_url);
+                RigWire::Anthropic(cfg.completion(&m.api_model))
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn make_request_patch(
+        &self,
+        request: &CompletionRequest,
+        profile: Option<ReasoningProfile>,
+        stream: bool,
+        trace: Option<crate::trace::WireTraceCapture>,
+        status_tx: Option<oneshot::Sender<Result<u16>>>,
+        ping_tx: Option<mpsc::Sender<()>>,
+    ) -> Arc<RequestPatch> {
+        let m = &self.model;
+        let native_web_search = if m.protocol == Protocol::AnthropicMessages {
+            request
+                .options
+                .get::<NativeWebSearchTool>(NATIVE_WEB_SEARCH_OPTION)
+        } else {
+            None
+        };
+        Arc::new(RequestPatch {
+            model: Arc::clone(m),
+            api_key: self.key.clone(),
+            session_id: request.options.get::<String>(SESSION_ID_OPTION),
             profile,
-        )
-        .map_err(|e| BricksError::Config(format!("{}: {e}", m.selection())))?;
-        Ok(body)
+            max_output_tokens: m.limits.max_output_tokens,
+            stream,
+            skip_cache_write: request.skip_cache_write(),
+            native_web_search,
+            trace,
+            captured: Arc::new(Mutex::new(CapturedExchange::default())),
+            status_tx: Mutex::new(status_tx),
+            ping_tx,
+        })
     }
 
     /// The profile a request with `options` gets: the requested one, else
@@ -331,30 +383,31 @@ impl ConfiguredProvider {
     }
 }
 
-enum Decoder {
-    Chat(Box<protocol::chat_completions::StreamState>),
-    Responses(Box<protocol::responses::StreamState>),
-    Anthropic(Box<protocol::anthropic_messages::StreamState>),
+enum RigWire {
+    Chat(RigChat),
+    Responses(RigResponses),
+    Anthropic(RigMessages),
 }
 
-impl Decoder {
-    fn on_event(&mut self, ev: protocol::sse::SseEvent) -> (Vec<StreamPart>, bool) {
-        match self {
-            Decoder::Chat(s) => {
-                let parts = s.on_data(&ev.data);
-                (parts, s.saw_done())
-            }
-            Decoder::Responses(s) => (s.on_data(&ev.data), false),
-            Decoder::Anthropic(s) => (s.on_event(ev.event.as_deref(), &ev.data), false),
+impl RigWire {
+    fn encode_json(
+        &self,
+        req: rig_core::completion::CompletionRequest,
+        mode: RigMode,
+    ) -> Result<serde_json::Value> {
+        let encoded = match self {
+            RigWire::Chat(w) => w.encode(req, mode),
+            RigWire::Responses(w) => w.encode(req, mode),
+            RigWire::Anthropic(w) => w.encode(req, mode),
         }
-    }
-
-    fn finish(&mut self) -> Vec<StreamPart> {
-        match self {
-            Decoder::Chat(s) => s.finish(),
-            Decoder::Responses(s) => s.finish(),
-            Decoder::Anthropic(_) => Vec::new(),
-        }
+        .map_err(|e| BricksError::Config(e.to_string()))?;
+        let RigBody::Bytes(bytes) = encoded.request.into_body() else {
+            return Err(BricksError::Provider(
+                "unexpected multipart request body from rig-core wire".into(),
+            ));
+        };
+        serde_json::from_slice(&bytes)
+            .map_err(|e| BricksError::Provider(format!("invalid JSON from rig-core wire: {e}")))
     }
 }
 
@@ -444,9 +497,17 @@ impl Provider for ConfiguredProvider {
         let Some(url) = m.count_url.clone() else {
             return Ok(None);
         };
-        let body = self.request_body(request, false)?;
+        if m.protocol == Protocol::ChatCompletions {
+            return Ok(None);
+        }
+        let (rig_req, profile) = self.prepare_rig_request(request, false)?;
+        let wire = self.build_rig_wire(m);
+        let mut body = wire.encode_json(rig_req, RigMode::Unary)?;
+        let patch = self.make_request_patch(request, profile, false, None, None, None);
+        patch_request_body(&mut body, &patch)
+            .map_err(|e| BricksError::Config(format!("{}: {e}", m.selection())))?;
         let allowed: &[&str] = match m.protocol {
-            crate::config::Protocol::AnthropicMessages => &[
+            Protocol::AnthropicMessages => &[
                 "model",
                 "messages",
                 "system",
@@ -455,7 +516,7 @@ impl Provider for ConfiguredProvider {
                 "thinking",
                 "mcp_servers",
             ],
-            crate::config::Protocol::Responses => &[
+            Protocol::Responses => &[
                 "model",
                 "input",
                 "instructions",
@@ -466,7 +527,7 @@ impl Provider for ConfiguredProvider {
                 "truncation",
                 "parallel_tool_calls",
             ],
-            crate::config::Protocol::ChatCompletions => return Ok(None),
+            Protocol::ChatCompletions => return Ok(None),
         };
         let body: serde_json::Map<String, serde_json::Value> = body
             .as_object()
@@ -519,70 +580,9 @@ impl Provider for ConfiguredProvider {
         let m = &self.model;
         let stream = m.declared.streaming;
         let trace = request.trace.clone();
-        let start = std::time::Instant::now();
-        let timestamp_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0);
-        let body = self.request_body(&request, stream)?;
-
-        let http = self
-            .client
-            .post(m.url.clone())
-            .headers(self.request_headers(stream, &m.url, &request)?)
-            .json(&body)
-            .build()
-            .map_err(|e| BricksError::Http(e.without_url()))?;
-
-        // F-02: the status is checked before anything is spawned, so a non-2xx
-        // is a typed `Err` from `complete()` — the only place the runner's
-        // retry loop can see it.
-        let response = match self.client.execute(http).await {
-            Ok(resp) => resp,
-            Err(e) => {
-                let err_no_url = e.without_url();
-                if let Some(capture) = trace {
-                    capture.buffer.push(crate::trace::WireTraceRecord {
-                        turn: capture.turn,
-                        timestamp_ms,
-                        model: m.api_model.clone(),
-                        protocol: m.protocol.as_str().to_string(),
-                        http_status: err_no_url.status().map(|s| s.as_u16()),
-                        latency_ms: start.elapsed().as_millis() as u64,
-                        request_body: body,
-                        response_blocks: Vec::new(),
-                        stop_reason: None,
-                        usage: None,
-                        error: Some(self.redact(&err_no_url.to_string())),
-                        sse_chunks: Vec::new(),
-                    });
-                }
-                return Err(BricksError::Http(err_no_url));
-            }
-        };
-        let status = response.status().as_u16();
-        if !response.status().is_success() {
-            let retry_after = crate::parse_retry_after(response.headers());
-            let text = response.text().await.unwrap_or_default();
-            let redacted = self.redact(&text);
-            if let Some(capture) = trace {
-                capture.buffer.push(crate::trace::WireTraceRecord {
-                    turn: capture.turn,
-                    timestamp_ms,
-                    model: m.api_model.clone(),
-                    protocol: m.protocol.as_str().to_string(),
-                    http_status: Some(status),
-                    latency_ms: start.elapsed().as_millis() as u64,
-                    request_body: body,
-                    response_blocks: Vec::new(),
-                    stop_reason: None,
-                    usage: None,
-                    error: Some(redacted.clone()),
-                    sse_chunks: Vec::new(),
-                });
-            }
-            return Err(BricksError::from_http_status(status, retry_after, redacted));
-        }
+        let start = Instant::now();
+        let timestamp_ms = now_ms();
+        let (rig_req, profile) = self.prepare_rig_request(&request, stream)?;
 
         let mut unmetered: Vec<Modality> = request
             .messages
@@ -594,74 +594,252 @@ impl Provider for ConfiguredProvider {
             .collect();
         unmetered.sort();
         unmetered.dedup();
-        let mut pricing =
+        let pricing =
             PricingMiddleware::from_model(&self.model, self.tariff.clone(), unmetered);
         let redactor = SecretRedactionMiddleware::from_model(self.key.as_ref(), &self.model);
 
-        let mut recorder = trace.map(|capture| {
-            TraceRecorder::new(
-                capture,
-                start,
-                timestamp_ms,
-                m.api_model.clone(),
-                m.protocol.as_str(),
-                Some(status),
-                body,
-            )
-        });
+        let (status_tx, status_rx) = oneshot::channel();
+        let (ping_tx, ping_rx) = if stream {
+            let (tx, rx) = mpsc::channel(16);
+            (Some(tx), Some(rx))
+        } else {
+            (None, None)
+        };
+        let patch = self.make_request_patch(
+            &request,
+            profile,
+            stream,
+            trace.clone(),
+            Some(status_tx),
+            ping_tx,
+        );
+        let transport = BricksHttpClient::new(self.client.clone(), Arc::clone(&patch));
+        let wire = self.build_rig_wire(m);
 
         let (tx, rx) = mpsc::channel(256);
-        let protocol = m.protocol;
+        let model_protocol = m.protocol;
+        let api_model = m.api_model.clone();
+        let driver_patch = Arc::clone(&patch);
+        let driver_trace = trace.clone();
 
-        if !stream {
-            tokio::spawn(async move {
-                let json: serde_json::Value = tokio::select! {
-                    biased;
-                    _ = tx.closed() => {
-                        if let Some(rec) = recorder.as_mut() {
-                            rec.set_error("stream receiver closed before response read".into());
-                            rec.finish();
-                        }
-                        return;
-                    }
-                    res = response.json() => match res {
-                        Ok(j) => j,
-                        Err(e) => {
-                            let kind = if e.is_decode() {
-                                StreamErrorKind::Protocol
-                            } else {
-                                StreamErrorKind::Network
-                            };
-                            let message = format!(
-                                "response is not valid JSON: {}",
-                                redactor.redact(&e.without_url().to_string())
-                            );
-                            if let Some(rec) = recorder.as_mut() {
-                                rec.set_error(message.clone());
-                                rec.finish();
-                            }
-                            let _ = tx.send(StreamPart::Error { message, kind }).await;
-                            return;
-                        }
-                    },
-                };
-                let parts = match protocol {
-                    crate::config::Protocol::ChatCompletions => {
-                        protocol::chat_completions::response_to_parts(&json)
-                    }
-                    crate::config::Protocol::Responses => {
-                        protocol::responses::response_to_parts(&json)
-                    }
-                    crate::config::Protocol::AnthropicMessages => {
-                        protocol::anthropic_messages::response_to_parts(&json)
-                    }
-                };
-                match parts {
+        tokio::spawn(async move {
+            let mut pricing = pricing;
+            let mut recorder = driver_trace.map(|capture| {
+                TraceRecorder::new(
+                    capture,
+                    start,
+                    timestamp_ms,
+                    api_model,
+                    model_protocol.as_str(),
+                    None,
+                    serde_json::Value::Null,
+                )
+            });
+
+            match wire {
+                RigWire::Chat(w) => {
+                    drive_rig_wire(
+                        w,
+                        transport,
+                        rig_req,
+                        model_protocol,
+                        stream,
+                        driver_patch,
+                        ping_rx,
+                        &mut pricing,
+                        &redactor,
+                        &mut recorder,
+                        &tx,
+                    )
+                    .await;
+                }
+                RigWire::Responses(w) => {
+                    drive_rig_wire(
+                        w,
+                        transport,
+                        rig_req,
+                        model_protocol,
+                        stream,
+                        driver_patch,
+                        ping_rx,
+                        &mut pricing,
+                        &redactor,
+                        &mut recorder,
+                        &tx,
+                    )
+                    .await;
+                }
+                RigWire::Anthropic(w) => {
+                    drive_rig_wire(
+                        w,
+                        transport,
+                        rig_req,
+                        model_protocol,
+                        stream,
+                        driver_patch,
+                        ping_rx,
+                        &mut pricing,
+                        &redactor,
+                        &mut recorder,
+                        &tx,
+                    )
+                    .await;
+                }
+            }
+        });
+
+        match status_rx.await {
+            Ok(Ok(_status)) => Ok(if stream {
+                CompletionStream::new(rx)
+            } else {
+                CompletionStream::non_streaming(rx)
+            }),
+            Ok(Err(err)) => {
+                if let Some(capture) = trace {
+                    let cap = patch.captured.lock();
+                    capture.buffer.push(crate::trace::WireTraceRecord {
+                        turn: capture.turn,
+                        timestamp_ms,
+                        model: m.api_model.clone(),
+                        protocol: m.protocol.as_str().to_string(),
+                        http_status: cap.http_status,
+                        latency_ms: start.elapsed().as_millis() as u64,
+                        request_body: cap.request_body.clone().unwrap_or(serde_json::Value::Null),
+                        response_blocks: Vec::new(),
+                        stop_reason: None,
+                        usage: None,
+                        error: cap.error.clone().or_else(|| Some(self.redact(&err.to_string()))),
+                        sse_chunks: Vec::new(),
+                    });
+                }
+                Err(err)
+            }
+            Err(_) => Err(BricksError::Provider(
+                "provider request terminated before receiving a response".into(),
+            )),
+        }
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn merge_captured_usage(part: StreamPart, captured: &CapturedExchange) -> StreamPart {
+    match part {
+        StreamPart::StepFinish {
+            stop_reason,
+            usage: Some(mut u),
+        } => {
+            if let Some(v) = captured.cache_write_5m {
+                u.input_token_details
+                    .cache_write_by_variant
+                    .insert("5m".to_string(), v);
+            }
+            if let Some(v) = captured.cache_write_1h {
+                u.input_token_details
+                    .cache_write_by_variant
+                    .insert("1h".to_string(), v);
+            }
+            if u.billing.is_none()
+                && let Some(billing) = captured.billing.clone()
+            {
+                u.billing = Some(billing);
+            }
+            StreamPart::StepFinish {
+                stop_reason,
+                usage: Some(u),
+            }
+        }
+        other => other,
+    }
+}
+
+fn sync_trace(recorder: &mut Option<TraceRecorder>, patch: &RequestPatch) {
+    if let Some(rec) = recorder.as_mut() {
+        let cap = patch.captured.lock();
+        rec.sync_captured(
+            cap.request_body.clone(),
+            cap.sse_chunks.clone(),
+            cap.error.clone(),
+        );
+    }
+}
+
+fn record_status_on_trace(recorder: &mut Option<TraceRecorder>, patch: &RequestPatch) {
+    if let Some(rec) = recorder.as_mut() {
+        let cap = patch.captured.lock();
+        rec.sync_captured(cap.request_body.clone(), Vec::new(), None);
+    }
+}
+
+async fn recv_ping(rx: &mut Option<mpsc::Receiver<()>>) -> Option<()> {
+    match rx {
+        Some(r) => r.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn drive_rig_wire<W>(
+    wire: W,
+    transport: BricksHttpClient,
+    rig_req: rig_core::completion::CompletionRequest,
+    protocol: Protocol,
+    streaming: bool,
+    patch: Arc<RequestPatch>,
+    mut ping_rx: Option<mpsc::Receiver<()>>,
+    pricing: &mut PricingMiddleware,
+    redactor: &SecretRedactionMiddleware,
+    recorder: &mut Option<TraceRecorder>,
+    tx: &mpsc::Sender<StreamPart>,
+) where
+    W: RigWireTrait<
+            Op = rig_core::operation::Completion,
+            Payload = rig_core::wire::Encoded,
+            Frame = rig_core::wire::WireFrame,
+        >,
+{
+    let model = RigModel::new(wire, transport);
+
+    if !streaming {
+        let res = tokio::select! {
+            biased;
+            _ = tx.closed() => {
+                sync_trace(recorder, &patch);
+                if let Some(rec) = recorder.as_mut() {
+                    rec.set_error("stream receiver closed before response read".into());
+                    rec.finish();
+                }
+                return;
+            }
+            res = model.call(rig_req) => res,
+        };
+        if patch.captured.lock().status_failed {
+            if let Some(rec) = recorder.as_mut() {
+                // `complete()` already pushed the trace record for this error.
+                rec.cancel();
+            }
+            *recorder = None;
+            return;
+        }
+        record_status_on_trace(recorder, &patch);
+        match res {
+            Ok(resp) => {
+                let captured = patch.captured.lock().clone();
+                if let Some(rec) = recorder.as_mut() {
+                    rec.set_http_status(captured.http_status);
+                    rec.sync_captured(captured.request_body.clone(), captured.sse_chunks.clone(), None);
+                }
+                match rig_response_to_parts(&resp, protocol) {
                     Ok(parts) => {
                         for part in parts {
-                            if !emit_traced_part(part, &mut pricing, &redactor, &mut recorder, &tx)
-                                .await
-                            {
+                            let part = merge_captured_usage(part, &captured);
+                            if !emit_traced_part(part, pricing, redactor, recorder, tx).await {
+                                sync_trace(recorder, &patch);
                                 return;
                             }
                         }
@@ -682,6 +860,7 @@ impl Provider for ConfiguredProvider {
                                 (kind, msg)
                             }
                         };
+                        sync_trace(recorder, &patch);
                         if let Some(rec) = recorder.as_mut() {
                             rec.set_error(message.clone());
                             rec.finish();
@@ -689,116 +868,222 @@ impl Provider for ConfiguredProvider {
                         let _ = tx.send(StreamPart::Error { message, kind }).await;
                     }
                 }
+            }
+            Err(e) => {
+                let mapped = rig_error_to_bricks(e, |s| redactor.redact(s));
+                if patch.status_tx.lock().is_some() {
+                    patch.notify_status(Err(mapped));
+                    if let Some(rec) = recorder.as_mut() {
+                        rec.cancel();
+                    }
+                    *recorder = None;
+                    return;
+                }
+                let (kind, message) = error_to_stream_part(mapped, redactor);
+                sync_trace(recorder, &patch);
+                if let Some(rec) = recorder.as_mut() {
+                    rec.set_error(message.clone());
+                    rec.finish();
+                }
+                let _ = tx.send(StreamPart::Error { message, kind }).await;
+            }
+        }
+        sync_trace(recorder, &patch);
+        if let Some(rec) = recorder.as_mut() {
+            rec.finish();
+        }
+        return;
+    }
+
+    let mut rig_stream = match model.stream(rig_req) {
+        Ok(s) => s,
+        Err(e) => {
+            let mapped = rig_error_to_bricks(e, |s| redactor.redact(s));
+            patch.notify_status(Err(mapped));
+            if let Some(rec) = recorder.as_mut() {
+                rec.cancel();
+            }
+            *recorder = None;
+            return;
+        }
+    };
+
+    let mut adapter = RigStreamAdapter::new(protocol);
+    let mut emitted_start = false;
+    let mut saw_error = false;
+
+    loop {
+        let next = tokio::select! {
+            biased;
+            _ = tx.closed() => {
+                sync_trace(recorder, &patch);
                 if let Some(rec) = recorder.as_mut() {
                     rec.finish();
                 }
-            });
-            return Ok(CompletionStream::non_streaming(rx));
+                return;
+            }
+            ping = recv_ping(&mut ping_rx) => {
+                if ping.is_some() {
+                    if !emit_traced_part(StreamPart::Ping, pricing, redactor, recorder, tx).await {
+                        sync_trace(recorder, &patch);
+                        return;
+                    }
+                } else {
+                    ping_rx = None;
+                }
+                continue;
+            }
+            item = rig_stream.next() => item,
+        };
+        let Some(item_res) = next else {
+            break;
+        };
+        if patch.captured.lock().status_failed {
+            if let Some(rec) = recorder.as_mut() {
+                rec.cancel();
+            }
+            *recorder = None;
+            return;
         }
-
-        tokio::spawn(async move {
-            let mut decoder = SseDecoder::new();
-            let mut state = match protocol {
-                crate::config::Protocol::ChatCompletions => Decoder::Chat(Box::default()),
-                crate::config::Protocol::Responses => Decoder::Responses(Box::default()),
-                crate::config::Protocol::AnthropicMessages => Decoder::Anthropic(Box::default()),
-            };
-            let mut bytes = response.bytes_stream();
-            'read: loop {
-                let chunk = tokio::select! {
-                    biased;
-                    _ = tx.closed() => {
-                        if let Some(rec) = recorder.as_mut() {
-                            rec.finish();
-                        }
+        if !emitted_start {
+            emitted_start = true;
+            if let Some(rec) = recorder.as_mut() {
+                let status = patch.captured.lock().http_status;
+                rec.set_http_status(status);
+            }
+            let partial = rig_stream.partial();
+            let start_part = adapter.stream_start(
+                partial.response_id().unwrap_or_default(),
+                partial.model().unwrap_or(&partial.origin.model),
+                None,
+            );
+            if !emit_traced_part(start_part, pricing, redactor, recorder, tx).await {
+                sync_trace(recorder, &patch);
+                return;
+            }
+        }
+        match item_res {
+            Ok(item) => {
+                for part in adapter.on_item(item) {
+                    if !emit_traced_part(part, pricing, redactor, recorder, tx).await {
+                        sync_trace(recorder, &patch);
                         return;
                     }
-                    chunk = bytes.next() => match chunk {
-                        Some(chunk) => chunk,
-                        None => break 'read,
-                    },
+                }
+            }
+            Err(e) => {
+                saw_error = true;
+                let (kind, message) = {
+                    let cap = patch.captured.lock();
+                    if cap.sse_overflow {
+                        let msg = cap
+                            .error
+                            .clone()
+                            .unwrap_or_else(|| e.to_string());
+                        (StreamErrorKind::Protocol, redactor.redact(&msg))
+                    } else {
+                        drop(cap);
+                        let mapped = rig_error_to_bricks(e, |s| redactor.redact(s));
+                        error_to_stream_part(mapped, redactor)
+                    }
                 };
-                match chunk {
-                    Ok(b) => {
-                        // An event over the decoder's bound ends the response
-                        // with a protocol error. Not retryable, so not replayed.
-                        let decoded = match decoder.push(&b) {
-                            Ok(events) => events,
-                            Err(overflow) => {
-                                let message = overflow.to_string();
-                                if let Some(rec) = recorder.as_mut() {
-                                    rec.set_error(message.clone());
-                                    rec.finish();
-                                }
-                                let _ = tx
-                                    .send(StreamPart::Error {
-                                        message,
-                                        kind: StreamErrorKind::Protocol,
-                                    })
-                                    .await;
-                                return;
-                            }
-                        };
-                        for sse in decoded {
-                            if let Some(rec) = recorder.as_mut() {
-                                rec.push_sse_chunk(&sse.data);
-                            }
-                            let (parts, done) = state.on_event(sse);
-                            for part in parts {
-                                if !emit_traced_part(
-                                    part,
-                                    &mut pricing,
-                                    &redactor,
-                                    &mut recorder,
-                                    &tx,
-                                )
-                                .await
-                                {
-                                    return;
-                                }
-                            }
-                            if done {
-                                break 'read;
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        let message = redactor.redact(&e.without_url().to_string());
-                        if let Some(rec) = recorder.as_mut() {
-                            rec.set_error(message.clone());
-                            rec.finish();
-                        }
-                        let _ = tx
-                            .send(StreamPart::Error {
-                                message,
-                                kind: StreamErrorKind::Network,
-                            })
-                            .await;
-                        return;
-                    }
-                }
-            }
-            for sse in decoder.finish() {
+                sync_trace(recorder, &patch);
                 if let Some(rec) = recorder.as_mut() {
-                    rec.push_sse_chunk(&sse.data);
+                    rec.set_http_status(patch.captured.lock().http_status);
+                    rec.set_error(message.clone());
+                    rec.finish();
                 }
-                let (parts, _) = state.on_event(sse);
-                for part in parts {
-                    if !emit_traced_part(part, &mut pricing, &redactor, &mut recorder, &tx).await {
-                        return;
-                    }
-                }
+                let _ = tx.send(StreamPart::Error { message, kind }).await;
+                break;
             }
-            for part in state.finish() {
-                if !emit_traced_part(part, &mut pricing, &redactor, &mut recorder, &tx).await {
+        }
+    }
+
+    if !saw_error {
+        if patch.captured.lock().status_failed {
+            if let Some(rec) = recorder.as_mut() {
+                rec.cancel();
+            }
+            *recorder = None;
+            return;
+        }
+        let captured = patch.captured.lock().clone();
+        if let Some(rec) = recorder.as_mut() {
+            rec.set_http_status(captured.http_status);
+            rec.sync_captured(
+                captured.request_body.clone(),
+                captured.sse_chunks.clone(),
+                captured.error.clone(),
+            );
+        }
+        match rig_stream.finish().await {
+            Ok(resp) => {
+                if let Some(err_msg) = &resp.error {
+                    let kind = protocol::classify_stream_error(
+                        None,
+                        None,
+                        err_msg,
+                        StreamErrorKind::Other,
+                    );
+                    let message = redactor.redact(err_msg);
+                    if let Some(rec) = recorder.as_mut() {
+                        rec.set_error(message.clone());
+                        rec.finish();
+                    }
+                    let _ = tx.send(StreamPart::Error { message, kind }).await;
                     return;
                 }
+                if !emitted_start {
+                    let start_part = adapter.stream_start(
+                        resp.response_id().unwrap_or_default(),
+                        resp.model().unwrap_or(&resp.origin.model),
+                        None,
+                    );
+                    if !emit_traced_part(start_part, pricing, redactor, recorder, tx).await {
+                        return;
+                    }
+                }
+                let parts = adapter.finish_with(resp.finish_reason(), Some(&resp.usage));
+                for part in parts {
+                    let part = merge_captured_usage(part, &captured);
+                    if !emit_traced_part(part, pricing, redactor, recorder, tx).await {
+                        return;
+                    }
+                }
             }
-            if let Some(rec) = recorder.as_mut() {
-                rec.finish();
+            Err(e) => {
+                if patch.captured.lock().status_failed {
+                    *recorder = None;
+                    return;
+                }
+                let mapped = rig_error_to_bricks(e, |s| redactor.redact(s));
+                let (kind, message) = error_to_stream_part(mapped, redactor);
+                if let Some(rec) = recorder.as_mut() {
+                    rec.set_error(message.clone());
+                    rec.finish();
+                }
+                let _ = tx.send(StreamPart::Error { message, kind }).await;
             }
-        });
-        Ok(CompletionStream::new(rx))
+        }
+    }
+
+    sync_trace(recorder, &patch);
+    if let Some(rec) = recorder.as_mut() {
+        rec.finish();
+    }
+}
+
+fn error_to_stream_part(
+    err: BricksError,
+    redactor: &SecretRedactionMiddleware,
+) -> (StreamErrorKind, String) {
+    match err {
+        BricksError::StreamInterrupted { kind, message } => (kind, redactor.redact(&message)),
+        other => {
+            let msg = redactor.redact(&other.to_string());
+            let kind = protocol::classify_stream_error(None, None, &msg, StreamErrorKind::Other);
+            (kind, msg)
+        }
     }
 }
 

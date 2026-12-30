@@ -496,6 +496,7 @@ impl CatalogStore {
         &self,
         t: &ProviderTemplate,
         selected_model_ids: Option<&[String]>,
+        target_protocol: Option<&str>,
     ) -> IpcResult<Vec<TemplateModel>> {
         let mut records = {
             let guard = self.runtime.read();
@@ -537,9 +538,11 @@ impl CatalogStore {
             ));
         }
 
+        let adapt_openai_family = target_protocol.is_some();
+        let target = target_protocol.unwrap_or(&t.protocol);
         Ok(records
             .iter()
-            .map(|r| record_to_template_model(r, &t.protocol))
+            .map(|r| record_to_template_model(r, target, adapt_openai_family))
             .collect())
     }
 }
@@ -1064,9 +1067,27 @@ fn slug_model_id(raw: &str) -> String {
     }
 }
 
-fn record_to_template_model(r: &CatalogModelRecord, template_protocol: &str) -> TemplateModel {
+fn is_openai_family(protocol: &str) -> bool {
+    matches!(protocol, "chat_completions" | "responses")
+}
+
+fn record_to_template_model(
+    r: &CatalogModelRecord,
+    target_protocol: &str,
+    adapt_openai_family: bool,
+) -> TemplateModel {
+    let (effective_protocol, protocol_override) =
+        if adapt_openai_family && is_openai_family(&r.protocol) && is_openai_family(target_protocol)
+        {
+            (target_protocol, None)
+        } else {
+            (
+                r.protocol.as_str(),
+                (r.protocol != target_protocol).then(|| r.protocol.clone()),
+            )
+        };
     let profiles = build_reasoning_profiles(
-        &r.protocol,
+        effective_protocol,
         r.reasoning,
         &r.reasoning_efforts,
         r.reasoning_toggle,
@@ -1099,7 +1120,7 @@ fn record_to_template_model(r: &CatalogModelRecord, template_protocol: &str) -> 
             async_tool_calls: None,
             enabled: Some(true),
         },
-        protocol: (r.protocol != template_protocol).then(|| r.protocol.clone()),
+        protocol: protocol_override,
         endpoint: r.endpoint.clone(),
     }
 }
@@ -1784,5 +1805,63 @@ mod tests {
         );
         assert_eq!(template_reasoning_field("openai"), None);
         assert_eq!(template_reasoning_field("anthropic"), None);
+    }
+
+    #[test]
+    fn adding_openai_family_catalog_model_to_responses_provider_adapts_reasoning_profiles() {
+        let store = CatalogStore::load_at(std::path::PathBuf::new());
+        let tpl = template("opencode-go").unwrap();
+        let selected = vec!["muse-ember-1.1".to_string()];
+        let models = tokio::runtime::Runtime::new()
+            .unwrap()
+            .block_on(store.models_for_template(&tpl, Some(&selected), Some("responses")))
+            .unwrap();
+        assert_eq!(models.len(), 1);
+        let m = &models[0];
+        assert_eq!(m.id, "muse-ember-1.1");
+        assert_eq!(m.protocol, None);
+        let profiles = m.patch.profiles.as_ref().unwrap();
+        assert!(!profiles.is_empty());
+        for p in profiles {
+            assert_eq!(p.parameters, json!({ "reasoning": { "effort": p.id } }));
+        }
+    }
+
+    #[test]
+    fn adding_anthropic_catalog_model_to_responses_provider_keeps_override_and_thinking_params() {
+        let rec = CatalogModelRecord {
+            id: "claude-test".to_string(),
+            name: "Claude Test".to_string(),
+            provider_id: "opencode-go".to_string(),
+            lab: None,
+            lab_logo: None,
+            family: None,
+            release_date: None,
+            protocol: "anthropic_messages".to_string(),
+            endpoint: None,
+            context_window: 200_000,
+            max_input_tokens: 200_000,
+            max_output_tokens: 16_000,
+            reasoning: true,
+            reasoning_efforts: vec!["high".to_string()],
+            reasoning_toggle: false,
+            default_reasoning_effort: Some("high".to_string()),
+            tool_call: true,
+            structured_output: false,
+            input_modalities: vec!["text".to_string()],
+            output_modalities: vec!["text".to_string()],
+            pricing: None,
+        };
+        let m = record_to_template_model(&rec, "responses", true);
+        assert_eq!(m.protocol.as_deref(), Some("anthropic_messages"));
+        let profiles = m.patch.profiles.unwrap();
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(
+            profiles[0].parameters,
+            json!({
+                "thinking": { "type": "adaptive" },
+                "output_config": { "effort": "high" }
+            })
+        );
     }
 }
