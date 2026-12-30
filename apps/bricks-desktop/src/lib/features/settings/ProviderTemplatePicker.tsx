@@ -397,7 +397,6 @@ export function ProviderTemplatePicker({
                         <span className="truncate text-xs font-medium text-foreground">
                           {model.name}
                         </span>
-                        <span className="font-mono text-xs text-muted-foreground">{model.id}</span>
                       </div>
                       <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
                         <Badge variant="outline">

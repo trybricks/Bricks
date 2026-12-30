@@ -78,8 +78,8 @@ describe('the App: the settings page replaces the dialog', () => {
 	});
 
 	it('hides the right sidebar outside session routes', () => {
-		expect(app).toContain("const showRightSidebar = route === 'session'");
-		expect(app).toContain('right={showRightSidebar ? <RightSidebar /> : undefined}');
+		expect(app).toContain("const showSessionControls = route === 'session'");
+		expect(app).toContain('right={showSessionControls ? <RightSidebar /> : undefined}');
 	});
 
 	it('no longer mentions the settings dialog', () => {
@@ -104,13 +104,14 @@ describe('the usage settings', () => {
 describe('the models section', () => {
 	const models = src(MODELS);
 
-	it('is built from the provider nav, the provider detail and the template picker', () => {
-		expect(models).toContain("import ProviderNav from './ProviderNav'");
+	it('is built from vertical provider groups, the flat model row, and the template picker sheet', () => {
 		expect(models).toContain("import ProviderDetail from './ProviderDetail'");
 		expect(models).toContain("import ProviderTemplatePicker from './ProviderTemplatePicker'");
-		expect(models).toContain('<ProviderNav');
+		expect(models).toContain("import ModelRow");
 		expect(models).toContain('<ProviderDetail');
 		expect(models).toContain('<ProviderTemplatePicker');
+		expect(models).toContain('<Sheet');
+		expect(models).not.toContain('ProviderNav');
 	});
 
 	it('no longer imports the grouped provider list', () => {

@@ -99,6 +99,14 @@ describe('TopBar: the controls reflect the unified Omnibox and right-panel archi
 		expect(groupMatch).not.toBeNull();
 		expect(visible(groupMatch![1])).toBe('');
 	});
+
+	it('renders neither the overflow menu nor the right panel toggle by default when omitted', () => {
+		const html = renderHtml(TopBar, { rightPressed: false });
+		const iconList = icons(html);
+		expect(iconList).not.toContain('ellipsis-vertical');
+		expect(iconList).not.toContain('panel-right-open');
+		expect(iconList).not.toContain('panel-right-close');
+	});
 });
 
 describe('AppShell: single right panel without left navigation column', () => {

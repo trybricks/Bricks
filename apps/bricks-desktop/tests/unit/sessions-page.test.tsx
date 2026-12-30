@@ -122,18 +122,18 @@ function mountSessions() {
 
 function sessionRowTitles() {
 	return Array.from(target.querySelectorAll('tbody tr'))
-		.filter((row) => !row.querySelector('td[colspan="4"]'))
+		.filter((row) => !row.querySelector('td[colspan="5"]'))
 		.map((row) => row.querySelector('td:first-child button')?.textContent?.trim() ?? '');
 }
 
 function groupLabels() {
-	return Array.from(target.querySelectorAll('tbody tr td[colspan="4"]')).map(
+	return Array.from(target.querySelectorAll('tbody tr td[colspan="5"]')).map(
 		(cell) => cell.querySelector('span.truncate')?.textContent?.trim() ?? '',
 	);
 }
 
 describe('SessionsPage', () => {
-	it('renders the 4 columns, defaults to project_asc grouping with empty projects and No project last, supports sort changes and filtering', async () => {
+	it('renders the 5 columns (with a dedicated actions column), defaults to project_asc grouping with empty projects and No project last, supports sort changes and filtering', async () => {
 		app.projects = [EMPTY_MULTI, ALPHA, CHATS];
 		mountSessions();
 
@@ -143,6 +143,7 @@ describe('SessionsPage', () => {
 			t('sessions.columnProject'),
 			t('sessions.columnCreated'),
 			t('sessions.columnOpened'),
+			'',
 		]);
 
 		// Default sort: project_asc -> Alpha, Beta Multi (empty), No project (last).
@@ -303,7 +304,7 @@ describe('SessionsPage', () => {
 		mountSessions();
 
 		const firstSessionRow = Array.from(target.querySelectorAll('tbody tr')).find(
-			(row) => !row.querySelector('td[colspan="4"]'),
+			(row) => !row.querySelector('td[colspan="5"]'),
 		)!;
 		const nameBtn = firstSessionRow.querySelector<HTMLButtonElement>('td:first-child button')!;
 		flushReact(() => nameBtn.click());
@@ -353,7 +354,7 @@ describe('SessionsPage', () => {
 		mountSessions();
 
 		const sessionRows = Array.from(target.querySelectorAll('tbody tr')).filter(
-			(row) => !row.querySelector('td[colspan="4"]'),
+			(row) => !row.querySelector('td[colspan="5"]'),
 		);
 		// Row 0 (Zebra Review, Alpha project) enabled; Row 2 (Middle Chat, no working_dir) disabled.
 		const alphaRevealBtn = sessionRows[0].querySelector<HTMLButtonElement>('button[aria-label*="Alpha"]');

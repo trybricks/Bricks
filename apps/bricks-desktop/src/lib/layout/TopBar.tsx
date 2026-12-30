@@ -14,7 +14,6 @@ import {
 import { Button } from '$lib/components/ui/button'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '$lib/components/ui/tooltip'
 import Omnibox from '$lib/features/omnibox/Omnibox'
-import PlusMenu from '$lib/features/context/PlusMenu'
 import { hasActionableUpdate, updateTooltipLabel } from '$lib/features/updates/updates'
 import { useApp } from '$lib/state/app'
 import { useConversation } from '$lib/state/conversation'
@@ -34,7 +33,7 @@ export interface TopBarProps {
   canGoForward?: boolean
   /** Right slot: extra actions, rendered before the right-side controls. */
   actions?: ReactNode
-  /** Overflow menu rendered at the left of the right-side control group (defaults to `<PlusMenu />`). */
+  /** Overflow menu rendered at the left of the right-side control group (conversation-only). */
   trailing?: ReactNode
   /** Expanded fullscreen state for the active side panel view. Shown only when onToggleSideExpand is set. */
   sideExpanded?: boolean
@@ -88,7 +87,7 @@ export function TopBar({
   canGoBack,
   canGoForward,
   actions,
-  trailing = <PlusMenu />,
+  trailing = null,
   sideExpanded = false,
   onToggleSideExpand,
   rightPressed = false,

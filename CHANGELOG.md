@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Commit 311 (2026/12/30)
+
+- Redesign `Settings / Models` (`ModelSettings.tsx`, `ProviderDetail.tsx`, `ModelRow.tsx`, `ModelFormDialog.tsx`, `ProviderTemplatePicker.tsx`) from the nested ZCode-style split pane into Bricks `SettingsGroup` cards with a vertical flow, search bar, `Grouped` / `Flat list` icon toggle, collapsible `Key & API` panel preserving `KeyReveal` (auto-expanded when credentials are missing), right-side `Sheet` drawers for adding providers (`Gotta start somewhere`) and editing models (fixed `$` price prefix, `Name`, `API name`, `Effort`), red/green readiness dots, serving provider logos matching chat, ephemeral 3.5 s ping readouts, and compact `Context` / `Cost ($)` (`3/15/0.30`) / `Effort` inline details; remove dead `ProviderNav.tsx`, catalog model IDs beside names in `ProviderTemplatePicker.tsx`, and creator lab suffixes (`· OpenAI`) on grouped aggregator rows.
+- Add a dedicated fixed-width actions column (`w-20 pr-4`) to `SessionsPage.tsx` and widen `CREATED DATE` / `LAST OPENED` to `w-48 whitespace-nowrap` (`colSpan={5}` on project group headers) so Finder and row menu icons align across every row regardless of timestamp width.
+- Scope `TopBar` conversation controls (`PlusMenu` and right side-panel toggle) strictly to `route === 'session'` via a single `showSessionControls` flag in `App.tsx`, remove the dead `openNewSession()` fallback inside `handleToggleRight`, and default `TopBar` `trailing` to `null`.
+- Update `en.ts` / `fr.ts` i18n catalogues (reusing `common.context` and `sessionInfo.effort`) and update affected unit tests (`layout-structure.test.ts`, `provider-detail-structure.test.ts`, `provider-panel-structure.test.ts`, `removed-texts.test.ts`, `sessions-page.test.tsx`, `shell-structure.test.ts`).
+
 ### Commit 310 (2026/12/29)
 
 - Add `http2` to workspace `reqwest` (`0.13.5`), introduce `bricks_types::http::shared_client()` (`LazyLock`, `tcp_nodelay(true)`, `pool_idle_timeout(90s)`, `HickoryDns`), throttle `/etc/resolv.conf` re-reads to 5 s (immediate reload on lookup error), and default `ProviderBuilder::build()` to `shared_client()`.

@@ -263,14 +263,13 @@ export function App() {
   }, [])
 
   const handleToggleRight = useCallback(() => {
-    if (router.route !== 'session') {
-      void router.openNewSession().then(() => ui.openRightPanel())
-      return
-    }
+    if (router.route !== 'session') return
     ui.toggleRightPanel()
   }, [])
 
-  const showRightSidebar = route === 'session'
+  // Right-panel sidebar and conversation header controls (PlusMenu + panel toggle) belong
+  // strictly to an active conversation route (new, resumed, or opened from Sessions).
+  const showSessionControls = route === 'session'
 
   const centerView =
     route === 'home' ? (
@@ -301,11 +300,11 @@ export function App() {
       ) : (
         <AppShell
           overlayTopbar={route === 'home'}
-          rightOpen={showRightSidebar && rightOpen}
+          rightOpen={showSessionControls && rightOpen}
           onRightOpenChange={(open) => ui.setRightOpen(open)}
-          rightOverlayOpen={showRightSidebar && rightOverlayOpen}
+          rightOverlayOpen={showSessionControls && rightOverlayOpen}
           onRightOverlayOpenChange={(open) => ui.setRightOverlayOpen(open)}
-          rightExpanded={showRightSidebar && rightExpanded}
+          rightExpanded={showSessionControls && rightExpanded}
           rightDivider={rightView !== 'context'}
           rightWidth={rightWidth}
           onRightWidthChange={setRightWidth}
@@ -316,12 +315,12 @@ export function App() {
               systemButtons={systemButtons}
               windowControls={winControls}
               rightPressed={controls.rightPressed}
-              onToggleRight={route === 'home' ? undefined : handleToggleRight}
-              trailing={route === 'home' ? null : <PlusMenu />}
+              onToggleRight={showSessionControls ? handleToggleRight : undefined}
+              trailing={showSessionControls ? <PlusMenu /> : null}
             />
           )}
           center={centerView}
-          right={showRightSidebar ? <RightSidebar /> : undefined}
+          right={showSessionControls ? <RightSidebar /> : undefined}
         />
       )}
       <UpdateDialog open={updateDialogOpen} onOpenChange={(open) => ui.setUpdateDialogOpen(open)} />

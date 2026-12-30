@@ -1,17 +1,19 @@
-// The right column of « Modèles »: one provider, edited in place. Its URL, API format and key
-// are saved when they change (a field leaves or Enter), then come its models: test, edit,
-// delete and the switch that offers each one in the model lists.
-import { Fragment, useEffect, useId, useMemo, useState, type KeyboardEvent } from 'react'
+// One provider rendered as a Bricks SettingsGroup card: uppercase header with logo, active/total
+// count, green/red readiness dot, collapsible « Clé & API » drawer (real KeyReveal, URL, protocol),
+// quick add model action (+), edit/delete menu, and its ModelRow items separated cleanly.
+import { Fragment, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { openUrl } from '@tauri-apps/api/opener'
 import {
   EllipsisIcon,
   ExternalLinkIcon,
+  KeyRoundIcon,
   LibraryIcon,
   PencilIcon,
   PlusIcon,
   SearchIcon,
   TrashIcon,
 } from 'lucide-react'
+import { KeyReveal } from '$lib/components/react-bits/KeyReveal'
 import { Badge } from '$lib/components/ui/badge'
 import { Button } from '$lib/components/ui/button'
 import { Checkbox } from '$lib/components/ui/checkbox'
@@ -31,7 +33,6 @@ import {
 } from '$lib/components/ui/dropdown-menu'
 import { Field, FieldError, FieldGroup, FieldLabel } from '$lib/components/ui/field'
 import { Input } from '$lib/components/ui/input'
-import { KeyReveal } from '$lib/components/react-bits/KeyReveal'
 import { ItemGroup, ItemSeparator } from '$lib/components/ui/item'
 import { ScrollArea } from '$lib/components/ui/scroll-area'
 import {
@@ -42,6 +43,7 @@ import {
   SelectTrigger,
 } from '$lib/components/ui/select'
 import { Spinner } from '$lib/components/ui/spinner'
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '$lib/components/ui/tooltip'
 import { localeTag, t, useLanguage } from '$lib/i18n/i18n'
 import { errorMessage, modelTest } from '$lib/ipc/client'
 import type { CatalogProviderView } from '$lib/ipc/bindings/CatalogProviderView'
@@ -60,15 +62,19 @@ import {
   displayName,
   findCatalogModelForView,
   keyProblem,
-  modelCountLabel,
   protocolLabel,
   providerFieldPatch,
+  providerReady,
   type WriteOutcome,
 } from './models'
 import { compactCount } from './usage'
 
+const PING_VISIBLE_MS = 3_500
+
 export interface ProviderDetailProps {
   provider: ProviderView
+  /** Subset of models to render when a search filter is active. */
+  models?: ModelView[]
   catalogProvider?: CatalogProviderView | null
   onSave: (patch: ProviderPatch) => Promise<WriteOutcome>
   onToggleModel: (model: ModelView, enabled: boolean) => Promise<WriteOutcome>
@@ -85,6 +91,7 @@ export interface ProviderDetailProps {
 
 export function ProviderDetail({
   provider,
+  models,
   catalogProvider = null,
   onSave,
   onToggleModel,
@@ -99,9 +106,15 @@ export function ProviderDetail({
   const uid = useId()
   const title = displayName(provider.name, provider.id)
   const keyUrl = provider.logo ? KEY_URLS[provider.logo] : undefined
+  const ready = providerReady(provider)
+  const shownModels = models ?? provider.models
+  const activeCount = provider.models.filter((m) => m.enabled).length
+  const missingKey = provider.auth !== 'none' && !provider.has_credentials
 
-  // The fields start from the file and follow it (another window, a conflict reload); what is
-  // typed stays until it is saved or the field leaves.
+  // Auto-open the « Clé & API » drawer when credentials are missing so the user can fix it fast.
+  const [configOpen, setConfigOpen] = useState(missingKey)
+  const [catalogOpen, setCatalogOpen] = useState(false)
+
   const savedEndpoint = provider.endpoint
   const savedKey = provider.api_key ?? ''
   const [endpoint, setEndpoint] = useState(savedEndpoint)
@@ -113,7 +126,9 @@ export function ProviderDetail({
   } | null>(null)
   const [toggling, setToggling] = useState<string | null>(null)
   const [toggleError, setToggleError] = useState<string | null>(null)
-  const [tests, setTests] = useState<Record<string, ModelTest>>({})
+  const [tests, setTests] = useState<Record<string, ModelTest | null>>({})
+  const [lastTests, setLastTests] = useState<Record<string, ModelTest>>({})
+  const pingTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({})
 
   useEffect(() => {
     setEndpoint(savedEndpoint)
@@ -122,6 +137,13 @@ export function ProviderDetail({
   useEffect(() => {
     setApiKey(savedKey)
   }, [savedKey])
+
+  useEffect(() => {
+    const timers = pingTimersRef.current
+    return () => {
+      for (const timer of Object.values(timers)) clearTimeout(timer)
+    }
+  }, [])
 
   async function save(field: 'endpoint' | 'protocol' | 'key', patch: ProviderPatch) {
     if (saving) return
@@ -143,7 +165,6 @@ export function ProviderDetail({
   function saveKey() {
     const value = apiKey.trim()
     if (value === savedKey) return
-    // A provider that needs a key keeps one: clearing the field restores it.
     if (value === '') {
       setApiKey(savedKey)
       return
@@ -171,175 +192,251 @@ export function ProviderDetail({
   }
 
   async function test(model: ModelView) {
+    const prevTimer = pingTimersRef.current[model.id]
+    if (prevTimer) clearTimeout(prevTimer)
     setTests((prev) => ({ ...prev, [model.id]: { state: 'running' } }))
+    let result: ModelTest
     try {
       const ms = await modelTest(provider.id, model.id)
-      setTests((prev) => ({ ...prev, [model.id]: { state: 'passed', ms } }))
+      result = { state: 'passed', ms }
     } catch (e) {
-      setTests((prev) => ({
-        ...prev,
-        [model.id]: { state: 'failed', error: resolveChatError(errorMessage(e)).message },
-      }))
+      result = { state: 'failed', error: resolveChatError(errorMessage(e)).message }
     }
+    setTests((prev) => ({ ...prev, [model.id]: result }))
+    setLastTests((prev) => ({ ...prev, [model.id]: result }))
+    pingTimersRef.current[model.id] = setTimeout(() => {
+      setTests((prev) => ({ ...prev, [model.id]: null }))
+      delete pingTimersRef.current[model.id]
+    }, PING_VISIBLE_MS)
   }
 
   return (
-    <section className="flex flex-col gap-5" aria-labelledby={`${uid}-name`}>
-      <header className="flex items-center gap-2.5">
-        <ProviderLogo logo={provider.logo} className="size-6" />
-        <h4 id={`${uid}-name`} className="min-w-0 flex-1 truncate text-base font-semibold text-foreground">
-          {title}
-        </h4>
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              className="text-muted-foreground"
-              aria-label={t('settings.moreProviderActions', { title })}
-            >
-              <EllipsisIcon />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuGroup>
-              <DropdownMenuItem onSelect={onEditProvider}>
-                <PencilIcon />
-                {t('common.edit')}
-              </DropdownMenuItem>
-              <DropdownMenuItem variant="destructive" onSelect={onDeleteProvider}>
-                <TrashIcon />
-                {t('common.delete')}
-              </DropdownMenuItem>
-            </DropdownMenuGroup>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </header>
-
-      <FieldGroup>
-        <Field data-invalid={fieldError?.field === 'endpoint' ? 'true' : undefined}>
-          <FieldLabel htmlFor={`${uid}-endpoint`}>{t('settings.apiUrl')}</FieldLabel>
-          <Input
-            id={`${uid}-endpoint`}
-            className="font-mono"
-            spellCheck={false}
-            autoComplete="off"
-            value={endpoint}
-            onChange={(e) => setEndpoint(e.target.value)}
-            disabled={saving === 'endpoint'}
-            aria-invalid={fieldError?.field === 'endpoint' ? 'true' : undefined}
-            onBlur={saveEndpoint}
-            onKeyDown={(e) => onEnter(e, saveEndpoint)}
-          />
-          {fieldError?.field === 'endpoint' && <FieldError>{fieldError.message}</FieldError>}
-        </Field>
-
-        <Field data-invalid={fieldError?.field === 'protocol' ? 'true' : undefined}>
-          <FieldLabel htmlFor={`${uid}-protocol`}>{t('settings.protocol')}</FieldLabel>
-          <Select
-            value={provider.protocol}
-            onValueChange={(value) => {
-              if (value && value !== provider.protocol) {
-                void save('protocol', providerFieldPatch({ protocol: value }))
-              }
-            }}
-            disabled={saving === 'protocol'}
+    <section className="flex flex-col gap-2.5" aria-labelledby={`${uid}-name`}>
+      <div className="flex min-h-7 items-center justify-between gap-2 px-1">
+        <div className="flex min-w-0 items-center gap-2">
+          <ProviderLogo logo={provider.logo} className="size-4" />
+          <h3
+            id={`${uid}-name`}
+            className="truncate text-xs font-semibold tracking-wide text-muted-foreground uppercase"
           >
-            <SelectTrigger id={`${uid}-protocol`} className="w-full">
-              {protocolLabel(provider.protocol)}
-            </SelectTrigger>
-            <SelectContent>
-              <SelectGroup>
-                {PROTOCOL_OPTIONS.map((option) => (
-                  <SelectItem key={option.value} value={option.value}>
-                    {option.label}
-                  </SelectItem>
-                ))}
-              </SelectGroup>
-            </SelectContent>
-          </Select>
-          {fieldError?.field === 'protocol' && <FieldError>{fieldError.message}</FieldError>}
-        </Field>
+            {title}
+          </h3>
+          <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+            {activeCount}/{provider.models.length}
+          </span>
+          <TooltipProvider delayDuration={150}>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <span
+                  aria-label={missingKey ? t('settings.missingApiKey') : ready ? t('settings.providerReady') : t('settings.noModelForThisProvider')}
+                  className={cn(
+                    'inline-flex size-2 shrink-0 rounded-full',
+                    missingKey
+                      ? 'bg-destructive'
+                      : ready
+                        ? 'bg-success'
+                        : 'bg-warning',
+                  )}
+                />
+              </TooltipTrigger>
+              <TooltipContent>
+                {missingKey
+                  ? t('settings.missingApiKey')
+                  : ready
+                    ? t('settings.providerReady')
+                    : t('settings.noModelForThisProvider')}
+              </TooltipContent>
+            </Tooltip>
+          </TooltipProvider>
+        </div>
 
-        {provider.auth !== 'none' && (
-          <Field data-invalid={fieldError?.field === 'key' ? 'true' : undefined}>
-            <div className="flex items-center justify-between gap-2">
-              <FieldLabel htmlFor={`${uid}-key`}>{t('settings.apiKey')}</FieldLabel>
-              {keyUrl && (
+        <div className="flex shrink-0 items-center gap-1">
+          <Button
+            type="button"
+            variant="ghost"
+            size="compact"
+            className="text-muted-foreground hover:text-foreground"
+            aria-expanded={configOpen}
+            onClick={() => setConfigOpen((prev) => !prev)}
+          >
+            <KeyRoundIcon aria-hidden="true" data-icon="inline-start" />
+            {configOpen ? t('settings.hideKeyAndApi') : t('settings.keyAndApi')}
+          </Button>
+
+          {catalogProvider && onAddFromCatalog ? (
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
                 <Button
                   type="button"
-                  variant="link"
-                  size="sm"
-                  className="h-auto p-0"
-                  onClick={() => void openUrl(keyUrl)}
+                  variant="ghost"
+                  size="icon-sm"
+                  className="text-muted-foreground hover:text-foreground"
+                  aria-label={t('settings.addAModelTo', { title })}
                 >
-                  {t('settings.createAKey')}
-                  <ExternalLinkIcon data-icon="inline-end" />
+                  <PlusIcon />
                 </Button>
-              )}
-            </div>
-            <KeyReveal
-              id={`${uid}-key`}
-              label={t('settings.apiKey')}
-              mode="hold"
-              copyable
-              hideAfter={5000}
-              prefix={3}
-              suffix={4}
-              width="100%"
-              radius={16}
-              value={apiKey}
-              onChange={(e) => setApiKey(e.target.value)}
-              disabled={saving === 'key'}
-              aria-invalid={fieldError?.field === 'key' ? 'true' : undefined}
-              onBlur={saveKey}
-              onKeyDown={(e) => onEnter(e, saveKey)}
-            />
-            {fieldError?.field === 'key' && <FieldError>{fieldError.message}</FieldError>}
-          </Field>
-        )}
-      </FieldGroup>
-
-      <div className="flex flex-col gap-2">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-baseline gap-2">
-            <h5 className="text-ui text-muted-foreground">{t('settings.models')}</h5>
-            <span className="text-xs text-muted-foreground tabular-nums">
-              {modelCountLabel(provider.models.length)}
-            </span>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {catalogProvider && onAddFromCatalog && (
-              <CatalogModelsAddButton
-                catalogProvider={catalogProvider}
-                existingModels={provider.models}
-                onAdd={(ids) => onAddFromCatalog(catalogProvider, ids)}
-              />
-            )}
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuGroup>
+                  <DropdownMenuItem onSelect={() => setCatalogOpen(true)}>
+                    <LibraryIcon />
+                    {t('settings.addFromCatalog')}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={onAddModel}>
+                    <PlusIcon />
+                    {t('settings.addManually')}
+                  </DropdownMenuItem>
+                </DropdownMenuGroup>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ) : (
             <Button
-              variant="outline"
-              size="sm"
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              className="text-muted-foreground hover:text-foreground"
               aria-label={t('settings.addAModelTo', { title })}
               onClick={onAddModel}
             >
-              <PlusIcon data-icon="inline-start" />
-              {t('settings.addAModel')}
+              <PlusIcon />
             </Button>
-          </div>
+          )}
+
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="text-muted-foreground hover:text-foreground"
+                aria-label={t('settings.moreProviderActions', { title })}
+              >
+                <EllipsisIcon />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuGroup>
+                <DropdownMenuItem onSelect={onEditProvider}>
+                  <PencilIcon />
+                  {t('common.edit')}
+                </DropdownMenuItem>
+                <DropdownMenuItem variant="destructive" onSelect={onDeleteProvider}>
+                  <TrashIcon />
+                  {t('common.delete')}
+                </DropdownMenuItem>
+              </DropdownMenuGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
+      </div>
+
+      <div className="flex flex-col overflow-hidden rounded-2xl border border-border bg-card/75 text-foreground shadow-xs">
+        {configOpen && (
+          <div className="border-b border-border-subtle/70 bg-background/45 px-4 py-4">
+            <FieldGroup className="gap-4">
+              {provider.auth !== 'none' && (
+                <Field data-invalid={fieldError?.field === 'key' ? 'true' : undefined}>
+                  <div className="flex items-center justify-between gap-2">
+                    <FieldLabel htmlFor={`${uid}-key`}>{t('settings.apiKey')}</FieldLabel>
+                    <div className="flex items-center gap-3">
+                      <span className="text-xs text-muted-foreground">
+                        {protocolLabel(provider.protocol)}
+                      </span>
+                      {keyUrl && (
+                        <Button
+                          type="button"
+                          variant="link"
+                          size="sm"
+                          className="h-auto p-0 text-xs"
+                          onClick={() => void openUrl(keyUrl)}
+                        >
+                          {t('settings.createAKey')}
+                          <ExternalLinkIcon data-icon="inline-end" />
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                  <KeyReveal
+                    id={`${uid}-key`}
+                    label={t('settings.apiKey')}
+                    mode="hold"
+                    copyable
+                    hideAfter={5000}
+                    prefix={3}
+                    suffix={4}
+                    width="100%"
+                    radius={16}
+                    value={apiKey}
+                    onChange={(e) => setApiKey(e.target.value)}
+                    disabled={saving === 'key'}
+                    aria-invalid={fieldError?.field === 'key' ? 'true' : undefined}
+                    onBlur={saveKey}
+                    onKeyDown={(e) => onEnter(e, saveKey)}
+                  />
+                  {fieldError?.field === 'key' && <FieldError>{fieldError.message}</FieldError>}
+                </Field>
+              )}
+
+              <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_13rem]">
+                <Field data-invalid={fieldError?.field === 'endpoint' ? 'true' : undefined}>
+                  <FieldLabel htmlFor={`${uid}-endpoint`}>{t('settings.apiUrl')}</FieldLabel>
+                  <Input
+                    id={`${uid}-endpoint`}
+                    className="h-8 bg-background/70 font-mono text-xs"
+                    spellCheck={false}
+                    autoComplete="off"
+                    value={endpoint}
+                    onChange={(e) => setEndpoint(e.target.value)}
+                    disabled={saving === 'endpoint'}
+                    aria-invalid={fieldError?.field === 'endpoint' ? 'true' : undefined}
+                    onBlur={saveEndpoint}
+                    onKeyDown={(e) => onEnter(e, saveEndpoint)}
+                  />
+                  {fieldError?.field === 'endpoint' && <FieldError>{fieldError.message}</FieldError>}
+                </Field>
+
+                <Field data-invalid={fieldError?.field === 'protocol' ? 'true' : undefined}>
+                  <FieldLabel htmlFor={`${uid}-protocol`}>{t('settings.protocol')}</FieldLabel>
+                  <Select
+                    value={provider.protocol}
+                    onValueChange={(value) => {
+                      if (value && value !== provider.protocol) {
+                        void save('protocol', providerFieldPatch({ protocol: value }))
+                      }
+                    }}
+                    disabled={saving === 'protocol'}
+                  >
+                    <SelectTrigger id={`${uid}-protocol`} className="h-8 w-full bg-background/70 text-xs">
+                      {protocolLabel(provider.protocol)}
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectGroup>
+                        {PROTOCOL_OPTIONS.map((option) => (
+                          <SelectItem key={option.value} value={option.value}>
+                            {option.label}
+                          </SelectItem>
+                        ))}
+                      </SelectGroup>
+                    </SelectContent>
+                  </Select>
+                  {fieldError?.field === 'protocol' && <FieldError>{fieldError.message}</FieldError>}
+                </Field>
+              </div>
+            </FieldGroup>
+          </div>
+        )}
 
         {toggleError && (
-          <p role="alert" className="text-ui text-destructive">
+          <p role="alert" className="border-b border-border-subtle/70 px-4 py-2 text-xs text-destructive">
             {toggleError}
           </p>
         )}
 
-        {provider.models.length > 0 && (
+        {shownModels.length > 0 ? (
           <ItemGroup
-            className="gap-0 rounded-lg border border-border has-data-[size=sm]:gap-0"
+            className="gap-0 has-data-[size=sm]:gap-0"
             aria-label={t('settings.modelsOf', { title })}
           >
-            {provider.models.map((model, index) => (
+            {shownModels.map((model, index) => (
               <Fragment key={model.id}>
                 {index > 0 && <ItemSeparator className="my-0" />}
                 <ModelRow
@@ -348,6 +445,7 @@ export function ProviderDetail({
                   providerLogo={provider.logo}
                   providerName={title}
                   test={tests[model.id] ?? null}
+                  lastTest={lastTests[model.id] ?? null}
                   busy={toggling === model.id}
                   onTest={() => void test(model)}
                   onEdit={() => onEditModel(model)}
@@ -357,22 +455,39 @@ export function ProviderDetail({
               </Fragment>
             ))}
           </ItemGroup>
+        ) : (
+          <p className="px-4 py-4 text-ui text-muted-foreground">
+            {t('settings.noModelForThisProvider')}
+          </p>
         )}
       </div>
+
+      {catalogProvider && onAddFromCatalog && (
+        <CatalogModelsDialog
+          open={catalogOpen}
+          onOpenChange={setCatalogOpen}
+          catalogProvider={catalogProvider}
+          existingModels={provider.models}
+          onAdd={(ids) => onAddFromCatalog(catalogProvider, ids)}
+        />
+      )}
     </section>
   )
 }
 
-function CatalogModelsAddButton({
+function CatalogModelsDialog({
+  open,
+  onOpenChange,
   catalogProvider,
   existingModels,
   onAdd,
 }: {
+  open: boolean
+  onOpenChange: (open: boolean) => void
   catalogProvider: CatalogProviderView
   existingModels: ModelView[]
   onAdd: (selectedIds: string[]) => Promise<WriteOutcome>
 }) {
-  const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set())
   const [saving, setSaving] = useState(false)
@@ -399,14 +514,13 @@ function CatalogModelsAddButton({
     )
   }, [missingModels, query])
 
-  function handleOpenChange(next: boolean) {
-    setOpen(next)
-    if (next) {
+  useEffect(() => {
+    if (open) {
       setQuery('')
       setError(null)
       setSelectedIds(new Set(missingModels.map((m) => m.id)))
     }
-  }
+  }, [open, missingModels])
 
   function toggle(id: string) {
     setError(null)
@@ -426,126 +540,113 @@ function CatalogModelsAddButton({
     const outcome = await onAdd(ids)
     setSaving(false)
     if (outcome.ok) {
-      setOpen(false)
+      onOpenChange(false)
     } else {
       setError(outcome.message)
     }
   }
 
   return (
-    <>
-      <Button type="button" variant="outline" size="sm" onClick={() => handleOpenChange(true)}>
-        <LibraryIcon data-icon="inline-start" />
-        {t('settings.addFromCatalog')}
-      </Button>
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle className="flex items-center gap-2">
+            <ProviderLogo logo={catalogProvider.logo} className="size-4" />
+            <span>{t('settings.addFromCatalog')}</span>
+          </DialogTitle>
+        </DialogHeader>
 
-      <Dialog open={open} onOpenChange={handleOpenChange}>
-        <DialogContent className="sm:max-w-lg">
-          <DialogHeader>
-            <DialogTitle className="flex items-center gap-2">
-              <ProviderLogo logo={catalogProvider.logo} className="size-4" />
-              <span>{t('settings.addFromCatalog')}</span>
-            </DialogTitle>
-          </DialogHeader>
-
-          {missingModels.length === 0 ? (
-            <p className="text-sm text-muted-foreground">{t('settings.allCatalogModelsAdded')}</p>
-          ) : (
-            <div className="flex flex-col gap-3">
-              <div className="relative">
-                <SearchIcon className="pointer-events-none absolute top-2.5 left-2.5 size-3.5 text-muted-foreground" />
-                <Input
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder={t('settings.searchCatalogModels')}
-                  className="h-8 pl-8 text-xs"
-                />
-              </div>
-
-              <ScrollArea className="h-64 pr-2">
-                <div className="flex flex-col gap-1.5">
-                  {filtered.map((model) => {
-                    const checked = selectedIds.has(model.id)
-                    return (
-                      <label
-                        key={model.id}
-                        className={cn(
-                          'flex cursor-pointer items-start gap-2.5 rounded-lg border px-2.5 py-2 transition-colors',
-                          checked
-                            ? 'border-border-strong bg-element-selected/60'
-                            : 'border-transparent hover:border-border hover:bg-element-hover',
-                        )}
-                      >
-                        <Checkbox
-                          checked={checked}
-                          onCheckedChange={() => toggle(model.id)}
-                          className="mt-0.5"
-                        />
-                        <div className="flex min-w-0 flex-1 flex-col gap-1">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <ProviderLogo
-                              logo={catalogProvider.logo ?? model.lab_logo}
-                              className="size-3.5"
-                            />
-                            <span className="truncate text-xs font-medium text-foreground">
-                              {model.name}
-                            </span>
-                            <span className="font-mono text-xs text-muted-foreground">
-                              {model.id}
-                            </span>
-                          </div>
-                          <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-                            <Badge variant="outline">
-                              {compactCount(model.context_window || model.max_input_tokens, locale)}
-                            </Badge>
-                            <ModalityBadges
-                              input={model.input_modalities}
-                              output={model.output_modalities}
-                            />
-                            {model.pricing && (
-                              <span className="tabular-nums">
-                                {t('settings.inputOutputCache', {
-                                  input: formatPrice(model.pricing.input),
-                                  output: formatPrice(model.pricing.output),
-                                  cacheRead: formatPrice(model.pricing.cache_read ?? '0'),
-                                })}
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                      </label>
-                    )
-                  })}
-                </div>
-              </ScrollArea>
+        {missingModels.length === 0 ? (
+          <p className="text-sm text-muted-foreground">{t('settings.allCatalogModelsAdded')}</p>
+        ) : (
+          <div className="flex flex-col gap-3">
+            <div className="relative">
+              <SearchIcon className="pointer-events-none absolute top-2.5 left-2.5 size-3.5 text-muted-foreground" />
+              <Input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder={t('settings.searchCatalogModels')}
+                className="h-8 pl-8 text-xs"
+              />
             </div>
-          )}
 
-          {error && (
-            <p role="alert" className="text-xs text-destructive">
-              {error}
-            </p>
-          )}
+            <ScrollArea className="h-64 pr-2">
+              <div className="flex flex-col gap-1.5">
+                {filtered.map((model) => {
+                  const checked = selectedIds.has(model.id)
+                  return (
+                    <label
+                      key={model.id}
+                      className={cn(
+                        'flex cursor-pointer items-start gap-2.5 rounded-lg border px-2.5 py-2 transition-colors',
+                        checked
+                          ? 'border-border-strong bg-element-selected/60'
+                          : 'border-transparent hover:border-border hover:bg-element-hover',
+                      )}
+                    >
+                      <Checkbox
+                        checked={checked}
+                        onCheckedChange={() => toggle(model.id)}
+                        className="mt-0.5"
+                      />
+                      <div className="flex min-w-0 flex-1 flex-col gap-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <ProviderLogo logo={catalogProvider.logo} className="size-3.5" />
+                          <span className="truncate text-xs font-medium text-foreground">
+                            {model.name}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                          <Badge variant="outline" className="tabular-nums">
+                            {compactCount(model.context_window || model.max_input_tokens, locale)}
+                          </Badge>
+                          <ModalityBadges
+                            input={model.input_modalities}
+                            output={model.output_modalities}
+                          />
+                          {model.pricing && (
+                            <span className="tabular-nums">
+                              {t('settings.inputOutputCache', {
+                                input: formatPrice(model.pricing.input),
+                                output: formatPrice(model.pricing.output),
+                                cacheRead: formatPrice(model.pricing.cache_read ?? '0'),
+                              })}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </label>
+                  )
+                })}
+              </div>
+            </ScrollArea>
+          </div>
+        )}
 
-          <DialogFooter>
-            <Button type="button" variant="ghost" size="sm" onClick={() => setOpen(false)}>
-              {t('common.cancel')}
+        {error && (
+          <p role="alert" className="text-xs text-destructive">
+            {error}
+          </p>
+        )}
+
+        <DialogFooter>
+          <Button type="button" variant="ghost" size="sm" onClick={() => onOpenChange(false)}>
+            {t('common.cancel')}
+          </Button>
+          {missingModels.length > 0 && (
+            <Button
+              type="button"
+              size="sm"
+              disabled={selectedIds.size === 0 || saving}
+              onClick={() => void submit()}
+            >
+              {saving && <Spinner />}
+              {t('settings.addSelectedModels', { count: selectedIds.size })}
             </Button>
-            {missingModels.length > 0 && (
-              <Button
-                type="button"
-                size="sm"
-                disabled={selectedIds.size === 0 || saving}
-                onClick={() => void submit()}
-              >
-                {saving && <Spinner />}
-                {t('settings.addSelectedModels', { count: selectedIds.size })}
-              </Button>
-            )}
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
-    </>
+          )}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   )
 }
 

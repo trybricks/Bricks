@@ -27,11 +27,14 @@ describe('top bar: the « Plus » menu sits to the left of side panel toggles', 
 		expect(rightToggle).toBeGreaterThan(trailing);
 	});
 
-	it('App passes PlusMenu and side panel toggle outside the home screen', () => {
+	it('App passes PlusMenu and side panel toggle only on the session route', () => {
 		const app = src(APP);
-		expect(app).toContain("onToggleRight={route === 'home' ? undefined : handleToggleRight}");
-		expect(app).toContain("trailing={route === 'home' ? null : <PlusMenu />}");
+		expect(app).toContain("const showSessionControls = route === 'session'");
+		expect(app).toContain('onToggleRight={showSessionControls ? handleToggleRight : undefined}');
+		expect(app).toContain('trailing={showSessionControls ? <PlusMenu /> : null}');
+		expect(app).toContain('right={showSessionControls ? <RightSidebar /> : undefined}');
 		expect(app).toContain("import PlusMenu from '$lib/features/context/PlusMenu'");
+		expect(app).not.toContain("if (router.route !== 'session') {\n      void router.openNewSession()");
 	});
 });
 
