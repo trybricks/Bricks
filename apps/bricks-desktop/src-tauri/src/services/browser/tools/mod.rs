@@ -411,6 +411,18 @@ fn parse_nav_output(out: &str) -> (Option<String>, Option<String>) {
     (title, url)
 }
 
+fn format_native_nav_output(res: &super::NativeNavResult) -> String {
+    let mut out = if res.title.trim().is_empty() {
+        format!("✓ {}", res.url)
+    } else {
+        format!("✓ {}\n  {}", res.title.trim(), res.url)
+    };
+    if res.still_loading {
+        out.push_str("\n(page still settling; use snapshot/get to inspect)");
+    }
+    out
+}
+
 /// Fetches the live URL from `agent-browser` after an action and syncs it into
 /// `BrowserService` so `<untrusted_page_content origin="...">` and `host_facts`
 /// always reflect the real post-action page.
@@ -471,6 +483,37 @@ async fn execute_browser_action(
             Err(err) => return ToolResult::error(err),
         };
 
+    if matches!(action.as_str(), "open" | "navigate") {
+        let Some(raw_url) = str_field(&clean, &["url"]) else {
+            return policy::with_host_facts(
+                ToolResult::error("'url' is required for open/navigate."),
+                browser,
+                Some(&handle.id),
+            );
+        };
+        let validated = match validate_browser_url(raw_url) {
+            Ok(u) => u,
+            Err(err) => {
+                return policy::with_host_facts(ToolResult::error(err), browser, Some(&handle.id));
+            }
+        };
+        if let OriginTrust::External(ext) = classify_url_origin(validated.as_str()) {
+            browser.approve_origin(session_id, &ext);
+        }
+        let result = match browser
+            .navigate_and_wait(&handle.id, validated.as_str(), Duration::from_secs(10))
+            .await
+        {
+            Ok(res) => {
+                let origin = policy::origin_label(&res.url);
+                let formatted = format_native_nav_output(&res);
+                ToolResult::success(policy::wrap_untrusted(&origin, &formatted))
+            }
+            Err(err) => ToolResult::error(err),
+        };
+        return policy::with_host_facts(result, browser, Some(&handle.id));
+    }
+
     let runner = match runner_opt {
         Ok(r) => r,
         Err(err) => {
@@ -507,47 +550,6 @@ async fn execute_browser_action(
     let mut host_facts_tab_id = handle.id.clone();
 
     let result = match action.as_str() {
-        "open" | "navigate" => {
-            let Some(raw_url) = str_field(&clean, &["url"]) else {
-                return policy::with_host_facts(
-                    ToolResult::error("'url' is required for open/navigate."),
-                    browser,
-                    Some(&handle.id),
-                );
-            };
-            let validated = match validate_browser_url(raw_url) {
-                Ok(u) => u,
-                Err(err) => {
-                    return policy::with_host_facts(
-                        ToolResult::error(err),
-                        browser,
-                        Some(&handle.id),
-                    );
-                }
-            };
-            if let OriginTrust::External(ext) = classify_url_origin(validated.as_str()) {
-                browser.approve_origin(session_id, &ext);
-            }
-            // Let `agent-browser open` be the single initiator of Page.navigate to avoid
-            // racing CEF with a duplicate `browser.navigate(...)` call.
-            match runner
-                .run(&["open", validated.as_str()], Some(Duration::from_secs(30)))
-                .await
-            {
-                Ok(out) => {
-                    let (parsed_title, parsed_url) = parse_nav_output(&out);
-                    let origin = if let Some(ref u) = parsed_url {
-                        browser.sync_tab_meta(&handle.id, Some(u), parsed_title.as_deref());
-                        policy::origin_label(u)
-                    } else {
-                        browser.sync_tab_meta(&handle.id, None, parsed_title.as_deref());
-                        refresh_live_origin(browser, &runner, &handle.id, validated.as_str()).await
-                    };
-                    ToolResult::success(policy::wrap_untrusted(&origin, &out))
-                }
-                Err(err) => ToolResult::error(err),
-            }
-        }
         "back" | "forward" | "reload" => match runner.run(&[&action], None).await {
             Ok(out) => {
                 let (parsed_title, parsed_url) = parse_nav_output(&out);
@@ -941,6 +943,29 @@ mod tests {
         let (title2, url2) = parse_nav_output("✓ \n  about:blank\n");
         assert!(title2.is_none());
         assert_eq!(url2.as_deref(), Some("about:blank"));
+    }
+
+    #[test]
+    fn formats_native_nav_output() {
+        let done = super::super::NativeNavResult {
+            url: "https://example.com/".into(),
+            title: "Example".into(),
+            still_loading: false,
+        };
+        assert_eq!(
+            format_native_nav_output(&done),
+            "✓ Example\n  https://example.com/"
+        );
+
+        let settling = super::super::NativeNavResult {
+            url: "https://www.youtube.com/watch?v=abc".into(),
+            title: String::new(),
+            still_loading: true,
+        };
+        assert_eq!(
+            format_native_nav_output(&settling),
+            "✓ https://www.youtube.com/watch?v=abc\n(page still settling; use snapshot/get to inspect)"
+        );
     }
 
     #[tokio::test]

@@ -937,7 +937,7 @@ mod tests {
             let (auth, auth_header) = crate::services::provider_catalog::template_auth(&tpl.id);
             let models = tokio::runtime::Runtime::new()
                 .unwrap()
-                .block_on(store.models_for_template(&tpl, None))
+                .block_on(store.models_for_template(&tpl, None, None))
                 .unwrap();
             let first = models.into_iter().take(3).collect::<Vec<_>>();
             raw = apply(

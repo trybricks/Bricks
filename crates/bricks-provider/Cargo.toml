@@ -23,6 +23,7 @@ httpdate = { workspace = true }
 dirs = { workspace = true }
 parking_lot = { workspace = true }
 serde_path_to_error = "0.1"
+rig-core = { version = "=0.47.2", default-features = false }
 
 
 [dev-dependencies]

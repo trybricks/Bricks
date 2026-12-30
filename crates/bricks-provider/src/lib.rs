@@ -29,6 +29,8 @@ pub mod protocol;
 pub mod provider;
 pub mod reasoning;
 pub mod registry;
+mod rig_convert;
+mod rig_transport;
 mod stream;
 pub mod trace;
 

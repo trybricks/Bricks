@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Commit 312 (2026/12/30)
+
+- Migrate `bricks-provider` wire encoding and SSE decoding from custom `protocol/{anthropic_messages,chat_completions,responses}.rs` adapters to `rig-core = "=0.47.2"` (`default-features = false`, without `rig-reqwest`), adding private `rig_transport.rs` (`BricksHttpClient` over `reqwest 0.13.5` and `hickory-resolver`, preserving auth modes, custom headers, `x-opencode-session`, JSON parameter/reasoning patching, `web_search_20260209`, `WireTraceBuffer`, secret redaction, `Retry-After`, 16 MiB SSE overflow errors, and `Ping` forwarding) and `rig_convert.rs`.
+- Fix `provider_add_catalog_models` and `provider_catalog::models_for_template` in `apps/bricks-desktop` so adding OpenAI-family catalog models into an existing `responses` or `chat_completions` provider adapts reasoning profile parameters to the target provider protocol (`reasoning.effort` vs `reasoning_effort`) while keeping non-OpenAI overrides such as `anthropic_messages`.
+- Route `Browser(action="open" | "navigate")` directly through CTauri's native `webview.navigate` and `on_page_load` (`BrowserService::navigate_and_wait`, 10 s timeout returning `still_loading` on settling pages) instead of spawning `agent-browser open`, eliminating 25 s load timeouts.
+
 ### Commit 311 (2026/12/30)
 
 - Redesign `Settings / Models` (`ModelSettings.tsx`, `ProviderDetail.tsx`, `ModelRow.tsx`, `ModelFormDialog.tsx`, `ProviderTemplatePicker.tsx`) from the nested ZCode-style split pane into Bricks `SettingsGroup` cards with a vertical flow, search bar, `Grouped` / `Flat list` icon toggle, collapsible `Key & API` panel preserving `KeyReveal` (auto-expanded when credentials are missing), right-side `Sheet` drawers for adding providers (`Gotta start somewhere`) and editing models (fixed `$` price prefix, `Name`, `API name`, `Effort`), red/green readiness dots, serving provider logos matching chat, ephemeral 3.5 s ping readouts, and compact `Context` / `Cost ($)` (`3/15/0.30`) / `Effort` inline details; remove dead `ProviderNav.tsx`, catalog model IDs beside names in `ProviderTemplatePicker.tsx`, and creator lab suffixes (`· OpenAI`) on grouped aggregator rows.

@@ -373,7 +373,7 @@ async fn responses_tool_exchange_echoes_the_reasoning_item() {
     );
     assert_eq!(
         input[3],
-        json!({"type":"function_call_output","call_id":"call_r1","output":"contenu du fichier — é 🌍"})
+        json!({"type":"function_call_output","call_id":"call_r1","output":"contenu du fichier — é 🌍","status":"completed"})
     );
 }
 
