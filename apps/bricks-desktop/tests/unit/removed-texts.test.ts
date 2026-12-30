@@ -72,10 +72,11 @@ describe('model form: two limits, no context window field', () => {
 		expect(forbidden(text, ['Modèle de l’API', "Modèle de l'API", 'Fenêtre de contexte', 'context_window'])).toEqual([]);
 	});
 
-	it('the model card shows the two limits and no context window', () => {
+	it('the model card shows the combined context limits and no context window field', () => {
 		const text = src('lib/features/settings/ModelRow.tsx');
-		expect(text).toContain(call('Entrée maximale'));
-		expect(text).toContain(call('Sortie maximale'));
+		expect(text).toContain("t('common.context')");
+		expect(text).toContain('model.max_input_tokens');
+		expect(text).toContain('model.max_output_tokens');
 		expect(forbidden(text, ['Fenêtre de contexte', 'context_window'])).toEqual([]);
 	});
 });

@@ -236,7 +236,7 @@ function SessionRow({
         </div>
       </TableCell>
 
-      <TableCell className="w-44 py-2.5 text-ui text-muted-foreground tabular-nums">
+      <TableCell className="w-48 py-2.5 text-ui whitespace-nowrap text-muted-foreground tabular-nums">
         {created.iso ? (
           <time dateTime={created.iso} title={created.full}>
             {created.short}
@@ -246,22 +246,21 @@ function SessionRow({
         )}
       </TableCell>
 
-      <TableCell className="w-56 py-2.5 pr-3">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-ui text-muted-foreground tabular-nums">
-            {opened.iso ? (
-              <time dateTime={opened.iso} title={opened.full}>
-                {opened.short}
-              </time>
-            ) : (
-              <span>{opened.short}</span>
-            )}
-          </span>
+      <TableCell className="w-48 py-2.5 text-ui whitespace-nowrap text-muted-foreground tabular-nums">
+        {opened.iso ? (
+          <time dateTime={opened.iso} title={opened.full}>
+            {opened.short}
+          </time>
+        ) : (
+          <span>{opened.short}</span>
+        )}
+      </TableCell>
 
-          <div
-            className="flex shrink-0 items-center gap-1"
-            onClick={(e) => e.stopPropagation()}
-          >
+      <TableCell className="w-20 py-2.5 pr-4">
+        <div
+          className="flex shrink-0 items-center justify-end gap-1"
+          onClick={(e) => e.stopPropagation()}
+        >
             <FileManagerButton
               compact
               targetName={project && !project.chats ? project.name : title}
@@ -325,7 +324,6 @@ function SessionRow({
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
-          </div>
         </div>
       </TableCell>
     </TableRow>
@@ -719,12 +717,13 @@ export function SessionsPage() {
                       <TableHead className="w-48 text-caption font-medium tracking-wide text-muted-foreground uppercase">
                         {renderSortHeader('project', t('sessions.columnProject'))}
                       </TableHead>
-                      <TableHead className="w-44 text-caption font-medium tracking-wide text-muted-foreground uppercase">
+                      <TableHead className="w-48 text-caption font-medium tracking-wide text-muted-foreground uppercase">
                         {renderSortHeader('created', t('sessions.columnCreated'))}
                       </TableHead>
-                      <TableHead className="w-56 pr-3 text-caption font-medium tracking-wide text-muted-foreground uppercase">
+                      <TableHead className="w-48 text-caption font-medium tracking-wide text-muted-foreground uppercase">
                         {renderSortHeader('opened', t('sessions.columnOpened'))}
                       </TableHead>
+                      <TableHead className="w-20 pr-4" aria-hidden="true" />
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -743,8 +742,8 @@ export function SessionsPage() {
                                 )}
                               >
                                 <TableCell
-                                  colSpan={4}
-                                  className="py-1.5 pr-3 pl-4 text-caption font-semibold text-foreground"
+                                  colSpan={5}
+                                  className="py-1.5 pr-4 pl-4 text-caption font-semibold text-foreground"
                                 >
                                   <div className="flex items-center justify-between gap-2">
                                     <div className="flex min-w-0 items-center gap-2">

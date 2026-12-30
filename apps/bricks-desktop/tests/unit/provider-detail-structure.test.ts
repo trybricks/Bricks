@@ -49,11 +49,13 @@ describe('model row: shared parts, catalogue labels and icon sizes', () => {
 		expect(row).toContain("import { Item, ItemActions, ItemContent, ItemFooter, ItemTitle } from '$lib/components/ui/item'");
 	});
 
-	it('renders ModalityBadges and labels the token limits with catalogue keys', () => {
+	it('renders ModalityBadges and labels the expanded details cleanly', () => {
 		expect(row).toContain('<ModalityBadges');
 		expect(row).not.toContain("t('settings.vision')");
-		expect(row).toContain("t('settings.maximumInput')");
-		expect(row).toContain("t('settings.maximumOutput')");
+		expect(row).toContain("t('settings.apiName')");
+		expect(row).toContain("t('common.context')");
+		expect(row).toContain("t('settings.costUsd')");
+		expect(row).toContain("t('sessionInfo.effort')");
 	});
 
 	it('gives no icon of its buttons a size class', () => {
