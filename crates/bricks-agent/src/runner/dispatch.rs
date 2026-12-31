@@ -1389,7 +1389,10 @@ mod tests {
         assert!(desc.result.content.contains("Create a Linear issue"));
         assert_eq!(
             *desc_seen.lock(),
-            vec![(bricks_tools::deferred::DEFERRED_TOOLS_NAME.to_string(), true)]
+            vec![(
+                bricks_tools::deferred::DEFERRED_TOOLS_NAME.to_string(),
+                true
+            )]
         );
     }
 }

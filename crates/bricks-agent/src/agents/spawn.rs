@@ -3010,7 +3010,7 @@ mod tests {
 
     #[tokio::test]
     async fn spawner_with_tool_lender_hides_browser_from_general_and_exposes_it_when_explicitly_allowed()
-    {
+     {
         let stub_tool = |name: &'static str| -> Arc<dyn Tool> { Arc::new(StubLendedTool { name }) };
         let lender: Arc<dyn crate::ToolLender> = Arc::new(StubToolLender {
             active: vec![stub_tool("Browser")],

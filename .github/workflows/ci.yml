@@ -64,7 +64,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          prefix-key: "ci-lint"
+          prefix-key: "lint"
 
       - name: Cargo clippy
         env:
@@ -98,7 +98,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          prefix-key: "ci-test"
+          prefix-key: "test"
 
       - name: Tests (nextest)
         env:
@@ -166,7 +166,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/tauri-cef
-          key: cef-windows-${{ steps.cef.outputs.version }}
+          key: cef-windows-x64-${{ steps.cef.outputs.version }}
 
       - name: Build the workspace
         run: cargo build --workspace --locked

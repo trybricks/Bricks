@@ -15,10 +15,7 @@ pub async fn memory_read(state: State<'_, AppState>) -> IpcResult<MemoryDocument
 }
 
 #[tauri::command]
-pub async fn memory_save(
-    state: State<'_, AppState>,
-    content: String,
-) -> IpcResult<MemoryDocument> {
+pub async fn memory_save(state: State<'_, AppState>, content: String) -> IpcResult<MemoryDocument> {
     state.memory_save(content).await
 }
 

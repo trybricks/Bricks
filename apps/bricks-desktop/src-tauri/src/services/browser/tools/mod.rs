@@ -331,23 +331,23 @@ async fn execute_browser_action(
     };
 
     // For `tabs list` / `tabs close` / `tabs switch`, avoid creating an unwanted blank tab.
-    let tab_op = (action == "tabs")
-        .then(|| str_field(&clean, &["tab_action", "op"]).unwrap_or("list").to_ascii_lowercase());
-    let create_if_empty = matches!(action.as_str(), "open" | "navigate")
-        || matches!(tab_op.as_deref(), Some("new"));
-    let handle = match browser.begin_agent_action(
-        session_id,
-        bricks_tab_id.as_deref(),
-        create_if_empty,
-    ) {
-        Ok(h) => h,
-        Err(err) => {
-            if action == "tabs" && matches!(tab_op.as_deref(), Some("list")) {
-                return ToolResult::success(format_native_tabs(&browser.state()));
+    let tab_op = (action == "tabs").then(|| {
+        str_field(&clean, &["tab_action", "op"])
+            .unwrap_or("list")
+            .to_ascii_lowercase()
+    });
+    let create_if_empty =
+        matches!(action.as_str(), "open" | "navigate") || matches!(tab_op.as_deref(), Some("new"));
+    let handle =
+        match browser.begin_agent_action(session_id, bricks_tab_id.as_deref(), create_if_empty) {
+            Ok(h) => h,
+            Err(err) => {
+                if action == "tabs" && matches!(tab_op.as_deref(), Some("list")) {
+                    return ToolResult::success(format_native_tabs(&browser.state()));
+                }
+                return ToolResult::error(err);
             }
-            return ToolResult::error(err);
-        }
-    };
+        };
 
     if matches!(action.as_str(), "open" | "navigate") {
         let Some(raw_url) = str_field(&clean, &["url"]) else {
@@ -917,9 +917,7 @@ mod tests {
             mcp_manager: None,
             extensions: bricks_tools::Extensions::default(),
         };
-        let err = tool
-            .execute(json!({ "action": "snapshot" }), &ctx)
-            .await;
+        let err = tool.execute(json!({ "action": "snapshot" }), &ctx).await;
         assert!(err.is_error);
         assert!(err.content.contains("description"), "got: {}", err.content);
     }

@@ -328,7 +328,7 @@ jobs:
       - uses: ./.github/actions/setup-cef-linux
         with:
           mode: build
-          rust-cache-prefix: doctest
+          rust-cache-prefix: test
 
       - name: Rust doc tests
         env:
@@ -479,7 +479,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          prefix-key: "build-${{ needs.init.outputs.release_kind }}-macos-arm64"
+          prefix-key: "build-${{ needs.init.outputs.release_kind == 'release' && 'release' || 'fast' }}-macos-arm64"
 
       - name: Resolve CEF version and CTauri revision
         id: ctauri
@@ -696,7 +696,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          prefix-key: "build-${{ needs.init.outputs.release_kind }}-windows-x64"
+          prefix-key: "build-${{ needs.init.outputs.release_kind == 'release' && 'release' || 'fast' }}-windows-x64"
 
       - name: Resolve CEF version and CTauri revision
         id: ctauri

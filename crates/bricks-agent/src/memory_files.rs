@@ -113,7 +113,10 @@ impl MemoryFilesState {
         }
 
         self.global_hash = snap.global_hash;
-        Some(render_scope_update("global", snap.global_content.as_deref()))
+        Some(render_scope_update(
+            "global",
+            snap.global_content.as_deref(),
+        ))
     }
 }
 
@@ -246,7 +249,10 @@ mod tests {
 
         state.mark_stale();
         assert!(state.is_dirty());
-        assert_eq!(state.collect_delta(&snap(Some(h_g1), Some("- glob 1"))), None);
+        assert_eq!(
+            state.collect_delta(&snap(Some(h_g1), Some("- glob 1"))),
+            None
+        );
         assert!(!state.is_dirty());
 
         // Global changed.
@@ -295,12 +301,8 @@ mod tests {
 
         // Non-existent global memory file via relative + dotdot path.
         assert!(
-            matching_memory_path(
-                &wd.join("../home/memory/global/MEMORY.md"),
-                &wd,
-                &paths
-            )
-            .is_some()
+            matching_memory_path(&wd.join("../home/memory/global/MEMORY.md"), &wd, &paths)
+                .is_some()
         );
         // Any sibling file inside dedicated memory directory is protected too.
         assert!(matching_memory_path(&global_mem_dir.join("extra.md"), &wd, &paths).is_some());

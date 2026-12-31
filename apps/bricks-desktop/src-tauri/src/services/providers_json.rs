@@ -232,7 +232,8 @@ pub fn apply(text: &str, edit: &Edit, origin: &str) -> IpcResult<String> {
             let mut table = Map::new();
             set_str(&mut table, "id", &id);
             apply_provider_patch(&mut table, &patch)?;
-            if let Some(field) = crate::services::provider_catalog::template_reasoning_field(base_id)
+            if let Some(field) =
+                crate::services::provider_catalog::template_reasoning_field(base_id)
             {
                 let mut compat = Map::new();
                 set_str(&mut compat, "reasoning_field", field);

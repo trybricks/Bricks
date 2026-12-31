@@ -1076,16 +1076,17 @@ fn record_to_template_model(
     target_protocol: &str,
     adapt_openai_family: bool,
 ) -> TemplateModel {
-    let (effective_protocol, protocol_override) =
-        if adapt_openai_family && is_openai_family(&r.protocol) && is_openai_family(target_protocol)
-        {
-            (target_protocol, None)
-        } else {
-            (
-                r.protocol.as_str(),
-                (r.protocol != target_protocol).then(|| r.protocol.clone()),
-            )
-        };
+    let (effective_protocol, protocol_override) = if adapt_openai_family
+        && is_openai_family(&r.protocol)
+        && is_openai_family(target_protocol)
+    {
+        (target_protocol, None)
+    } else {
+        (
+            r.protocol.as_str(),
+            (r.protocol != target_protocol).then(|| r.protocol.clone()),
+        )
+    };
     let profiles = build_reasoning_profiles(
         effective_protocol,
         r.reasoning,

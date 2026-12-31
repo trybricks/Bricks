@@ -42,8 +42,7 @@ pub const DEFAULT_MAX_OUTPUT_BYTES: usize = 64 * 1024;
 ///
 /// Write, shell, web-search, orchestration, agent, skill, and `CodeMode` tools
 /// are intentionally excluded.
-pub const ALLOWED_BUILTIN_TOOLS: &[&str] =
-    &["Read", "CodeStats", "WebFetch", "ReadSessionHistory"];
+pub const ALLOWED_BUILTIN_TOOLS: &[&str] = &["Read", "CodeStats", "WebFetch", "ReadSessionHistory"];
 
 /// Returns `true` when `tool` may be invoked inside `CodeMode` for `input_sample`.
 ///
@@ -243,7 +242,10 @@ impl Tool for CodeModeTool {
                 .map(|r| (*r).clone())
                 .unwrap_or_default(),
         );
-        let cancel = ctx.extensions.get::<crate::RunCancel>().map(|c| c.0.clone());
+        let cancel = ctx
+            .extensions
+            .get::<crate::RunCancel>()
+            .map(|c| c.0.clone());
         let call_id_prefix = ctx
             .extensions
             .get::<CurrentToolCall>()
@@ -332,7 +334,10 @@ impl Tool for CodeModeTool {
                 if cancelled.load(Ordering::Acquire) {
                     ToolResult::error("CodeMode execution was cancelled")
                 } else if timed_out.load(Ordering::Acquire) {
-                    ToolResult::error(format!("CodeMode timed out after {}ms", timeout.as_millis()))
+                    ToolResult::error(format!(
+                        "CodeMode timed out after {}ms",
+                        timeout.as_millis()
+                    ))
                 } else {
                     ToolResult::error(err)
                 }
@@ -412,13 +417,16 @@ fn install_tools_global<'js>(js_ctx: &Ctx<'js>, bridge: &BridgeState) -> rquickj
 
     // tools.list() -> string[]
     let list_names = bridge.registry.names();
-    let list_fn = Function::new(js_ctx.clone(), move |ctx: Ctx<'js>| -> rquickjs::Result<Array<'js>> {
-        let arr = Array::new(ctx.clone())?;
-        for (idx, name) in list_names.iter().enumerate() {
-            arr.set(idx, name.as_str())?;
-        }
-        Ok(arr)
-    })?;
+    let list_fn = Function::new(
+        js_ctx.clone(),
+        move |ctx: Ctx<'js>| -> rquickjs::Result<Array<'js>> {
+            let arr = Array::new(ctx.clone())?;
+            for (idx, name) in list_names.iter().enumerate() {
+                arr.set(idx, name.as_str())?;
+            }
+            Ok(arr)
+        },
+    )?;
     tools_obj.set("list", list_fn)?;
 
     // tools.call(name, input) -> Promise<any>
@@ -551,10 +559,7 @@ async fn execute_inner_tool(
     match bridge.tool_ctx.permissions.settle(&request.facts()) {
         Some(PermissionDecision::Allow) => {}
         Some(PermissionDecision::Deny(reason)) => {
-            return Err(format!(
-                "permission denied for `{}`: {reason}",
-                tool.name()
-            ));
+            return Err(format!("permission denied for `{}`: {reason}", tool.name()));
         }
         Some(PermissionDecision::AllowOnce) => {
             return Err(format!(
@@ -577,10 +582,7 @@ async fn execute_inner_tool(
             match bridge.tool_ctx.permissions.check(&request).await {
                 PermissionDecision::Allow => {}
                 PermissionDecision::Deny(reason) => {
-                    return Err(format!(
-                        "permission denied for `{}`: {reason}",
-                        tool.name()
-                    ));
+                    return Err(format!("permission denied for `{}`: {reason}", tool.name()));
                 }
                 PermissionDecision::AllowOnce => {
                     return Err(format!(
@@ -593,7 +595,10 @@ async fn execute_inner_tool(
     }
 
     let mut call_ctx = bridge.tool_ctx.clone();
-    call_ctx.extensions = bridge.tool_ctx.extensions.with_local(CurrentToolCall(call_id));
+    call_ctx.extensions = bridge
+        .tool_ctx
+        .extensions
+        .with_local(CurrentToolCall(call_id));
     if tool.name() == "Read" {
         // Isolate ReadFileState so CodeMode never contaminates the session cache.
         call_ctx.extensions = call_ctx
@@ -819,10 +824,7 @@ mod tests {
 
         let mock_read = Arc::new(
             MockTool::new("Read", ToolCategory::FileSystem, true, |input, _| {
-                let path = input
-                    .get("file_path")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
+                let path = input.get("file_path").and_then(Value::as_str).unwrap_or("");
                 let content = match path {
                     "a.json" => serde_json::json!({ "count": 10 }).to_string(),
                     "b.json" => serde_json::json!({ "count": 25 }).to_string(),
@@ -942,9 +944,12 @@ mod tests {
                 false,
                 |_, _| ToolResult::success("edited"),
             )),
-            Arc::new(MockTool::new("WebSearch", ToolCategory::Web, true, |_, _| {
-                ToolResult::success("searched")
-            })),
+            Arc::new(MockTool::new(
+                "WebSearch",
+                ToolCategory::Web,
+                true,
+                |_, _| ToolResult::success("searched"),
+            )),
             Arc::new(MockTool::new(
                 "CodeMode",
                 ToolCategory::Custom,
@@ -1012,10 +1017,7 @@ mod tests {
             ],
             &ctx,
         );
-        assert_eq!(
-            reg.names(),
-            vec!["mcp__srv__dynamic", "mcp__srv__readonly"]
-        );
+        assert_eq!(reg.names(), vec!["mcp__srv__dynamic", "mcp__srv__readonly"]);
         ctx.extensions = ctx.extensions.with_local(reg);
 
         // Read-only MCP tool succeeds.

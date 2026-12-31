@@ -332,7 +332,11 @@ mod tests {
     fn resolver_skips_reload_within_ttl_unless_forced() {
         let base = Instant::now();
         assert!(!should_check_dns(base, base, false));
-        assert!(!should_check_dns(base, base + Duration::from_secs(4), false));
+        assert!(!should_check_dns(
+            base,
+            base + Duration::from_secs(4),
+            false
+        ));
         assert!(should_check_dns(base, base + Duration::from_secs(5), false));
         assert!(should_check_dns(base, base + Duration::from_secs(1), true));
         assert!(should_check_dns(base, base, true));

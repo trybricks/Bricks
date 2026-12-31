@@ -611,8 +611,7 @@ impl fmt::Debug for BricksHttpClient {
 impl BricksHttpClient {
     /// Construct a transport bound to `client` and the per-request `patch`.
     pub fn new(client: reqwest::Client, patch: Arc<RequestPatch>) -> Self {
-        let redactor =
-            SecretRedactionMiddleware::from_model(patch.api_key.as_ref(), &patch.model);
+        let redactor = SecretRedactionMiddleware::from_model(patch.api_key.as_ref(), &patch.model);
         Self {
             client,
             patch,
@@ -633,10 +632,7 @@ fn is_ping_event(ev: &crate::protocol::sse::SseEvent) -> bool {
             .unwrap_or(false)
 }
 
-fn handle_sse_events(
-    events: Vec<crate::protocol::sse::SseEvent>,
-    patch: &RequestPatch,
-) {
+fn handle_sse_events(events: Vec<crate::protocol::sse::SseEvent>, patch: &RequestPatch) {
     if events.is_empty() {
         return;
     }
@@ -653,9 +649,7 @@ fn handle_sse_events(
             }
         }
     }
-    if send_ping
-        && let Some(tx) = &patch.ping_tx
-    {
+    if send_ping && let Some(tx) = &patch.ping_tx {
         let _ = tx.try_send(());
     }
 }
@@ -740,40 +734,41 @@ impl HttpClientExt for BricksHttpClient {
                 finished: false,
             };
 
-            let stream: BoxedStream = Box::pin(futures::stream::unfold(state, |mut st| async move {
-                if st.finished {
-                    return None;
-                }
-                match st.inner.next().await {
-                    Some(Ok(chunk)) => match st.decoder.push(&chunk) {
-                        Ok(events) => {
-                            handle_sse_events(events, &st.patch);
-                            Some((Ok(chunk), st))
-                        }
-                        Err(overflow) => {
-                            st.finished = true;
-                            let message = overflow.to_string();
-                            {
-                                let mut cap = st.patch.captured.lock();
-                                cap.record_error(message.clone());
-                                cap.sse_overflow = true;
+            let stream: BoxedStream =
+                Box::pin(futures::stream::unfold(state, |mut st| async move {
+                    if st.finished {
+                        return None;
+                    }
+                    match st.inner.next().await {
+                        Some(Ok(chunk)) => match st.decoder.push(&chunk) {
+                            Ok(events) => {
+                                handle_sse_events(events, &st.patch);
+                                Some((Ok(chunk), st))
                             }
-                            Some((Err(HttpError::permanent(TransportError(message))), st))
+                            Err(overflow) => {
+                                st.finished = true;
+                                let message = overflow.to_string();
+                                {
+                                    let mut cap = st.patch.captured.lock();
+                                    cap.record_error(message.clone());
+                                    cap.sse_overflow = true;
+                                }
+                                Some((Err(HttpError::permanent(TransportError(message))), st))
+                            }
+                        },
+                        Some(Err(e)) => {
+                            st.finished = true;
+                            let err = map_reqwest_error(e, &st.redactor, &st.patch.captured);
+                            Some((Err(err), st))
                         }
-                    },
-                    Some(Err(e)) => {
-                        st.finished = true;
-                        let err = map_reqwest_error(e, &st.redactor, &st.patch.captured);
-                        Some((Err(err), st))
+                        None => {
+                            st.finished = true;
+                            let events = st.decoder.finish();
+                            handle_sse_events(events, &st.patch);
+                            None
+                        }
                     }
-                    None => {
-                        st.finished = true;
-                        let events = st.decoder.finish();
-                        handle_sse_events(events, &st.patch);
-                        None
-                    }
-                }
-            }));
+                }));
 
             build_http_response(status, headers, version, stream)
         }
@@ -950,7 +945,11 @@ mod tests {
         assert_eq!(body["max_tokens"], 4096);
         assert!(body["system"][0].get("cache_control").is_some());
         assert!(body["tools"][0].get("cache_control").is_some());
-        assert!(body["messages"][0]["content"][0].get("cache_control").is_none());
+        assert!(
+            body["messages"][0]["content"][0]
+                .get("cache_control")
+                .is_none()
+        );
         assert_eq!(body["tools"][1]["type"], "web_search_20260209");
         assert_eq!(body["tools"][1]["max_uses"], 5);
         assert_eq!(body["tools"][1]["allowed_domains"], json!(["example.com"]));
@@ -992,8 +991,10 @@ mod tests {
         ))
         .clone();
         m.remove_parameters = vec!["/temperature".into()];
-        m.parameters
-            .insert("reasoning".into(), json!({ "effort": "medium", "summary": "auto" }));
+        m.parameters.insert(
+            "reasoning".into(),
+            json!({ "effort": "medium", "summary": "auto" }),
+        );
         let mut patch = base_patch(Arc::new(m));
         patch.profile = Some(ReasoningProfile {
             id: "deep".into(),
@@ -1026,7 +1027,10 @@ mod tests {
     fn build_headers_handles_auth_modes_session_and_user_agent_override() {
         let mut incoming = HttpHeaderMap::new();
         incoming.insert("anthropic-version", HeaderValue::from_static("2023-06-01"));
-        incoming.insert("authorization", HeaderValue::from_static("Bearer rig-dummy"));
+        incoming.insert(
+            "authorization",
+            HeaderValue::from_static("Bearer rig-dummy"),
+        );
         incoming.insert("x-api-key", HeaderValue::from_static("rig-api-key"));
 
         // Bearer + opencode session
@@ -1066,7 +1070,10 @@ mod tests {
         assert_eq!(h_key.get("x-custom-key").unwrap(), "sk-secret-key");
         assert!(h_key.get("x-custom-key").unwrap().is_sensitive());
         assert!(h_key.get(AUTHORIZATION).is_none());
-        assert_eq!(h_key.get(reqwest::header::USER_AGENT).unwrap(), "CustomAgent/1.0");
+        assert_eq!(
+            h_key.get(reqwest::header::USER_AGENT).unwrap(),
+            "CustomAgent/1.0"
+        );
         assert!(h_key.get("x-opencode-session").is_none());
 
         // AuthMode::None strips placeholder auth headers

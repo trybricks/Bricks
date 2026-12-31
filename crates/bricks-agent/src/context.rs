@@ -778,10 +778,9 @@ impl ContextManager {
         if raw.tokens > 200 {
             let ratio = (prompt as f64 / raw.tokens as f64).clamp(0.5, 2.0);
             let next = match self.calibration.get(&model.selection).copied() {
-                Some(prev) => {
-                    (prev * (1.0 - CALIBRATION_EMA_ALPHA) + ratio * CALIBRATION_EMA_ALPHA)
-                        .clamp(0.5, 2.0)
-                }
+                Some(prev) => (prev * (1.0 - CALIBRATION_EMA_ALPHA)
+                    + ratio * CALIBRATION_EMA_ALPHA)
+                    .clamp(0.5, 2.0),
                 None => ratio,
             };
             self.calibration.insert(model.selection.clone(), next);

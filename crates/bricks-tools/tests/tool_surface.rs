@@ -109,7 +109,10 @@ fn the_built_in_surface_is_exactly_the_kept_tools() {
     coding_and_plan.extend(names(&bricks_tools::planning()));
     assert_eq!(all, coding_and_plan);
     assert_eq!(all.len(), 12);
-    assert_eq!(names(&bricks_tools::planning()), ["TodoWrite", "UpdateFocus"]);
+    assert_eq!(
+        names(&bricks_tools::planning()),
+        ["TodoWrite", "UpdateFocus"]
+    );
     for set in [
         bricks_tools::all(),
         bricks_tools::coding(),
@@ -140,7 +143,8 @@ fn built_in_tools_say_whether_they_only_read() {
     let input = serde_json::json!({});
     for tool in bricks_tools::all() {
         let expected = match tool.name() {
-            "Read" | "CodeStats" | "WebFetch" | "WebSearch" | "TodoWrite" | "UpdateFocus" | "Job" => true,
+            "Read" | "CodeStats" | "WebFetch" | "WebSearch" | "TodoWrite" | "UpdateFocus"
+            | "Job" => true,
             "Write" | "Edit" | "apply_patch" | "DocBuild" | "Bash" | "PowerShell" => false,
             other => panic!("{other} is not classified"),
         };

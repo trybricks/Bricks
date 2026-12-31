@@ -1839,8 +1839,7 @@ impl Default for AgentBuilder {
             mcp_servers: Vec::new(),
             trusted_mcp_servers: None,
             mcp_auth_store: None,
-            mcp_defer_threshold_bytes:
-                bricks_tools::deferred::DEFAULT_MCP_DEFER_THRESHOLD_BYTES,
+            mcp_defer_threshold_bytes: bricks_tools::deferred::DEFAULT_MCP_DEFER_THRESHOLD_BYTES,
             lender: None,
             event_handler: None,
             broadcast_capacity: None,
@@ -3341,7 +3340,8 @@ mod termination_history_tests {
         let controls = std::sync::Arc::new(crate::events::StreamControls::new(
             tokio_util::sync::CancellationToken::new(),
         ));
-        let perms = crate::events::StreamPermissions::new(controls, tx, std::sync::Arc::new(|_| {}));
+        let perms =
+            crate::events::StreamPermissions::new(controls, tx, std::sync::Arc::new(|_| {}));
         assert!(bricks_tools::permissions::PermissionPolicy::requires_stream(&perms));
     }
 }
