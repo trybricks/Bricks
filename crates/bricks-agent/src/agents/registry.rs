@@ -33,7 +33,6 @@ pub const MAX_PROFILES_PER_SCOPE: usize = 256;
 pub const BUILT_IN: &[(&str, &str)] = &[
     ("general.md", include_str!("../../agents/general.md")),
     ("explore.md", include_str!("../../agents/explore.md")),
-    ("browser.md", include_str!("../../agents/browser.md")),
 ];
 
 /// A file found in a scope folder.
@@ -548,7 +547,7 @@ mod tests {
         let reg = ProfileRegistry::built_in();
         assert!(reg.diagnostics.is_empty(), "{:?}", reg.diagnostics);
         let names: Vec<String> = reg.list().into_iter().map(|l| l.name).collect();
-        assert_eq!(names, vec!["browser", "explore", "general"]);
+        assert_eq!(names, vec!["explore", "general"]);
 
         let general = reg.get("general").unwrap();
         assert_eq!(general.permissions, ProfilePermissions::Inherit);
@@ -582,34 +581,7 @@ mod tests {
             assert!(!explore.allows_tool(denied), "explore must deny `{denied}`");
         }
 
-        let browser = reg.get("browser").unwrap();
-        assert_eq!(browser.effort.as_deref(), Some("inherit"));
-        assert_eq!(browser.requested_effort(), None);
-        assert_eq!(browser.permissions, ProfilePermissions::Run);
-        assert_eq!(browser.workspace, WorkspaceMode::Inherit);
-        assert_eq!(browser.memory, Some(MemoryAccess::Off));
-        for allowed in ["Browser", "Read", "Messagent", "mcp__demo__read"] {
-            assert!(
-                browser.allows_tool(allowed),
-                "browser must allow `{allowed}`"
-            );
-        }
-        for denied in [
-            "browser_use",
-            "browser_tabs",
-            "Jobs",
-            "Job",
-            "Bash",
-            "PowerShell",
-            "Write",
-            "Edit",
-            "apply_patch",
-            "DocBuild",
-            "Agent",
-            "Managent",
-        ] {
-            assert!(!browser.allows_tool(denied), "browser must deny `{denied}`");
-        }
+        assert!(reg.get("browser").is_err());
     }
 
     #[test]
@@ -622,7 +594,7 @@ mod tests {
             project_dir: Some(proj.clone()),
             user_dir: Some(user.clone()),
         });
-        assert_eq!(cat.list().len(), 3);
+        assert_eq!(cat.list().len(), 2);
         assert!(cat.get("custom_role").is_err());
 
         // Create user directory and profile dynamically without restart or reload().
@@ -759,7 +731,7 @@ mod tests {
         let reg = ProfileRegistry::built_in();
         let (items, total) = reg.search("", usize::MAX, 20);
         assert!(items.is_empty());
-        assert_eq!(total, 3);
+        assert_eq!(total, 2);
     }
 
     #[test]
@@ -778,7 +750,7 @@ mod tests {
             project_dir: Some(proj),
             user_dir: None,
         });
-        assert_eq!(reg.len(), 33, "3 built-ins + 30 custom profiles");
+        assert_eq!(reg.len(), 32, "2 built-ins + 30 custom profiles");
         let (page, total) = reg.search("custom", 1, 10);
         assert_eq!(total, 30);
         assert_eq!(page.len(), 10);

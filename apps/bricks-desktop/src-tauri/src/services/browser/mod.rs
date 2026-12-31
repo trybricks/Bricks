@@ -1431,16 +1431,6 @@ impl BrowserService {
         Ok(handle)
     }
 
-    pub(crate) fn ensure_agent_allowed(&self) -> Result<(), String> {
-        if self.inner.lock().agent_paused {
-            return Err(
-                "Browser automation is paused by the user. Ask the user to resume agent control in the browser toolbar before continuing."
-                    .to_string(),
-            );
-        }
-        Ok(())
-    }
-
     /// Updates cached URL and/or title for `tab_id` from a verified post-action
     /// CDP query so `host_facts`, `<untrusted_page_content origin="...">`, and
     /// `agent-browser tab list` never lag behind.

@@ -1,8 +1,7 @@
 const COMMAND = '/browser'
 const BROWSER_LABEL = /^\/browser(?=\s|$)/
-const DIRECTIVE = 'Call the `Agent` tool immediately with `profile: "browser"` (keeping the inherited model and reasoning effort)'
-const WITHOUT_TASK = DIRECTIVE + ' and no specific URL or web task yet, so the Browser Steward spawns ready and asks the user what URL or web action they want.'
-const WITH_TASK = DIRECTIVE + ' to carry out this exact web task, inspect its report, and reply concisely:\n\n'
+const WITHOUT_TASK = "Use the `Browser` tool to operate Bricks' integrated browser. No specific URL or web task was given yet, so briefly state that you are ready and ask the user what URL or web action they want."
+const WITH_TASK = 'Use the `Browser` tool directly to carry out this exact web task and reply concisely:\n\n'
 
 /** Separate the user task from the engine prompt, including previously stored runs. */
 export function browserMessageTask(text: string, label?: string): string | null {

@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Commit 313 (2026/12/31)
+
+- Breaking: remove the built-in `browser` (Browser Steward) sub-agent profile (`crates/bricks-agent/agents/browser.md`) and the `browser_use` delegating tool (`BrowserUseTool`, `BrowserService::ensure_agent_allowed`, `ToolRow.tsx`, `commands/app.rs`, `agents/spawn.rs`, `system_prompt.rs`).
+- Retarget the `/browser` slash command (`crates/bricks-agent/src/control/slash.rs`, `apps/bricks-desktop/src/lib/features/browser/command-message.ts`) to steer the main agent directly to the `Browser` tool, and update `docs/agents.md` and affected Rust/TypeScript tests.
+
 ### Commit 312 (2026/12/30)
 
 - Migrate `bricks-provider` wire encoding and SSE decoding from custom `protocol/{anthropic_messages,chat_completions,responses}.rs` adapters to `rig-core = "=0.47.2"` (`default-features = false`, without `rig-reqwest`), adding private `rig_transport.rs` (`BricksHttpClient` over `reqwest 0.13.5` and `hickory-resolver`, preserving auth modes, custom headers, `x-opencode-session`, JSON parameter/reasoning patching, `web_search_20260209`, `WireTraceBuffer`, secret redaction, `Retry-After`, 16 MiB SSE overflow errors, and `Ping` forwarding) and `rig_convert.rs`.

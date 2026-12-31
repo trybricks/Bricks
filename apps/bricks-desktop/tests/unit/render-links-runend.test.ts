@@ -49,26 +49,26 @@ describe('user message formatting and links', () => {
 		const item: UserItem = {
 			kind: 'user',
 			id: 'browser-run',
-			text: 'Call the `Agent` tool immediately with `profile: "browser"` (keeping the inherited model and reasoning effort) and no specific URL or web task yet, so the Browser Steward spawns ready and asks the user what URL or web action they want.',
+			text: "Use the `Browser` tool to operate Bricks' integrated browser. No specific URL or web task was given yet, so briefly state that you are ready and ask the user what URL or web action they want.",
 			commandLabel: '/browser',
 			attachments: [],
 		};
 		const html = renderHtml(UserMessage, { item });
 		expect(html).toContain('lucide-globe');
 		expect(textOf(html)).toContain('browser');
-		expect(html).not.toContain('Browser Steward');
+		expect(html).not.toContain('No specific URL');
 		expect(displayedUserText(item)).toBe('/browser');
 	});
 
 	it('recovers the full browser task from stored runs even when the display label was shortened', () => {
 		const task = 'Read **the documentation** at https://example.com';
-		const text = 'Call the `Agent` tool immediately with `profile: "browser"` (keeping the inherited model and reasoning effort) to carry out this exact web task, inspect its report, and reply concisely:\n\n' + task;
+		const text = 'Use the `Browser` tool directly to carry out this exact web task and reply concisely:\n\n' + task;
 		const item: UserItem = {
 			kind: 'user', id: 'browser-run', text, commandLabel: '/browser Read', attachments: [],
 		};
 		const html = renderHtml(UserMessage, { item });
 		expect(html).toContain('<strong>the documentation</strong>');
-		expect(html).not.toContain('inherited model');
+		expect(html).not.toContain('exact web task');
 		expect(anchorsOf(html)[0]?.href).toBe('https://example.com');
 		expect(displayedUserText(item)).toBe('/browser ' + task);
 		expect(displayedUserText({ text })).toBe('/browser ' + task);
