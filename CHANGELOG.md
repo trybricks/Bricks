@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Commit 315 (2026/12/31)
+
+- Route `Browser` `back`, `forward`, `reload`, and `tabs` (`list`, `new`, `switch`, `close`) natively through CTauri (`BrowserService::history_action_and_wait`, `wait_for_page_load`, `format_native_tabs`) without spawning `agent-browser`, keeping DOM/capture/storage actions on the loopback CDP relay; remove dead `parse_nav_output` and add `formats_native_tabs_list`.
+- Add `apps/bricks-desktop/src-tauri/Info.plist` wired via `bundle.macOS.infoPlist` in `tauri.macos.conf.json` with macOS TCC privacy usage descriptions (`NSBluetoothAlwaysUsageDescription`, `NSCameraUsageDescription`, `NSMicrophoneUsageDescription`, `NSLocationWhenInUseUsageDescription`, `NSLocationUsageDescription`), preventing `SIGABRT` crashes when Chromium/CEF probes Bluetooth during YouTube/Google sign-in or when websites request media/location access.
+- Update `AGENTS.md` to add the tool strict-schema / `Tool::defer_loading()` rule and remove the obsolete `Bricks Internal Memory` section.
+
 ### Commit 314 (2026/12/31)
 
 - Breaking: remove all per-project and retired project long-term memory across `bricks-memory` (`MemoryScope`, `ScopedMarkdownMemory`, legacy `note_*.md` fallback), `bricks-config` (`RetiredStore`, `max_index_notes` alias, `.bricks/memory` loading, `Projects::without_project_memory` renamed to `without_config_memory`), `bricks-agent` (`Present::MemoryGlobal`, project recall/delta/prompt guidance), `tools/bricksmcp`, and `apps/bricks-desktop` (`MemoryScope`, `RetiredMemory`, `memory_delete_retired`, per-project and retired UI/i18n/bindings, `NO_OPEN_PROJECT`, `THIS_PROJECT_IS_STILL_IN_THE`), keeping only global memory (`<bricks_home>/memory/global/MEMORY.md`), `AGENTS.md`/`CLAUDE.md`, and session transcripts. Add removed-wording guards in `removed-wording.test.ts` and simplify `MarkdownMemoryStore` to implement `LongTermMemory` directly.

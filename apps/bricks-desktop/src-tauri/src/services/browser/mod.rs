@@ -867,6 +867,72 @@ impl BrowserService {
         self.navigate(Some(tab_id), validated.as_str())
             .map_err(|e| e.message)?;
 
+        self.wait_for_page_load(
+            tab_id,
+            start_seq,
+            &initial_url,
+            validated.as_str() == "about:blank",
+            &validated.to_string(),
+            timeout,
+        )
+        .await
+    }
+
+    /// Runs native CTauri history navigation (`back`, `forward`, or `reload`)
+    /// on `tab_id` and waits for `PageLoadEvent::Finished` up to `timeout`.
+    pub async fn history_action_and_wait(
+        self: &Arc<Self>,
+        tab_id: &str,
+        action: &str,
+        timeout: std::time::Duration,
+    ) -> Result<NativeNavResult, String> {
+        let (webview, start_seq, initial_url) = {
+            let inner = self.inner.lock();
+            let tab = inner
+                .find_tab(tab_id)
+                .ok_or_else(|| format!("Browser tab '{tab_id}' was not found."))?;
+            (tab.webview.clone(), tab.load_seq, tab.info.url.clone())
+        };
+
+        match action {
+            "back" => {
+                if !webview.can_go_back().unwrap_or(false) {
+                    return Err("Cannot go back: no previous page in tab history.".to_string());
+                }
+                webview
+                    .go_back()
+                    .map_err(|e| format!("failed to navigate back: {e}"))?;
+            }
+            "forward" => {
+                if !webview.can_go_forward().unwrap_or(false) {
+                    return Err("Cannot go forward: no next page in tab history.".to_string());
+                }
+                webview
+                    .go_forward()
+                    .map_err(|e| format!("failed to navigate forward: {e}"))?;
+            }
+            "reload" => {
+                webview
+                    .reload()
+                    .map_err(|e| format!("failed to reload browser tab: {e}"))?;
+            }
+            other => return Err(format!("Unsupported history action '{other}'.")),
+        }
+
+        self.wait_for_page_load(tab_id, start_seq, &initial_url, true, action, timeout)
+            .await
+    }
+
+    /// Waits for `tab_id` to advance past `start_seq` and finish loading.
+    pub async fn wait_for_page_load(
+        self: &Arc<Self>,
+        tab_id: &str,
+        start_seq: u64,
+        initial_url: &str,
+        allow_blank: bool,
+        target_label: &str,
+        timeout: std::time::Duration,
+    ) -> Result<NativeNavResult, String> {
         let deadline = tokio::time::Instant::now() + timeout;
         loop {
             let notified = self.load_notify.notified();
@@ -875,9 +941,14 @@ impl BrowserService {
 
             let snap = {
                 let inner = self.inner.lock();
-                inner
-                    .find_tab(tab_id)
-                    .map(|t| (t.load_seq, t.info.loading, t.info.url.clone(), t.info.title.clone()))
+                inner.find_tab(tab_id).map(|t| {
+                    (
+                        t.load_seq,
+                        t.info.loading,
+                        t.info.url.clone(),
+                        t.info.title.clone(),
+                    )
+                })
             };
             let Some((seq, loading, live_url, live_title)) = snap else {
                 return Err("Browser tab was closed during navigation.".to_string());
@@ -886,7 +957,7 @@ impl BrowserService {
                 if live_url.starts_with("chrome-error://") {
                     return Err(format!("Navigation failed: {live_url}"));
                 }
-                check_redirect_ssrf(&initial_url, &live_url)?;
+                check_redirect_ssrf(initial_url, &live_url)?;
                 return Ok(NativeNavResult {
                     url: live_url,
                     title: live_title,
@@ -907,8 +978,8 @@ impl BrowserService {
                 if live_url.starts_with("chrome-error://") {
                     return Err(format!("Navigation failed: {live_url}"));
                 }
-                check_redirect_ssrf(&initial_url, &live_url)?;
-                if live_url != "about:blank" || validated.as_str() == "about:blank" {
+                check_redirect_ssrf(initial_url, &live_url)?;
+                if live_url != "about:blank" || allow_blank {
                     return Ok(NativeNavResult {
                         url: live_url,
                         title: live_title,
@@ -916,7 +987,7 @@ impl BrowserService {
                     });
                 }
                 return Err(format!(
-                    "Timed out after {}s waiting for navigation to '{validated}'",
+                    "Timed out after {}s waiting for navigation to '{target_label}'",
                     timeout.as_secs()
                 ));
             }

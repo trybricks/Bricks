@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>Bricks uses Bluetooth when requested by a website in the embedded browser, such as for passkeys or nearby devices.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Bricks uses the camera when requested by a website in the embedded browser.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Bricks uses the microphone when requested by a website in the embedded browser.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>Bricks uses your location when requested by a website in the embedded browser.</string>
+	<key>NSLocationUsageDescription</key>
+	<string>Bricks uses your location when requested by a website in the embedded browser.</string>
+</dict>
+</plist>

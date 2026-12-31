@@ -10,6 +10,7 @@
 - Keep changes tightly scoped to the request. Remove dead modules and unused code when refactoring rather than leaving legacy code behind.
 - Backward compatibility is not taken into account at all in Bricks, to avoid technical debt and dead code. Never add aliases, conversions, migrations, or deprecated paths: change or remove the old behavior directly.
 - There is no `bricks-cli` binary in the workspace (`apps/bricks-desktop` is the desktop application).
+- Keep tool JSON schemas (`additionalProperties: false`) aligned with `#[serde(deny_unknown_fields)]`, and mark rare or heavy built-in tools with `Tool::defer_loading() -> true` behind `DeferredTools`.
 - For substantial code or workflow changes, run a verification pass with a subagent before concluding.
 - Never run `git commit` or `git push` without explicit user approval.
 - When a change touches the Rust engine, especially a breaking one, update the documentation in the same piece of work. Delegate this to a dedicated subagent by default, to save the orchestrator's context.
@@ -71,7 +72,3 @@
 - Target desktop builds for Windows and macOS ARM64 only (`.dmg`, `.setup.exe`, and `.zip`).
 - Keep the in-app auto-updater (`tauri::updater`, built into CTauri) pointed strictly at official GitHub Releases, never Nightly or ODR pre-releases.
 - Preserve the open-source unsigned-binary transparency notice in release descriptions. Never commit secrets such as API keys into the repository or rule files.
-
-## Bricks Internal Memory
-
-- Keep saved Bricks global memory notes very concise and removable from `Settings / Memory / View`.
