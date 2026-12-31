@@ -113,7 +113,7 @@ the sub-agents rely on that catalog and do not announce `Skill` here.
 
 #### Memory Guidance
 
-**Included when:** the run has persistent memory configured (`MemoryPromptConfig`). Lists the `project` and `global` `MEMORY.md` file paths, instructs the agent to use `Read`, `Edit`, and `Write` directly on those files when writable (or `Read` only when read-only), and reminds the agent to verify files and symbols against current code before trusting recalled notes.
+**Included when:** the run has persistent memory configured (`MemoryPromptConfig`, which holds `global_path` and `writable`). Lists the global `MEMORY.md` file path, instructs the agent to use `Read`, `Edit`, and `Write` directly on that file when writable (or `Read` only when read-only), and reminds the agent to verify files and symbols against current code before trusting recalled notes.
 
 #### Context Management
 
@@ -216,7 +216,7 @@ Recent commits:
 
 #### Memory Content
 
-The bounded snapshot of the run's long-term memory (`ScopedMarkdownMemory`): `project` and `global` `MEMORY.md` contents within `DEFAULT_MAX_INDEX_LINES` (200) and `DEFAULT_MAX_INDEX_TOKENS` (1500), captured at run start and after compaction inside `<memory>`. During a run, edits detected via SHA-256 (`MemoryFilesState`) are injected as `<memory_update scope="...">` system messages (`Role::System`) rather than mutating the top-level prompt.
+The bounded snapshot of the run's global long-term memory (`MarkdownMemoryStore`): `MEMORY.md` contents within `DEFAULT_MAX_INDEX_LINES` (200) and `DEFAULT_MAX_INDEX_TOKENS` (1500), captured at run start and after compaction inside `<memory>`. During a run, edits detected via SHA-256 (`MemoryFilesState`) are injected as `<memory_update scope="global">` system messages (`Role::System`) rather than mutating the top-level prompt.
 
 #### MCP Server Instructions
 

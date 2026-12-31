@@ -1390,7 +1390,7 @@ mod tests {
         // Put a <memory_update> inside the old part and one inside the kept recent tail.
         msgs.insert(
             2,
-            Message::system("<memory_update scope=\"project\">\nOLD_MEM_MARKER\n</memory_update>"),
+            Message::system("<memory_update scope=\"global\">\nOLD_MEM_MARKER\n</memory_update>"),
         );
         let tail_pos = msgs.len() - 1;
         msgs.insert(

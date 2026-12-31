@@ -1,5 +1,4 @@
-// The long-term memory: on or off (from the next run), the global memory and the open
-// project's, viewed and cleared, and the memories of projects removed from the list.
+// The global long-term memory: on or off (from the next run), viewed, and cleared.
 // Turning it off deletes nothing; viewing and clearing work either way.
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Button } from '$lib/components/ui/button'
@@ -8,7 +7,7 @@ import { Switch } from '$lib/components/ui/switch'
 import { formatBytes } from '$lib/features/conversation/format'
 import { t, useLanguage } from '$lib/i18n/i18n'
 import * as ipc from '$lib/ipc/client'
-import type { MemoryOverview, MemoryScope, MemoryStats } from '$lib/ipc/client'
+import type { MemoryOverview, MemoryStats } from '$lib/ipc/client'
 import { app, useApp } from '$lib/state/app'
 import { ui, useUi } from '$lib/state/ui'
 import DeleteDialog from './DeleteDialog'
@@ -17,10 +16,8 @@ import type { WriteOutcome } from './models'
 
 export function MemorySettings() {
   useLanguage()
-  const currentProject = useApp((s) => s.currentProject)
   const memoryEnabled = useApp((s) => s.prefs.memory_enabled)
   const inspectorView = useUi((s) => s.inspector?.view ?? null)
-  const project = currentProject && !currentProject.chats ? currentProject : null
 
   const [overview, setOverview] = useState<MemoryOverview | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -33,17 +30,15 @@ export function MemorySettings() {
     run: () => Promise<void>
   } | null>(null)
 
-  const projectId = project?.id ?? null
-
   const load = useCallback(async () => {
     try {
-      const next = await ipc.memoryOverview(projectId)
+      const next = await ipc.memoryOverview()
       setOverview(next)
       setLoadError(null)
     } catch (e) {
       setLoadError(ipc.errorMessage(e))
     }
-  }, [projectId])
+  }, [])
 
   useEffect(() => {
     void load()
@@ -72,8 +67,8 @@ export function MemorySettings() {
     return bytes ? `${lines}, ${bytes}` : lines
   }
 
-  function view(scope: MemoryScope) {
-    ui.open('memory', { scope })
+  function view() {
+    ui.open('memory')
   }
 
   async function confirmed(run: () => Promise<void>): Promise<WriteOutcome> {
@@ -90,23 +85,7 @@ export function MemorySettings() {
     setPending({
       title: t('settings.deleteTheGlobalMemory'),
       description: t('settings.everyProjectLosesAccessToThis', { c: formatStats(s) }),
-      run: () => ipc.memoryDelete('global', null),
-    })
-  }
-
-  function askProject(s: MemoryStats, id: string, name: string) {
-    setPending({
-      title: t('settings.deleteThisProjectsMemory'),
-      description: t('settings.theConversationHistoryIsKept', { name, c: formatStats(s) }),
-      run: () => ipc.memoryDelete('project', id),
-    })
-  }
-
-  function askRetired(id: string, name: string | null) {
-    setPending({
-      title: t('settings.deleteThisRemovedProjectsMemory'),
-      description: t('settings.theConversationHistoryIsKept2', { id: name ?? id }),
-      run: () => ipc.memoryDeleteRetired(id),
+      run: () => ipc.memoryDelete(),
     })
   }
 
@@ -144,7 +123,7 @@ export function MemorySettings() {
               {overview ? formatStats(overview.global) : '—'}
             </span>
             <ButtonGroup className="ml-auto">
-              <Button variant="outline" size="compact" onClick={() => view('global')}>
+              <Button variant="outline" size="compact" onClick={() => view()}>
                 {t('settings.view')}
               </Button>
               <Button
@@ -159,65 +138,6 @@ export function MemorySettings() {
             </ButtonGroup>
           </div>
         </SettingsGroup>
-
-        <SettingsGroup title={t('settings.memoryPerProject')}>
-          <div className="flex flex-wrap items-center gap-3 px-4 py-3">
-            {project ? (
-              <>
-                <span className="text-ui font-medium text-foreground">{project.name}</span>
-                <span className="text-ui text-muted-foreground tabular-nums">
-                  {overview?.project ? formatStats(overview.project) : '—'}
-                </span>
-              </>
-            ) : (
-              <span className="text-ui text-muted-foreground">{t('common.noOpenProject')}</span>
-            )}
-            <ButtonGroup className="ml-auto">
-              <Button
-                variant="outline"
-                size="compact"
-                disabled={!project}
-                onClick={() => view('project')}
-              >
-                {t('settings.view')}
-              </Button>
-              <Button
-                variant="outline"
-                size="compact"
-                className="text-destructive hover:bg-destructive/10 hover:text-destructive"
-                disabled={!project || !overview?.project || overview.project.lines === 0}
-                onClick={() =>
-                  project && overview?.project && askProject(overview.project, project.id, project.name)
-                }
-              >
-                {t('common.delete')}
-              </Button>
-            </ButtonGroup>
-          </div>
-        </SettingsGroup>
-
-        {overview && overview.retired.length > 0 && (
-          <SettingsGroup title={t('settings.memoriesOfRemovedProjects')}>
-            {overview.retired.map((r) => (
-              <div
-                key={r.project_id}
-                className="flex items-center gap-3 px-4 py-3 transition-colors hover:bg-element-hover/50"
-              >
-                <span className="min-w-0 truncate text-ui font-medium text-foreground" title={r.project_id}>
-                  {r.name ?? `${t('settings.unnamedProject')} (${r.project_id})`}
-                </span>
-                <Button
-                  variant="ghost"
-                  size="compact"
-                  className="ml-auto text-destructive hover:bg-destructive/10 hover:text-destructive"
-                  onClick={() => askRetired(r.project_id, r.name)}
-                >
-                  {t('common.delete')}
-                </Button>
-              </div>
-            ))}
-          </SettingsGroup>
-        )}
       </div>
 
       {pending && (

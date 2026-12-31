@@ -145,7 +145,6 @@ pub fn run() {
             commands::memory::memory_read,
             commands::memory::memory_save,
             commands::memory::memory_delete,
-            commands::memory::memory_delete_retired,
             // Conversations (Haiku 1)
             commands::sessions::sessions_list,
             commands::sessions::sessions_search,

@@ -74,4 +74,4 @@
 
 ## Bricks Internal Memory
 
-- Keep saved Bricks memory notes very concise and removable from `Settings / Memory / View`.
+- Keep saved Bricks global memory notes very concise and removable from `Settings / Memory / View`.

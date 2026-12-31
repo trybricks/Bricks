@@ -108,10 +108,9 @@ pub struct GitSnapshot {
 
 // ─── Build options ──────────────────────────────────────────────────────────
 
-/// File paths and writability for file-backed persistent memory guidance.
+/// File path and writability for file-backed persistent global memory guidance.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MemoryPromptConfig {
-    pub project_path: Option<String>,
     pub global_path: Option<String>,
     pub writable: bool,
 }
@@ -594,24 +593,19 @@ fn render_memory_guidance(cfg: &MemoryPromptConfig) -> String {
         "## Persistent memory".to_string(),
         String::new(),
     ];
-    if let Some(path) = &cfg.project_path {
-        lines.push(format!("- Project memory: {}", escape_data(path)));
-    }
     if let Some(path) = &cfg.global_path {
         lines.push(format!("- Global memory: {}", escape_data(path)));
-    }
-    if cfg.project_path.is_some() || cfg.global_path.is_some() {
         if cfg.writable {
             lines.push(
                 "- The memory index is loaded automatically; use `Read`, `Edit`, and `Write` \
-                 directly on those `MEMORY.md` files to inspect full notes or save concise \
+                 directly on that `MEMORY.md` file to inspect full notes or save concise \
                  durable facts across sessions without creating duplicates."
                     .to_string(),
             );
         } else {
             lines.push(
-                "- Memory is read-only in this context; use `Read` on those `MEMORY.md` files \
-                 to inspect full notes and do not modify them."
+                "- Memory is read-only in this context; use `Read` on that `MEMORY.md` file \
+                 to inspect full notes and do not modify it."
                     .to_string(),
             );
         }
@@ -1188,7 +1182,6 @@ mod tests {
             tools_available: tools(&["Skill"]),
             has_memory: true,
             memory_prompt: Some(MemoryPromptConfig {
-                project_path: Some("/MARK-PROJ-MEM/MEMORY.md".into()),
                 global_path: Some("/MARK-GLOB-MEM/MEMORY.md".into()),
                 writable: true,
             }),
@@ -1201,7 +1194,6 @@ mod tests {
             ("MARK-CUSTOM", true),
             ("MARK-STYLE", true),
             ("Always respond in MARK-LANG", true),
-            ("MARK-PROJ-MEM", true),
             ("MARK-GLOB-MEM", true),
             ("MARK-CACHED", true),
             ("MARK-APPEND", false),
@@ -1374,7 +1366,6 @@ mod tests {
     fn test_memory_guidance_conditional() {
         let with_writable = SystemPromptOptions {
             memory_prompt: Some(MemoryPromptConfig {
-                project_path: Some("/repo/.bricks/memory/MEMORY.md".into()),
                 global_path: Some("/home/u/.bricks/memory/global/MEMORY.md".into()),
                 writable: true,
             }),
@@ -1382,24 +1373,22 @@ mod tests {
         };
         let prompt = build_system_prompt(&with_writable);
         assert!(prompt.contains("## Persistent memory"));
-        assert!(prompt.contains("- Project memory: /repo/.bricks/memory/MEMORY.md"));
+        assert!(!prompt.contains("Project memory:"));
         assert!(prompt.contains("- Global memory: /home/u/.bricks/memory/global/MEMORY.md"));
-        assert!(prompt.contains("`Read`, `Edit`, and `Write` directly on those `MEMORY.md` files"));
+        assert!(prompt.contains("`Read`, `Edit`, and `Write` directly on that `MEMORY.md` file"));
         assert!(prompt.contains(
             "verify that files and symbols still exist; trust current code over stale notes."
         ));
 
-        // Read-only memory guidance: still names paths, forbids writes.
+        // Read-only memory guidance: still names global path, forbids writes.
         let read_only = build_system_prompt(&SystemPromptOptions {
             memory_prompt: Some(MemoryPromptConfig {
-                project_path: Some("/repo/.bricks/memory/MEMORY.md".into()),
-                global_path: None,
+                global_path: Some("/home/u/.bricks/memory/global/MEMORY.md".into()),
                 writable: false,
             }),
             ..Default::default()
         });
-        assert!(read_only.contains("- Project memory: /repo/.bricks/memory/MEMORY.md"));
-        assert!(!read_only.contains("Global memory:"));
+        assert!(read_only.contains("- Global memory: /home/u/.bricks/memory/global/MEMORY.md"));
         assert!(read_only.contains("Memory is read-only in this context"));
         assert!(!read_only.contains("`Edit`, and `Write`"));
         assert!(read_only.contains("verify that files and symbols still exist"));
@@ -1407,10 +1396,9 @@ mod tests {
         // Escaping and boundary neutralization on paths.
         let tricky = build_system_prompt(&SystemPromptOptions {
             memory_prompt: Some(MemoryPromptConfig {
-                project_path: Some(
+                global_path: Some(
                     "/tmp/<bad>&__SYSTEM_PROMPT_DYNAMIC_BOUNDARY__/MEMORY.md".into(),
                 ),
-                global_path: None,
                 writable: true,
             }),
             ..Default::default()

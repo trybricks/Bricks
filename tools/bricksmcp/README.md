@@ -25,7 +25,7 @@ go build -o bricksmcp ./cmd/bricksmcp
 - Detects `Activity::Busy` (`state: "busy"`) and `maintenance_running` in live engine snapshots.
 - Respects `SessionMeta.project_id` before falling back to `working_dir` matching.
 - Handles arbitrarily long JSONL transcript lines (no 64 KiB scanner limit).
-- Serializes writes to `config.json`, `session.json`, and memory files with atomic replacement and advisory file locking on Unix.
+- Serializes writes to `config.json`, `session.json`, and global memory files with atomic replacement and advisory file locking on Unix.
 - Uses the official Go MCP SDK for current protocol negotiation, JSON Schema validation, graceful EOF draining, and request cancellation.
 - Explicitly distinguishes omitted vs `null` values for nullable fields such as `reasoning`.
 

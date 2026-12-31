@@ -165,7 +165,6 @@ messages! {
     NO_DETAILS: "no details", "aucun détail";
     NO_LONGER_EXISTS: "`{path}` no longer exists", "`{path}` n'existe plus";
     NO_LONGER_EXISTS_THE_FILE_WAS: "`{path}` no longer exists: the file was deleted or moved", "`{path}` n'existe plus : le fichier a été supprimé ou déplacé";
-    NO_OPEN_PROJECT: "no open project", "aucun projet ouvert";
     OFF: "off", "désactivée";
     ONLY_REGULAR_FILES_ARE_COPIED: "only regular files are copied", "seuls les fichiers réguliers sont copiés";
     OPENING_THE_TERMINAL_WAS_INTERRUPTED: "Opening the terminal was interrupted ({e}).", "Ouverture du terminal interrompue ({e}).";
@@ -206,7 +205,6 @@ messages! {
     THIS_CONVERSATION_IS_OPEN_IN_ANOTHER: "this conversation is open in another project", "cette conversation est ouverte dans un autre projet";
     THIS_FOLDER_ISNT_A_GIT_REPOSITORY: "This folder isn’t a Git repository.", "Ce dossier n'est pas un dépôt Git.";
     THIS_ISNT_A_FOLDER: "this isn’t a folder", "ce n'est pas un dossier";
-    THIS_PROJECT_IS_STILL_IN_THE: "this project is still in the list", "ce projet est encore dans la liste";
     TOO_MANY_CHANGES_TO_SHOW: "Too many changes to show.", "Trop de changements pour être affichés.";
     TO_SWITCH_CONVERSATIONS_OPEN_IT_A: "to switch conversations, open it: a session stays tied to its controller", "pour changer de conversation, ouvrez-la : une session reste liée à son contrôleur";
     UNKNOWN: "unknown", "inconnue";

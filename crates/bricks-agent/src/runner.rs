@@ -1540,7 +1540,8 @@ async fn run_loop(
                 if early_ids.contains(tool_id) {
                     continue;
                 }
-                let (ev_name, ev_input) = dispatch::display_mcp_call(agent, tool_name, tool_input);
+                let (ev_name, ev_input) =
+                    dispatch::display_deferred_call(agent, tool_name, tool_input);
                 let _ = event_tx
                     .send(AgentEvent::ToolStart {
                         name: ev_name.clone(),
@@ -2682,8 +2683,8 @@ mod compaction_cancel_tests {
             async fn snapshot(&self, max_tokens: usize) -> Result<MemorySnapshot> {
                 self.snapshot_calls.lock().push(max_tokens);
                 Ok(MemorySnapshot {
-                    project_hash: Some([9u8; 32]),
-                    project_content: Some("Refreshed: failover uses 9443".into()),
+                    global_hash: Some([9u8; 32]),
+                    global_content: Some("Refreshed: failover uses 9443".into()),
                     recalled: Some(RecalledContext {
                         text:
                             "<long_term_memory>\nRefreshed: failover uses 9443\n</long_term_memory>"

@@ -145,18 +145,18 @@ async fn run_post_tool_use_hooks(
     injected
 }
 
-/// Unwraps `McpTools { action: "call", name, arguments }` into the real
-/// `mcp__<server>__<tool>` name and arguments for display events (`ToolStart`
-/// and `ToolEnd`) when `name` refers to a known connected MCP tool.
-pub(super) fn display_mcp_call(
+/// Unwraps `DeferredTools { action: "call", name, arguments }` into the real
+/// target tool name and arguments for display events (`ToolStart` and
+/// `ToolEnd`) when `name` refers to a known deferred tool.
+pub(super) fn display_deferred_call(
     agent: &crate::Agent,
     name: &str,
     input: &serde_json::Value,
 ) -> (String, serde_json::Value) {
-    if name == bricks_tools::mcp_deferred::MCP_TOOLS_NAME
+    if name == bricks_tools::deferred::DEFERRED_TOOLS_NAME
         && input.get("action").and_then(serde_json::Value::as_str) == Some("call")
         && let Some(target) = input.get("name").and_then(serde_json::Value::as_str)
-        && agent.is_mcp_tool_name(target)
+        && agent.deferred_target_by_name(target).is_some()
     {
         return (
             target.to_string(),
@@ -185,10 +185,11 @@ pub(super) async fn decide_and_run(
     tool_name: &str,
     input: serde_json::Value,
 ) -> CallRun {
-    // Intercept deferred MCP calls before validation, permissions, hooks, or
-    // execution so rules, readOnlyHint trust, and hooks apply to the real tool.
+    // Intercept deferred tool calls before validation, permissions, hooks, or
+    // execution so rules, previews, readOnlyHint trust, and hooks apply to the
+    // real target tool.
     let (rewritten_tool, tool_name, input) = if tool_name
-        == bricks_tools::mcp_deferred::MCP_TOOLS_NAME
+        == bricks_tools::deferred::DEFERRED_TOOLS_NAME
         && input.get("action").and_then(serde_json::Value::as_str) == Some("call")
     {
         let Some(target_name) = input
@@ -199,18 +200,18 @@ pub(super) async fn decide_and_run(
         else {
             return CallRun::not_run(
                 ToolResult::error(
-                    "McpTools action 'call' requires a non-empty 'name' field specifying the target MCP tool.",
+                    "DeferredTools action 'call' requires a non-empty 'name' field specifying the target tool.",
                 ),
                 input,
             );
         };
         let Some(target_tool) = site
             .repair_agent
-            .and_then(|a| a.mcp_tool_by_name(&target_name))
+            .and_then(|a| a.deferred_target_by_name(&target_name))
         else {
             return CallRun::not_run(
                 ToolResult::error(format!(
-                    "Unknown MCP tool '{target_name}'. Call McpTools with action='describe' or check the listed tool names."
+                    "Unknown deferred tool '{target_name}'. Call DeferredTools with action='describe' or check the listed tool names."
                 )),
                 input,
             );
@@ -573,7 +574,7 @@ fn memory_write_denial(
     if guard.access == crate::agents::MemoryAccess::ReadWrite {
         return None;
     }
-    if guard.paths.project.is_none() && guard.paths.global.is_none() {
+    if guard.paths.global.is_none() {
         return None;
     }
     let mut targets = named_paths(input, ctx);
@@ -1267,11 +1268,11 @@ mod tests {
             true,
             0,
         ));
-        let facade = agent.mcp_deferred_tool().expect("deferred facade created");
+        let facade = agent.deferred_tool().expect("deferred facade created");
         let dir = tempfile::tempdir().unwrap();
         let tool_ctx = ctx(&runtime(&[]), dir.path(), None);
 
-        // 1. Deny rule targeting real tool name blocks McpTools action="call".
+        // 1. Deny rule targeting real tool name blocks DeferredTools action="call".
         let deny_seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
         let deny_policy = RecordingPolicy {
             seen: Arc::clone(&deny_seen),
@@ -1291,7 +1292,7 @@ mod tests {
         let denied = decide_and_run(
             &site,
             &*facade,
-            bricks_tools::mcp_deferred::MCP_TOOLS_NAME,
+            bricks_tools::deferred::DEFERRED_TOOLS_NAME,
             serde_json::json!({
                 "action": "call",
                 "name": "mcp__linear__create_issue",
@@ -1320,7 +1321,7 @@ mod tests {
         let ok = decide_and_run(
             &allow_site,
             &*facade,
-            bricks_tools::mcp_deferred::MCP_TOOLS_NAME,
+            bricks_tools::deferred::DEFERRED_TOOLS_NAME,
             serde_json::json!({
                 "action": "call",
                 "name": "mcp__linear__create_issue",
@@ -1352,7 +1353,7 @@ mod tests {
         let miss = decide_and_run(
             &miss_site,
             &*facade,
-            bricks_tools::mcp_deferred::MCP_TOOLS_NAME,
+            bricks_tools::deferred::DEFERRED_TOOLS_NAME,
             serde_json::json!({
                 "action": "call",
                 "name": "mcp__linear__does_not_exist",
@@ -1361,10 +1362,10 @@ mod tests {
         )
         .await;
         assert!(miss.result.is_error);
-        assert!(miss.result.content.contains("Unknown MCP tool"));
+        assert!(miss.result.content.contains("Unknown deferred tool"));
         assert!(miss_seen.lock().is_empty());
 
-        // 4. action="describe" runs McpTools directly as read-only.
+        // 4. action="describe" runs DeferredTools directly as read-only.
         let desc_seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
         let desc_policy = RecordingPolicy {
             seen: Arc::clone(&desc_seen),
@@ -1377,10 +1378,10 @@ mod tests {
         let desc = decide_and_run(
             &desc_site,
             &*facade,
-            bricks_tools::mcp_deferred::MCP_TOOLS_NAME,
+            bricks_tools::deferred::DEFERRED_TOOLS_NAME,
             serde_json::json!({
                 "action": "describe",
-                "name": "mcp__linear__create_issue"
+                "names": ["mcp__linear__create_issue"]
             }),
         )
         .await;
@@ -1388,7 +1389,7 @@ mod tests {
         assert!(desc.result.content.contains("Create a Linear issue"));
         assert_eq!(
             *desc_seen.lock(),
-            vec![(bricks_tools::mcp_deferred::MCP_TOOLS_NAME.to_string(), true)]
+            vec![(bricks_tools::deferred::DEFERRED_TOOLS_NAME.to_string(), true)]
         );
     }
 }

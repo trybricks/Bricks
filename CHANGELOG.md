@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+### Commit 314 (2026/12/31)
+
+- Breaking: remove all per-project and retired project long-term memory across `bricks-memory` (`MemoryScope`, `ScopedMarkdownMemory`, legacy `note_*.md` fallback), `bricks-config` (`RetiredStore`, `max_index_notes` alias, `.bricks/memory` loading, `Projects::without_project_memory` renamed to `without_config_memory`), `bricks-agent` (`Present::MemoryGlobal`, project recall/delta/prompt guidance), `tools/bricksmcp`, and `apps/bricks-desktop` (`MemoryScope`, `RetiredMemory`, `memory_delete_retired`, per-project and retired UI/i18n/bindings, `NO_OPEN_PROJECT`, `THIS_PROJECT_IS_STILL_IN_THE`), keeping only global memory (`<bricks_home>/memory/global/MEMORY.md`), `AGENTS.md`/`CLAUDE.md`, and session transcripts. Add removed-wording guards in `removed-wording.test.ts` and simplify `MarkdownMemoryStore` to implement `LongTermMemory` directly.
+- Breaking: slim `CodeStats` (`crates/bricks-tools/src/code_stats.rs`) from 3,891 B (~972 tok) to 1,453 B (~363 tok) by removing `min_lines`, `max_lines`, `max_file_size`, `timeout_secs`, and `format` (JSON-only output), dropping dead `markdown()`/`Outcome::TimedOut`/`jobs::validate_timeout_secs`, adding `additionalProperties: false` and `strict_schema() -> true`, and changing the cancellation message to English (`"CodeStats cancelled."`).
+- Breaking: add `Tool::defer_loading(&self) -> bool` (enabled on `DocBuildTool`), replace `McpTools` (`crates/bricks-tools/src/mcp_deferred.rs`) with the unified `DeferredTools` facade (`crates/bricks-tools/src/deferred.rs`) supporting batch `describe` (`names: [...]`) and rewritten `call` while preserving prompt caching, enforce `additionalProperties: false` and `#[serde(deny_unknown_fields)]` across all `DocBuild` nested schemas/structs (`crates/bricks-docs/src/types.rs`), register `CodeMode` and `DeferredTools` in `CONVERSATION_TOOLS`, and hide successful `DeferredTools` `describe` calls in `WorkBlock.tsx` (`runBlocks.ts`).
+- Fix 5 pre-existing failing tests (`reasoning_profile_wiring.rs` removing obsolete `reasoning.default`, `agents.rs` reflecting removed `browser` profile count/description, `commands/app.rs` adding `CodeMode` to `CONVERSATION_TOOLS`) and update `docs/`, `wiki/`, `AGENTS.md`, and `tools/bricksmcp/README.md`.
+
 ### Commit 313 (2026/12/31)
 
 - Breaking: remove the built-in `browser` (Browser Steward) sub-agent profile (`crates/bricks-agent/agents/browser.md`) and the `browser_use` delegating tool (`BrowserUseTool`, `BrowserService::ensure_agent_allowed`, `ToolRow.tsx`, `commands/app.rs`, `agents/spawn.rs`, `system_prompt.rs`).

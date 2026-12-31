@@ -123,13 +123,13 @@ The version is fixed when the connection opens. The two are never mixed on one c
 * Bricks declares no client capability: no sampling, no elicitation, no roots. A server that asks for such input gets a clean refusal (`McpError::InputNotSupported`).
 * An MCP tool counts as read-only when the server announces `readOnlyHint: true`, **only for checked-list servers or user servers added by hand in Settings**. Registry and project servers are never trusted for `readOnlyHint`, so their calls are always asked in Ask mode. Every call goes through the session's permission policy like any other tool.
 
-## Tools on demand (`McpTools`)
+## Tools on demand (`DeferredTools`)
 
-When the total serialized JSON size of all MCP tool definitions exceeds `DEFAULT_MCP_DEFER_THRESHOLD_BYTES` (`24,000` bytes), the model receives only sorted MCP tool names and a single `McpTools` tool instead of every schema upfront:
+The unified `DeferredTools` facade (`crates/bricks-tools/src/deferred.rs`, replacing `mcp_deferred.rs`) holds both built-in tools that return `true` from `Tool::defer_loading()` (such as `DocBuild`) and MCP tools when the total serialized JSON size of all MCP tool definitions exceeds `DEFAULT_MCP_DEFER_THRESHOLD_BYTES` (`24,000` bytes). In that case, the model receives only sorted tool names and a single `DeferredTools` tool instead of every schema upfront:
 
-* `action: "describe"` returns a specific tool's full description and JSON input schema.
-* `action: "call"` invokes the tool. The agent runner rewrites the call back to the real `mcp__<server>__<tool>` before permissions, hooks, and display, so rules like `mcp__linear__create_issue` still apply.
-* Whether to defer schemas is decided once when the conversation opens, so the tool definitions stay stable for prompt caching.
+* `action: "describe"`, `names: ["<tool>", ...]`: returns full descriptions and JSON input schemas in a batch. `tools[]` stays unchanged so prompt caching is preserved. In Bricks Desktop, successful `DeferredTools` `describe` calls are hidden from the work timeline; errored calls stay visible.
+* `action: "call"`, `name: "<tool>"`, `arguments: {...}`: invokes the tool. The agent runner intercepts and rewrites the call back to the real target tool (such as `DocBuild` or `mcp__<server>__<tool>`) before validation, permissions, hooks, previews, and display, so per-tool rules like `mcp__linear__create_issue` still apply.
+* Whether to defer MCP schemas is decided once when the conversation opens, so the tool definitions stay stable for prompt caching.
 
 ## Calls
 

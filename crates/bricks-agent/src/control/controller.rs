@@ -161,7 +161,7 @@ pub struct EngineConfig {
     /// Optional OAuth token store passed to `McpManager::connect_with_options`.
     pub mcp_auth_store: Option<Arc<bricks_mcp::auth::McpAuthStore>>,
     /// Optional serialized byte threshold above which MCP tool schemas are
-    /// deferred behind `McpTools`.
+    /// deferred behind `DeferredTools`.
     pub mcp_defer_threshold_bytes: Option<usize>,
     pub queue_capacity: usize,
     pub attach_limits: AttachLimits,
@@ -904,7 +904,7 @@ fn prepare(
             }
             if meta.memory_space.is_some() && meta.memory_space != project.memory_space {
                 warnings.push(format!(
-                    "the session used the long-term memory space `{}`; its project's is now {}",
+                    "the session used the long-term memory space `{}`; the current one is now {}",
                     meta.memory_space.clone().unwrap_or_default(),
                     project
                         .memory_space

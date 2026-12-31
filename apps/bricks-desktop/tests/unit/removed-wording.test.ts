@@ -26,8 +26,16 @@ const REMOVED = [
 	// Compaction and clear: the sentence about a run in progress.
 	'Une exécution ou une opération est en cours',
 	'compaction et vidage attendent sa fin',
-	// Memory settings: the note on the former store.
+	// Memory settings: the note on the former store and removed per-project/retired memory wording.
 	'L’ancienne mémoire (memory.grafeo)',
+	'Mémoire par projet',
+	'Mémoires de projets retirés',
+	'Supprimer la mémoire de ce projet',
+	'Supprimer la mémoire de ce projet retiré',
+	'memory_delete_retired',
+	'memoryDeleteRetired',
+	'MemoryScope',
+	'RetiredMemory',
 	// Session configuration: the duplicated effort lines and the configuration rows.
 	'Effort demandé',
 	'Effort appliqué',

@@ -1,10 +1,8 @@
-//! CodeStats features: the share of each row (`percent`), line bounds
-//! (`min_lines` / `max_lines`), `.gitattributes` exclusions, and the Markdown
-//! answer (`format`), with git's rules for `.gitattributes`.
+//! CodeStats features: the share of each row (`percent`), `.gitattributes`
+//! exclusions, directory grouping, and Git-scoped filters.
 
 use bricks_tools::code_stats::CodeStatsTool;
 use bricks_tools::permissions::AllowAll;
-use bricks_tools::tool_report::ToolStatus;
 use bricks_tools::{CostTracker, Extensions, Tool, ToolContext, ToolResult};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -116,116 +114,6 @@ async fn percent_is_zero_when_no_code_is_counted() {
     let v = stats(&ctx(empty.path()), json!({})).await;
     assert_eq!(v["totals"]["code"], 0);
     assert_eq!(v["results"], json!([]));
-}
-
-#[tokio::test]
-async fn percent_is_taken_after_the_line_bounds() {
-    let d = tempfile::tempdir().unwrap();
-    let p = d.path();
-    write(p, "main.rs", RUST); // 5 lines
-    write(p, "tool.py", PY); // 1 line, left out below
-    let v = stats(&ctx(p), json!({"min_lines": 2})).await;
-    assert_eq!(v["totals"]["code"], 3, "{v}");
-    assert_eq!(percent(row(&v, "language", "Rust")), 100.0, "{v}");
-    assert!(
-        v["results"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|r| r["language"] != "Python"),
-        "{v}"
-    );
-}
-
-// ─── Line bounds ────────────────────────────────────────────────────────────
-
-/// Three one-code-line files of 2, 5 and 10 lines.
-fn sized_tree(p: &Path) {
-    write(p, "a.rs", "fn a() {}\n".repeat(2));
-    write(p, "b.rs", "fn b() {}\n".repeat(5));
-    write(p, "c.rs", "fn c() {}\n".repeat(10));
-}
-
-#[tokio::test]
-async fn line_bounds_leave_files_out_and_count_them() {
-    let d = tempfile::tempdir().unwrap();
-    sized_tree(d.path());
-    let c = ctx(d.path());
-
-    // Both bounds: only b.rs (5 lines) remains; a and c are outside.
-    let v = stats(&c, json!({"min_lines": 3, "max_lines": 6})).await;
-    assert_eq!(v["totals"]["files"], 1, "{v}");
-    assert_eq!(v["totals"]["code"], 5, "{v}");
-    assert_eq!(v["min_lines"], 3);
-    assert_eq!(v["max_lines"], 6);
-    assert_eq!(v["outside_line_bounds"], 2, "{v}");
-    let files = stats(
-        &c,
-        json!({"min_lines": 3, "max_lines": 6, "detail": "files"}),
-    )
-    .await;
-    assert_eq!(paths(&files), vec!["b.rs".to_string()], "{files}");
-    assert_eq!(row(&files, "path", "b.rs")["code"], 5);
-
-    // Bounds are inclusive: 2 and 10 lines stay in.
-    let v = stats(&c, json!({"min_lines": 2, "max_lines": 10})).await;
-    assert_eq!(v["totals"]["files"], 3, "{v}");
-    assert_eq!(v["outside_line_bounds"], 0, "{v}");
-
-    // One bound alone: the other is reported as null.
-    let v = stats(&c, json!({"min_lines": 5})).await;
-    assert_eq!(v["totals"]["files"], 2, "{v}");
-    assert_eq!(v["outside_line_bounds"], 1);
-    assert_eq!(v["max_lines"], Value::Null);
-    let v = stats(&c, json!({"max_lines": 5})).await;
-    assert_eq!(v["totals"]["files"], 2, "{v}");
-    assert_eq!(v["outside_line_bounds"], 1);
-    assert_eq!(v["min_lines"], Value::Null);
-
-    // Zero is a valid bound and leaves nothing out.
-    let v = stats(&c, json!({"min_lines": 0})).await;
-    assert_eq!(v["totals"]["files"], 3, "{v}");
-
-    // Without bounds, the answer has none of the bound fields.
-    let v = stats(&c, json!({})).await;
-    assert!(v.get("min_lines").is_none(), "{v}");
-    assert!(v.get("max_lines").is_none(), "{v}");
-    assert!(v.get("outside_line_bounds").is_none(), "{v}");
-    assert_eq!(v["totals"]["files"], 3);
-}
-
-#[tokio::test]
-async fn line_bounds_are_validated() {
-    let d = tempfile::tempdir().unwrap();
-    sized_tree(d.path());
-    let c = ctx(d.path());
-    for (input, needle) in [
-        (json!({"min_lines": 5, "max_lines": 2}), "min_lines"),
-        (json!({"min_lines": -1}), "min_lines"),
-        (json!({"max_lines": -3}), "max_lines"),
-        (json!({"min_lines": "3"}), "min_lines"),
-    ] {
-        let r = call(&c, input.clone()).await;
-        assert!(r.is_error, "{input} accepted: {}", r.content);
-        assert!(r.content.contains(needle), "{input}: {}", r.content);
-    }
-}
-
-#[tokio::test]
-async fn analyses_with_and_without_bounds_do_not_share_an_answer() {
-    let d = tempfile::tempdir().unwrap();
-    sized_tree(d.path());
-    let c = ctx(d.path());
-    // Two concurrent calls that differ only by a bound: a shared analysis
-    // would give both the same totals.
-    let (low, high) = tokio::join!(
-        call(&c, json!({"min_lines": 6})),
-        call(&c, json!({"max_lines": 2})),
-    );
-    let low: Value = serde_json::from_str(&low.content).unwrap();
-    let high: Value = serde_json::from_str(&high.content).unwrap();
-    assert_eq!(low["totals"]["code"], 10, "min 6 keeps c.rs only: {low}");
-    assert_eq!(high["totals"]["code"], 2, "max 2 keeps a.rs only: {high}");
 }
 
 // ─── .gitattributes ─────────────────────────────────────────────────────────
@@ -398,147 +286,14 @@ fn causes(v: &Value) -> Vec<String> {
         .collect()
 }
 
-// ─── Markdown answer ────────────────────────────────────────────────────────
-
-#[tokio::test]
-async fn markdown_is_a_table_and_the_json_stays_as_metadata() {
-    let d = tempfile::tempdir().unwrap();
-    let p = d.path();
-    write(p, "main.rs", RUST);
-    write(p, "tool.py", PY);
-    let c = ctx(p);
-
-    let md = call(&c, json!({"format": "markdown"})).await;
-    assert!(!md.is_error, "{}", md.content);
-    assert!(
-        md.content
-            .contains("| Language | Files | Code | Comments | Blanks | Lines | % |"),
-        "{}",
-        md.content
-    );
-    assert!(
-        md.content.contains("| Rust | 1 | 3 | 1 | 1 | 5 | 75.0 |"),
-        "{}",
-        md.content
-    );
-    assert!(
-        md.content.contains("| Python | 1 | 1 | 0 | 0 | 1 | 25.0 |"),
-        "{}",
-        md.content
-    );
-    assert!(md.content.contains("2 files, 6 lines"), "{}", md.content);
-    assert!(
-        !md.content.trim_start().starts_with('{'),
-        "not JSON: {}",
-        md.content
-    );
-
-    // The metadata is the same JSON the default format answers with.
-    let json_answer = stats(&c, json!({})).await;
-    assert_eq!(md.metadata.as_ref(), Some(&json_answer));
-    let explicit = stats(&c, json!({"format": "json"})).await;
-    assert_eq!(explicit, json_answer);
-}
-
-#[tokio::test]
-async fn markdown_by_file_and_its_notes() {
-    let d = tempfile::tempdir().unwrap();
-    let p = d.path();
-    write(p, "main.rs", RUST);
-    write(p, "tool.py", PY);
-    write(p, "gen/out.rs", "fn g() {}\n");
-    std::fs::create_dir_all(p.join(".git")).unwrap();
-    write(p, ".gitattributes", "gen/*.rs linguist-generated\n");
-    write(p, "big.rs", "fn b() {}\n".repeat(40));
-    let c = ctx(p);
-
-    let r = call(
-        &c,
-        json!({"format": "markdown", "detail": "files", "top_n": 1, "max_lines": 10}),
-    )
-    .await;
-    assert!(!r.is_error, "{}", r.content);
-    assert!(
-        r.content
-            .contains("| File | Language | Code | Comments | Blanks | Lines | % |"),
-        "{}",
-        r.content
-    );
-    assert!(
-        r.content
-            .contains("| main.rs | Rust | 3 | 1 | 1 | 5 | 75.0 |"),
-        "{}",
-        r.content
-    );
-    assert!(
-        r.content.contains("1 more rows not shown."),
-        "{}",
-        r.content
-    );
-    assert!(
-        r.content.contains("Left out by .gitattributes: gen/*.rs."),
-        "{}",
-        r.content
-    );
-    assert!(
-        r.content
-            .contains("1 files outside the line bounds left out."),
-        "{}",
-        r.content
-    );
-}
-
-#[tokio::test]
-async fn markdown_summary_has_totals_and_no_table() {
-    let d = tempfile::tempdir().unwrap();
-    write(d.path(), "main.rs", RUST);
-    let r = call(
-        &ctx(d.path()),
-        json!({"format": "markdown", "detail": "summary"}),
-    )
-    .await;
-    assert!(!r.is_error, "{}", r.content);
-    assert!(
-        r.content.contains("1 files") || r.content.contains("1 file"),
-        "{}",
-        r.content
-    );
-    assert!(!r.content.contains("| Language"), "{}", r.content);
-}
-
-#[tokio::test]
-async fn format_is_json_or_markdown_only() {
-    let d = tempfile::tempdir().unwrap();
-    write(d.path(), "main.rs", RUST);
-    let c = ctx(d.path());
-    for f in ["xml", "csv", "html"] {
-        let r = call(&c, json!({"format": f})).await;
-        assert!(r.is_error, "{f} accepted: {}", r.content);
-        assert!(r.content.contains("format"), "{f}: {}", r.content);
-    }
-    // Trimmed, and the empty value is the default.
-    assert!(!call(&c, json!({"format": " markdown "})).await.is_error);
-    assert!(!call(&c, json!({"format": ""})).await.is_error);
-}
-
-#[tokio::test]
-async fn bug_pipe_in_a_file_name_is_escaped_in_the_table() {
-    let d = tempfile::tempdir().unwrap();
-    write(d.path(), "a|b.rs", "fn a() {}\n");
-    let r = call(
-        &ctx(d.path()),
-        json!({"format": "markdown", "detail": "files"}),
-    )
-    .await;
-    assert!(r.content.contains(r"a\|b.rs"), "{}", r.content);
-}
-
 // ─── Tool description and schema ────────────────────────────────────────────
 
 #[test]
-fn schema_and_description_name_the_new_inputs() {
+fn schema_is_strict_and_compact_without_removed_parameters() {
     let tool = CodeStatsTool;
+    assert!(tool.strict_schema());
     let schema = tool.input_schema();
+    assert_eq!(schema["additionalProperties"], json!(false));
     let props = &schema["properties"];
     assert_eq!(
         props["detail"]["enum"],
@@ -546,46 +301,50 @@ fn schema_and_description_name_the_new_inputs() {
     );
     assert_eq!(props["dir_depth"]["minimum"], 1);
     assert_eq!(props["dir_depth"]["default"], 1);
-    assert_eq!(props["min_lines"]["minimum"], 0);
-    assert_eq!(props["max_lines"]["minimum"], 0);
-    assert_eq!(props["max_file_size"]["type"], "integer");
-    assert_eq!(props["max_file_size"]["minimum"], 0);
-    assert_eq!(props["timeout_secs"]["type"], "number");
-    assert_eq!(props["timeout_secs"]["exclusiveMinimum"], 0);
-    assert_eq!(props["timeout_secs"]["maximum"], 600);
     assert_eq!(props["code_only"]["type"], "boolean");
     assert_eq!(props["no_tests"]["type"], "boolean");
     assert_eq!(props["tracked_only"]["type"], "boolean");
     assert_eq!(props["changed"]["type"], "boolean");
     assert_eq!(props["git_ref"]["type"], "string");
-    assert_eq!(props["format"]["enum"], json!(["json", "markdown"]));
-    assert_eq!(props["format"]["default"], "json");
-    let text = tool.description();
-    for word in [
-        "0.4.0",
-        "percent",
-        "dirs",
-        "dir_depth",
-        "code_only",
-        "no_tests",
-        "tracked_only",
-        "changed",
-        "git_ref",
-        ".kodestatsignore",
+    for removed in [
         "min_lines",
         "max_lines",
         "max_file_size",
         "timeout_secs",
-        "gitattributes",
-        "markdown",
-        "top_n",
+        "format",
     ] {
-        assert!(text.contains(word), "description lacks {word}: {text}");
+        assert!(props.get(removed).is_none(), "{removed} should be removed");
+    }
+    let text = tool.description();
+    assert!(text.contains("top_n"));
+    assert!(text.contains("partial"));
+    assert!(text.contains("warnings"));
+    assert!(text.contains(".gitattributes"));
+    assert!(
+        !text.contains("0.4.0"),
+        "description should not pin version: {text}"
+    );
+}
+
+#[tokio::test]
+async fn removed_parameters_are_rejected_as_unknown_fields() {
+    let d = tempfile::tempdir().unwrap();
+    write(d.path(), "main.rs", RUST);
+    let c = ctx(d.path());
+    for bad in [
+        json!({"min_lines": 1}),
+        json!({"max_lines": 10}),
+        json!({"max_file_size": 100}),
+        json!({"timeout_secs": 5}),
+        json!({"format": "markdown"}),
+    ] {
+        let r = call(&c, bad.clone()).await;
+        assert!(r.is_error, "{bad} should be rejected: {}", r.content);
     }
 }
 
 #[tokio::test]
-async fn directory_grouping_supports_depth_and_markdown() {
+async fn directory_grouping_supports_depth() {
     let d = tempfile::tempdir().unwrap();
     let p = d.path();
     write(p, "root.rs", RUST);
@@ -607,16 +366,6 @@ async fn directory_grouping_supports_depth_and_markdown() {
 
     let bad = call(&c, json!({"detail": "dirs", "dir_depth": 0})).await;
     assert!(bad.is_error && bad.content.contains("dir_depth"));
-
-    let md = call(&c, json!({"detail": "dirs", "format": "markdown"})).await;
-    assert!(!md.is_error, "{}", md.content);
-    assert!(
-        md.content
-            .contains("| Directory | Files | Code | Comments | Blanks | Lines | % |"),
-        "{}",
-        md.content
-    );
-    assert!(md.content.contains("| src | 2 | 3 |"), "{}", md.content);
 }
 
 #[tokio::test]
@@ -734,92 +483,6 @@ async fn git_scoped_filters_work_and_fail_outside_repo() {
 
     let bad_rev = call(&c, json!({"git_ref": "nonexistent-ref-xyz"})).await;
     assert!(bad_rev.is_error && bad_rev.content.contains("unknown git revision"));
-}
-
-#[tokio::test]
-async fn max_file_size_skips_oversized_files_without_reading_them() {
-    let d = tempfile::tempdir().unwrap();
-    let p = d.path();
-    let small = "fn s() {}\n"; // 10 bytes
-    let exact = "fn exact() {}\n"; // 14 bytes
-    let large = "fn large() {\n    let x = 1;\n    let y = 2;\n}\n";
-    write(p, "small.rs", small);
-    write(p, "exact.rs", exact);
-    write(p, "large.rs", large);
-    write(p, "empty.rs", "");
-    write(p, "ignored_big.xyz", "a".repeat(500));
-
-    let c = ctx(p);
-
-    // Limit is inclusive: exact.rs (14 bytes) stays in; large.rs is skipped.
-    let v = stats(&c, json!({"max_file_size": 14, "detail": "files"})).await;
-    assert_eq!(v["max_file_size"], 14, "{v}");
-    assert_eq!(v["oversized"], 1, "only code file large.rs counts: {v}");
-    assert_eq!(v["partial"], false, "{v}");
-    assert_eq!(
-        paths(&v),
-        vec![
-            "empty.rs".to_string(),
-            "exact.rs".to_string(),
-            "small.rs".to_string()
-        ],
-        "{v}"
-    );
-
-    // Zero keeps only 0-byte files.
-    let zero = stats(&c, json!({"max_file_size": 0, "detail": "files"})).await;
-    assert_eq!(paths(&zero), vec!["empty.rs".to_string()], "{zero}");
-    assert_eq!(zero["oversized"], 3, "{zero}");
-
-    // Without max_file_size, the fields are absent.
-    let unset = stats(&c, json!({})).await;
-    assert!(unset.get("max_file_size").is_none(), "{unset}");
-    assert!(unset.get("oversized").is_none(), "{unset}");
-
-    // Markdown notes oversized exclusions.
-    let md = call(&c, json!({"max_file_size": 14, "format": "markdown"})).await;
-    assert!(!md.is_error, "{}", md.content);
-    assert!(
-        md.content.contains("1 files over max_file_size left out."),
-        "{}",
-        md.content
-    );
-
-    for bad in [json!({"max_file_size": -1}), json!({"max_file_size": "14"})] {
-        let r = call(&c, bad.clone()).await;
-        assert!(r.is_error, "{bad} accepted: {}", r.content);
-        assert!(r.content.contains("max_file_size"), "{bad}: {}", r.content);
-    }
-}
-
-#[tokio::test]
-async fn timeout_secs_validation_and_expiration() {
-    let d = tempfile::tempdir().unwrap();
-    write(d.path(), "main.rs", RUST);
-    let c = ctx(d.path());
-
-    for bad in [
-        json!({"timeout_secs": 0}),
-        json!({"timeout_secs": -0.5}),
-        json!({"timeout_secs": 600.5}),
-        json!({"timeout_secs": "1.0"}),
-    ] {
-        let r = call(&c, bad.clone()).await;
-        assert!(r.is_error, "{bad} accepted: {}", r.content);
-        assert!(r.content.contains("timeout_secs"), "{bad}: {}", r.content);
-    }
-
-    let big = tempfile::tempdir().unwrap();
-    for i in 0..200 {
-        write(big.path(), &format!("f{i}.rs"), RUST);
-    }
-    let slow = ctx(big.path());
-    let timed = call(&slow, json!({"timeout_secs": 0.000001})).await;
-    assert!(timed.is_error, "{}", timed.content);
-    let rep = timed.to_report();
-    assert_eq!(rep.status, ToolStatus::TimedOut, "{}", timed.content);
-    assert!(rep.timeout.is_some());
-    assert!(!timed.content.contains("\"totals\""), "{}", timed.content);
 }
 
 #[tokio::test]

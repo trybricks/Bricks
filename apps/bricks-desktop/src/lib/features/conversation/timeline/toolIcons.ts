@@ -56,6 +56,7 @@ const BY_NAME: Record<string, IconComponent> = {
   Agent: BotIcon,
   Managent: BotIcon,
   Messagent: MailIcon,
+  DeferredTools: PackageOpenIcon,
   LoadTools: PackageOpenIcon,
   Skill: ZapIcon,
   LSP: BracesIcon,

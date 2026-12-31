@@ -77,7 +77,6 @@ fn provider(endpoint: &str) -> bricks_provider::ConfiguredProvider {
                 "streaming": true,
                 "limits": { "max_input_tokens": 100000, "max_output_tokens": 4000 },
                 "reasoning": {
-                    "default": "careful",
                     "profiles": [
                         { "id": "careful", "parameters": { "effort_knob": "high" } },
                         { "id": "quick", "parameters": { "effort_knob": "low" } }

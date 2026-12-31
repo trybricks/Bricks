@@ -68,8 +68,7 @@ impl LongTermMemory for Recall {
     }
     fn paths(&self) -> MemoryPaths {
         MemoryPaths {
-            project: Some(PathBuf::from("/recall/project/MEMORY.md")),
-            global: None,
+            global: Some(PathBuf::from("/recall/global/MEMORY.md")),
         }
     }
     async fn record_turns(&self, _: Option<&str>, _: &[MemoryTurn]) -> bricks_types::Result<()> {
@@ -242,20 +241,28 @@ async fn the_session_and_its_child_send_the_foundation_with_their_own_bullets() 
         .find(|t| t.name == "CodeStats")
         .expect("CodeStats tool definition");
     assert!(
-        code_stats_def.description.contains("KodeStats 0.4.0"),
+        code_stats_def
+            .description
+            .contains("Count code, comment, and blank lines"),
         "{}",
         code_stats_def.description
+    );
+    assert_eq!(
+        code_stats_def.input_schema["additionalProperties"],
+        serde_json::json!(false)
     );
     assert!(
         code_stats_def.input_schema["properties"]
             .get("max_file_size")
-            .is_some()
+            .is_none()
     );
     assert!(
         code_stats_def.input_schema["properties"]
             .get("timeout_secs")
-            .is_some()
+            .is_none()
     );
+    assert!(!announced.contains(&"DocBuild"));
+    assert!(announced.contains(&"DeferredTools"));
     assert!(!announced.contains(&"NotebookEdit"));
     assert!(!p.contains("Use CodeStats to"));
     assert!(!p.contains("NotebookEdit"));
@@ -303,7 +310,7 @@ async fn the_session_and_its_child_send_the_foundation_with_their_own_bullets() 
     );
     assert!(
         c.contains("## Persistent memory")
-            && c.contains("- Project memory: /recall/project/MEMORY.md")
+            && c.contains("- Global memory: /recall/global/MEMORY.md")
             && c.contains("Memory is read-only in this context"),
         "{c}"
     );

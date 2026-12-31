@@ -1,6 +1,6 @@
 //! CodeStats: the code, comment and blank lines of a file or a tree, counted
 //! in process by delegating scanning, Git discovery, `.gitattributes`, safety
-//! checks, and diagnostics to `kodestats 0.4.0`.
+//! checks, and diagnostics to `kodestats`.
 //!
 //! Totals always cover the whole analysis: `top_n` only limits the rows
 //! shown. Identical analyses running at the same time in one session share
@@ -57,10 +57,6 @@ struct Input {
     top_n: Option<i64>,
     #[serde(default)]
     exclude: Vec<String>,
-    min_lines: Option<i64>,
-    max_lines: Option<i64>,
-    max_file_size: Option<i64>,
-    timeout_secs: Option<f64>,
     #[serde(default)]
     code_only: bool,
     #[serde(default)]
@@ -70,7 +66,6 @@ struct Input {
     #[serde(default)]
     changed: bool,
     git_ref: Option<String>,
-    format: Option<String>,
 }
 
 /// A validated request: what identifies an analysis.
@@ -85,19 +80,11 @@ struct Params {
     top_n: usize,
     /// Sorted and deduplicated.
     exclude: Vec<String>,
-    /// Files whose total lines (code, comments and blanks) fall outside these
-    /// bounds are left out of the analysis.
-    min_lines: Option<usize>,
-    max_lines: Option<usize>,
-    max_file_size: Option<u64>,
-    timeout: Option<std::time::Duration>,
     code_only: bool,
     no_tests: bool,
     tracked_only: bool,
     changed: bool,
     git_ref: Option<String>,
-    /// The answer as a Markdown table instead of JSON.
-    markdown: bool,
 }
 
 /// Session, the directory paths are shown from, and the request.
@@ -107,7 +94,6 @@ type SharedOutcome = Shared<BoxFuture<'static, Arc<Outcome>>>;
 enum Outcome {
     Done(Value),
     Cancelled,
-    TimedOut(std::time::Duration),
     Failed(String),
 }
 
@@ -174,24 +160,16 @@ impl Tool for CodeStatsTool {
     }
 
     fn description(&self) -> &str {
-        "Code statistics: count the lines of code, comments and blank lines of a file or a \
-         directory tree, in total, per language, per directory or per file (KodeStats 0.4.0, in \
-         process). Follows .gitignore, .ignore and .kodestatsignore (also under \
-         tracked_only/changed/git_ref), counts hidden files, never follows directory links, and \
-         leaves out what .gitattributes marks linguist-generated, -vendored or -documentation; a \
-         file mixing languages counts for its primary language. Each row gives its share of the \
-         code (`percent`). `detail: \"dirs\"` with `dir_depth` groups by directory; \
-         `detail: \"files\"` with `top_n` gives the largest files. `code_only` excludes \
-         documentation/data/config formats, `no_tests` excludes test directories and test files, \
-         and `tracked_only`/`changed`/`git_ref` scope the count to Git-tracked or changed files. \
-         `min_lines`/`max_lines` leave out files outside those line bounds, `max_file_size` skips \
-         files larger than N bytes, and `timeout_secs` aborts if scanning exceeds a wall-clock \
-         limit. `format: \"markdown\"` answers with a table. `top_n` only limits the rows shown: \
-         totals always cover the whole analysis. Check `partial` (and `warnings`) before \
-         presenting totals as complete."
+        "Count code, comment, and blank lines of a file or directory tree (returns JSON). \
+         Respects ignore files and .gitattributes; `top_n` limits rows only, never totals. \
+         Check `partial` and `warnings` before treating totals as complete."
     }
 
     fn is_read_only(&self, _input: &Value, _ctx: &ToolContext) -> bool {
+        true
+    }
+
+    fn strict_schema(&self) -> bool {
         true
     }
 
@@ -203,23 +181,19 @@ impl Tool for CodeStatsTool {
         serde_json::json!({
             "type": "object",
             "properties": {
-                "path": { "type": "string", "description": "File or directory, relative to the working directory (default: the working directory)." },
-                "detail": { "type": "string", "enum": ["summary", "languages", "dirs", "files"], "description": "summary: totals only; languages (default): one row per language; dirs: one row per directory up to `dir_depth`; files: one row per file." },
-                "dir_depth": { "type": "integer", "minimum": 1, "default": 1, "description": "Directory grouping depth when `detail` is `dirs` (default: 1)." },
-                "language": { "type": "string", "description": "Count only the files of this primary language (KodeStats name: `Rust`, `TypeScript`, `Jupyter Notebooks`)." },
-                "top_n": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20, "description": "Rows shown, sorted by code lines. Does not limit the analysis." },
-                "exclude": { "type": "array", "items": { "type": "string" }, "description": "Gitignore-style globs to leave out, relative to the analysed directory. Exclusions only: no `!`." },
-                "min_lines": { "type": "integer", "minimum": 0, "description": "Leave out files with fewer lines (code, comments and blanks)." },
-                "max_lines": { "type": "integer", "minimum": 0, "description": "Leave out files with more lines (code, comments and blanks)." },
-                "max_file_size": { "type": "integer", "minimum": 0, "description": "Leave out files larger than this size in bytes." },
-                "timeout_secs": { "type": "number", "exclusiveMinimum": 0, "maximum": crate::jobs::MAX_JOB_WAIT_SECS, "description": "Maximum wall-clock duration in seconds before aborting the scan (max 600)." },
-                "code_only": { "type": "boolean", "default": false, "description": "Exclude non-code formats such as documentation, data, and config files." },
-                "no_tests": { "type": "boolean", "default": false, "description": "Exclude common test directories and test files (`tests/`, `test/`, `__tests__/`, `*.test.*`, `*.spec.*`, `*_test.*`, `test_*.*`)." },
-                "tracked_only": { "type": "boolean", "default": false, "description": "Count only files tracked by Git (fails outside a Git repository). When combined with `changed`, excludes untracked files." },
-                "changed": { "type": "boolean", "default": false, "description": "Count only files with uncommitted Git working-tree changes, or changed relative to `git_ref` when set (fails outside a Git repository)." },
-                "git_ref": { "type": "string", "description": "Compare against this Git revision (implies `changed: true`, e.g. `main` or `HEAD~1`)." },
-                "format": { "type": "string", "enum": ["json", "markdown"], "default": "json", "description": "json: structured answer; markdown: the same as a table." }
-            }
+                "path": { "type": "string", "description": "Relative file or directory (default: working directory)." },
+                "detail": { "type": "string", "enum": ["summary", "languages", "dirs", "files"], "description": "Row grouping (default: languages)." },
+                "dir_depth": { "type": "integer", "minimum": 1, "default": 1, "description": "Depth for `detail: dirs`." },
+                "language": { "type": "string", "description": "Primary language filter (e.g. `Rust`)." },
+                "top_n": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20, "description": "Max rows shown." },
+                "exclude": { "type": "array", "items": { "type": "string" }, "description": "Exclusion globs (no `!`)." },
+                "code_only": { "type": "boolean", "default": false, "description": "Skip docs/data/config formats." },
+                "no_tests": { "type": "boolean", "default": false, "description": "Skip test dirs and files." },
+                "tracked_only": { "type": "boolean", "default": false, "description": "Git-tracked files only." },
+                "changed": { "type": "boolean", "default": false, "description": "Git-changed files only." },
+                "git_ref": { "type": "string", "description": "Base Git ref (implies `changed`)." }
+            },
+            "additionalProperties": false
         })
     }
 
@@ -232,7 +206,6 @@ impl Tool for CodeStatsTool {
             Ok(p) => p,
             Err(msg) => return crate::tool_feedback::invalid_input(self, &raw, msg),
         };
-        let markdown_wanted = params.markdown;
         let run_cancel = ctx.extensions.get::<RunCancel>().map(|c| c.0.clone());
         if run_cancel.as_ref().is_some_and(|c| c.is_cancelled()) {
             return cancelled();
@@ -279,11 +252,7 @@ impl Tool for CodeStatsTool {
             None => Some(fut.await),
         };
         match outcome.as_deref() {
-            Some(Outcome::Done(v)) if markdown_wanted => {
-                ToolResult::success(markdown(v)).with_metadata(v.clone())
-            }
             Some(Outcome::Done(v)) => ToolResult::success(v.to_string()).with_metadata(v.clone()),
-            Some(Outcome::TimedOut(t)) => timed_out_result(*t),
             Some(Outcome::Failed(e)) => ToolResult::error(format!("CodeStats failed: {e}")),
             Some(Outcome::Cancelled) | None => cancelled(),
         }
@@ -293,22 +262,9 @@ impl Tool for CodeStatsTool {
 fn cancelled() -> ToolResult {
     let mut r = ToolReport::new(
         ToolStatus::Cancelled,
-        ToolBody::Text("CodeStats annulé : aucun total rendu.".into()),
+        ToolBody::Text("CodeStats cancelled.".into()),
     );
-    r.termination = Some("annulé".into());
-    ToolResult::from_report(r)
-}
-
-fn timed_out_result(timeout: std::time::Duration) -> ToolResult {
-    let mut r = ToolReport::new(
-        ToolStatus::TimedOut,
-        ToolBody::Text(format!(
-            "CodeStats timed out after {:.3}s: no totals returned.",
-            timeout.as_secs_f64()
-        )),
-    );
-    r.timeout = Some(timeout);
-    r.termination = Some("timeout".into());
+    r.termination = Some("cancelled".into());
     ToolResult::from_report(r)
 }
 
@@ -372,34 +328,6 @@ fn validate(input: Input, working_dir: &Path) -> std::result::Result<Params, Str
         None => 1,
         Some(n) if n >= 1 => n as usize,
         Some(n) => return Err(format!("`dir_depth` must be 1 or more, got {n}")),
-    };
-    let bound = |name: &str, v: Option<i64>| match v {
-        None => Ok(None),
-        Some(n) if n >= 0 => usize::try_from(n)
-            .map(Some)
-            .map_err(|_| format!("`{name}` is too large")),
-        Some(n) => Err(format!("`{name}` must be 0 or more, got {n}")),
-    };
-    let min_lines = bound("min_lines", input.min_lines)?;
-    let max_lines = bound("max_lines", input.max_lines)?;
-    if let (Some(min), Some(max)) = (min_lines, max_lines)
-        && min > max
-    {
-        return Err(format!(
-            "`min_lines` ({min}) is more than `max_lines` ({max})"
-        ));
-    }
-    let max_file_size = match input.max_file_size {
-        None => None,
-        Some(n) if n >= 0 => Some(n as u64),
-        Some(n) => return Err(format!("`max_file_size` must be 0 or more, got {n}")),
-    };
-    crate::jobs::validate_timeout_secs(input.timeout_secs)?;
-    let timeout = input.timeout_secs.map(std::time::Duration::from_secs_f64);
-    let markdown = match input.format.as_deref().map(str::trim) {
-        None | Some("") | Some("json") => false,
-        Some("markdown") => true,
-        Some(other) => return Err(format!("`format` is json or markdown, not `{other}`")),
     };
     let language = match input.language.as_deref().map(str::trim) {
         None | Some("") => None,
@@ -466,16 +394,11 @@ fn validate(input: Input, working_dir: &Path) -> std::result::Result<Params, Str
         language,
         top_n,
         exclude,
-        min_lines,
-        max_lines,
-        max_file_size,
-        timeout,
         code_only: input.code_only,
         no_tests: input.no_tests,
         tracked_only: input.tracked_only,
         changed,
         git_ref,
-        markdown,
     })
 }
 
@@ -699,10 +622,6 @@ fn analyse(
     let config = Config {
         hidden: Some(true),
         types: params.language.map(|l| vec![l]),
-        min_lines: params.min_lines,
-        max_lines: params.max_lines,
-        max_file_size: params.max_file_size,
-        timeout: params.timeout,
         code_only: Some(params.code_only),
         no_tests: Some(params.no_tests),
         summary_only: Some(false),
@@ -772,9 +691,6 @@ fn analyse(
     if let Err(err) = scan_result {
         if err == "cancelled" || cancel_flag.load(Ordering::Relaxed) {
             return Outcome::Cancelled;
-        }
-        if err.starts_with("timed out after") {
-            return Outcome::TimedOut(params.timeout.unwrap_or_default());
         }
         return Outcome::Failed(err);
     }
@@ -929,101 +845,13 @@ fn analyse(
         "partial": diag.partial,
         "warnings": warnings_json,
     });
-    if let Some(m) = out.as_object_mut() {
-        if let Some(count) = diag.outside_line_bounds {
-            m.insert("min_lines".into(), params.min_lines.into());
-            m.insert("max_lines".into(), params.max_lines.into());
-            m.insert("outside_line_bounds".into(), count.into());
-        }
-        if let Some(count) = diag.oversized {
-            m.insert("max_file_size".into(), params.max_file_size.into());
-            m.insert("oversized".into(), count.into());
-        }
-        if !diag.gitattributes_excluded.is_empty() {
-            m.insert(
-                "gitattributes_excluded".into(),
-                diag.gitattributes_excluded.clone().into(),
-            );
-        }
+    if let Some(m) = out.as_object_mut()
+        && !diag.gitattributes_excluded.is_empty()
+    {
+        m.insert(
+            "gitattributes_excluded".into(),
+            diag.gitattributes_excluded.clone().into(),
+        );
     }
     Outcome::Done(out)
-}
-
-/// The answer as Markdown: the totals, then a table of the rows shown.
-fn markdown(out: &Value) -> String {
-    let n = |v: &Value, k: &str| v.get(k).and_then(Value::as_u64).unwrap_or(0);
-    let totals = &out["totals"];
-    let mut text = format!(
-        "**{}** — {} files, {} lines: {} code, {} comments, {} blanks.\n",
-        out["path"].as_str().unwrap_or("."),
-        n(totals, "files"),
-        n(totals, "lines"),
-        n(totals, "code"),
-        n(totals, "comments"),
-        n(totals, "blanks"),
-    );
-    let rows = out["results"].as_array().cloned().unwrap_or_default();
-    if !rows.is_empty() {
-        let detail = out["detail"].as_str().unwrap_or("languages");
-        text.push('\n');
-        text.push_str(match detail {
-            "files" => {
-                "| File | Language | Code | Comments | Blanks | Lines | % |\n|---|---|---:|---:|---:|---:|---:|\n"
-            }
-            "dirs" => {
-                "| Directory | Files | Code | Comments | Blanks | Lines | % |\n|---|---:|---:|---:|---:|---:|---:|\n"
-            }
-            _ => {
-                "| Language | Files | Code | Comments | Blanks | Lines | % |\n|---|---:|---:|---:|---:|---:|---:|\n"
-            }
-        });
-        for r in &rows {
-            let percent = r.get("percent").and_then(Value::as_f64).unwrap_or(0.0);
-            let cell = |v: &Value| v.as_str().unwrap_or("").replace('|', "\\|");
-            let first = match detail {
-                "files" => format!("{} | {}", cell(&r["path"]), cell(&r["language"])),
-                "dirs" => format!("{} | {}", cell(&r["directory"]), n(r, "files")),
-                _ => format!("{} | {}", cell(&r["language"]), n(r, "files")),
-            };
-            text.push_str(&format!(
-                "| {first} | {} | {} | {} | {} | {percent:.1} |\n",
-                n(r, "code"),
-                n(r, "comments"),
-                n(r, "blanks"),
-                n(r, "lines"),
-            ));
-        }
-    }
-    if n(out, "omitted") > 0 {
-        text.push_str(&format!("\n{} more rows not shown.\n", n(out, "omitted")));
-    }
-    if let Some(patterns) = out["gitattributes_excluded"].as_array() {
-        let list: Vec<&str> = patterns.iter().filter_map(Value::as_str).collect();
-        text.push_str(&format!(
-            "\nLeft out by .gitattributes: {}.\n",
-            list.join(", ")
-        ));
-    }
-    if out.get("outside_line_bounds").is_some() {
-        text.push_str(&format!(
-            "\n{} files outside the line bounds left out.\n",
-            n(out, "outside_line_bounds")
-        ));
-    }
-    if out.get("oversized").is_some() {
-        text.push_str(&format!(
-            "\n{} files over max_file_size left out.\n",
-            n(out, "oversized")
-        ));
-    }
-    if out["partial"] == true {
-        let causes: Vec<String> = out["warnings"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|w| format!("{} ({})", w["cause"].as_str().unwrap_or("?"), n(w, "count")))
-            .collect();
-        text.push_str(&format!("\n**Partial:** {}.\n", causes.join(", ")));
-    }
-    text
 }

@@ -270,7 +270,7 @@ pub(super) async fn receive<'a>(
                                 && early_ids.insert(id.clone())
                             {
                                 let (ev_name, ev_input) =
-                                    super::dispatch::display_mcp_call(agent, &name, &input);
+                                    super::dispatch::display_deferred_call(agent, &name, &input);
                                 let start = AgentEvent::ToolStart {
                                     name: ev_name,
                                     id: id.clone(),

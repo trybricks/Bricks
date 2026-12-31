@@ -111,15 +111,6 @@ pub struct Project {
 
 // ─── Memory ──────────────────────────────────────────────────────────────────
 
-/// The two memories: the current project's, and the global one shared by
-/// every project.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "snake_case")]
-pub enum MemoryScope {
-    Project,
-    Global,
-}
-
 /// Summary statistics for one `MEMORY.md` store.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, TS)]
 pub struct MemoryStats {
@@ -142,20 +133,10 @@ pub struct MemoryDocument {
     pub path: String,
 }
 
-/// The store of a project no longer in the list.
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-pub struct RetiredMemory {
-    pub project_id: String,
-    pub name: Option<String>,
-}
-
-/// The Mémoire section of the settings.
+/// The Memory section of the settings.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct MemoryOverview {
     pub global: MemoryStats,
-    /// The current project's (`None` without a project).
-    pub project: Option<MemoryStats>,
-    pub retired: Vec<RetiredMemory>,
 }
 
 // ─── Conversations ───────────────────────────────────────────────────────────
@@ -717,7 +698,7 @@ pub struct Preferences {
     pub app_icon: AppIcon,
     /// The timer of the questions the model asks (`Ask`).
     pub ask_timer: AskTimerPrefs,
-    /// The long-term memory (global and per project), off by default.
+    /// The global long-term memory, off by default.
     /// Applies from the next run.
     pub memory_enabled: bool,
     /// Computer Use (the built-in Cua Driver), off by default. Its tools
@@ -863,7 +844,6 @@ pub enum SlashPresent {
     ModelPicker,
     EffortPicker,
     Memory,
-    MemoryGlobal,
     Context,
     ContextDetails,
     Cost,

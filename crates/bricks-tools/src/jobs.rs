@@ -828,17 +828,6 @@ pub(crate) const MAX_LIMIT: u64 = 2000;
 pub const DEFAULT_READY_SECS: u64 = 10;
 pub const MAX_JOB_WAIT_SECS: u64 = 600;
 
-pub(crate) fn validate_timeout_secs(timeout_secs: Option<f64>) -> std::result::Result<(), String> {
-    if let Some(t) = timeout_secs
-        && (!t.is_finite() || t <= 0.0 || t > MAX_JOB_WAIT_SECS as f64)
-    {
-        return Err(format!(
-            "`timeout_secs` must be greater than 0 and at most {MAX_JOB_WAIT_SECS} (got {t})."
-        ));
-    }
-    Ok(())
-}
-
 /// Non-blocking background job inspector and controller (`Job`).
 #[derive(Default, Clone)]
 pub struct JobTool {

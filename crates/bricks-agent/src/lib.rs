@@ -348,10 +348,13 @@ pub struct Agent {
     trusted_mcp_servers: Option<std::collections::HashSet<String>>,
     /// Optional OAuth token store passed to `McpManager::connect_with_options`.
     mcp_auth_store: Option<Arc<bricks_mcp::auth::McpAuthStore>>,
-    /// Byte threshold above which MCP tool schemas are deferred behind `McpTools`.
+    /// Byte threshold above which MCP tool schemas are deferred behind `DeferredTools`.
     mcp_defer_threshold_bytes: usize,
     /// Their connections and tools, once connected.
     mcp: tokio::sync::OnceCell<McpState>,
+    /// Cached `DeferredTools` facade keyed by whether `mcp` has initialized,
+    /// so the advertised description stays frozen for prompt caching.
+    deferred_facade: parking_lot::Mutex<Option<(bool, Option<Arc<dyn Tool>>)>>,
     /// The host's lent tools ([`ToolLender`]) and those of the current run.
     lender: Option<Arc<dyn ToolLender>>,
     lent: parking_lot::RwLock<Arc<Vec<Arc<dyn Tool>>>>,
@@ -958,7 +961,6 @@ impl Agent {
         let writable = self.memory_access == agents::MemoryAccess::ReadWrite
             && (can_write_tool("Edit") || can_write_tool("Write"));
         Some(system_prompt::MemoryPromptConfig {
-            project_path: paths.project.map(|p| p.display().to_string()),
             global_path: paths.global.map(|p| p.display().to_string()),
             writable,
         })
@@ -1111,7 +1113,7 @@ impl Agent {
         self.mcp.get().and_then(|s| s.manager.clone())
     }
 
-    /// Whether this session's MCP tools are deferred behind `McpTools`.
+    /// Whether this session's MCP tools are deferred behind `DeferredTools`.
     pub(crate) fn is_mcp_deferred(&self) -> bool {
         self.mcp.get().is_some_and(|s| s.deferred)
     }
@@ -1127,9 +1129,52 @@ impl Agent {
             .cloned()
     }
 
-    /// Returns the `McpTools` facade when MCP schemas are deferred.
-    pub(crate) fn mcp_deferred_tool(&self) -> Option<Arc<dyn Tool>> {
-        self.mcp.get().and_then(|s| s.deferred_tool.clone())
+    /// Looks up a deferred target tool (`defer_loading()` built-in or a
+    /// connected MCP tool when MCP schemas are deferred).
+    pub(crate) fn deferred_target_by_name(&self, name: &str) -> Option<Arc<dyn Tool>> {
+        if let Some(t) = self
+            .tools
+            .iter()
+            .find(|t| t.name() == name && t.defer_loading())
+        {
+            return Some(Arc::clone(t));
+        }
+        if self.is_mcp_deferred() {
+            return self.mcp_tool_by_name(name);
+        }
+        None
+    }
+
+    /// Returns the unified `DeferredTools` facade when any built-in has
+    /// `defer_loading() == true` or when MCP schemas are deferred.
+    pub(crate) fn deferred_tool(&self) -> Option<Arc<dyn Tool>> {
+        let mcp_ready = self.mcp.initialized();
+        let mut cache = self.deferred_facade.lock();
+        if let Some((cached_ready, ref tool)) = *cache
+            && cached_ready == mcp_ready
+        {
+            return tool.clone();
+        }
+        let builtins: Vec<Arc<dyn Tool>> = self
+            .tools
+            .iter()
+            .filter(|t| t.defer_loading())
+            .cloned()
+            .collect();
+        let mcp_tools = self
+            .mcp
+            .get()
+            .filter(|s| s.deferred)
+            .map(|s| Arc::clone(&s.tools));
+        let facade = if builtins.is_empty() && mcp_tools.is_none() {
+            None
+        } else {
+            Some(Arc::new(bricks_tools::deferred::DeferredToolsTool::new(
+                builtins, mcp_tools,
+            )) as Arc<dyn Tool>)
+        };
+        *cache = Some((mcp_ready, facade.clone()));
+        facade
     }
 
     /// Whether `name` is one of this agent's connected MCP tools.
@@ -1511,11 +1556,11 @@ impl Agent {
             .collect()
     }
 
-    /// Looks up a tool in [`Self::tool_list`], or `McpTools` when MCP schemas
-    /// are deferred.
+    /// Looks up a tool in [`Self::tool_list`], or `DeferredTools` when any
+    /// tool is deferred.
     pub fn tool_by_name(&self, name: &str) -> Option<ToolRef<'_>> {
-        if name == bricks_tools::mcp_deferred::MCP_TOOLS_NAME
-            && let Some(deferred) = self.mcp_deferred_tool()
+        if name == bricks_tools::deferred::DEFERRED_TOOLS_NAME
+            && let Some(deferred) = self.deferred_tool()
         {
             return Some(ToolRef::Lent(deferred));
         }
@@ -1664,18 +1709,12 @@ fn init_mcp_state(
     shared: bool,
     threshold_bytes: usize,
 ) -> McpState {
-    let deferred = bricks_tools::mcp_deferred::should_defer_mcp_tools(&tools, threshold_bytes);
+    let deferred = bricks_tools::deferred::should_defer_mcp_tools(&tools, threshold_bytes);
     let tools = Arc::new(parking_lot::RwLock::new(tools));
-    let deferred_tool = deferred.then(|| {
-        Arc::new(bricks_tools::mcp_deferred::McpToolsTool::from_shared(
-            Arc::clone(&tools),
-        )) as Arc<dyn Tool>
-    });
     McpState {
         manager,
         tools,
         deferred,
-        deferred_tool,
         instructions,
         seen: std::sync::atomic::AtomicU64::new(seen),
         shared,
@@ -1698,8 +1737,6 @@ pub(crate) struct McpState {
     /// Computed once when `McpState` is initialized so the advertised tool
     /// definitions stay stable for prompt caching.
     deferred: bool,
-    /// The single `McpTools` facade when `deferred` is `true`.
-    deferred_tool: Option<Arc<dyn Tool>>,
     /// Server instructions read at connection.
     instructions: Vec<(String, String)>,
     /// The manager's tool generation these tools were built from.
@@ -1803,7 +1840,7 @@ impl Default for AgentBuilder {
             trusted_mcp_servers: None,
             mcp_auth_store: None,
             mcp_defer_threshold_bytes:
-                bricks_tools::mcp_deferred::DEFAULT_MCP_DEFER_THRESHOLD_BYTES,
+                bricks_tools::deferred::DEFAULT_MCP_DEFER_THRESHOLD_BYTES,
             lender: None,
             event_handler: None,
             broadcast_capacity: None,
@@ -2021,7 +2058,7 @@ impl AgentBuilder {
     }
 
     /// Override the serialized byte threshold above which MCP tool schemas are
-    /// deferred behind `McpTools`.
+    /// deferred behind `DeferredTools`.
     pub fn mcp_defer_threshold_bytes(mut self, bytes: usize) -> Self {
         self.mcp_defer_threshold_bytes = bytes;
         self
@@ -2433,6 +2470,7 @@ impl AgentBuilder {
             mcp_auth_store: self.mcp_auth_store,
             mcp_defer_threshold_bytes: self.mcp_defer_threshold_bytes,
             mcp: tokio::sync::OnceCell::new(),
+            deferred_facade: parking_lot::Mutex::new(None),
             lender: self.lender,
             lent: parking_lot::RwLock::new(Arc::new(Vec::new())),
             lent_instructions: parking_lot::RwLock::new(Vec::new()),
@@ -2759,7 +2797,7 @@ mod tests {
             Vec::new(),
             0,
             true,
-            bricks_tools::mcp_deferred::DEFAULT_MCP_DEFER_THRESHOLD_BYTES,
+            bricks_tools::deferred::DEFAULT_MCP_DEFER_THRESHOLD_BYTES,
         ));
         agent.refresh_lent_tools();
 
@@ -2845,9 +2883,9 @@ mod tests {
         };
 
         let tools = make_tools();
-        let total_bytes = bricks_tools::mcp_deferred::mcp_tools_schema_bytes(&tools);
+        let total_bytes = bricks_tools::deferred::mcp_tools_schema_bytes(&tools);
 
-        // Below (or equal to) threshold: raw mcp__* defs sent, no McpTools.
+        // Below (or equal to) threshold: raw mcp__* defs sent, no DeferredTools.
         let agent_raw = Agent::builder()
             .provider(StubProvider)
             .mcp_defer_threshold_bytes(total_bytes)
@@ -2865,9 +2903,9 @@ mod tests {
         let raw_names = runner::offered_tool_names(&agent_raw);
         assert!(raw_names.contains(&"mcp__linear__create_issue".to_string()));
         assert!(raw_names.contains(&"mcp__github__list_prs".to_string()));
-        assert!(!raw_names.contains(&bricks_tools::mcp_deferred::MCP_TOOLS_NAME.to_string()));
+        assert!(!raw_names.contains(&bricks_tools::deferred::DEFERRED_TOOLS_NAME.to_string()));
 
-        // Above threshold: only McpTools sent (with names, no schemas), frozen.
+        // Above threshold: only DeferredTools sent (with names, no schemas), frozen.
         let agent_def = Agent::builder()
             .provider(StubProvider)
             .mcp_defer_threshold_bytes(total_bytes.saturating_sub(1))
@@ -2886,28 +2924,28 @@ mod tests {
         let def_names: Vec<&str> = defs.iter().map(|d| d.name.as_str()).collect();
         assert!(!def_names.contains(&"mcp__linear__create_issue"));
         assert!(!def_names.contains(&"mcp__github__list_prs"));
-        assert!(def_names.contains(&bricks_tools::mcp_deferred::MCP_TOOLS_NAME));
+        assert!(def_names.contains(&bricks_tools::deferred::DEFERRED_TOOLS_NAME));
 
         let offered = runner::offered_tool_names(&agent_def);
         assert!(!offered.contains(&"mcp__linear__create_issue".to_string()));
-        assert!(offered.contains(&bricks_tools::mcp_deferred::MCP_TOOLS_NAME.to_string()));
+        assert!(offered.contains(&bricks_tools::deferred::DEFERRED_TOOLS_NAME.to_string()));
 
         let facade = defs
             .iter()
-            .find(|d| d.name == bricks_tools::mcp_deferred::MCP_TOOLS_NAME)
+            .find(|d| d.name == bricks_tools::deferred::DEFERRED_TOOLS_NAME)
             .unwrap();
         assert!(facade.description.contains("mcp__github__list_prs"));
         assert!(facade.description.contains("mcp__linear__create_issue"));
         assert!(!facade.description.contains("DEFER_MARKER_ONE"));
         assert!(!facade.description.contains("DEFER_MARKER_TWO"));
 
-        // Clearing McpState.tools later does not flip deferred or alter McpTools description.
+        // Clearing McpState.tools later does not flip deferred or alter DeferredTools description.
         let desc_before = facade.description.clone();
         agent_def.mcp.get().unwrap().tools.write().clear();
         assert!(agent_def.is_mcp_deferred());
         let facade_after = runner::tool_definitions(&agent_def)
             .into_iter()
-            .find(|d| d.name == bricks_tools::mcp_deferred::MCP_TOOLS_NAME)
+            .find(|d| d.name == bricks_tools::deferred::DEFERRED_TOOLS_NAME)
             .unwrap();
         assert_eq!(facade_after.description, desc_before);
     }

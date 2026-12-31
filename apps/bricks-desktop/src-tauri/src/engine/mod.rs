@@ -147,7 +147,7 @@ pub struct AppState {
     pub(crate) pending_auth: Arc<Mutex<HashMap<String, PendingAuthEntry>>>,
     /// Extracted GitHub skill folders awaiting digest-verified installation.
     pub(crate) skill_cache: Arc<tokio::sync::Mutex<SkillCache>>,
-    /// The long-term memory stores (global and per project).
+    /// The global long-term memory store.
     pub(crate) memory: Arc<bricks_config::MemoryService>,
     /// The skills catalogue of the settings page, outside any session.
     pub(crate) skills: Arc<SkillsCatalogStore>,

@@ -140,6 +140,7 @@ pub enum DocBuildMode {
 
 /// A spreadsheet tab specification for `DocBuild`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SheetSpec {
     pub name: String,
     #[serde(default)]
@@ -153,6 +154,7 @@ pub struct SheetSpec {
 
 /// A single cell mutation for editing an existing `.xlsx` workbook.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CellEdit {
     pub sheet: String,
     /// A1 coordinate (e.g. `"B4"`).
@@ -164,7 +166,7 @@ pub struct CellEdit {
 
 /// A structured content block for DOCX and PDF creation.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DocBlock {
     Heading {
         #[serde(default = "default_heading_level")]
@@ -194,6 +196,7 @@ fn default_heading_level() -> u8 {
 
 /// A presentation slide specification for `DocBuild` (`.pptx`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SlideSpec {
     #[serde(default)]
     pub title: String,
@@ -209,6 +212,7 @@ pub struct SlideSpec {
 
 /// A text replacement applied when editing an existing `.docx` or `.pptx`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TextReplacement {
     pub find: String,
     pub replace: String,

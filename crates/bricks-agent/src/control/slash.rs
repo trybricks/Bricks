@@ -26,10 +26,8 @@ pub enum Present {
     ModelPicker,
     /// `/effort`: the current model's reasoning profiles.
     EffortPicker,
-    /// `/memory`: the current project's memory.
+    /// `/memory`: global long-term memory.
     Memory,
-    /// `/memory global`: the memory shared by every project.
-    MemoryGlobal,
     Context,
     /// `/context details`.
     ContextDetails,
@@ -350,16 +348,12 @@ pub const COMMANDS: &[SlashCommand] = &[
     SlashCommand {
         name: "memory",
         aliases: &[],
-        args: "[global]",
-        description: "long-term memory: the project's, or the global one",
-        description_fr: "mémoire à long terme : celle du projet, ou la mémoire globale",
+        args: "",
+        description: "global long-term memory",
+        description_fr: "mémoire à long terme globale",
         build: |arg| match arg.trim() {
             "" => present(Present::Memory),
-            "global" => present(Present::MemoryGlobal),
-            _ => Err(SlashError::new(
-                "`/memory` or `/memory global`",
-                "`/memory` ou `/memory global`",
-            )),
+            _ => Err(SlashError::new("`/memory`", "`/memory`")),
         },
     },
     SlashCommand {

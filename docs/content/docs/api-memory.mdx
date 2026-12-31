@@ -10,7 +10,7 @@ import { Callout } from 'fumadocs-ui/components/callout';
 `bricks-memory` provides two kinds of storage:
 
 1. **Session storage** (`Memory` trait): saves and loads conversation transcripts (`JsonlMemory` for disk files, `InMemory` for tests).
-2. **Long-term memory** (`LongTermMemory` trait): one freeform `MEMORY.md` file per scope (`project` and `global`), managed by `MarkdownMemoryStore` and `ScopedMarkdownMemory`.
+2. **Long-term memory** (`LongTermMemory` trait): a single global freeform `MEMORY.md` file at `<bricks_home>/memory/global/MEMORY.md`, managed directly by `MarkdownMemoryStore`. Per-project instructions belong in `AGENTS.md` or `CLAUDE.md`.
 
 <Callout type="info">
 Long-term memory has no feature flag and no database. The Grafeo graph store, the `structured` feature, and per-note files (`FileNoteStore`) were removed. See `docs/memory.md` in the repository for the file layout.
@@ -45,9 +45,9 @@ pub trait Memory: Send + Sync {
 pub trait LongTermMemory: Send + Sync {
     /// Bounded Markdown memory context for the prompt, within `max_tokens`.
     async fn recall_context(&self, query: &str, max_tokens: usize) -> Result<Option<RecalledContext>>;
-    /// Filesystem paths to the `project` and `global` `MEMORY.md` files, when file-backed.
+    /// Filesystem path to the global `MEMORY.md` file, when file-backed.
     fn paths(&self) -> MemoryPaths { MemoryPaths::default() }
-    /// Point-in-time snapshot with SHA-256 hashes, bounded per-scope contents, and rendered context.
+    /// Point-in-time snapshot with SHA-256 hash, bounded global content, and rendered context.
     async fn snapshot(&self, max_tokens: usize) -> Result<MemorySnapshot>;
     /// Default is a no-op for Markdown-only backends.
     async fn record_turns(&self, session_id: Option<&str>, turns: &[MemoryTurn]) -> Result<()>;
@@ -82,61 +82,51 @@ Each file part is at most 50 MB, and a session's parts total at most 200 MB. Mal
 
 ## Markdown Long-Term Memory
 
-Each scope is one directory holding a single `MEMORY.md` file:
+Global memory is one directory holding a single `MEMORY.md` file:
 
 ```text
-<scope dir>/
+<bricks_home>/memory/global/
   MEMORY.md   freeform Markdown memory, updated atomically on write
 ```
 
-Writes go to a temporary file that is then renamed over `MEMORY.md`, serialized per store. Reading never creates directories or files on disk. If `MEMORY.md` does not exist yet and legacy `note_*.md` files are present, reading synthesizes them as a bullet list; once `MEMORY.md` is written, `MEMORY.md` is authoritative. Writing empty or whitespace-only content deletes `MEMORY.md` (and any legacy `note_*.md` files).
+Writes go to a temporary file that is then renamed over `MEMORY.md`, serialized across clones of the store. Reading never creates directories or files on disk. Writing empty or whitespace-only content deletes `MEMORY.md`.
 
-Default prompt snapshot limits: `DEFAULT_MAX_INDEX_LINES` (200 lines per scope) and `DEFAULT_MAX_INDEX_TOKENS` (1,500 estimated tokens), configurable via `ScopedMarkdownMemory::with_limits(max_lines, max_tokens)` or `MemoryConfig` (`max_index_lines`, with `max_index_notes` accepted as a serde alias, and `max_index_tokens`).
+Default prompt snapshot limits: `DEFAULT_MAX_INDEX_LINES` (200 lines) and `DEFAULT_MAX_INDEX_TOKENS` (1,500 estimated tokens), configurable via `MarkdownMemoryStore::with_limits(max_lines, max_tokens)` or `MemoryConfig` (`max_index_lines` and `max_index_tokens`).
 
 ### MarkdownMemoryStore
 
-One store per scope directory:
+`MarkdownMemoryStore` manages global `MEMORY.md` and implements `LongTermMemory` directly:
 
-```rust
-use bricks_memory::MarkdownMemoryStore;
-
-let store = MarkdownMemoryStore::new("./.bricks/memory"); // created on the first write
-let doc = store.write("- The API uses RS256 JWTs in HttpOnly cookies.")?; // MemoryDocument
-let current = store.read()?;
-let stats = store.stats()?;                                // MemoryStats { bytes, lines, updated_at, exists }
-store.clear()?;
-```
-
-### ScopedMarkdownMemory
-
-`ScopedMarkdownMemory` puts a `project` store and a `global` store behind `LongTermMemory`:
-
-- **Prompt snapshot** (`recall_context` / `snapshot`): reads both scopes, truncates each to the configured line and token limits, and computes SHA-256 digests (`MemorySnapshot`).
-- **Scope paths** (`paths`): exposes `MemoryPaths { project, global }` pointing to each scope's `MEMORY.md` file.
+- **Prompt snapshot** (`recall_context` / `snapshot` / `build_snapshot`): reads `MEMORY.md`, truncates it to the configured line and token limits, and computes its SHA-256 digest (`MemorySnapshot { global_hash, global_content, recalled }`).
+- **Path** (`paths`): exposes `MemoryPaths { global: Option<PathBuf> }` pointing to `MEMORY.md`.
 - **No automatic capture**: `record_turns` is a no-op.
 
 ```rust
 use std::sync::Arc;
-use bricks_memory::{MarkdownMemoryStore, ScopedMarkdownMemory};
+use bricks_memory::MarkdownMemoryStore;
 
-let project = Arc::new(MarkdownMemoryStore::new(workdir.join(".bricks/memory")));
-let global = Arc::new(MarkdownMemoryStore::new(home.join(".bricks/memory/global")));
-let memory = ScopedMarkdownMemory::new(Some(project), Some(global))
+let store = MarkdownMemoryStore::new(home.join(".bricks/memory/global")) // created on the first write
     .with_limits(200, 1500);
+
+let doc = store.write("- The API uses RS256 JWTs in HttpOnly cookies.")?; // MemoryDocument
+let current = store.read()?;
+let stats = store.stats()?;                                // MemoryStats { bytes, lines, updated_at, exists }
+let snap = store.build_snapshot(1200)?;                    // MemorySnapshot
+store.clear()?;
 
 let agent = Agent::builder()
     .provider(provider)
-    .long_term_memory(Arc::new(memory))   // snapshot + scope paths injected per run
-    .memory_recall_tokens(1200)           // token budget per run
+    .long_term_memory(Arc::new(store))   // snapshot + global path injected per run
+    .memory_recall_tokens(1200)          // token budget per run
     .build()?;
 ```
 
 ### Agent usage and reactive updates
 
-There are no dedicated `memory_*` tools. When memory is enabled and writable, the agent reads and updates `MEMORY.md` directly using `Read`, `Edit`, and `Write`.
+There are no dedicated `memory_*` tools. When memory is enabled and writable, the agent reads and updates global `MEMORY.md` directly using `Read`, `Edit`, and `Write`.
 
-- **Prompt cache stability**: the initial memory snapshot and scope paths are captured into the system prompt at run start and refreshed after compaction.
-- **Mid-run updates**: `MemoryFilesState` tracks SHA-256 digests of the `project` and `global` `MEMORY.md` files and injects a `<memory_update scope="...">` system message (`Role::System`) during the run only when content changes, keeping the prompt prefix cacheable.
+- **Prompt cache stability**: the initial memory snapshot and global path are captured into the system prompt at run start and refreshed after compaction.
+- **Mid-run updates**: `MemoryFilesState` tracks the SHA-256 digest of global `MEMORY.md` and injects a `<memory_update scope="global">` system message (`Role::System`) during the run only when content changes, keeping the prompt prefix cacheable.
 
 ### Sub-agents
 
@@ -146,4 +136,4 @@ A sub-agent inherits the parent's memory with `MemoryAccess` (`Off`, `ReadOnly`,
 
 ## Removed Memory APIs
 
-The earlier graph-backed store (`StructuredMemory`, `ScopedMemory`, `EntryKind`, `delete_entry`, the `structured` feature) and per-note store (`FileNoteStore`, `ScopedFileMemory`, `MemoryNote`, `MemoryNotePage`, `NOTE_MAX_CHARS`, `PAGE_MAX`, and `memory_*` tools) were removed. See [Migration](/docs/migration).
+The earlier graph-backed store (`StructuredMemory`, `ScopedMemory`, `EntryKind`, `delete_entry`, the `structured` feature), per-note store (`FileNoteStore`, `ScopedFileMemory`, `MemoryNote`, `MemoryNotePage`, `NOTE_MAX_CHARS`, `PAGE_MAX`, and `memory_*` tools), per-project long-term memory (`MemoryScope`, `ScopedMarkdownMemory`, `RetiredStore`, and the `max_index_notes` alias), and legacy `note_*.md` fallback were removed. See [Migration](/docs/migration).

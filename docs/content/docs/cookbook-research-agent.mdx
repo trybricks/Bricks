@@ -15,7 +15,7 @@ User query → research agent
   ├── Read / CodeStats       → local code and documents
   ├── Bash (rg)              → file and pattern search
   ├── LspTool                → code symbols and references
-  └── ScopedMarkdownMemory   → store and recall MEMORY.md findings
+  └── MarkdownMemoryStore    → store and recall global MEMORY.md findings
 ```
 
 ## The agent
@@ -96,20 +96,13 @@ let answers = futures::future::join_all(runs).await;
 
 ## Persistent findings with file memory
 
-Store findings in a `MEMORY.md` file and attach `ScopedMarkdownMemory` so future sessions load them into the system prompt and the agent can read or update them with `Read`, `Edit`, and `Write`:
+Store findings in a global `MEMORY.md` file and attach `MarkdownMemoryStore` so future sessions load them into the system prompt and the agent can read or update them with `Read`, `Edit`, and `Write`:
 
 ```rust
-use bricks::memory::{LongTermMemory, MarkdownMemoryStore, MemoryScope, ScopedMarkdownMemory};
-use std::sync::Arc;
+use bricks::memory::{LongTermMemory, MarkdownMemoryStore};
 
-let memory = ScopedMarkdownMemory::new(
-    Some(Arc::new(MarkdownMemoryStore::new("./.bricks/memory"))),
-    None,
-);
-
-if let Some(store) = memory.store(MemoryScope::Project) {
-    store.write("- tokio: <throughput figure and source URL, as found>")?;
-}
+let memory = MarkdownMemoryStore::new(home.join(".bricks/memory/global"));
+memory.write("- tokio: <throughput figure and source URL, as found>")?;
 
 // In a later session, read or recall bounded context:
 if let Some(recalled) = memory.recall_context("", 1500).await? {

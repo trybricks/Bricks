@@ -107,6 +107,51 @@ func TestServerEndToEnd(t *testing.T) {
 		t.Fatal("expected IsError=true for path traversal")
 	}
 
+	// Verify global-only memory status counts and tools.
+	statusRes, err := cSess.CallTool(ctx, &mcp.CallToolParams{Name: "bricks_status", Arguments: map[string]any{}})
+	if err != nil || statusRes.IsError {
+		t.Fatalf("bricks_status failed: %+v, err=%v", statusRes, err)
+	}
+	var statusOut map[string]any
+	if err := json.Unmarshal([]byte(statusRes.Content[0].(*mcp.TextContent).Text), &statusOut); err != nil {
+		t.Fatal(err)
+	}
+	counts := statusOut["counts"].(map[string]any)
+	if _, ok := counts["project_memories"]; ok {
+		t.Fatalf("unexpected project_memories in bricks_status: %+v", counts)
+	}
+	if _, ok := counts["retired_memories"]; ok {
+		t.Fatalf("unexpected retired_memories in bricks_status: %+v", counts)
+	}
+	if counts["global_memory_bytes"].(float64) <= 0 {
+		t.Fatalf("expected global_memory_bytes > 0, got %+v", counts)
+	}
+
+	memWriteRes, err := cSess.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "bricks_memory_write",
+		Arguments: map[string]any{"file": "extra.md", "content": "Global note.\n"},
+	})
+	if err != nil || memWriteRes.IsError {
+		t.Fatalf("bricks_memory_write failed: %+v, err=%v", memWriteRes, err)
+	}
+	memSearchRes, err := cSess.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "bricks_memory_search",
+		Arguments: map[string]any{"query": "Global note"},
+	})
+	if err != nil || memSearchRes.IsError {
+		t.Fatalf("bricks_memory_search failed: %+v, err=%v", memSearchRes, err)
+	}
+	if !strings.Contains(memSearchRes.Content[0].(*mcp.TextContent).Text, "extra.md") {
+		t.Fatalf("expected extra.md in memory search result: %s", memSearchRes.Content[0].(*mcp.TextContent).Text)
+	}
+	memDelRes, err := cSess.CallTool(ctx, &mcp.CallToolParams{
+		Name:      "bricks_memory_delete",
+		Arguments: map[string]any{"file": "extra.md"},
+	})
+	if err != nil || memDelRes.IsError {
+		t.Fatalf("bricks_memory_delete failed: %+v, err=%v", memDelRes, err)
+	}
+
 	// Verify resource read.
 	res, err := cSess.ReadResource(ctx, &mcp.ReadResourceParams{URI: "bricks://memory/global"})
 	if err != nil {

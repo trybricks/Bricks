@@ -13,9 +13,9 @@ pub struct Projects {
     /// Whether a person can answer: decides the non-interactive prompt
     /// wording of the system prompt.
     interactive: bool,
-    /// Whether the `memory` section of `.bricks/config.json` gives the project a
+    /// Whether the `memory` section of `.bricks/config.json` enables global
     /// memory (false for the desktop, whose memory is its own setting).
-    project_memory: bool,
+    config_memory: bool,
     /// Optional Bricks home override (tests).
     home: Option<PathBuf>,
 }
@@ -24,15 +24,15 @@ impl Projects {
     pub fn new(interactive: bool) -> Self {
         Self {
             interactive,
-            project_memory: true,
+            config_memory: true,
             home: None,
         }
     }
 
     /// Projects whose `memory` section is not read (left to whoever
     /// resolves the memory of each run).
-    pub fn without_project_memory(mut self) -> Self {
-        self.project_memory = false;
+    pub fn without_config_memory(mut self) -> Self {
+        self.config_memory = false;
         self
     }
 
@@ -65,7 +65,7 @@ impl ProjectLoader for Projects {
     fn load(&self, wd: &Path) -> Result<ProjectContext, String> {
         let home = self.home.clone().unwrap_or_else(crate::paths::bricks_home);
         let bricks = BricksConfig::load_in_home(&home, wd);
-        let memory = if self.project_memory {
+        let memory = if self.config_memory {
             long_term_memory(wd)?
         } else {
             None

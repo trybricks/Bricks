@@ -12,7 +12,7 @@ use bricks_agent::permission::{
 };
 use bricks_agent::system_prompt::SystemPromptOptions;
 use bricks_agent::{Agent, AgentBuilder};
-use bricks_memory::{LongTermMemory, MarkdownMemoryStore, ScopedMarkdownMemory};
+use bricks_memory::{LongTermMemory, MarkdownMemoryStore};
 use bricks_provider::{CompletionRequest, CompletionStream, Provider};
 use bricks_tools::permissions::{PermissionDecision, PermissionPolicy, PermissionRequest};
 use bricks_types::{ContentBlock, Message, Role, ToolResultContent};
@@ -22,21 +22,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-fn build_scoped_memory(
-    proj_dir: &Path,
-    global_dir: &Path,
-) -> (
-    Arc<MarkdownMemoryStore>,
-    Arc<MarkdownMemoryStore>,
-    Arc<dyn LongTermMemory>,
-) {
-    let proj = Arc::new(MarkdownMemoryStore::new(proj_dir));
+fn build_global_memory(global_dir: &Path) -> (Arc<MarkdownMemoryStore>, Arc<dyn LongTermMemory>) {
     let glob = Arc::new(MarkdownMemoryStore::new(global_dir));
-    let ltm: Arc<dyn LongTermMemory> = Arc::new(ScopedMarkdownMemory::new(
-        Some(proj.clone()),
-        Some(glob.clone()),
-    ));
-    (proj, glob, ltm)
+    let ltm: Arc<dyn LongTermMemory> = glob.clone();
+    (glob, ltm)
 }
 
 fn tool_results(agent: &Agent) -> Vec<(String, String, bool)> {
@@ -77,32 +66,30 @@ async fn reactive_memory_freezes_system_and_emits_delta_only_when_changed() {
     std::fs::create_dir_all(&wd).unwrap();
     std::fs::write(wd.join("readme.txt"), "hello repo\n").unwrap();
 
-    let (proj, glob, ltm) =
-        build_scoped_memory(&wd.join(".bricks/memory"), &dir.path().join("global"));
-    proj.write("- Initial project fact").unwrap();
+    let (glob, ltm) = build_global_memory(&dir.path().join("global"));
     glob.write("- Initial global fact").unwrap();
 
     let script = Script::new(vec![
         // Run 1, turn 1: Read a workspace file (no memory change).
         Reply::tool("r1", "Read", json!({ "file_path": "readme.txt" })),
-        // Run 1, turn 2: Edit project MEMORY.md via Edit tool.
+        // Run 1, turn 2: Edit global MEMORY.md via Edit tool.
         Reply::tool(
             "r_mem",
             "Read",
-            json!({ "file_path": proj.path().display().to_string() }),
+            json!({ "file_path": glob.path().display().to_string() }),
         ),
         Reply::tool(
             "e_mem",
             "Edit",
             json!({
-                "file_path": proj.path().display().to_string(),
-                "old_string": "- Initial project fact",
-                "new_string": "- Initial project fact\n- Added during turn"
+                "file_path": glob.path().display().to_string(),
+                "old_string": "- Initial global fact",
+                "new_string": "- Initial global fact\n- Added during turn"
             }),
         ),
         // Run 1, turn 4: finish without further memory changes.
         Reply::text("run 1 complete"),
-        // Run 2 (reply): external edit to global MEMORY.md and clear project MEMORY.md.
+        // Run 2 (reply): external clear of global MEMORY.md.
         Reply::text("run 2 complete"),
     ]);
 
@@ -134,10 +121,9 @@ async fn reactive_memory_freezes_system_and_emits_delta_only_when_changed() {
     // Every turn keeps the exact same frozen top-level system prompt.
     let sys0 = reqs[0].1.instructions.as_deref().unwrap();
     assert!(sys0.contains("## Persistent memory"), "{sys0}");
-    assert!(sys0.contains(&format!("- Project memory: {}", proj.path().display())));
+    assert!(!sys0.contains("Project memory:"), "{sys0}");
     assert!(sys0.contains(&format!("- Global memory: {}", glob.path().display())));
-    assert!(sys0.contains("`Read`, `Edit`, and `Write` directly on those `MEMORY.md` files"));
-    assert!(sys0.contains("Initial project fact"));
+    assert!(sys0.contains("`Read`, `Edit`, and `Write` directly on that `MEMORY.md` file"));
     assert!(sys0.contains("Initial global fact"));
 
     for (idx, (_, req)) in reqs.iter().enumerate() {
@@ -157,7 +143,7 @@ async fn reactive_memory_freezes_system_and_emits_delta_only_when_changed() {
         );
     }
 
-    // Turn 3 (after Edit succeeded on MEMORY.md): has a Role::System <memory_update scope="project">.
+    // Turn 3 (after Edit succeeded on MEMORY.md): has a Role::System <memory_update scope="global">.
     let turn3_updates: Vec<&Message> = reqs[3]
         .1
         .messages
@@ -168,15 +154,13 @@ async fn reactive_memory_freezes_system_and_emits_delta_only_when_changed() {
     assert_eq!(turn3_updates[0].role, Role::System);
     let u_text = turn3_updates[0].get_all_text();
     assert!(
-        u_text.contains("<memory_update scope=\"project\">"),
+        u_text.contains("<memory_update scope=\"global\">"),
         "{u_text}"
     );
     assert!(u_text.contains("- Added during turn"), "{u_text}");
-    assert!(!u_text.contains("scope=\"global\""), "{u_text}");
 
-    // Modify global and clear project between runs, then call reply().
-    proj.clear().unwrap();
-    glob.write("- Updated global fact").unwrap();
+    // Clear global between runs, then call reply().
+    glob.clear().unwrap();
 
     let out2 = agent.reply("follow up").await.unwrap();
     assert_eq!(out2.text().trim(), "run 2 complete");
@@ -195,12 +179,7 @@ async fn reactive_memory_freezes_system_and_emits_delta_only_when_changed() {
     assert_eq!(run2_updates.len(), 2);
     let last_update = run2_updates[1].get_all_text();
     assert!(
-        last_update.contains("<memory_update scope=\"project\" cleared=\"true\" />"),
-        "{last_update}"
-    );
-    assert!(
-        last_update
-            .contains("<memory_update scope=\"global\">\n- Updated global fact\n</memory_update>"),
+        last_update.contains("<memory_update scope=\"global\" cleared=\"true\" />"),
         "{last_update}"
     );
 
@@ -209,6 +188,7 @@ async fn reactive_memory_freezes_system_and_emits_delta_only_when_changed() {
     assert_eq!(recalled_events.len(), 3, "{recalled_events:?}");
 
     // Verify clear_context refreshes top-level system on next run without emitting a delta.
+    glob.write("- Updated global fact").unwrap();
     agent.clear_context().await.unwrap();
     let script2 = Script::new(vec![Reply::text("after clear")]);
     agent.set_model(
@@ -220,7 +200,7 @@ async fn reactive_memory_freezes_system_and_emits_delta_only_when_changed() {
     let fresh_reqs = script2.requests();
     let fresh_sys = fresh_reqs[0].1.instructions.as_deref().unwrap();
     assert!(fresh_sys.contains("- Updated global fact"), "{fresh_sys}");
-    assert!(!fresh_sys.contains("Initial project fact"), "{fresh_sys}");
+    assert!(!fresh_sys.contains("Initial global fact"), "{fresh_sys}");
     assert!(
         !fresh_reqs[0]
             .1
@@ -289,15 +269,12 @@ impl PermissionPolicy for CountingApprover {
 async fn subagent_memory_access_controls_write_edit_and_apply_patch_to_memory_dirs() {
     let dir = tempfile::tempdir().unwrap();
     let wd = std::fs::canonicalize(dir.path()).unwrap().join("repo");
-    let home = std::fs::canonicalize(dir.path()).unwrap().join("home");
+    let home = wd.join("home");
     std::fs::create_dir_all(&wd).unwrap();
     std::fs::create_dir_all(&home).unwrap();
 
-    let proj_mem = wd.join(".bricks/memory/MEMORY.md");
     let global_mem = home.join("memory/global/MEMORY.md");
-    std::fs::create_dir_all(proj_mem.parent().unwrap()).unwrap();
     std::fs::create_dir_all(global_mem.parent().unwrap()).unwrap();
-    std::fs::write(&proj_mem, "- Project note\n").unwrap();
     std::fs::write(&global_mem, "- Global note\n").unwrap();
 
     let profiles_dir = wd.join(".bricks/agents");
@@ -319,12 +296,7 @@ async fn subagent_memory_access_controls_write_edit_and_apply_patch_to_memory_di
             let mut bricks = BricksConfig::default();
             bricks.agent.model = Some("test/a".into());
             bricks.agents.enabled = true;
-            let ltm = Arc::new(ScopedMarkdownMemory::new(
-                Some(Arc::new(MarkdownMemoryStore::new(
-                    wd.join(".bricks/memory"),
-                ))),
-                Some(Arc::new(MarkdownMemoryStore::new(&self.0))),
-            ));
+            let ltm = Arc::new(MarkdownMemoryStore::new(&self.0));
             Ok(ProjectContext {
                 working_dir: wd.to_path_buf(),
                 prompt_options: Some(SystemPromptOptions {
@@ -436,9 +408,9 @@ async fn subagent_memory_access_controls_write_edit_and_apply_patch_to_memory_di
     ]);
     let ro_child_script = Script::new(vec![
         Reply::tool(
-            "w_proj",
+            "w_glob",
             "Write",
-            json!({ "file_path": ".bricks/memory/MEMORY.md", "content": "hijack" }),
+            json!({ "file_path": global_mem.display().to_string(), "content": "hijack" }),
         ),
         Reply::tool(
             "e_glob",
@@ -450,10 +422,10 @@ async fn subagent_memory_access_controls_write_edit_and_apply_patch_to_memory_di
             }),
         ),
         Reply::tool(
-            "p_proj",
+            "p_glob",
             "apply_patch",
             json!({
-                "patch": "--- a/.bricks/memory/MEMORY.md\n+++ b/.bricks/memory/MEMORY.md\n@@ -1 +1 @@\n-- Project note\n+- Patched\n"
+                "patch": "--- a/home/memory/global/MEMORY.md\n+++ b/home/memory/global/MEMORY.md\n@@ -1 +1 @@\n-- Global note\n+- Patched\n"
             }),
         ),
         Reply::tool(
@@ -475,12 +447,12 @@ async fn subagent_memory_access_controls_write_edit_and_apply_patch_to_memory_di
         Reply::tool(
             "r_rw",
             "Read",
-            json!({ "file_path": proj_mem.display().to_string() }),
+            json!({ "file_path": global_mem.display().to_string() }),
         ),
         Reply::tool(
             "w_rw",
             "Write",
-            json!({ "file_path": proj_mem.display().to_string(), "content": "- Written by rw subagent\n" }),
+            json!({ "file_path": global_mem.display().to_string(), "content": "- Written by rw subagent\n" }),
         ),
         Reply::text("rw finished"),
     ]);
@@ -567,7 +539,7 @@ async fn subagent_memory_access_controls_write_edit_and_apply_patch_to_memory_di
             .unwrap_or_else(|| panic!("missing tool {id} in {finished_tools:?}"))
     };
 
-    for denied_id in ["w_proj", "e_glob", "p_proj"] {
+    for denied_id in ["w_glob", "e_glob", "p_glob"] {
         let (_, is_err, out) = find_tool(denied_id);
         assert!(is_err, "{denied_id} must be denied: {out}");
         assert!(
@@ -589,17 +561,11 @@ async fn subagent_memory_access_controls_write_edit_and_apply_patch_to_memory_di
         "{off_out}"
     );
 
-    // Global memory was never modified.
-    assert_eq!(
-        std::fs::read_to_string(&global_mem).unwrap(),
-        "- Global note\n"
-    );
-
-    // ReadWrite subagent succeeded in writing project MEMORY.md.
+    // ReadWrite subagent succeeded in writing global MEMORY.md.
     let (_, rw_err, rw_out) = find_tool("w_rw");
     assert!(!rw_err, "mem_rw write must succeed: {rw_out}");
     assert_eq!(
-        std::fs::read_to_string(&proj_mem).unwrap(),
+        std::fs::read_to_string(&global_mem).unwrap(),
         "- Written by rw subagent\n"
     );
 }
@@ -609,9 +575,8 @@ async fn readonly_memory_denies_without_prompting_ask_approver_and_custom_deny_h
     let dir = tempfile::tempdir().unwrap();
     let wd = dir.path().join("repo");
     std::fs::create_dir_all(&wd).unwrap();
-    let (proj, _glob, ltm) =
-        build_scoped_memory(&wd.join(".bricks/memory"), &dir.path().join("global"));
-    proj.write("- Existing note\n").unwrap();
+    let (glob, ltm) = build_global_memory(&dir.path().join("global"));
+    glob.write("- Existing note\n").unwrap();
 
     // 1. Agent with ReadOnly memory + CountingApprover under Ask profile:
     //    Write to MEMORY.md is denied immediately without ever calling approver!
@@ -620,7 +585,7 @@ async fn readonly_memory_denies_without_prompting_ask_approver_and_custom_deny_h
         Reply::tool(
             "w1",
             "Write",
-            json!({ "file_path": proj.path().display().to_string(), "content": "nope" }),
+            json!({ "file_path": glob.path().display().to_string(), "content": "nope" }),
         ),
         Reply::text("ok"),
     ]);
@@ -662,7 +627,7 @@ async fn readonly_memory_denies_without_prompting_ask_approver_and_custom_deny_h
         Reply::tool(
             "w2",
             "Write",
-            json!({ "file_path": proj.path().display().to_string(), "content": "nope" }),
+            json!({ "file_path": glob.path().display().to_string(), "content": "nope" }),
         ),
         Reply::text("denied"),
     ]);
@@ -683,5 +648,5 @@ async fn readonly_memory_denies_without_prompting_ask_approver_and_custom_deny_h
         "{}",
         res_custom[0].1
     );
-    assert_eq!(proj.read().unwrap().content, "- Existing note");
+    assert_eq!(glob.read().unwrap().content, "- Existing note");
 }

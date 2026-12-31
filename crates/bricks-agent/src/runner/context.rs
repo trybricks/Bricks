@@ -645,14 +645,18 @@ pub(super) fn raw_tool_result(raw: &[Message], id: &str) -> Option<String> {
 
 /// The definitions of the tools offered to the model now.
 pub(crate) fn tool_definitions(agent: &Agent) -> Vec<ToolDefinition> {
-    let deferred = agent.is_mcp_deferred();
+    let mcp_deferred = agent.is_mcp_deferred();
     let mut defs: Vec<ToolDefinition> = agent
         .tool_list()
         .into_iter()
-        .filter(|t| offered(agent, t.name()) && !(deferred && agent.is_mcp_tool_name(t.name())))
+        .filter(|t| {
+            offered(agent, t.name())
+                && !t.defer_loading()
+                && !(mcp_deferred && agent.is_mcp_tool_name(t.name()))
+        })
         .map(|t| t.to_definition())
         .collect();
-    if let Some(dt) = agent.mcp_deferred_tool() {
+    if let Some(dt) = agent.deferred_tool() {
         defs.push(dt.to_definition());
     }
     defs
@@ -660,14 +664,18 @@ pub(crate) fn tool_definitions(agent: &Agent) -> Vec<ToolDefinition> {
 
 /// Names of the tools currently offered to the model.
 pub(crate) fn offered_tool_names(agent: &Agent) -> Vec<String> {
-    let deferred = agent.is_mcp_deferred();
+    let mcp_deferred = agent.is_mcp_deferred();
     let mut names: Vec<String> = agent
         .tool_list()
         .into_iter()
-        .filter(|t| offered(agent, t.name()) && !(deferred && agent.is_mcp_tool_name(t.name())))
+        .filter(|t| {
+            offered(agent, t.name())
+                && !t.defer_loading()
+                && !(mcp_deferred && agent.is_mcp_tool_name(t.name()))
+        })
         .map(|t| t.name().to_string())
         .collect();
-    if let Some(dt) = agent.mcp_deferred_tool() {
+    if let Some(dt) = agent.deferred_tool() {
         names.push(dt.name().to_string());
     }
     names

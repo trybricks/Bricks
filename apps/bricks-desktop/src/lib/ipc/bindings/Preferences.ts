@@ -25,7 +25,7 @@ app_icon: AppIcon,
  */
 ask_timer: AskTimerPrefs, 
 /**
- * The long-term memory (global and per project), off by default.
+ * The global long-term memory, off by default.
  * Applies from the next run.
  */
 memory_enabled: boolean, 

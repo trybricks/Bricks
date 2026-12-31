@@ -16,7 +16,7 @@ import {
 } from '$lib/state/conversation'
 import type { RunOutcome } from '$lib/ipc/engine'
 import { OUTCOME_LABEL, formatElapsed, isRecord } from '../format'
-import { isFocusCall, isPlanCall, needsAttention } from '../runBlocks'
+import { isDeferredDescribeCall, isFocusCall, isPlanCall, needsAttention } from '../runBlocks'
 import AssistantMessage from './AssistantMessage'
 import PlanCard from './PlanCard'
 import RunningTasks from './RunningTasks'
@@ -199,7 +199,13 @@ function WorkBlockComponent({
   const workedMs = segmented ? segmentWorkedMs : runWorkedMs
 
   const visibleSteps = useMemo(
-    () => items.filter((item) => !isFocusCall(item) && !(hidePlanCalls && isPlanCall(item))),
+    () =>
+      items.filter(
+        (item) =>
+          !isFocusCall(item) &&
+          !isDeferredDescribeCall(item) &&
+          !(hidePlanCalls && isPlanCall(item)),
+      ),
     [items, hidePlanCalls],
   )
   const hasSteps =
