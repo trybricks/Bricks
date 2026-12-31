@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Commit 316 (2026/12/31)
+
+- Bump workspace, desktop package, Tauri config, and lockfile versions from `2026.12.21` to `2026.12.31` (`Cargo.toml`, `Cargo.lock`, `apps/bricks-desktop/package.json`, `apps/bricks-desktop/package-lock.json`, `apps/bricks-desktop/src-tauri/tauri.conf.json`).
+- Update `AGENTS.md` so release note titles always use exact `Bricks <version>` with no text after the version.
+
 ### Commit 315 (2026/12/31)
 
 - Route `Browser` `back`, `forward`, `reload`, and `tabs` (`list`, `new`, `switch`, `close`) natively through CTauri (`BrowserService::history_action_and_wait`, `wait_for_page_load`, `format_native_tabs`) without spawning `agent-browser`, keeping DOM/capture/storage actions on the loopback CDP relay; remove dead `parse_nav_output` and add `formats_native_tabs_list`.

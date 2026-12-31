@@ -31,10 +31,10 @@
 - Organize documentation into clear sections and keep technical jargon minimal.
 - Never use em dashes in documentation, changelog entries, or release notes.
 - Audience separation: commits and changelog entries target developers (human or agentic), while release notes target the general public and must always be written in universally understandable everyday English.
-- Structure release notes with a concise headline (`Bricks <version>: <short summary>`), 2 to 4 themed emoji-headed sections, and bold-lead bullets explaining user-facing benefits without unnecessary implementation jargon.
+- Structure release notes with the exact title `Bricks <version>` (CalVer `YYYY.M.D`, never any subtitle or text after the version), 2 to 4 themed emoji-headed sections, and bold-lead bullets explaining user-facing benefits without unnecessary implementation jargon.
 - Follow this release notes skeleton (emojis may vary per theme):
   - `## Release Notes`
-  - `**Bricks <version>: <short summary>**` followed by a 2 to 3 line highlight intro explaining why the release matters.
+  - `**Bricks <version>**` (no text after the version) followed by a 2 to 3 line highlight intro explaining why the release matters.
   - 1 to 3 themed emoji sections for new features (e.g. `✨ New features`, `📄 ...`), using bold-lead bullets.
   - `### 🛠️ Improvements`
   - `### 🐛 Fixes`

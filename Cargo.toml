@@ -23,7 +23,7 @@ members = [
 ]
 
 [workspace.package]
-version = "2026.12.21"
+version = "2026.12.31"
 edition = "2024"
 authors = ["ainsiparlaitzarathoustra"]
 license = "MPL-2.0"
@@ -95,23 +95,23 @@ quote = "1"
 proc-macro2 = "1"
 
 # Workspace crates
-bricks = { path = "crates/bricks", version = "2026.12.21" }
-bricks-types = { path = "crates/bricks-types", version = "2026.12.21" }
-bricks-docs = { path = "crates/bricks-docs", version = "2026.12.21" }
-bricks-provider = { path = "crates/bricks-provider", version = "2026.12.21" }
-bricks-tools = { path = "crates/bricks-tools", version = "2026.12.21" }
-bricks-tools-derive = { path = "crates/bricks-tools-derive", version = "2026.12.21" }
-bricks-agent = { path = "crates/bricks-agent", version = "2026.12.21" }
-bricks-memory = { path = "crates/bricks-memory", version = "2026.12.21" }
-bricks-hooks = { path = "crates/bricks-hooks", version = "2026.12.21" }
-bricks-mcp = { path = "crates/bricks-mcp", version = "2026.12.21" }
-bricks-compression = { path = "crates/bricks-compression", version = "2026.12.21" }
-bricks-skills = { path = "crates/bricks-skills", version = "2026.12.21" }
-bricks-web = { path = "crates/bricks-web", version = "2026.12.21" }
+bricks = { path = "crates/bricks", version = "2026.12.31" }
+bricks-types = { path = "crates/bricks-types", version = "2026.12.31" }
+bricks-docs = { path = "crates/bricks-docs", version = "2026.12.31" }
+bricks-provider = { path = "crates/bricks-provider", version = "2026.12.31" }
+bricks-tools = { path = "crates/bricks-tools", version = "2026.12.31" }
+bricks-tools-derive = { path = "crates/bricks-tools-derive", version = "2026.12.31" }
+bricks-agent = { path = "crates/bricks-agent", version = "2026.12.31" }
+bricks-memory = { path = "crates/bricks-memory", version = "2026.12.31" }
+bricks-hooks = { path = "crates/bricks-hooks", version = "2026.12.31" }
+bricks-mcp = { path = "crates/bricks-mcp", version = "2026.12.31" }
+bricks-compression = { path = "crates/bricks-compression", version = "2026.12.31" }
+bricks-skills = { path = "crates/bricks-skills", version = "2026.12.31" }
+bricks-web = { path = "crates/bricks-web", version = "2026.12.31" }
 bricks-testkit = { path = "crates/bricks-testkit" }
-bricks-config = { path = "crates/bricks-config", version = "2026.12.21" }
-bricks-python = { path = "crates/bricks-python", version = "2026.12.21" }
-bricks-extensions = { path = "crates/bricks-extensions", version = "2026.12.21" }
+bricks-config = { path = "crates/bricks-config", version = "2026.12.31" }
+bricks-python = { path = "crates/bricks-python", version = "2026.12.31" }
+bricks-extensions = { path = "crates/bricks-extensions", version = "2026.12.31" }
 clap = { version = "4.5", features = ["derive"] }
 nucleo-matcher = "0.3"
 
