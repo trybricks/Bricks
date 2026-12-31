@@ -715,12 +715,14 @@ mod tests {
     use crate::permissions::{AllowAll, DenyAll, InteractivePolicy};
     use tokio_util::sync::CancellationToken;
 
+    type MockHandler = Arc<dyn Fn(Value, &ToolContext) -> ToolResult + Send + Sync>;
+
     struct MockTool {
         name: &'static str,
         category: ToolCategory,
         read_only: bool,
         delay: Duration,
-        handler: Arc<dyn Fn(Value, &ToolContext) -> ToolResult + Send + Sync>,
+        handler: MockHandler,
     }
 
     impl MockTool {
