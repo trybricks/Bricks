@@ -21,10 +21,9 @@ use rig_core::error::ProviderError as RigError;
 use rig_core::http_client::Error as RigHttpError;
 use rig_core::message::{
     Api, AssistantContent, AssistantMessage, AudioMediaType, CallId, DocumentContent, DocumentData,
-    DocumentMediaType, DocumentSourceKind, Image, ImageMediaType, Message as RigMessage,
-    MimeType, Opaque, Origin, Reasoning, ToolChoice as RigToolChoice, ToolName,
-    ToolResult as RigToolResult, ToolResultContent as RigToolResultContent, UserContent, Video,
-    VideoMediaType,
+    DocumentMediaType, DocumentSourceKind, Image, ImageMediaType, Message as RigMessage, MimeType,
+    Opaque, Origin, Reasoning, ToolChoice as RigToolChoice, ToolName, ToolResult as RigToolResult,
+    ToolResultContent as RigToolResultContent, UserContent, Video, VideoMediaType,
 };
 use rig_core::streaming::{Item, Part, PartKind, StreamEvent};
 use serde_json::{Map, Value, json};
@@ -104,8 +103,7 @@ pub fn to_rig_request(
             Role::Assistant => {
                 let blocks = convert_assistant_message(msg, model, &mut tool_names_by_id)?;
                 if !blocks.is_empty() {
-                    let assistant =
-                        AssistantMessage::new(blocks).with_origin(rig_origin(model));
+                    let assistant = AssistantMessage::new(blocks).with_origin(rig_origin(model));
                     chat_history.push(std::sync::Arc::new(RigMessage::Assistant(assistant)));
                     non_system_messages += 1;
                 }
@@ -265,11 +263,12 @@ fn build_wire_tools(
                 SchemaDialect::OpenAiStrict,
                 model.compat.strict_tools,
             );
-            adapted_names.extend(
-                adapted
-                    .iter()
-                    .map(|t| t["function"]["name"].as_str().unwrap_or_default().to_string()),
-            );
+            adapted_names.extend(adapted.iter().map(|t| {
+                t["function"]["name"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string()
+            }));
             adapted
         }
         Protocol::Responses => {
@@ -386,8 +385,9 @@ fn convert_tool_choice(
                 .filter(|s| !s.is_empty())
                 .cloned()
                 .unwrap_or_else(|| sanitize_name(&name));
-            let tn = ToolName::new(wire_name)
-                .map_err(|_| BricksError::InvalidInput("tool_choice name cannot be empty".into()))?;
+            let tn = ToolName::new(wire_name).map_err(|_| {
+                BricksError::InvalidInput("tool_choice name cannot be empty".into())
+            })?;
             RigToolChoice::Specific {
                 function_names: vec![tn],
             }
@@ -562,27 +562,29 @@ fn convert_assistant_message(
                     out.push(AssistantContent::Reasoning(reasoning).with_native(native));
                 }
             }
-            ContentBlock::ProtocolItem { protocol, item } => match (model.protocol, protocol.as_str()) {
-                (Protocol::Responses, RESPONSES_PROTOCOL)
-                | (Protocol::AnthropicMessages, ANTHROPIC_WEB_SEARCH_PROTOCOL) => {
-                    out.push(AssistantContent::Opaque(Opaque {
-                        item: item.clone(),
-                        replay: true,
-                    }));
-                }
-                (Protocol::AnthropicMessages, ANTHROPIC_SERVER_TOOL_USE_PROTOCOL) => {
-                    let mut wire = item.clone();
-                    if let Some(obj) = wire.as_object_mut() {
-                        obj.entry("type".to_string())
-                            .or_insert_with(|| Value::String("server_tool_use".to_string()));
+            ContentBlock::ProtocolItem { protocol, item } => {
+                match (model.protocol, protocol.as_str()) {
+                    (Protocol::Responses, RESPONSES_PROTOCOL)
+                    | (Protocol::AnthropicMessages, ANTHROPIC_WEB_SEARCH_PROTOCOL) => {
+                        out.push(AssistantContent::Opaque(Opaque {
+                            item: item.clone(),
+                            replay: true,
+                        }));
                     }
-                    out.push(AssistantContent::Opaque(Opaque {
-                        item: wire,
-                        replay: true,
-                    }));
+                    (Protocol::AnthropicMessages, ANTHROPIC_SERVER_TOOL_USE_PROTOCOL) => {
+                        let mut wire = item.clone();
+                        if let Some(obj) = wire.as_object_mut() {
+                            obj.entry("type".to_string())
+                                .or_insert_with(|| Value::String("server_tool_use".to_string()));
+                        }
+                        out.push(AssistantContent::Opaque(Opaque {
+                            item: wire,
+                            replay: true,
+                        }));
+                    }
+                    _ => {}
                 }
-                _ => {}
-            },
+            }
             ContentBlock::Text { .. }
             | ContentBlock::Image { .. }
             | ContentBlock::Audio { .. }
@@ -627,9 +629,8 @@ fn convert_image(source: &FilePart, protocol: Protocol) -> Result<Image> {
 }
 
 fn parse_image_media_type(mt: &str) -> Result<ImageMediaType> {
-    ImageMediaType::from_mime_type(&mt.to_ascii_lowercase()).ok_or_else(|| {
-        BricksError::Unsupported(format!("unsupported image media type `{mt}`"))
-    })
+    ImageMediaType::from_mime_type(&mt.to_ascii_lowercase())
+        .ok_or_else(|| BricksError::Unsupported(format!("unsupported image media type `{mt}`")))
 }
 
 fn convert_audio(source: &FilePart, protocol: Protocol) -> Result<rig_core::message::Audio> {
@@ -673,9 +674,10 @@ fn convert_video(source: &FilePart, protocol: Protocol) -> Result<Video> {
                     "chat_completions carries inline video only with a media_type".into(),
                 )
             })?;
-            let parsed = VideoMediaType::from_mime_type(&mt.to_ascii_lowercase()).ok_or_else(|| {
-                BricksError::Unsupported(format!("unsupported video media type `{mt}`"))
-            })?;
+            let parsed =
+                VideoMediaType::from_mime_type(&mt.to_ascii_lowercase()).ok_or_else(|| {
+                    BricksError::Unsupported(format!("unsupported video media type `{mt}`"))
+                })?;
             (DocumentSourceKind::Base64(d.clone()), Some(parsed))
         }
         FileData::Url(u) => (
@@ -799,7 +801,9 @@ fn convert_tool_result_content(
                     }
                     ContentBlock::Text { .. } => {}
                     ContentBlock::Image { source } => {
-                        out.push(RigToolResultContent::Image(convert_image(source, protocol)?));
+                        out.push(RigToolResultContent::Image(convert_image(
+                            source, protocol,
+                        )?));
                     }
                     other => {
                         return Err(BricksError::Unsupported(format!(
@@ -1492,9 +1496,9 @@ fn strip_urls(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::StreamAccumulator;
     use crate::config::{AuthMode, Compat, Limits, ModelConfig, ProviderConfig, ProvidersConfig};
     use crate::registry::ProviderRegistry;
-    use crate::StreamAccumulator;
     use bricks_types::{OutputSchema, ToolDefinition};
 
     fn test_model(protocol: Protocol, compat: Compat) -> ResolvedModel {
@@ -1598,8 +1602,12 @@ mod tests {
         assert_eq!(rig_req.options.stop, vec!["STOP".to_string()]);
         assert_eq!(rig_req.options.cache_key.as_deref(), Some("sess-123"));
         assert_eq!(rig_req.chat_history.len(), 4);
-        assert!(matches!(&*rig_req.chat_history[0], RigMessage::System { content } if content == "You are helpful."));
-        assert!(matches!(&*rig_req.chat_history[2], RigMessage::System { content } if content == "<plan>step 1</plan>"));
+        assert!(
+            matches!(&*rig_req.chat_history[0], RigMessage::System { content } if content == "You are helpful.")
+        );
+        assert!(
+            matches!(&*rig_req.chat_history[2], RigMessage::System { content } if content == "<plan>step 1</plan>")
+        );
     }
 
     #[test]
@@ -1847,7 +1855,10 @@ mod tests {
             ),
         })));
 
-        let usage = RigUsage::new().input_tokens(150).cached_input_tokens(50).output_tokens(20);
+        let usage = RigUsage::new()
+            .input_tokens(150)
+            .cached_input_tokens(50)
+            .output_tokens(20);
         parts.extend(adapter.finish_with(Some(FinishReason::Stop), Some(&usage)));
 
         let resp = accumulate(parts);
@@ -1925,13 +1936,11 @@ mod tests {
             "retry-after",
             rig_core::http_client::HeaderValue::from_static("7"),
         );
-        let http_err = RigError::from_transport_error(
-            RigHttpError::InvalidStatusCodeWithDetails {
-                status: rig_core::http_client::StatusCode::TOO_MANY_REQUESTS,
-                body: "rate limited sk-secret".into(),
-                headers,
-            },
-        );
+        let http_err = RigError::from_transport_error(RigHttpError::InvalidStatusCodeWithDetails {
+            status: rig_core::http_client::StatusCode::TOO_MANY_REQUESTS,
+            body: "rate limited sk-secret".into(),
+            headers,
+        });
         let mapped = rig_error_to_bricks(http_err, |s| s.replace("sk-secret", "<redacted>"));
         assert!(matches!(
             mapped,
@@ -1945,15 +1954,17 @@ mod tests {
         let mapped = rig_error_to_bricks(overflow, str::to_string);
         assert!(matches!(
             mapped,
-            BricksError::StreamInterrupted { kind: StreamErrorKind::ContextOverflow, .. }
+            BricksError::StreamInterrupted {
+                kind: StreamErrorKind::ContextOverflow,
+                ..
+            }
         ));
 
-        let transient = RigError::from_transport_error(RigHttpError::Transient(Box::new(
-            std::io::Error::new(
+        let transient =
+            RigError::from_transport_error(RigHttpError::Transient(Box::new(std::io::Error::new(
                 std::io::ErrorKind::ConnectionReset,
                 "failed calling https://secret.example.com/v1?key=abc",
-            ),
-        )));
+            ))));
         let mapped = rig_error_to_bricks(transient, str::to_string);
         assert!(mapped.is_retryable());
         assert!(!mapped.to_string().contains("secret.example.com"));

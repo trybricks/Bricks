@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Commit 317 (2026/12/31)
+
+- Share caches between `ci.yml` and `release.yml` by aligning Linux `rust-cache` keys on `lint` and `test` (reusing `test` for `doctest`), aligning Windows CEF cache key on `cef-windows-x64-<ver>`, and merging `nightly` and `on-demand` release build caches under `build-fast-<os>`.
+- Run `cargo fmt --all` across 20 Rust files to fix the `Cargo fmt check` CI failure on PR #10.
+
 ### Commit 316 (2026/12/31)
 
 - Bump workspace, desktop package, Tauri config, and lockfile versions from `2026.12.21` to `2026.12.31` (`Cargo.toml`, `Cargo.lock`, `apps/bricks-desktop/package.json`, `apps/bricks-desktop/package-lock.json`, `apps/bricks-desktop/src-tauri/tauri.conf.json`).

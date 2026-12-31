@@ -229,7 +229,8 @@ mod tests {
         assert!(validate_focus("bad\u{0000}char").is_err());
         let too_many_chars = "a".repeat(MAX_FOCUS_CHARS + 1);
         assert!(validate_focus(&too_many_chars).is_err());
-        let too_many_words = "one two three four five six seven eight nine ten eleven twelve thirteen";
+        let too_many_words =
+            "one two three four five six seven eight nine ten eleven twelve thirteen";
         assert!(validate_focus(too_many_words).is_err());
     }
 
@@ -241,7 +242,10 @@ mod tests {
 
         let ctx = test_ctx(Some(Arc::clone(&service)), Some("run-42"));
         let res = UpdateFocusTool
-            .execute(serde_json::json!({ "focus": "Running unit tests to verify fix" }), &ctx)
+            .execute(
+                serde_json::json!({ "focus": "Running unit tests to verify fix" }),
+                &ctx,
+            )
             .await;
 
         assert!(!res.is_error);
@@ -252,7 +256,10 @@ mod tests {
         );
         assert_eq!(
             events.lock().as_slice(),
-            &[("Running unit tests to verify fix".to_string(), Some("run-42".to_string()))]
+            &[(
+                "Running unit tests to verify fix".to_string(),
+                Some("run-42".to_string())
+            )]
         );
 
         service.clear();
@@ -265,7 +272,10 @@ mod tests {
         let ctx = test_ctx(Some(Arc::clone(&service)), None);
 
         let unknown = UpdateFocusTool
-            .execute(serde_json::json!({ "focus": "Working on tests", "extra": true }), &ctx)
+            .execute(
+                serde_json::json!({ "focus": "Working on tests", "extra": true }),
+                &ctx,
+            )
             .await;
         assert!(unknown.is_error);
         assert_eq!(service.current(), None);

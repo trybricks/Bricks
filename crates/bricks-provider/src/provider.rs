@@ -25,9 +25,7 @@ use crate::registry::ResolvedModel;
 use crate::rig_convert::{
     RigStreamAdapter, rig_error_to_bricks, rig_response_to_parts, to_rig_request,
 };
-use crate::rig_transport::{
-    BricksHttpClient, CapturedExchange, RequestPatch, patch_request_body,
-};
+use crate::rig_transport::{BricksHttpClient, CapturedExchange, RequestPatch, patch_request_body};
 use crate::{CompletionRequest, CompletionStream, Provider};
 use async_trait::async_trait;
 use bricks_types::{BricksError, Modality, Result, StreamErrorKind, StreamPart, Usage};
@@ -36,10 +34,10 @@ use parking_lot::Mutex;
 use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue};
 use rig_core::driver::Model as RigModel;
 use rig_core::providers::anthropic::AnthropicConfig;
+use rig_core::providers::anthropic::wire::Messages as RigMessages;
 use rig_core::providers::openai::OpenAIConfig;
 use rig_core::providers::openai::responses_api::wire::Responses as RigResponses;
 use rig_core::providers::openai::wire::Chat as RigChat;
-use rig_core::providers::anthropic::wire::Messages as RigMessages;
 use rig_core::wire::{Body as RigBody, Mode as RigMode, Wire as RigWireTrait};
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -180,7 +178,9 @@ impl ProviderBuilder {
             key,
             profile: self.profile,
             tariff: self.tariff,
-            client: self.client.unwrap_or_else(bricks_types::http::shared_client),
+            client: self
+                .client
+                .unwrap_or_else(bricks_types::http::shared_client),
         })
     }
 }
@@ -284,7 +284,10 @@ impl ConfiguredProvider {
         &self,
         request: &CompletionRequest,
         stream: bool,
-    ) -> Result<(rig_core::completion::CompletionRequest, Option<ReasoningProfile>)> {
+    ) -> Result<(
+        rig_core::completion::CompletionRequest,
+        Option<ReasoningProfile>,
+    )> {
         let m = &self.model;
         validate_request_system_role(request)
             .map_err(|e| BricksError::Unsupported(format!("{}: {e}", m.selection())))?;
@@ -594,8 +597,7 @@ impl Provider for ConfiguredProvider {
             .collect();
         unmetered.sort();
         unmetered.dedup();
-        let pricing =
-            PricingMiddleware::from_model(&self.model, self.tariff.clone(), unmetered);
+        let pricing = PricingMiddleware::from_model(&self.model, self.tariff.clone(), unmetered);
         let redactor = SecretRedactionMiddleware::from_model(self.key.as_ref(), &self.model);
 
         let (status_tx, status_rx) = oneshot::channel();
@@ -708,7 +710,10 @@ impl Provider for ConfiguredProvider {
                         response_blocks: Vec::new(),
                         stop_reason: None,
                         usage: None,
-                        error: cap.error.clone().or_else(|| Some(self.redact(&err.to_string()))),
+                        error: cap
+                            .error
+                            .clone()
+                            .or_else(|| Some(self.redact(&err.to_string()))),
                         sse_chunks: Vec::new(),
                     });
                 }
@@ -832,7 +837,11 @@ async fn drive_rig_wire<W>(
                 let captured = patch.captured.lock().clone();
                 if let Some(rec) = recorder.as_mut() {
                     rec.set_http_status(captured.http_status);
-                    rec.sync_captured(captured.request_body.clone(), captured.sse_chunks.clone(), None);
+                    rec.sync_captured(
+                        captured.request_body.clone(),
+                        captured.sse_chunks.clone(),
+                        None,
+                    );
                 }
                 match rig_response_to_parts(&resp, protocol) {
                     Ok(parts) => {
@@ -976,10 +985,7 @@ async fn drive_rig_wire<W>(
                 let (kind, message) = {
                     let cap = patch.captured.lock();
                     if cap.sse_overflow {
-                        let msg = cap
-                            .error
-                            .clone()
-                            .unwrap_or_else(|| e.to_string());
+                        let msg = cap.error.clone().unwrap_or_else(|| e.to_string());
                         (StreamErrorKind::Protocol, redactor.redact(&msg))
                     } else {
                         drop(cap);

@@ -39,7 +39,9 @@ impl MemoryResolver for DesktopMemory {
             .get(&self.project_id)
             .ok()
             .filter(|p| !p.chats);
-        let project_dir = project.as_ref().and_then(|p| p.folders.first().map(Path::new));
+        let project_dir = project
+            .as_ref()
+            .and_then(|p| p.folders.first().map(Path::new));
         self.service.for_run(project_dir)
     }
 }

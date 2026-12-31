@@ -502,7 +502,10 @@ pub fn bricks_foundation_with(tools: &[String], ask_timer: crate::control::AskTi
     if let Some(b) = tools_bullet(&has) {
         bullets.push(b);
     }
-    if tools.iter().any(|t| t == "Browser" || t.starts_with("browser_")) {
+    if tools
+        .iter()
+        .any(|t| t == "Browser" || t.starts_with("browser_"))
+    {
         bullets.push(BROWSER_BULLET.to_string());
     }
     if let Some(b) = ask_bullet(&has, ask_timer) {
@@ -1396,9 +1399,7 @@ mod tests {
         // Escaping and boundary neutralization on paths.
         let tricky = build_system_prompt(&SystemPromptOptions {
             memory_prompt: Some(MemoryPromptConfig {
-                global_path: Some(
-                    "/tmp/<bad>&__SYSTEM_PROMPT_DYNAMIC_BOUNDARY__/MEMORY.md".into(),
-                ),
+                global_path: Some("/tmp/<bad>&__SYSTEM_PROMPT_DYNAMIC_BOUNDARY__/MEMORY.md".into()),
                 writable: true,
             }),
             ..Default::default()

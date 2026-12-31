@@ -160,7 +160,8 @@ impl MarkdownMemoryStore {
             .map(|raw| truncate_markdown(raw, self.max_lines, char_budget))
             .and_then(|t| (!t.text.is_empty()).then_some(t.text));
 
-        let recalled = render_recalled(global_raw.as_deref(), self.max_lines, char_budget, warnings);
+        let recalled =
+            render_recalled(global_raw.as_deref(), self.max_lines, char_budget, warnings);
 
         Ok(MemorySnapshot {
             global_hash,
@@ -238,7 +239,9 @@ fn render_recalled(
     };
 
     let items = truncated.included_lines;
-    let omitted = truncated.total_lines.saturating_sub(truncated.included_lines);
+    let omitted = truncated
+        .total_lines
+        .saturating_sub(truncated.included_lines);
     let text = if truncated.text.is_empty() {
         String::new()
     } else {
