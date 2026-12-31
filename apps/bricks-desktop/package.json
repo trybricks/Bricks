@@ -1,7 +1,7 @@
 {
   "name": "bricks-desktop",
   "private": true,
-  "version": "2026.12.21",
+  "version": "2026.12.31",
   "type": "module",
   "scripts": {
     "dev": "vite",

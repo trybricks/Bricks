@@ -461,7 +461,7 @@ dependencies = [
 
 [[package]]
 name = "bricks"
-version = "2026.12.21"
+version = "2026.12.31"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -487,7 +487,7 @@ dependencies = [
 
 [[package]]
 name = "bricks-agent"
-version = "2026.12.21"
+version = "2026.12.31"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -528,7 +528,7 @@ dependencies = [
 
 [[package]]
 name = "bricks-compression"
-version = "2026.12.21"
+version = "2026.12.31"
 dependencies = [
  "bricks-types",
  "dirs 7.0.0",
@@ -548,7 +548,7 @@ dependencies = [
 
 [[package]]
 name = "bricks-config"
-version = "2026.12.21"
+version = "2026.12.31"
 dependencies = [
  "bricks-agent",
  "bricks-mcp",
@@ -566,7 +566,7 @@ dependencies = [
 
 [[package]]
 name = "bricks-desktop"
-version = "2026.12.21"
+version = "2026.12.31"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -608,7 +608,7 @@ dependencies = [
 
 [[package]]
 name = "bricks-docs"
-version = "2026.12.21"
+version = "2026.12.31"
 dependencies = [
  "calamine",
  "docx-rs",
@@ -626,7 +626,7 @@ dependencies = [
 
 [[package]]
 name = "bricks-extensions"
-version = "2026.12.21"
+version = "2026.12.31"
 dependencies = [
  "bricks-config",
  "bricks-mcp",
@@ -650,7 +650,7 @@ dependencies = [
 
 [[package]]
 name = "bricks-hooks"
-version = "2026.12.21"
+version = "2026.12.31"
 dependencies = [
  "async-trait",
  "bricks-types",
@@ -662,7 +662,7 @@ dependencies = [
 
 [[package]]
 name = "bricks-mcp"
-version = "2026.12.21"
+version = "2026.12.31"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -695,7 +695,7 @@ dependencies = [
 
 [[package]]
 name = "bricks-memory"
-version = "2026.12.21"
+version = "2026.12.31"
 dependencies = [
  "async-trait",
  "bricks-types",
@@ -713,7 +713,7 @@ dependencies = [
 
 [[package]]
 name = "bricks-provider"
-version = "2026.12.21"
+version = "2026.12.31"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -735,7 +735,7 @@ dependencies = [
 
 [[package]]
 name = "bricks-python"
-version = "2026.12.21"
+version = "2026.12.31"
 dependencies = [
  "dirs 7.0.0",
  "serde",
@@ -746,7 +746,7 @@ dependencies = [
 
 [[package]]
 name = "bricks-skills"
-version = "2026.12.21"
+version = "2026.12.31"
 dependencies = [
  "libc",
  "parking_lot",
@@ -761,7 +761,7 @@ dependencies = [
 
 [[package]]
 name = "bricks-testkit"
-version = "2026.12.21"
+version = "2026.12.31"
 dependencies = [
  "futures",
  "tokio",
@@ -769,7 +769,7 @@ dependencies = [
 
 [[package]]
 name = "bricks-tools"
-version = "2026.12.21"
+version = "2026.12.31"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -812,7 +812,7 @@ dependencies = [
 
 [[package]]
 name = "bricks-tools-derive"
-version = "2026.12.21"
+version = "2026.12.31"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -821,7 +821,7 @@ dependencies = [
 
 [[package]]
 name = "bricks-types"
-version = "2026.12.21"
+version = "2026.12.31"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -838,7 +838,7 @@ dependencies = [
 
 [[package]]
 name = "bricks-web"
-version = "2026.12.21"
+version = "2026.12.31"
 dependencies = [
  "bm25",
  "bricks-testkit",
