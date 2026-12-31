@@ -215,16 +215,16 @@ pub const COMMANDS: &[SlashCommand] = &[
         name: "browser",
         aliases: &[],
         args: "[task]",
-        description: "Invoke the browser agent for web tasks",
-        description_fr: "Invoquer l'agent navigateur pour des tâches web",
+        description: "Use the integrated browser for web tasks",
+        description_fr: "Utiliser le navigateur intégré pour des tâches web",
         build: |arg| {
             let task = arg.trim();
             let directive = if task.is_empty() {
-                "Call the `Agent` tool immediately with `profile: \"browser\"` (keeping the inherited model and reasoning effort) and no specific URL or web task yet, so the Browser Steward spawns ready and asks the user what URL or web action they want."
+                "Use the `Browser` tool to operate Bricks' integrated browser. No specific URL or web task was given yet, so briefly state that you are ready and ask the user what URL or web action they want."
                     .to_string()
             } else {
                 format!(
-                    "Call the `Agent` tool immediately with `profile: \"browser\"` (keeping the inherited model and reasoning effort) to carry out this exact web task, inspect its report, and reply concisely:\n\n{task}"
+                    "Use the `Browser` tool directly to carry out this exact web task and reply concisely:\n\n{task}"
                 )
             };
             Ok(Action::Engine(Command::Submit {
@@ -1008,9 +1008,9 @@ mod tests {
                 let [PromptBlock::Text { text }] = prompt.blocks.as_slice() else {
                     panic!("expected single text block: {prompt:?}");
                 };
-                assert!(text.contains("Agent"), "{text}");
-                assert!(text.contains("profile: \"browser\""), "{text}");
-                assert!(text.contains("inherited"), "{text}");
+                assert!(text.contains("`Browser` tool"), "{text}");
+                assert!(text.contains("ask the user"), "{text}");
+                assert!(!text.contains("profile: \"browser\""), "{text}");
             }
             other => panic!("{other:?}"),
         }
@@ -1021,8 +1021,8 @@ mod tests {
                 let [PromptBlock::Text { text }] = prompt.blocks.as_slice() else {
                     panic!("expected single text block: {prompt:?}");
                 };
-                assert!(text.contains("Agent"), "{text}");
-                assert!(text.contains("profile: \"browser\""), "{text}");
+                assert!(text.contains("`Browser` tool directly"), "{text}");
+                assert!(!text.contains("profile: \"browser\""), "{text}");
                 assert!(text.contains("open https://example.com"), "{text}");
             }
             other => panic!("{other:?}"),

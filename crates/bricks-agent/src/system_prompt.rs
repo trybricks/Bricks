@@ -503,10 +503,7 @@ pub fn bricks_foundation_with(tools: &[String], ask_timer: crate::control::AskTi
     if let Some(b) = tools_bullet(&has) {
         bullets.push(b);
     }
-    if tools
-        .iter()
-        .any(|t| t == "Browser" || t == "browser_use" || t.starts_with("browser_"))
-    {
+    if tools.iter().any(|t| t == "Browser" || t.starts_with("browser_")) {
         bullets.push(BROWSER_BULLET.to_string());
     }
     if let Some(b) = ask_bullet(&has, ask_timer) {
@@ -817,7 +814,7 @@ mod tests {
         "DocBuild",
         "Bash",
         "Job",
-        "browser_use",
+        "Browser",
         "Ask",
         "WebFetch",
         "WebSearch",
@@ -850,7 +847,7 @@ mod tests {
             for web in [None, Some("WebFetch"), Some("WebSearch")] {
                 let mut names = vec!["Read", "Edit", "Write", "DocBuild", "Bash", "Job", "Ask"];
                 if browser {
-                    names.push("browser_use");
+                    names.push("Browser");
                 }
                 names.extend(web);
                 let announced = tools(&names);
@@ -930,7 +927,7 @@ mod tests {
         let none = bricks_foundation(&tools(&["Read", "WebFetch"]));
         assert!(!none.contains(BROWSER_BULLET), "{none}");
 
-        for tool in ["Browser", "browser_use", "browser_navigate"] {
+        for tool in ["Browser", "browser_navigate"] {
             let with = bricks_foundation(&tools(&[tool]));
             assert!(with.contains(BROWSER_BULLET), "{tool}: {with}");
         }

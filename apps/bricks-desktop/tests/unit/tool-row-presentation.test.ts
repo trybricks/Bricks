@@ -142,13 +142,9 @@ describe('ToolRow minimal presentation', () => {
 		expect(card.querySelectorAll('[data-slot="code-block-content"]')).toHaveLength(1);
 	});
 
-	it('shows Browser description and browser_use task without a verb', () => {
+	it('shows Browser description without a verb', () => {
 		expect(
 			renderTool('Browser', { description: 'Open login page', action: 'navigate', url: 'http://localhost:1420/login' }),
 		).toBe('Open login page');
-		mounted?.unmount();
-		expect(
-			renderTool('browser_use', { task: 'Test the login flow', url: 'http://localhost:1420/login' }),
-		).toBe('Test the login flow');
 	});
 });

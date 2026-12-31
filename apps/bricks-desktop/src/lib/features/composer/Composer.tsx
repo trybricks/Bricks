@@ -1260,7 +1260,7 @@ export function Composer({ conversation }: ComposerProps) {
 
   // ─── Skills & inline tokens for the next message ───────────────────────────
 
-  /** Selects the Browser Steward token inline at the caret (from `/` or `+` menu). */
+  /** Selects the browser token inline at the caret (from `/` or `+` menu). */
   function pickBrowserFromPalette() {
     if (slashMatch) {
       editorRef.current?.replaceBackwardWithToken(slashMatch.length, 'browser', 'browser')

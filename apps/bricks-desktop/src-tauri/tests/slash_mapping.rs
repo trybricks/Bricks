@@ -162,10 +162,9 @@ fn matrix() -> Vec<Case> {
                 "prompt": {"blocks": [{
                     "kind": "text",
                     "text": concat!(
-                        "Call the `Agent` tool immediately with `profile: \"browser\"` ",
-                        "(keeping the inherited model and reasoning effort) and no specific ",
-                        "URL or web task yet, so the Browser Steward spawns ready and asks ",
-                        "the user what URL or web action they want."
+                        "Use the `Browser` tool to operate Bricks' integrated browser. ",
+                        "No specific URL or web task was given yet, so briefly state that ",
+                        "you are ready and ask the user what URL or web action they want."
                     )
                 }]}
             })),

@@ -782,8 +782,7 @@ pub struct SpawnerHandle(pub Arc<AgentSpawner>);
 /// Wraps a host [`crate::ToolLender`] under a sub-agent profile's [`ToolPolicy`].
 ///
 /// Direct `Browser` control is exposed only to profiles that explicitly allow it
-/// (`ToolPolicy::Allow`). `browser_use` is always withheld from sub-agents since
-/// sub-agents never start other sub-agents.
+/// (`ToolPolicy::Allow`).
 struct ProfileFilteredLender {
     inner: Arc<dyn crate::ToolLender>,
     policy: ToolPolicy,
@@ -795,7 +794,7 @@ impl crate::ToolLender for ProfileFilteredLender {
         let mut seen = std::collections::HashSet::new();
         let mut out = Vec::new();
         for t in self.inner.tools() {
-            if t.name() == "browser_use" || t.name() == "Extensions" {
+            if t.name() == "Extensions" {
                 continue;
             }
             if t.name() == "Browser" && !explicit_allow {
@@ -2967,7 +2966,6 @@ mod tests {
         let stub_tool = |name: &'static str| -> Arc<dyn Tool> { Arc::new(StubLendedTool { name }) };
         let inner: Arc<dyn crate::ToolLender> = Arc::new(StubToolLender {
             active: vec![
-                stub_tool("browser_use"),
                 stub_tool("Browser"),
                 stub_tool("mcp__demo__ping"),
                 stub_tool("ExtraActive"),
@@ -2979,7 +2977,7 @@ mod tests {
             tools.into_iter().map(|t| t.name().to_string()).collect()
         };
 
-        // Allow: exposes explicitly allowed tools including `Browser`, never `browser_use`.
+        // Allow: exposes explicitly allowed tools including `Browser`.
         let allow_lender = ProfileFilteredLender {
             inner: Arc::clone(&inner),
             policy: ToolPolicy::Allow(vec!["Browser".into(), "Read".into(), "mcp__*".into()]),
@@ -2993,14 +2991,14 @@ mod tests {
             vec![("demo".into(), "Use demo carefully.".into())]
         );
 
-        // Deny: filters out denied tools, hides direct `Browser`, and always withholds `browser_use`.
+        // Deny: filters out denied tools and hides direct `Browser`.
         let deny_lender = ProfileFilteredLender {
             inner: Arc::clone(&inner),
             policy: ToolPolicy::Deny(vec!["ExtraActive".into()]),
         };
         assert_eq!(names_of(deny_lender.tools()), vec!["mcp__demo__ping"]);
 
-        // Inherit: passes through active tools except direct `Browser` and `browser_use`.
+        // Inherit: passes through active tools except direct `Browser`.
         let inherit_lender = ProfileFilteredLender {
             inner: Arc::clone(&inner),
             policy: ToolPolicy::Inherit,
@@ -3012,19 +3010,29 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn spawner_with_tool_lender_exposes_browser_for_browser_profile_and_no_delegation_tools()
+    async fn spawner_with_tool_lender_hides_browser_from_general_and_exposes_it_when_explicitly_allowed()
     {
         let stub_tool = |name: &'static str| -> Arc<dyn Tool> { Arc::new(StubLendedTool { name }) };
         let lender: Arc<dyn crate::ToolLender> = Arc::new(StubToolLender {
-            active: vec![stub_tool("browser_use"), stub_tool("Browser")],
+            active: vec![stub_tool("Browser")],
             instructions: Vec::new(),
         });
+
+        let user_dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            user_dir.path().join("web_custom.md"),
+            "---\nname: web_custom\ndescription: Custom web profile.\ntools:\n  allow:\n    - Browser\n    - Read\n    - Messagent\n---\nWeb task.\n",
+        )
+        .unwrap();
 
         let catalog: Arc<dyn ModelCatalog> = crate::control::scripted::ScriptedCatalog::new(
             &["a"],
             crate::control::scripted::Script::new(vec![]),
         );
-        let profiles = Arc::new(ProfileCatalog::new(super::super::ProfileSources::default()));
+        let profiles = Arc::new(ProfileCatalog::new(super::super::ProfileSources {
+            project_dir: None,
+            user_dir: Some(user_dir.path().to_path_buf()),
+        }));
         let bricks = BricksConfig::default();
         let spawner = Arc::new(
             AgentSpawner::new(
@@ -3117,34 +3125,26 @@ mod tests {
             }
         };
 
-        // `browser` profile: Browser promoted upfront, no browser_use, no SpawnerHandle.
-        let browser_agent = build_child_for("browser").await;
-        let browser_tools: Vec<String> = browser_agent
+        // Custom profile with explicit allow: Browser promoted upfront, no SpawnerHandle.
+        let custom_agent = build_child_for("web_custom").await;
+        let custom_tools: Vec<String> = custom_agent
             .tool_list()
             .iter()
             .map(|t| t.name().to_string())
             .collect();
         assert!(
-            browser_tools.contains(&"Browser".to_string()),
-            "browser profile must expose Browser upfront: {browser_tools:?}"
+            custom_tools.contains(&"Browser".to_string()),
+            "custom allow profile must expose Browser upfront: {custom_tools:?}"
         );
-        assert!(
-            !browser_tools.contains(&"browser_use".to_string()),
-            "browser profile must not expose browser_use: {browser_tools:?}"
-        );
-        assert!(browser_agent.extensions.get::<SpawnerHandle>().is_none());
+        assert!(custom_agent.extensions.get::<SpawnerHandle>().is_none());
 
-        // `general` profile: neither browser_use nor Browser, no SpawnerHandle, has Messagent.
+        // `general` profile: no Browser, no Agent, no SpawnerHandle, has Messagent.
         let general_agent = build_child_for("general").await;
         let general_tools: Vec<String> = general_agent
             .tool_list()
             .iter()
             .map(|t| t.name().to_string())
             .collect();
-        assert!(
-            !general_tools.contains(&"browser_use".to_string()),
-            "general sub-agent must not expose browser_use: {general_tools:?}"
-        );
         assert!(!general_tools.contains(&"Browser".to_string()));
         assert!(!general_tools.contains(&"Agent".to_string()));
         assert!(general_tools.contains(&"Messagent".to_string()));

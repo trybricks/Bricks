@@ -322,7 +322,6 @@ const CONVERSATION_TOOLS: &[(&str, ToolGroup)] = &[
     ("ReadSessionHistory", ToolGroup::Read),
     ("Session", ToolGroup::Execute),
     ("Skill", ToolGroup::Read),
-    ("browser_use", ToolGroup::Web),
 ];
 
 /// The tools a default permission rule can name: the built-in ones, those of

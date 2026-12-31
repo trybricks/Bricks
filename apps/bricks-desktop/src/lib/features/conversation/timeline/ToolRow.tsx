@@ -475,17 +475,6 @@ function presentTool(
     }
   }
 
-  if (name === 'browser_use') {
-    return {
-      verb: null,
-      filePath: null,
-      target: stringField(input, ['task']) ?? formatToolName(name),
-      meta: null,
-      inlineDiff: null,
-      showNestedEdits: false,
-    }
-  }
-
   if (name === 'Agent' || name === 'Managent') {
     return {
       verb: t(running ? 'conversation.verbStarting' : 'conversation.verbStarted'),

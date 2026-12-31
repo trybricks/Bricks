@@ -178,7 +178,7 @@ describe('submit from /skill', () => {
 	it('passes the typed /browser line as display so the bubble renders /browser instead of the directive', async () => {
 		const browserSubmit: Command = {
 			type: 'submit',
-			prompt: { blocks: [{ kind: 'text', text: 'Call the `Agent` tool immediately with `profile: "browser"`...' }] },
+			prompt: { blocks: [{ kind: 'text', text: "Use the `Browser` tool to operate Bricks' integrated browser..." }] },
 		};
 		const bare = await run({ action: engine(browserSubmit), session: 'sess-1' }, '/browser');
 		expect(bare.calls.find((c) => c.name === 'send')?.args[2]).toBe('/browser');

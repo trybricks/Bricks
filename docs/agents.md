@@ -13,13 +13,12 @@ Available profiles (built-in and custom) are loaded dynamically from disk and li
 
 ## Built-in profiles
 
-Bricks ships three built-in profiles in `crates/bricks-agent/agents/`:
+Bricks ships two built-in profiles in `crates/bricks-agent/agents/`:
 
 | Profile | Purpose | Policy and workspace |
 |---|---|---|
 | `general` | Default general-purpose sub-agent for coding, debugging, research, and multi-step execution. | `tools: inherit`, `permissions: inherit`, `workspace: inherit`. |
 | `explore` | Read-only exploration and planning sub-agent for inspecting codebases, running read-only commands, and mapping changes. | Denies `Write`, `Edit`, `apply_patch`, `DocBuild`, `Agent`, and `Managent`. Keeps `Messagent` and `Bash` (for read-only commands and tests). `permissions: inherit`, `workspace: inherit`, `memory: read_only`. |
-| `browser` | Browser Steward sub-agent operating Bricks' integrated Chromium browser via `Browser`. | Allows `Browser`, `Read`, `Messagent`, and `mcp__*`. `permissions: run`, `workspace: inherit`, `memory: off`. |
 
 Earlier profiles (`backend_coder`, `frontend_coder`, `inspecteur`, `orchestrateur`, `redactor`, `testeur`, `web_searcher`) no longer exist. An unknown profile name is refused.
 
@@ -54,7 +53,7 @@ Rules:
 
 * There is no `model` parameter. A sub-agent always uses `main`'s model at launch and keeps it.
 * A sub-agent always starts from a fresh context and never sees `main`'s conversation.
-* Sub-agents never start other sub-agents (`Agent`, `Managent`, and `browser_use` are withheld).
+* Sub-agents never start other sub-agents (`Agent` and `Managent` are withheld).
 * `Agent` returns the sub-agent names immediately. When `main` has nothing left to do, it ends its turn; each report resumes `main` automatically.
 
 ## States and restart recovery
