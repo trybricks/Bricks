@@ -1,6 +1,6 @@
-//! Unified browser agent tool: `Browser` (thin wrapper around pinned
-//! `agent-browser` v0.45.1 attached to CTauri's scoped loopback
-//! `cdp-automation` relay), with native CTauri navigation for `open`/`navigate`.
+//! Unified browser agent tool: `Browser` (native CTauri for `open`, `navigate`,
+//! `back`, `forward`, `reload`, and `tabs`, plus `agent-browser` v0.45.1 over
+//! CTauri's scoped loopback `cdp-automation` relay for DOM, capture, and storage).
 
 pub mod policy;
 
@@ -61,8 +61,9 @@ impl Tool for BrowserTool {
     }
 
     fn description(&self) -> &str {
-        "Operate Bricks' integrated Chromium browser via agent-browser (over CTauri's scoped \
-         loopback cdp-automation relay). Supports: open, navigate, back, forward, reload, \
+        "Operate Bricks' integrated Chromium browser (native CTauri for open, navigate, back, \
+         forward, reload, and tabs; agent-browser over CTauri's scoped loopback cdp-automation \
+         relay for DOM, capture, and storage). Supports: open, navigate, back, forward, reload, \
          snapshot, get, screenshot, pdf, click, fill, type, press, check, uncheck, select, \
          hover, scroll, wait, upload, cookies, storage, eval, and tabs. Only http, https, \
          and about:blank URLs are allowed (data: is blocked; use about:blank + eval or a \
@@ -231,25 +232,6 @@ async fn resolve_tab_entry(
     find_tab_entry(&tabs, raw).cloned()
 }
 
-/// Parses `agent-browser` navigation stdout (`✓ Title\n  https://...`).
-fn parse_nav_output(out: &str) -> (Option<String>, Option<String>) {
-    let mut lines = out.lines();
-    let title = lines
-        .next()
-        .map(|l| l.trim().trim_start_matches('✓').trim())
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string);
-    let url = lines.find_map(|l| {
-        let t = l.trim();
-        (t.starts_with("http://")
-            || t.starts_with("https://")
-            || t == "about:blank"
-            || t.starts_with("chrome-error://"))
-        .then(|| t.to_string())
-    });
-    (title, url)
-}
-
 fn format_native_nav_output(res: &super::NativeNavResult) -> String {
     let mut out = if res.title.trim().is_empty() {
         format!("✓ {}", res.url)
@@ -260,6 +242,31 @@ fn format_native_nav_output(res: &super::NativeNavResult) -> String {
         out.push_str("\n(page still settling; use snapshot/get to inspect)");
     }
     out
+}
+
+fn format_native_tabs(state: &crate::contract::BrowserState) -> String {
+    if state.tabs.is_empty() {
+        return "No browser tabs open.".to_string();
+    }
+    let active_id = state.active_tab_id.as_deref();
+    state
+        .tabs
+        .iter()
+        .map(|tab| {
+            let marker = if active_id == Some(tab.id.as_str()) {
+                "*"
+            } else {
+                " "
+            };
+            let title = tab.title.trim();
+            if title.is_empty() {
+                format!("{marker} [{}] {}", tab.id, tab.url)
+            } else {
+                format!("{marker} [{}] {} — {}", tab.id, title, tab.url)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Fetches the live URL from `agent-browser` after an action and syncs it into
@@ -303,10 +310,18 @@ async fn execute_browser_action(
         );
     }
 
+    let is_native_action = matches!(
+        action.as_str(),
+        "open" | "navigate" | "back" | "forward" | "reload" | "tabs"
+    );
     let raw_tab_id = str_field(&clean, &["tab_id"]);
-    let runner_opt = browser.agent_runner();
+    let runner_opt = if is_native_action {
+        None
+    } else {
+        Some(browser.agent_runner())
+    };
     let resolved_entry = match (raw_tab_id, &runner_opt) {
-        (Some(raw), Ok(runner)) => resolve_tab_entry(runner, raw).await,
+        (Some(raw), Some(Ok(runner))) => resolve_tab_entry(runner, raw).await,
         _ => None,
     };
     let bricks_tab_id = match (raw_tab_id, &resolved_entry) {
@@ -315,12 +330,24 @@ async fn execute_browser_action(
         (None, None) => None,
     };
 
-    let create_if_empty = matches!(action.as_str(), "open" | "navigate" | "tabs");
-    let handle =
-        match browser.begin_agent_action(session_id, bricks_tab_id.as_deref(), create_if_empty) {
-            Ok(h) => h,
-            Err(err) => return ToolResult::error(err),
-        };
+    // For `tabs list` / `tabs close` / `tabs switch`, avoid creating an unwanted blank tab.
+    let tab_op = (action == "tabs")
+        .then(|| str_field(&clean, &["tab_action", "op"]).unwrap_or("list").to_ascii_lowercase());
+    let create_if_empty = matches!(action.as_str(), "open" | "navigate")
+        || matches!(tab_op.as_deref(), Some("new"));
+    let handle = match browser.begin_agent_action(
+        session_id,
+        bricks_tab_id.as_deref(),
+        create_if_empty,
+    ) {
+        Ok(h) => h,
+        Err(err) => {
+            if action == "tabs" && matches!(tab_op.as_deref(), Some("list")) {
+                return ToolResult::success(format_native_tabs(&browser.state()));
+            }
+            return ToolResult::error(err);
+        }
+    };
 
     if matches!(action.as_str(), "open" | "navigate") {
         let Some(raw_url) = str_field(&clean, &["url"]) else {
@@ -353,20 +380,125 @@ async fn execute_browser_action(
         return policy::with_host_facts(result, browser, Some(&handle.id));
     }
 
-    let runner = match runner_opt {
+    if matches!(action.as_str(), "back" | "forward" | "reload") {
+        let result = match browser
+            .history_action_and_wait(&handle.id, &action, Duration::from_secs(10))
+            .await
+        {
+            Ok(res) => {
+                let origin = policy::origin_label(&res.url);
+                let formatted = format_native_nav_output(&res);
+                ToolResult::success(policy::wrap_untrusted(&origin, &formatted))
+            }
+            Err(err) => ToolResult::error(err),
+        };
+        return policy::with_host_facts(result, browser, Some(&handle.id));
+    }
+
+    if action == "tabs" {
+        let op_lower = tab_op.as_deref().unwrap_or("list");
+        let mut facts_tab_id = Some(handle.id.clone());
+        let result = match op_lower {
+            "list" => ToolResult::success(format_native_tabs(&browser.state())),
+            "new" => {
+                let requested_url = str_field(&clean, &["url"]);
+                if let Some(url) = requested_url {
+                    let validated = match validate_browser_url(url) {
+                        Ok(u) => u,
+                        Err(err) => {
+                            return policy::with_host_facts(
+                                ToolResult::error(err),
+                                browser,
+                                Some(&handle.id),
+                            );
+                        }
+                    };
+                    if let OriginTrust::External(ext) = classify_url_origin(validated.as_str()) {
+                        browser.approve_origin(session_id, &ext);
+                    }
+                    match browser.create_tab(Some("about:blank".to_string())) {
+                        Ok(state) => {
+                            if let Some(new_id) = state.active_tab_id.clone() {
+                                facts_tab_id = Some(new_id.clone());
+                                match browser
+                                    .navigate_and_wait(
+                                        &new_id,
+                                        validated.as_str(),
+                                        Duration::from_secs(10),
+                                    )
+                                    .await
+                                {
+                                    Ok(res) => {
+                                        let origin = policy::origin_label(&res.url);
+                                        let body = format!(
+                                            "Opened tab [{new_id}]\n{}",
+                                            format_native_nav_output(&res)
+                                        );
+                                        ToolResult::success(policy::wrap_untrusted(&origin, &body))
+                                    }
+                                    Err(err) => ToolResult::error(err),
+                                }
+                            } else {
+                                ToolResult::success(format_native_tabs(&state))
+                            }
+                        }
+                        Err(e) => ToolResult::error(e.message),
+                    }
+                } else {
+                    match browser.create_tab(Some("about:blank".to_string())) {
+                        Ok(state) => {
+                            facts_tab_id = state.active_tab_id.clone();
+                            ToolResult::success(format_native_tabs(&state))
+                        }
+                        Err(e) => ToolResult::error(e.message),
+                    }
+                }
+            }
+            "close" => {
+                let target_id = raw_tab_id.unwrap_or(&handle.id);
+                match browser.close_tab(target_id) {
+                    Ok(state) => {
+                        facts_tab_id = state.active_tab_id.clone();
+                        ToolResult::success(format_native_tabs(&state))
+                    }
+                    Err(e) => ToolResult::error(e.message),
+                }
+            }
+            "switch" | "select" | "activate" => {
+                let Some(target_id) = raw_tab_id else {
+                    return policy::with_host_facts(
+                        ToolResult::error("'tab_id' is required for tabs switch."),
+                        browser,
+                        Some(&handle.id),
+                    );
+                };
+                match browser.activate_tab(target_id) {
+                    Ok(state) => {
+                        facts_tab_id = state.active_tab_id.clone();
+                        ToolResult::success(format_native_tabs(&state))
+                    }
+                    Err(e) => ToolResult::error(e.message),
+                }
+            }
+            other => ToolResult::error(format!(
+                "Unsupported tabs operation '{other}'. Use list, new, switch, or close."
+            )),
+        };
+        return policy::with_host_facts(result, browser, facts_tab_id.as_deref());
+    }
+
+    let runner = match runner_opt.expect("non-native actions always initialize runner") {
         Ok(r) => r,
         Err(err) => {
             return policy::with_host_facts(ToolResult::error(err), browser, Some(&handle.id));
         }
     };
 
-    // When the caller targets a specific tab explicitly for a non-`tabs` action,
-    // switch `agent-browser` to that tab using its `tabId` (e.g. `t4`), never a
-    // Bricks target ID like `tab_4` (which agent-browser parses as a label).
+    // When the caller targets a specific tab explicitly for an agent-browser
+    // action, switch `agent-browser` to that tab using its `tabId` (e.g. `t4`),
+    // never a Bricks target ID like `tab_4` (which agent-browser parses as a label).
     // Skip the switch if the tab is already active.
-    if action != "tabs"
-        && let Some(raw) = raw_tab_id
-    {
+    if let Some(raw) = raw_tab_id {
         let already_active = resolved_entry.as_ref().is_some_and(|e| e.active);
         if !already_active {
             let switch_ref = resolved_entry
@@ -386,22 +518,9 @@ async fn execute_browser_action(
         }
     }
 
-    let mut host_facts_tab_id = handle.id.clone();
+    let host_facts_tab_id = handle.id.clone();
 
     let result = match action.as_str() {
-        "back" | "forward" | "reload" => match runner.run(&[&action], None).await {
-            Ok(out) => {
-                let (parsed_title, parsed_url) = parse_nav_output(&out);
-                let origin = if let Some(ref u) = parsed_url {
-                    browser.sync_tab_meta(&handle.id, Some(u), parsed_title.as_deref());
-                    policy::origin_label(u)
-                } else {
-                    refresh_live_origin(browser, &runner, &handle.id, &handle.url).await
-                };
-                ToolResult::success(policy::wrap_untrusted(&origin, &out))
-            }
-            Err(err) => ToolResult::error(err),
-        },
         "snapshot" => {
             let interactive = clean
                 .get("interactive")
@@ -654,76 +773,6 @@ async fn execute_browser_action(
                 Err(err) => ToolResult::error(err),
             }
         }
-        "tabs" => {
-            let op = str_field(&clean, &["tab_action", "op"]).unwrap_or("list");
-            let op_lower = op.to_ascii_lowercase();
-            let mut args = vec!["tab".to_string()];
-            match op_lower.as_str() {
-                "new" => {
-                    args.push("new".to_string());
-                    if let Some(url) = str_field(&clean, &["url"]) {
-                        if let Err(err) = validate_browser_url(url) {
-                            return policy::with_host_facts(
-                                ToolResult::error(err),
-                                browser,
-                                Some(&handle.id),
-                            );
-                        }
-                        args.push(url.to_string());
-                    }
-                }
-                "close" => {
-                    args.push("close".to_string());
-                    if let Some(raw) = raw_tab_id {
-                        let target = resolved_entry
-                            .as_ref()
-                            .map(|e| e.tab_id.as_str())
-                            .unwrap_or(raw);
-                        args.push(target.to_string());
-                    }
-                }
-                "switch" | "select" | "activate" => {
-                    let Some(raw) = raw_tab_id else {
-                        return policy::with_host_facts(
-                            ToolResult::error("'tab_id' is required for tabs switch."),
-                            browser,
-                            Some(&handle.id),
-                        );
-                    };
-                    let target = resolved_entry
-                        .as_ref()
-                        .map(|e| e.tab_id.as_str())
-                        .unwrap_or(raw);
-                    args.push(target.to_string());
-                }
-                other => {
-                    args.push(other.to_string());
-                }
-            }
-            match runner.run_owned(&args, None).await {
-                Ok(out) => {
-                    if matches!(
-                        op_lower.as_str(),
-                        "new" | "close" | "switch" | "select" | "activate"
-                    ) {
-                        let tabs = list_agent_tabs(&runner).await;
-                        if let Some(active) = tabs.into_iter().find(|t| t.active) {
-                            browser.sync_tab_meta(
-                                &active.target_id,
-                                (!active.url.is_empty()).then_some(active.url.as_str()),
-                                (!active.title.is_empty()).then_some(active.title.as_str()),
-                            );
-                            if matches!(op_lower.as_str(), "switch" | "select" | "activate") {
-                                let _ = browser.activate_tab(&active.target_id);
-                            }
-                            host_facts_tab_id = active.target_id;
-                        }
-                    }
-                    ToolResult::success(out)
-                }
-                Err(err) => ToolResult::error(err),
-            }
-        }
         other => ToolResult::error(format!(
             "Unsupported Browser action '{other}'. Use open, navigate, back, forward, reload, snapshot, get, screenshot, pdf, click, fill, type, press, check, uncheck, select, hover, scroll, wait, upload, cookies, storage, eval, or tabs."
         )),
@@ -774,14 +823,52 @@ mod tests {
     }
 
     #[test]
-    fn parses_nav_output_title_and_url() {
-        let (title, url) = parse_nav_output("✓ YouTube\n  https://www.youtube.com/\n");
-        assert_eq!(title.as_deref(), Some("YouTube"));
-        assert_eq!(url.as_deref(), Some("https://www.youtube.com/"));
+    fn formats_native_tabs_list() {
+        let empty = crate::contract::BrowserState {
+            tabs: Vec::new(),
+            active_tab_id: None,
+            visible: false,
+            agent_paused: false,
+            panel_requested: false,
+            downloads: Vec::new(),
+            state_seq: 0,
+        };
+        assert_eq!(format_native_tabs(&empty), "No browser tabs open.");
 
-        let (title2, url2) = parse_nav_output("✓ \n  about:blank\n");
-        assert!(title2.is_none());
-        assert_eq!(url2.as_deref(), Some("about:blank"));
+        let state = crate::contract::BrowserState {
+            active_tab_id: Some("tab_2".into()),
+            tabs: vec![
+                crate::contract::BrowserTabInfo {
+                    id: "tab_1".into(),
+                    label: "browser-1".into(),
+                    url: "https://example.com/".into(),
+                    title: "Example".into(),
+                    loading: false,
+                    can_go_back: false,
+                    can_go_forward: false,
+                    controlled_by_agent: None,
+                },
+                crate::contract::BrowserTabInfo {
+                    id: "tab_2".into(),
+                    label: "browser-2".into(),
+                    url: "about:blank".into(),
+                    title: String::new(),
+                    loading: false,
+                    can_go_back: false,
+                    can_go_forward: false,
+                    controlled_by_agent: None,
+                },
+            ],
+            visible: true,
+            agent_paused: false,
+            panel_requested: true,
+            downloads: Vec::new(),
+            state_seq: 1,
+        };
+        assert_eq!(
+            format_native_tabs(&state),
+            "  [tab_1] Example — https://example.com/\n* [tab_2] about:blank"
+        );
     }
 
     #[test]

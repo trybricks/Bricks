@@ -17,7 +17,8 @@
   "bundle": {
     "macOS": {
       "signingIdentity": "-",
-      "hardenedRuntime": false
+      "hardenedRuntime": false,
+      "infoPlist": "Info.plist"
     }
   }
 }
