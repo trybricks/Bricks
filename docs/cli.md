@@ -42,8 +42,8 @@ A session of Bricks Desktop or `Controller` has these tools:
 * **With skills** (both frontends): `Skill`.
 * **`Ask`**: lets the model ask you a question.
 * **When `[agents] enabled` is true (the default)**: `Agent`, `Managent`, and `Messagent`.
-* **With `memory` enabled**: no separate `memory_*` tools are registered; the agent reads and edits `MEMORY.md` directly with `Read`, `Edit`, and `Write` (when writable).
-* **MCP tools**, named `mcp__server__tool`. When total MCP tool schema size exceeds 24,000 bytes (`DEFAULT_MCP_DEFER_THRESHOLD_BYTES`), the model receives only tool names and the `McpTools` tool (`describe` and `call`); `call` is rewritten back to `mcp__<server>__<tool>` before permissions, hooks, and display.
+* **With `memory` enabled**: no separate `memory_*` tools are registered; the agent reads and edits global `MEMORY.md` directly with `Read`, `Edit`, and `Write` (when writable).
+* **MCP tools**, named `mcp__server__tool`. When total MCP tool schema size exceeds 24,000 bytes (`DEFAULT_MCP_DEFER_THRESHOLD_BYTES`), the model receives only tool names behind the unified `DeferredTools` tool (`crates/bricks-tools/src/deferred.rs`), alongside any built-in tool where `defer_loading()` returns `true` (such as `DocBuild`). `action: "describe"` takes `names: [...]` (batch) and leaves `tools[]` unchanged to preserve prompt caching; `action: "call"` takes `name` and `arguments` and is rewritten back to the target tool before validation, permissions, hooks, previews, and display.
 * **`Extensions`**: lets the main agent search and propose MCP servers or GitHub skills via `bricks-extensions` (not available to sub-agents). Installing always requires a user click on the proposal card in every permission mode.
 
 Every call goes through the session's permission policy (see [Permissions](#permissions)). Each call is in one of four groups (read, write, execute, web), and the policy runs it, asks, or refuses it. The built-in tools page of the site (`docs/content/docs/built-in-tools.mdx`) describes each tool.
@@ -408,15 +408,15 @@ The interactive interface is the desktop application, `apps/bricks-desktop` (CTa
 * **Diagrams.** The conversation renders SVG and Vega-Lite diagrams.
 * **Code blocks.** A code block shows its file name or language, with line numbers and buttons to wrap, copy and download it. A block of more than 30 lines is shown as an artifact.
 * **HTML.** An `html` block runs in a sandboxed preview, with its console. While it streams, its source is shown.
-* **Work bar and live focus.** While a run is active, `WorkBlock` shows the ephemeral live status summary set by `UpdateFocus` (`focus_updated`). When no focus is set and no step is currently showing activity, it falls back to `Working` (`Travaille` in French), replacing the old static `Thinking` (`Réfléchit`) idle line. Accepted `UpdateFocus` calls are hidden from the step list (refused calls stay visible). Sub-agents also receive `UpdateFocus`, with focus updates isolated per child and appended to each sub-agent's own branch log via `agent_delta` (`{ kind: "focus", focus }`).
+* **Work bar and live focus.** While a run is active, `WorkBlock` shows the ephemeral live status summary set by `UpdateFocus` (`focus_updated`). When no focus is set and no step is currently showing activity, it falls back to `Working` (`Travaille` in French), replacing the old static `Thinking` (`Réfléchit`) idle line. Accepted `UpdateFocus` calls and successful `DeferredTools` `describe` calls are hidden from the step list (refused or errored calls stay visible). Sub-agents also receive `UpdateFocus`, with focus updates isolated per child and appended to each sub-agent's own branch log via `agent_delta` (`{ kind: "focus", focus }`).
 * **Tool rows.** Each tool call renders as a minimal trace line in a uniform UI font and size, with color separating the verb, target, metadata, and diff stats. Terminal commands and `Browser` actions show only their required `description` (2 to 5 words, no verb), and `browser_use` shows its `task` field without a verb. `WebSearch` shows its result count as metadata only. `Read` of PDFs omits page ranges, and `DocBuild`, `CodeStats`, image reads (`ViewImage` and image `Read`), and `LSP` omit extra metadata. Single-file edits show their `FileIcon` and inline `DiffStat` directly on the row instead of repeating a nested `EditRow` below; light-mode diff colors use darker tokens (`diff-add` and `diff-del` at OKLCH lightness `0.42`) for readability.
 * **Usage.** Settings › Usage shows the token totals, the daily use as stacked bars, and each model's share as a donut.
 * **Plan.** While the model works, a card among its steps shows the plan (`TodoWrite`). Once it rests, the plan folds beside the first `Worked for <duration>` of the response as done out of total, and a click opens the steps.
-* **Memory view.** `/memory` opens the direct `MEMORY.md` Markdown editor for the `Project` or `Global` scope (see `docs/memory.md`).
+* **Memory view.** `/memory` opens the global `MEMORY.md` Markdown editor directly (with no project/global tabs; see `docs/memory.md`).
 * **Context breakdown.** `/context` shows how the context window is used (see below).
 * **Search.** The magnifier in the sidebar searches the titles and messages of every project. It is not the `/search` command, which searches the text of the workspace.
 * **Editing a sent message.** You can edit a message you sent and run again from it (not for typed commands such as `/skill ...`, and not while a run works). This sends a `revise` command. When Bricks changed files from that run onward, it can restore them via `restore_files_from` using per-session checkpoints (leaving files untouched if modified outside Bricks, over 20 MB, or unrecoverable). The replaced run records are moved to `.revised.jsonl` files, not deleted.
-* **Projects.** Each project has a unique name (trimmed, case-insensitive) and one or more canonical folders; the first folder is the main folder (working directory, Git, terminal), and additional readable folders are listed under `<additional_directories>` in the system prompt so the model uses absolute paths for them. Two projects may share a folder. Deleting a project deletes its conversations and change journal while leaving user folders and files untouched (project memory stays in Settings for manual removal); it is refused while any conversation of the project is running. If a project's main folder is missing, it stays in the list with a red icon; relocating it moves only the main folder, keeps its additional folders, and its conversations follow (refused while one of its conversations runs).
+* **Projects.** Each project has a unique name (trimmed, case-insensitive) and one or more canonical folders; the first folder is the main folder (working directory, Git, terminal), and additional readable folders are listed under `<additional_directories>` in the system prompt so the model uses absolute paths for them. Two projects may share a folder. Deleting a project deletes its conversations and change journal while leaving user folders and files untouched; it is refused while any conversation of the project is running. If a project's main folder is missing, it stays in the list with a red icon; relocating it moves only the main folder, keeps its additional folders, and its conversations follow (refused while one of its conversations runs).
 
 ### Commands
 
@@ -451,7 +451,7 @@ project's conversations. An empty list says so.
 **Resuming another project's session** is allowed: `/resume <id>` and
 the `resume` controller command take any id. It opens session B in
 B's recorded folder with B's project: its `bricks.toml`, rules, system
-prompt, long-term memory, profiles, CodeScout settings. It does not turn
+prompt, profiles, CodeScout settings. It does not turn
 the session you were in into a session of B. The session is read first:
 the settings of the folder you started from are not loaded for it (a broken
 `bricks.toml` there does not prevent resuming B). Everything B needs is
@@ -490,7 +490,7 @@ file checkpoints (`checkpoints/`).
 
 ## Long-term memory
 
-With `memory` enabled (see `docs/memory.md`), each run injects a bounded snapshot of `project` and `global` `MEMORY.md` files into the system prompt at run start and after compaction (`memory_recalled`), and tracks SHA-256 changes during the run via `<memory_update scope="...">` system messages. Conversations are not automatically captured into `MEMORY.md` (`record_turns` is a no-op).
+With `memory` enabled (see `docs/memory.md`), each run injects a bounded snapshot of global `MEMORY.md` into the system prompt at run start and after compaction (`memory_recalled`), and tracks SHA-256 changes during the run via `<memory_update scope="global">` system messages. Conversations are not automatically captured into `MEMORY.md` (`record_turns` is a no-op).
 
 ## Tested platforms
 

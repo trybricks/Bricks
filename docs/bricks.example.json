@@ -102,7 +102,7 @@
   },
   "memory": {
     "enabled": false,
-    "max_index_notes": 200,
+    "max_index_lines": 200,
     "max_index_tokens": 1500
   }
 }

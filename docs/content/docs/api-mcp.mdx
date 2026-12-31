@@ -62,7 +62,7 @@ Remote Streamable HTTP servers that return HTTP `401` enter `McpServerStatus::Au
 ## Trust and deferred tools
 
 - `readOnlyHint: true` is trusted only for checked-list servers or user servers added by hand in Settings. Registry and project servers are always asked in Ask mode.
-- When total serialized MCP tool definitions exceed `DEFAULT_MCP_DEFER_THRESHOLD_BYTES` (`24,000` bytes), the agent exposes only sorted MCP tool names and `McpTools` (`describe` and `call`). `McpTools` `call` is rewritten back to `mcp__<server>__<tool>` before permissions, hooks, and display so rules like `mcp__linear__create_issue` still apply. Deferral is decided once when the conversation opens to preserve prompt caching.
+- The unified `DeferredTools` facade (`crates/bricks-tools/src/deferred.rs`) holds both built-in tools where `Tool::defer_loading()` returns `true` (such as `DocBuild`) and MCP tools when total serialized MCP tool definitions exceed `DEFAULT_MCP_DEFER_THRESHOLD_BYTES` (`24,000` bytes). It exposes only sorted tool names upfront. `action: "describe"` takes `names: [...]` (batch) and keeps `tools[]` unchanged to preserve prompt caching; `action: "call"` takes `name` and `arguments` and is rewritten back to the target tool (such as `DocBuild` or `mcp__<server>__<tool>`) before validation, permissions, hooks, previews, and display so rules like `mcp__linear__create_issue` still apply. MCP deferral is decided once when the conversation opens.
 - `bricks-extensions` unifies discovery, verification, and installation of MCP servers and GitHub skills (`bricks:<id>`, `registry:<namespace>/<name>`, `github:<owner>/<repo>/<path>`, `url:<https://...>`). See `docs/mcp.md` and `docs/skills.md` in the repository.
 
 ## Protocol

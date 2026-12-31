@@ -141,7 +141,7 @@ Apply a unified diff patch (`diff -u` or `git diff`) to one or more files relati
 
 ### DocBuild
 
-Create or edit office and PDF documents in pure Rust via `bricks-docs` with zero external runtimes: Excel (`.xlsx`), Word (`.docx`), PowerPoint (`.pptx`, generating OOXML `notesMaster` parts automatically when speaker notes are present), and PDF (`.pdf`). Creation is supported for all four formats; in-place `edit` mode is supported for `.xlsx`, `.docx`, and `.pptx`. Denied in the read-only `explore` sub-agent profile.
+Create or edit office and PDF documents in pure Rust via `bricks-docs` with zero external runtimes: Excel (`.xlsx`), Word (`.docx`), PowerPoint (`.pptx`, generating OOXML `notesMaster` parts automatically when speaker notes are present), and PDF (`.pdf`). Creation is supported for all four formats; in-place `edit` mode is supported for `.xlsx`, `.docx`, and `.pptx`. Denied in the read-only `explore` sub-agent profile. `DocBuildTool` returns `true` from `Tool::defer_loading()`, so it is discovered on demand through [`DeferredTools`](#deferredtools). Its input schema sets `additionalProperties: false` on the root and all 5 nested objects, and all 5 corresponding structs in `crates/bricks-docs/src/types.rs` enforce `#[serde(deny_unknown_fields)]`.
 
 **Permission:** Write
 
@@ -228,22 +228,6 @@ Count the code, comment and blank lines of a file or a directory tree, in total,
       type: 'array',
       description: 'Gitignore-style globs, relative to the analysed directory. Exclusions only: a `!` pattern is refused.',
     },
-    min_lines: {
-      type: 'integer',
-      description: 'Leave out files with fewer total lines (code, comments and blanks).',
-    },
-    max_lines: {
-      type: 'integer',
-      description: 'Leave out files with more total lines (code, comments and blanks).',
-    },
-    max_file_size: {
-      type: 'integer',
-      description: 'Leave out files larger than this size in bytes.',
-    },
-    timeout_secs: {
-      type: 'number',
-      description: 'Maximum wall-clock duration in seconds before aborting the scan (max 600).',
-    },
     code_only: {
       type: 'boolean',
       description: 'Exclude non-code formats such as documentation, data, and config files.',
@@ -268,15 +252,12 @@ Count the code, comment and blank lines of a file or a directory tree, in total,
       type: 'string',
       description: 'Compare against this Git revision (implies `changed: true`, e.g. `main` or `HEAD~1`).',
     },
-    format: {
-      type: '"json" | "markdown"',
-      description: 'Return JSON (default) or a Markdown table.',
-      default: 'json',
-    },
   }}
 />
 
-When `format` is `"json"`, the result includes `totals` (`files`, `code`, `comments`, `blanks`, `lines`), `results` (with each row's `percent` share of code), `truncated`, `omitted`, `partial` and `warnings`. Totals always cover the whole analysis, and `omitted` counts the rows not shown. `partial` is `true` when something expected was not counted (an unreadable or vanished file, a file changed during its read, an invalid notebook, a walk error, an overflow): check it before presenting the totals as complete. A shebang line counts as a comment, and a file counts for its primary language, with any embedded blocks included (for example, HTML with JavaScript counts as HTML).
+`CodeStats` always returns JSON and uses a strict input schema (`additionalProperties: false`, `strict_schema() -> true`). The removed parameters (`min_lines`, `max_lines`, `max_file_size`, `timeout_secs`, and `format`) are rejected as unknown fields.
+
+The JSON result includes `totals` (`files`, `code`, `comments`, `blanks`, `lines`), `results` (with each row's `percent` share of code), `truncated`, `omitted`, `partial` and `warnings`. Totals always cover the whole analysis, and `omitted` counts the rows not shown. `partial` is `true` when something expected was not counted (an unreadable or vanished file, a file changed during its read, an invalid notebook, a walk error, an overflow): check it before presenting the totals as complete. A shebang line counts as a comment, and a file counts for its primary language, with any embedded blocks included (for example, HTML with JavaScript counts as HTML). If cancelled, it returns `"CodeStats cancelled."`.
 
 A `.kodestatsignore` file at the root of the tree, using `.gitignore` syntax, is the way to leave out generated folders such as `target/`, `node_modules/`, `dist/` or `coverage/`. Bricks never creates it.
 
@@ -725,12 +706,12 @@ Search and propose MCP servers and GitHub Agent Skills through `bricks-extension
 * Local MCP servers support pinned npm packages only (`npx -y <pkg>@<ver>`). Python, Docker, and MCPB packages are not supported yet.
 * Installing always requires a user click on the proposal card in every permission mode (including Run) and verifies the definition SHA-256 digest before saving. This protects the normal tool path, not a sandbox.
 
-### McpTools
+### DeferredTools
 
-Deferred discovery and dispatch facade for MCP tools when total serialized MCP tool definitions exceed `DEFAULT_MCP_DEFER_THRESHOLD_BYTES` (`24,000` bytes). Decided once when the conversation opens so prompt caching stays stable.
+Unified deferred discovery and dispatch facade (`DEFERRED_TOOLS_NAME = "DeferredTools"`, implemented in `crates/bricks-tools/src/deferred.rs`, replacing `mcp_deferred.rs`). It holds both built-in tools where `Tool::defer_loading()` returns `true` (such as `DocBuild`) and MCP tools when total serialized MCP tool definitions exceed `DEFAULT_MCP_DEFER_THRESHOLD_BYTES` (`24,000` bytes). MCP deferral is decided once when the conversation opens so prompt caching stays stable.
 
-* `action: "describe"`, `name: "<tool>"`: returns the tool's full description and JSON input schema.
-* `action: "call"`, `name: "<tool>"`, `arguments: {...}`: invokes the tool. The runner rewrites the call back to `mcp__<server>__<tool>` before permissions, hooks, and display so per-tool rules like `mcp__linear__create_issue` still apply.
+* `action: "describe"`, `names: ["<tool>", ...]`: returns full descriptions and JSON input schemas in a batch. `describe` stays out of `tools[]` to preserve prompt caching. In Bricks Desktop, successful `DeferredTools` `describe` calls are hidden from the work timeline (just like `UpdateFocus`), while errored calls stay visible.
+* `action: "call"`, `name: "<tool>"`, `arguments: {...}`: invokes the tool. The agent runner intercepts and rewrites the call back to the target tool (such as `DocBuild` or `mcp__<server>__<tool>`) before validation, permissions, hooks, previews, and display so per-tool rules like `mcp__linear__create_issue` still apply.
 
 `readOnlyHint: true` is trusted only for checked-list servers or user servers added by hand in Settings. Registry and project servers are always asked in Ask mode. See `docs/mcp.md` in the repository.
 

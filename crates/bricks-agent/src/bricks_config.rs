@@ -708,7 +708,7 @@ mod tests {
                 }
             },
             "mcp": { "servers": [{ "name": "repo", "command": "node" }] },
-            "memory": { "enabled": true, "max_index_notes": 40, "max_index_tokens": 800 }
+            "memory": { "enabled": true, "max_index_lines": 40, "max_index_tokens": 800 }
         }"#;
 
         let c = BricksConfig::from_layered_texts(Some(user), &[], Some(project));

@@ -14,7 +14,7 @@ pub mod file_read;
 pub mod file_write;
 pub mod image_prep;
 pub mod jobs;
-pub mod mcp_deferred;
+pub mod deferred;
 pub mod mcp_tool;
 pub mod permissions;
 pub mod powershell;
@@ -118,6 +118,13 @@ pub trait Tool: Send + Sync {
     /// Whether providers that support strict tool schemas should enforce this
     /// tool's `input_schema` natively (`strict: true`). Defaults to `false`.
     fn strict_schema(&self) -> bool {
+        false
+    }
+
+    /// Whether this tool's schema should stay out of the direct `tools[]`
+    /// list and be discovered on demand through `DeferredTools`. Defaults to
+    /// `false`.
+    fn defer_loading(&self) -> bool {
         false
     }
 

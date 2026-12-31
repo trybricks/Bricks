@@ -20,4 +20,4 @@ pub use paths::{
 };
 pub use projects::{Projects, announced_tools};
 pub use providers::load_registry;
-pub use scopes::{MemoryService, RetiredStore};
+pub use scopes::MemoryService;

@@ -75,7 +75,7 @@ func New(cfg ServerConfig) *mcp.Server {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "bricks_status",
-		Description: "Get Bricks status: bricks_home path, live CTauri bridge connection status, counts of models/providers/projects/sessions/memories, and current preferences summary.",
+		Description: "Get Bricks status: bricks_home path, live CTauri bridge connection status, counts of models/providers/projects/sessions/global memory, and current preferences summary.",
 		Annotations: readOnly,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ EmptyInput) (*mcp.CallToolResult, any, error) {
 		home := bricksHome()
@@ -101,13 +101,12 @@ func New(cfg ServerConfig) *mcp.Server {
 			"bricks_home": home,
 			"live_bridge": health,
 			"counts": map[string]any{
-				"providers":        len(models.Providers),
-				"models":           len(models.Models),
-				"enabled_models":   enabledCount,
-				"projects":         len(projects),
-				"sessions":         len(sessions),
-				"project_memories": len(mem.Projects),
-				"retired_memories": len(mem.Retired),
+				"providers":           len(models.Providers),
+				"models":              len(models.Models),
+				"enabled_models":      enabledCount,
+				"projects":            len(projects),
+				"sessions":            len(sessions),
+				"global_memory_bytes": mem.Global.Bytes,
 			},
 			"preferences": map[string]any{
 				"theme":             prefs["theme"],
@@ -436,24 +435,22 @@ func New(cfg ServerConfig) *mcp.Server {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "bricks_memory_overview",
-		Description: "Overview of Bricks global memory, all project memories, secondary memory note files, and retired project stores.",
+		Description: "Overview of Bricks global memory (MEMORY.md metadata and path).",
 		Annotations: readOnly,
 	}, func(_ context.Context, _ *mcp.CallToolRequest, _ EmptyInput) (*mcp.CallToolResult, any, error) {
 		return toolJSON(store.GetMemoryOverview(bricksHome()))
 	})
 
 	type MemoryReadInput struct {
-		Scope     string `json:"scope" jsonschema:"Memory scope: global or project."`
-		ProjectID string `json:"project_id,omitempty" jsonschema:"Required when scope is project."`
-		File      string `json:"file,omitempty" jsonschema:"Filename inside the memory folder (default MEMORY.md)."`
+		File string `json:"file,omitempty" jsonschema:"Filename inside the global memory folder (default MEMORY.md)."`
 	}
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "bricks_memory_read",
-		Description: "Read a Bricks MEMORY.md (or secondary note file) from global or project scope.",
+		Description: "Read Bricks global MEMORY.md (or a secondary note file from global memory).",
 		Annotations: readOnly,
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in MemoryReadInput) (*mcp.CallToolResult, any, error) {
-		res, err := store.ReadMemory(bricksHome(), in.Scope, in.ProjectID, in.File)
+		res, err := store.ReadMemory(bricksHome(), in.File)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -461,35 +458,25 @@ func New(cfg ServerConfig) *mcp.Server {
 	})
 
 	type MemoryWriteInput struct {
-		Scope     string `json:"scope" jsonschema:"Memory scope: global or project."`
-		ProjectID string `json:"project_id,omitempty" jsonschema:"Required when scope is project."`
-		File      string `json:"file,omitempty" jsonschema:"Filename (default MEMORY.md)."`
-		Content   string `json:"content" jsonschema:"Markdown content to write or append."`
-		Append    bool   `json:"append,omitempty" jsonschema:"If true, append to existing content instead of overwriting."`
+		File    string `json:"file,omitempty" jsonschema:"Filename inside the global memory folder (default MEMORY.md)."`
+		Content string `json:"content" jsonschema:"Markdown content to write or append."`
+		Append  bool   `json:"append,omitempty" jsonschema:"If true, append to existing content instead of overwriting."`
 	}
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "bricks_memory_write",
-		Description: "Save (overwrite or append) a Bricks MEMORY.md document. Uses live memory_save IPC for MEMORY.md when connected.",
+		Description: "Save (overwrite or append) a Bricks global memory document. Uses live memory_save IPC for MEMORY.md when connected.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in MemoryWriteInput) (*mcp.CallToolResult, any, error) {
 		file := in.File
 		if file == "" {
 			file = "MEMORY.md"
 		}
 		if file == "MEMORY.md" && !in.Append && bridge.PickBricksBridge("") != nil {
-			var pid any
-			if in.Scope == "project" {
-				pid = in.ProjectID
-			}
 			if doc, err := bridge.InvokeBricks(ctx, "memory_save", map[string]any{
-				"scope":     in.Scope,
-				"projectId": pid,
-				"content":   in.Content,
+				"content": in.Content,
 			}, bridge.Options{}); err == nil {
 				out := map[string]any{
-					"mode":       "live_bridge",
-					"scope":      in.Scope,
-					"project_id": pid,
+					"mode": "live_bridge",
 				}
 				if dm, ok := doc.(map[string]any); ok {
 					for k, v := range dm {
@@ -499,7 +486,7 @@ func New(cfg ServerConfig) *mcp.Server {
 				return toolJSON(out)
 			}
 		}
-		res, err := store.WriteMemory(bricksHome(), in.Scope, in.ProjectID, file, in.Content, in.Append)
+		res, err := store.WriteMemory(bricksHome(), file, in.Content, in.Append)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -508,37 +495,26 @@ func New(cfg ServerConfig) *mcp.Server {
 	})
 
 	type MemoryDeleteInput struct {
-		Scope     string `json:"scope" jsonschema:"Memory scope: global or project."`
-		ProjectID string `json:"project_id,omitempty" jsonschema:"Required when scope is project."`
-		File      string `json:"file,omitempty" jsonschema:"Filename (default MEMORY.md)."`
+		File string `json:"file,omitempty" jsonschema:"Filename inside the global memory folder (default MEMORY.md)."`
 	}
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "bricks_memory_delete",
-		Description: "Clear/delete a Bricks memory document from global or project scope.",
+		Description: "Clear/delete a Bricks global memory document.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in MemoryDeleteInput) (*mcp.CallToolResult, any, error) {
 		file := in.File
 		if file == "" {
 			file = "MEMORY.md"
 		}
 		if file == "MEMORY.md" && bridge.PickBricksBridge("") != nil {
-			var pid any
-			if in.Scope == "project" {
-				pid = in.ProjectID
-			}
-			if _, err := bridge.InvokeBricks(ctx, "memory_delete", map[string]any{
-				"scope":     in.Scope,
-				"projectId": pid,
-			}, bridge.Options{}); err == nil {
+			if _, err := bridge.InvokeBricks(ctx, "memory_delete", map[string]any{}, bridge.Options{}); err == nil {
 				return toolJSON(map[string]any{
-					"mode":       "live_bridge",
-					"scope":      in.Scope,
-					"project_id": pid,
-					"deleted":    true,
+					"mode":    "live_bridge",
+					"deleted": true,
 				})
 			}
 		}
-		res, err := store.DeleteMemory(bricksHome(), in.Scope, in.ProjectID, file)
+		res, err := store.DeleteMemory(bricksHome(), file)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -552,7 +528,7 @@ func New(cfg ServerConfig) *mcp.Server {
 
 	mcp.AddTool(s, &mcp.Tool{
 		Name:        "bricks_memory_search",
-		Description: "Search text across global and all project Bricks memory files.",
+		Description: "Search text across Bricks global memory files.",
 		Annotations: readOnly,
 	}, func(_ context.Context, _ *mcp.CallToolRequest, in MemorySearchInput) (*mcp.CallToolResult, any, error) {
 		res, err := store.SearchMemory(bricksHome(), in.Query)
@@ -892,13 +868,12 @@ func New(cfg ServerConfig) *mcp.Server {
 			"bricks_home": home,
 			"live_bridge": health,
 			"counts": map[string]any{
-				"providers":        len(models.Providers),
-				"models":           len(models.Models),
-				"enabled_models":   enabledCount,
-				"projects":         len(projects),
-				"sessions":         len(sessions),
-				"project_memories": len(mem.Projects),
-				"retired_memories": len(mem.Retired),
+				"providers":           len(models.Providers),
+				"models":              len(models.Models),
+				"enabled_models":      enabledCount,
+				"projects":            len(projects),
+				"sessions":            len(sessions),
+				"global_memory_bytes": mem.Global.Bytes,
 			},
 			"preferences": map[string]any{
 				"theme":             prefs["theme"],
@@ -928,7 +903,7 @@ func New(cfg ServerConfig) *mcp.Server {
 	})
 
 	registerResource("bricks://memory/global", "Bricks Global Memory", "text/markdown", "Global MEMORY.md document.", func(_ context.Context) (string, error) {
-		doc, err := store.ReadMemory(bricksHome(), "global", "", "MEMORY.md")
+		doc, err := store.ReadMemory(bricksHome(), "MEMORY.md")
 		if err != nil {
 			return "", err
 		}

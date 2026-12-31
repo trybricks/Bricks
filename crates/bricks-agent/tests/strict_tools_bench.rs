@@ -59,7 +59,7 @@ const EXPECTED_STRICT_TOOLS: &[&str] = &[
     "Bash",
     #[cfg(not(unix))]
     "PowerShell",
-    "DocBuild",
+    "CodeStats",
     "Edit",
     "Managent",
     "Messagent",
@@ -68,7 +68,7 @@ const EXPECTED_STRICT_TOOLS: &[&str] = &[
     "UpdateFocus",
 ];
 
-const EXPECTED_LOOSE_TOOLS: &[&str] = &["Write", "mcp__custom_api"];
+const EXPECTED_LOOSE_TOOLS: &[&str] = &["DeferredTools", "Write", "mcp__custom_api"];
 
 async fn collect_real_toolset() -> Vec<ToolDefinition> {
     let dir = tempfile::tempdir().unwrap();

@@ -9,12 +9,11 @@ use std::sync::Arc;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MemoryConfig {
-    /// Whether long-term memory is active for the project. Defaults to `false`.
+    /// Whether global long-term memory is active for the run. Defaults to `false`.
     pub enabled: bool,
-    /// Maximum number of lines included from each memory index.
-    #[serde(alias = "max_index_notes")]
+    /// Maximum number of lines included from the global memory index.
     pub max_index_lines: usize,
-    /// Maximum estimated tokens for the memory index.
+    /// Maximum estimated tokens for the global memory index.
     pub max_index_tokens: usize,
 }
 
@@ -57,18 +56,10 @@ pub(crate) fn long_term_memory(wd: &Path) -> Result<Option<MemoryAndLabel>, Stri
     if !cfg.enabled {
         return Ok(None);
     }
-    let project_dir = wd.join(".bricks").join("memory");
     let global_dir = crate::bricks_home().join("memory").join("global");
-    let mem = bricks_memory::ScopedMarkdownMemory::new(
-        Some(Arc::new(bricks_memory::MarkdownMemoryStore::new(
-            &project_dir,
-        ))),
-        Some(Arc::new(bricks_memory::MarkdownMemoryStore::new(
-            global_dir,
-        ))),
-    )
-    .with_limits(cfg.max_index_lines, cfg.max_index_tokens);
-    let label = format!("file memory ({})", project_dir.display());
+    let mem = bricks_memory::MarkdownMemoryStore::new(&global_dir)
+        .with_limits(cfg.max_index_lines, cfg.max_index_tokens);
+    let label = format!("global memory ({})", global_dir.display());
     Ok(Some((Arc::new(mem), label)))
 }
 
@@ -97,13 +88,13 @@ mod tests {
         assert_eq!(configured.max_index_lines, 75);
         assert_eq!(configured.max_index_tokens, 900);
 
-        let legacy_alias = MemoryConfig::from_config_json(
-            r#"{"memory":{"enabled":true,"max_index_notes":50,"max_index_tokens":800}}"#,
-        )
-        .unwrap();
-        assert!(legacy_alias.enabled);
-        assert_eq!(legacy_alias.max_index_lines, 50);
-        assert_eq!(legacy_alias.max_index_tokens, 800);
+        assert!(
+            MemoryConfig::from_config_json(
+                r#"{"memory":{"enabled":true,"max_index_notes":50,"max_index_tokens":800}}"#
+            )
+            .is_err(),
+            "legacy max_index_notes alias is rejected"
+        );
 
         assert!(MemoryConfig::from_config_json(r#"{"memory":{"enabled":"oui"}}"#).is_err());
         assert!(

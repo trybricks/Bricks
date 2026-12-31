@@ -80,7 +80,7 @@ The MCP server above is started with `npx`, and the package names are examples. 
 
 ## Memory
 
-For long-term cross-session memory, keep a `MEMORY.md` file per scope with `ScopedMarkdownMemory` (see [With file-based memory](/docs/cookbook-agent-deployment#with-file-based-memory)) and attach it with `.long_term_memory(...)`.
+For long-term cross-session memory, keep a global `MEMORY.md` file with `MarkdownMemoryStore` (see [With file-based memory](/docs/cookbook-agent-deployment#with-file-based-memory)) and attach it with `.long_term_memory(...)`.
 
 For a conversation that survives restarts, give the agent a conversation memory such as `JsonlMemory` and the same `session_id` on each start:
 

@@ -137,8 +137,7 @@ const PRESENT: Record<SlashPresent['view'], { present: SlashPresent; calls: Call
 		present: { view: 'effort_picker' },
 		calls: [{ name: 'openPicker', args: ['effort'] }]
 	},
-	memory: { present: { view: 'memory' }, calls: [open('memory', { scope: 'project' })] },
-	memory_global: { present: { view: 'memory_global' }, calls: [open('memory', { scope: 'global' })] },
+	memory: { present: { view: 'memory' }, calls: [open('memory')] },
 	context: { present: { view: 'context' }, calls: [open('context')] },
 	context_details: {
 		present: { view: 'context_details' },

@@ -29,7 +29,6 @@ func makeFixture(t *testing.T) string {
 	mustMkdir("desktop/run-records")
 	mustMkdir("sessions/s1.files")
 	mustMkdir("memory/global")
-	mustMkdir("memory/projects/p1")
 	mustMkdir("skills/demo-skill")
 
 	cfg, _ := json.Marshal(map[string]any{
@@ -148,8 +147,6 @@ func makeFixture(t *testing.T) string {
 	mustWrite("desktop/usage.jsonl", string(usage)+"\n", 0o644)
 
 	mustWrite("memory/global/MEMORY.md", "# Global\nAlways use nextest.\n", 0o644)
-	mustWrite("memory/projects/p1/MEMORY.md", "# Demo\nPrefer small patches.\n", 0o644)
-	mustWrite("memory/projects/p1.json", `{"name":"Demo"}`, 0o644)
 	mustWrite("skills/demo-skill/SKILL.md", "---\nname: demo-skill\ndescription: \"A test skill\"\n---\n# Body\n", 0o644)
 
 	return home
@@ -468,25 +465,25 @@ func TestLargeJSONLLineSupport(t *testing.T) {
 func TestMemoryAndSkills(t *testing.T) {
 	home := makeFixture(t)
 	ov := GetMemoryOverview(home)
-	if ov.Global.Bytes == 0 || len(ov.Projects) != 1 || ov.Projects[0].Name != "Demo" {
+	if ov.Global.Bytes == 0 || ov.Global.Lines == 0 {
 		t.Fatalf("unexpected overview: %+v", ov)
 	}
-	g, err := ReadMemory(home, "global", "", "")
+	g, err := ReadMemory(home, "")
 	if err != nil || !strings.Contains(g.Content, "nextest") {
 		t.Fatalf("unexpected global memory: %+v, err=%v", g, err)
 	}
-	if _, err := WriteMemory(home, "project", "p1", "", "Extra line.\n", true); err != nil {
+	if _, err := WriteMemory(home, "notes.md", "Extra line.\n", true); err != nil {
 		t.Fatal(err)
 	}
-	p, err := ReadMemory(home, "project", "p1", "")
-	if err != nil || !strings.Contains(p.Content, "Extra line") {
-		t.Fatalf("unexpected project memory: %+v, err=%v", p, err)
+	note, err := ReadMemory(home, "notes.md")
+	if err != nil || !strings.Contains(note.Content, "Extra line") {
+		t.Fatalf("unexpected note memory: %+v, err=%v", note, err)
 	}
 	found, err := SearchMemory(home, "extra line")
-	if err != nil || found.Count != 1 {
+	if err != nil || found.Count != 1 || found.Matches[0].File != "notes.md" {
 		t.Fatalf("unexpected search: %+v, err=%v", found, err)
 	}
-	del, err := DeleteMemory(home, "project", "p1", "")
+	del, err := DeleteMemory(home, "notes.md")
 	if err != nil || !del.Deleted {
 		t.Fatalf("unexpected delete: %+v, err=%v", del, err)
 	}

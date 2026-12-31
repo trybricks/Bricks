@@ -197,20 +197,13 @@ for intel in code_intel::scan_project(Path::new("./"), 20) {
 
 ## Experiment tracking with file memory
 
-Record runs in the project's `.bricks/memory/MEMORY.md` file so later sessions load them automatically in the prompt and the agent can inspect or update them with `Read`, `Edit`, and `Write`:
+Record runs in global `MEMORY.md` so later sessions load them automatically in the prompt and the agent can inspect or update them with `Read`, `Edit`, and `Write`:
 
 ```rust
-use bricks::memory::{LongTermMemory, MarkdownMemoryStore, MemoryScope, ScopedMarkdownMemory};
-use std::sync::Arc;
+use bricks::memory::{LongTermMemory, MarkdownMemoryStore};
 
-let memory = ScopedMarkdownMemory::new(
-    Some(Arc::new(MarkdownMemoryStore::new("./.bricks/memory"))),
-    None,
-);
-
-if let Some(store) = memory.store(MemoryScope::Project) {
-    store.write("- experiment-results: lr=1e-4, epochs=10, val_loss=0.23, val_acc=0.91")?;
-}
+let memory = MarkdownMemoryStore::new(home.join(".bricks/memory/global"));
+memory.write("- experiment-results: lr=1e-4, epochs=10, val_loss=0.23, val_acc=0.91")?;
 
 // In a later session, recall the bounded snapshot:
 if let Some(recalled) = memory.recall_context("", 1500).await? {
@@ -230,6 +223,6 @@ Agent:
 2. [Read]       model.py → the architecture is a small convolutional network
 3. [Bash]       rg -n "val_loss" logs/ → the last run reached val_loss=<last value>
 4. [Train]      python train.py --data new_dataset --epochs 10
-5. [Edit/Write] update `.bricks/memory/MEMORY.md` with the new experiment result
+5. [Edit/Write] update global `MEMORY.md` with the new experiment result
 6. The reply compares the two runs in a table
 ```

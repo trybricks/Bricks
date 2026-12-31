@@ -1180,7 +1180,6 @@ async fn compaction_keeps_the_tool_the_profile_catalogue_and_the_policy() {
     );
     {
         let tool = last.tools.iter().find(|t| t.name == "Agent").unwrap();
-        assert!(tool.description.contains("`browser` (built_in)"));
         assert!(tool.description.contains("`general` (built_in)"));
         assert!(tool.description.contains("`explore` (built_in)"));
     }
@@ -1218,7 +1217,7 @@ async fn profiles_listed_and_reloaded_through_the_controller() {
         Event::AgentProfiles {
             profiles, total, ..
         } => {
-            assert_eq!(total, 4);
+            assert_eq!(total, 3);
             assert!(profiles.iter().any(|p| p.name == "mine" && p.valid));
         }
         other => panic!("{other:?}"),

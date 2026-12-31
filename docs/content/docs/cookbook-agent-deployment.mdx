@@ -119,20 +119,14 @@ let agent = Agent::builder()
 
 ## With file-based memory
 
-`ScopedMarkdownMemory` keeps one `MEMORY.md` file per scope (`project` and `global`). At run start and after compaction, a bounded snapshot and both scope paths are placed in the agent's system prompt, and the agent reads or updates `MEMORY.md` directly with `Read`, `Edit`, and `Write`. No database is needed.
+`MarkdownMemoryStore` keeps a single global `MEMORY.md` file and implements `LongTermMemory` directly. At run start and after compaction, a bounded snapshot and the file path are placed in the agent's system prompt, and the agent reads or updates `MEMORY.md` directly with `Read`, `Edit`, and `Write`. No database is needed.
 
 ```rust
-use bricks::memory::{MarkdownMemoryStore, MemoryScope, ScopedMarkdownMemory};
+use bricks::memory::MarkdownMemoryStore;
 use std::sync::Arc;
 
-let memory = ScopedMarkdownMemory::new(
-    Some(Arc::new(MarkdownMemoryStore::new("./.bricks/memory"))),   // project MEMORY.md
-    Some(Arc::new(MarkdownMemoryStore::new("./global-memory"))),    // global MEMORY.md
-);
-
-if let Some(global) = memory.store(MemoryScope::Global) {
-    global.write("- User prefers functional patterns.")?;
-}
+let memory = MarkdownMemoryStore::new(home.join(".bricks/memory/global"));
+memory.write("- User prefers functional patterns.")?;
 
 let agent = Agent::builder()
     .provider(bricks::provider_from_config(None, "my-provider/my-model")?)

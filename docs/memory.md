@@ -1,28 +1,27 @@
 # Long-term memory
 
-Bricks can remember durable context between sessions in `MEMORY.md` files. Memory is off by default.
-When enabled, Bricks injects a bounded snapshot of active project and global memory (along with their file paths) into the system prompt at the start of each run and after compaction, and the agent reads and updates those `MEMORY.md` files directly with `Read`, `Edit`, and `Write`.
+Bricks can remember durable context between sessions in a single global `MEMORY.md` file. Memory is off by default.
+When enabled, Bricks injects a bounded snapshot of global memory (along with its file path) into the system prompt at the start of each run and after compaction, and the agent reads and updates `MEMORY.md` directly with `Read`, `Edit`, and `Write`.
 
-The implementation lives in `crates/bricks-memory/src/file_store.rs` (`MarkdownMemoryStore` and `ScopedMarkdownMemory`). Conversation history (saved transcripts) is separate and stays in JSONL files (`session_storage.rs`).
+The implementation lives in `crates/bricks-memory/src/file_store.rs` (`MarkdownMemoryStore`, which implements `LongTermMemory` directly with `.with_limits(max_lines, max_tokens)` and `.build_snapshot(max_tokens)`). Per-project instructions live in `AGENTS.md` or `CLAUDE.md`, and conversation history (saved transcripts) stays separate in JSONL files (`session_storage.rs` / `JsonlMemory`).
 
 ## How it works
 
-1. **One `MEMORY.md` per scope.** Each configured scope stores a single freeform `MEMORY.md` file updated atomically (temp file + rename). Legacy `note_*.md` files from earlier versions are read-migrated into a bullet list if `MEMORY.md` does not exist yet.
-2. **Frozen prompt index.** At run start and after compaction, Bricks builds a bounded snapshot within `DEFAULT_MAX_INDEX_LINES` (200 lines per scope) and `DEFAULT_MAX_INDEX_TOKENS` (1,500 estimated tokens) and places it in the system prompt, keeping the prompt prefix stable for prompt caching.
-3. **Reactive mid-run updates.** During a run, `MemoryFilesState` tracks SHA-256 hashes of the `project` and `global` `MEMORY.md` files and injects a `<memory_update scope="...">` system message (`Role::System`) only when content actually changes, preserving prefix prompt caching. `CompletionRequest.allow_system_in_messages` defaults to `true`, so these mid-conversation system messages pass through in place without being hoisted into top-level `instructions`.
-4. **Direct file tools.** There are no dedicated `memory_*` tools. When memory is writable, the agent uses `Read`, `Edit`, and `Write` directly on the scope's `MEMORY.md` path.
+1. **One global `MEMORY.md`.** Global memory stores a single freeform `MEMORY.md` file at `<bricks_home>/memory/global/MEMORY.md` (default `~/.bricks/memory/global/MEMORY.md`), updated atomically (temp file + rename).
+2. **Frozen prompt index.** At run start and after compaction, Bricks builds a bounded snapshot within `DEFAULT_MAX_INDEX_LINES` (200 lines) and `DEFAULT_MAX_INDEX_TOKENS` (1,500 estimated tokens) and places it in the system prompt, keeping the prompt prefix stable for prompt caching.
+3. **Reactive mid-run updates.** During a run, `MemoryFilesState` tracks the SHA-256 hash of global `MEMORY.md` and injects a `<memory_update scope="global">` system message (`Role::System`) only when content actually changes, preserving prefix prompt caching. `CompletionRequest.allow_system_in_messages` defaults to `true`, so these mid-conversation system messages pass through in place without being hoisted into top-level `instructions`.
+4. **Direct file tools.** There are no dedicated `memory_*` tools. When memory is writable, the agent uses `Read`, `Edit`, and `Write` directly on the global `MEMORY.md` path.
 5. **No automatic capture.** Conversations are not automatically extracted into `MEMORY.md` (`record_turns` is a no-op). Updates come from the agent's file edits or from you in the desktop app.
 
-## Scopes
+## Location
 
-Bricks Desktop keeps two scope directories under the Bricks home folder (`~/.bricks/memory/`):
+Per-project long-term memory has been removed. All sessions share a single global file:
 
 | Scope | Path |
 |---|---|
-| Global (shared across all projects) | `~/.bricks/memory/global/MEMORY.md` |
-| Project | `~/.bricks/memory/projects/<project_id>/MEMORY.md` |
+| Global (shared across all projects) | `<bricks_home>/memory/global/MEMORY.md` (`~/.bricks/memory/global/MEMORY.md` by default) |
 
-Outside Desktop (in SDK or controller sessions), enabling `memory` in `.bricks/config.json` stores project memory in `<workspace>/.bricks/memory/MEMORY.md` and shares `~/.bricks/memory/global/MEMORY.md`.
+Use `AGENTS.md` or `CLAUDE.md` in a repository for project-specific instructions.
 
 ## Sub-agents
 
@@ -43,6 +42,6 @@ Memory can be configured under `memory` in `.bricks/config.json` (`MemoryConfig`
 ```
 
 * `enabled` turns memory on or off for SDK and controller sessions. The desktop app has its own switch, so `enabled` does not affect it.
-* `max_index_lines` (`max_index_notes` is accepted as an alias) and `max_index_tokens` bound the snapshot injected into the prompt. The desktop app reads these two limits from `.bricks/config.json` too.
+* `max_index_lines` and `max_index_tokens` bound the snapshot injected into the prompt. The desktop app reads these two limits from `.bricks/config.json` too.
 
-In Bricks Desktop, turn memory on or off in **Settings / Memory**. You can open the direct Markdown editor for either scope (`Project` or `Global`) with Save (`Cmd/Ctrl+S`), Reload, and Clear, and clean up stores from retired projects.
+In Bricks Desktop, turn memory on or off in **Settings / Memory**. You can view or delete the global `MEMORY.md` file there, and `/memory` opens the global Markdown editor directly with Save (`Cmd/Ctrl+S`), Reload, and Clear (with no project/global tabs).

@@ -91,7 +91,7 @@ impl AppState {
         // The memory is the desktop's setting, resolved at the start of each
         // run; the `[memory]` section of `bricks.toml` is not read.
         cfg.project_loader = Some(Arc::new(
-            bricks_config::Projects::new(true).without_project_memory(),
+            bricks_config::Projects::new(true).without_config_memory(),
         ));
         cfg.memory_resolver = Some(Arc::new(super::memory::DesktopMemory {
             service: Arc::clone(&self.memory),
@@ -578,9 +578,8 @@ impl AppState {
 
     /// Deletes a project, all conversations recorded with its `project_id`
     /// (side questions included), and its change journal. User folders and
-    /// files are never deleted; project memory stays in Settings for manual
-    /// removal. Refused with `SessionBusy` if any conversation of the project
-    /// is running.
+    /// files are never deleted. Refused with `SessionBusy` if any conversation
+    /// of the project is running.
     pub async fn delete_project(&self, project_id: &str) -> IpcResult<()> {
         let _gate = self.lifecycle.lock().await;
         // Validate the project exists (refusing `chats`).

@@ -55,11 +55,7 @@ impl Tool for DocBuildTool {
     }
 
     fn description(&self) -> &str {
-        "Create or edit office and PDF documents in pure Rust: Excel (.xlsx), Word (.docx), \
-         PowerPoint (.pptx), and PDF (.pdf). Supports creating spreadsheets with sheets, headers, \
-         rows, and formulas, editing cells or adding sheets in existing .xlsx files, generating \
-         Word/PDF documents from markdown or structured blocks, building PowerPoint decks from \
-         slides, and applying text placeholder replacements to existing .docx/.pptx files."
+        "Create or edit .xlsx, .docx, .pptx, and .pdf files in pure Rust."
     }
 
     fn category(&self) -> ToolCategory {
@@ -70,36 +66,40 @@ impl Tool for DocBuildTool {
         true
     }
 
+    fn defer_loading(&self) -> bool {
+        true
+    }
+
     fn input_schema(&self) -> Value {
         serde_json::json!({
             "type": "object",
             "properties": {
                 "file_path": {
                     "type": "string",
-                    "description": "Output document path, absolute or relative to the working directory"
+                    "description": "Output path (absolute or relative)."
                 },
                 "format": {
                     "type": "string",
                     "enum": ["xlsx", "docx", "pptx", "pdf"],
-                    "description": "Target document format; inferred from file_path extension when omitted"
+                    "description": "Target format; inferred from extension when omitted."
                 },
                 "mode": {
                     "type": "string",
                     "enum": ["create", "edit"],
                     "default": "create",
-                    "description": "Whether to create a new document (\"create\") or update an existing one in place (\"edit\"; supported for xlsx, docx, and pptx)"
+                    "description": "create (default) or edit (xlsx, docx, pptx only)."
                 },
                 "title": {
                     "type": "string",
-                    "description": "Optional document title or metadata title"
+                    "description": "Document title."
                 },
                 "markdown": {
                     "type": "string",
-                    "description": "Markdown source converted into headings, paragraphs, lists, and tables for docx or pdf creation"
+                    "description": "Markdown source for docx/pdf creation."
                 },
                 "blocks": {
                     "type": "array",
-                    "description": "Structured content blocks for docx or pdf creation",
+                    "description": "Structured blocks for docx/pdf creation.",
                     "items": {
                         "type": "object",
                         "properties": {
@@ -116,12 +116,13 @@ impl Tool for DocBuildTool {
                                 "items": { "type": "array", "items": { "type": "string" } }
                             }
                         },
-                        "required": ["type"]
+                        "required": ["type"],
+                        "additionalProperties": false
                     }
                 },
                 "sheets": {
                     "type": "array",
-                    "description": "Worksheets for xlsx creation or adding/replacing sheets in xlsx edit mode",
+                    "description": "Worksheets for xlsx create/edit.",
                     "items": {
                         "type": "object",
                         "properties": {
@@ -143,12 +144,13 @@ impl Tool for DocBuildTool {
                             },
                             "column_widths": { "type": "array", "items": { "type": "number" } }
                         },
-                        "required": ["name"]
+                        "required": ["name"],
+                        "additionalProperties": false
                     }
                 },
                 "cell_edits": {
                     "type": "array",
-                    "description": "Targeted cell updates for xlsx edit mode (values can be strings, numbers, booleans, or formulas starting with '=')",
+                    "description": "Cell edits for xlsx edit mode (formulas start with '=').",
                     "items": {
                         "type": "object",
                         "properties": {
@@ -163,12 +165,13 @@ impl Tool for DocBuildTool {
                                 ]
                             }
                         },
-                        "required": ["sheet", "cell", "value"]
+                        "required": ["sheet", "cell", "value"],
+                        "additionalProperties": false
                     }
                 },
                 "slides": {
                     "type": "array",
-                    "description": "Slides for pptx creation",
+                    "description": "Slides for pptx creation.",
                     "items": {
                         "type": "object",
                         "properties": {
@@ -177,23 +180,26 @@ impl Tool for DocBuildTool {
                             "bullets": { "type": "array", "items": { "type": "string" } },
                             "body": { "type": "string" },
                             "notes": { "type": "string" }
-                        }
+                        },
+                        "additionalProperties": false
                     }
                 },
                 "replacements": {
                     "type": "array",
-                    "description": "Text placeholder replacements for docx or pptx edit mode",
+                    "description": "Text replacements for docx/pptx edit mode.",
                     "items": {
                         "type": "object",
                         "properties": {
                             "find": { "type": "string" },
                             "replace": { "type": "string" }
                         },
-                        "required": ["find", "replace"]
+                        "required": ["find", "replace"],
+                        "additionalProperties": false
                     }
                 }
             },
-            "required": ["file_path"]
+            "required": ["file_path"],
+            "additionalProperties": false
         })
     }
 

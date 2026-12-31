@@ -12,7 +12,7 @@ pub mod session_storage;
 
 pub use file_store::{
     DEFAULT_MAX_INDEX_LINES, DEFAULT_MAX_INDEX_TOKENS, MarkdownMemoryStore, MemoryDocument,
-    MemoryStats, ScopedMarkdownMemory, TruncatedContent, truncate_markdown,
+    MemoryStats, TruncatedContent, truncate_markdown,
 };
 
 use async_trait::async_trait;
@@ -138,44 +138,22 @@ pub struct RecalledContext {
     pub items: usize,
     /// Admissible items left out by the budget.
     pub omitted: usize,
-    /// Problems that left part of the memory out (a scope unavailable):
-    /// reported, never fatal.
+    /// Problems that left memory unavailable: reported, never fatal.
     pub warnings: Vec<String>,
 }
 
-/// Filesystem paths to each scope's `MEMORY.md` file, when configured.
+/// Filesystem path to the global `MEMORY.md` file, when configured.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MemoryPaths {
-    pub project: Option<PathBuf>,
     pub global: Option<PathBuf>,
 }
 
-/// Point-in-time snapshot of scoped long-term memory for recall and delta detection.
+/// Point-in-time snapshot of global long-term memory for recall and delta detection.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MemorySnapshot {
-    pub project_hash: Option<[u8; 32]>,
     pub global_hash: Option<[u8; 32]>,
-    pub project_content: Option<String>,
     pub global_content: Option<String>,
     pub recalled: Option<RecalledContext>,
-}
-
-/// The two memories a person sees: the current project's, and the global
-/// one shared by every project.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MemoryScope {
-    Project,
-    Global,
-}
-
-impl MemoryScope {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Project => "project",
-            Self::Global => "global",
-        }
-    }
 }
 
 /// One turn of a conversation, to remember.
@@ -221,12 +199,12 @@ pub trait LongTermMemory: Send + Sync {
         max_tokens: usize,
     ) -> Result<Option<RecalledContext>>;
 
-    /// Filesystem paths to the underlying `MEMORY.md` files, if file-backed.
+    /// Filesystem path to the underlying `MEMORY.md` file, if file-backed.
     fn paths(&self) -> MemoryPaths {
         MemoryPaths::default()
     }
 
-    /// Snapshot of per-scope hashes, bounded contents, and rendered context.
+    /// Snapshot of global hash, bounded content, and rendered context.
     async fn snapshot(&self, max_tokens: usize) -> Result<MemorySnapshot> {
         Ok(MemorySnapshot {
             recalled: self.recall_context("", max_tokens).await?,

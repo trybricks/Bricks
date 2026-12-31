@@ -287,6 +287,18 @@ export function isFocusCall(item: TimelineItem): boolean {
   return item.kind === 'tool' && item.name === 'UpdateFocus' && item.status !== 'error'
 }
 
+/** A deferred-tool schema lookup (`describe`). Errored lookups keep their line. */
+export function isDeferredDescribeCall(item: TimelineItem): boolean {
+  if (item.kind !== 'tool' || item.name !== 'DeferredTools' || item.status === 'error') {
+    return false
+  }
+  return (
+    typeof item.input === 'object' &&
+    item.input !== null &&
+    (item.input as Record<string, unknown>).action === 'describe'
+  )
+}
+
 /** Where the plan shows. */
 export interface PlanPlace {
   /** `card`: among the steps at work. `line`: folded beside the line of the first work. */

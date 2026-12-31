@@ -530,7 +530,7 @@ function presentTool(
     }
   }
 
-  if (name === 'McpTools' || name === 'LoadTools') {
+  if (name === 'DeferredTools' || name === 'LoadTools') {
     const rawNames = isRecord(input) && Array.isArray(input.names)
       ? input.names.filter((v): v is string => typeof v === 'string').join(', ')
       : stringField(input, ['name', 'query'])

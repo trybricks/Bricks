@@ -2785,7 +2785,6 @@ mod tests {
         );
         let profiles = Arc::new(ProfileCatalog::new(super::super::ProfileSources::default()));
         let parent_mem: Arc<dyn LongTermMemory> = Arc::new(StubMem(MemoryPaths {
-            project: Some(PathBuf::from("/p/MEMORY.md")),
             global: Some(PathBuf::from("/g/MEMORY.md")),
         }));
 

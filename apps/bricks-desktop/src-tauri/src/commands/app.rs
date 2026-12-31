@@ -317,6 +317,8 @@ const CONVERSATION_TOOLS: &[(&str, ToolGroup)] = &[
     ("Agent", ToolGroup::Execute),
     ("Ask", ToolGroup::Read),
     ("Browser", ToolGroup::Web),
+    ("CodeMode", ToolGroup::Read),
+    ("DeferredTools", ToolGroup::Execute),
     ("Managent", ToolGroup::Execute),
     ("Messagent", ToolGroup::Read),
     ("ReadSessionHistory", ToolGroup::Read),

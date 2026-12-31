@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-// Memory view (MemoryView.tsx): Markdown MEMORY.md editor per scope (project / global),
+// Memory view (MemoryView.tsx): Markdown MEMORY.md editor for global memory,
 // independent from the memory_enabled switch, race-safe loading, dirty tracking,
 // Cmd/Ctrl+S save without a 280-char limit, reload, and confirmed clearing.
 import { readFileSync } from 'node:fs';
@@ -24,32 +24,11 @@ vi.mock('$lib/ipc/client', async (importOriginal) => ({
 
 import MemoryView from '../../src/lib/features/inspect/MemoryView';
 import * as ipc from '../../src/lib/ipc/client';
-import type { MemoryDocument, Project } from '../../src/lib/ipc/client';
-import { app } from '../../src/lib/state/app';
+import type { MemoryDocument } from '../../src/lib/ipc/client';
 
 const src = (path: string) => readFileSync(resolve(import.meta.dirname, '../../src', path), 'utf8');
 const VIEW = 'lib/features/inspect/MemoryView.tsx';
 const view = src(VIEW);
-
-const PROJECT: Project = {
-	id: 'p-demo',
-	name: 'Demo',
-	folders: ['/work/demo'],
-	added_at: 0,
-	last_opened_at: 0,
-	missing: false,
-	chats: false,
-};
-
-const CHATS_PROJECT: Project = {
-	id: 'chats',
-	name: 'Conversations',
-	folders: [],
-	added_at: 0,
-	last_opened_at: 0,
-	missing: false,
-	chats: true,
-};
 
 function makeDoc(over: Partial<MemoryDocument> = {}): MemoryDocument {
 	return {
@@ -57,13 +36,13 @@ function makeDoc(over: Partial<MemoryDocument> = {}): MemoryDocument {
 		bytes: 20,
 		lines: 3,
 		updated_at: Date.UTC(2026, 11, 12, 10, 30),
-		path: '/home/u/.bricks/memory/projects/p-demo/MEMORY.md',
+		path: '/home/u/.bricks/memory/global/MEMORY.md',
 		...over,
 	};
 }
 
 let target: HTMLDivElement;
-let component: MountedComponent<{ args: Record<string, string | boolean | undefined> }> | null = null;
+let component: MountedComponent<object> | null = null;
 
 async function settle(turns = 4) {
 	for (let i = 0; i < turns; i++) {
@@ -81,20 +60,9 @@ function findButton(label: string): HTMLButtonElement | undefined {
 	return [...target.querySelectorAll('button')].find((b) => b.textContent?.includes(label));
 }
 
-function switchTab(label: string) {
-	const tab = [...target.querySelectorAll('[role="tab"]')].find((el) => el.textContent?.includes(label));
-	if (!tab) throw new Error(`missing tab ${label}`);
-	flushReact(() => {
-		tab.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
-		tab.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0 }));
-	});
-}
-
 beforeEach(() => {
 	target = document.createElement('div');
 	document.body.appendChild(target);
-	app.projects = [PROJECT, CHATS_PROJECT];
-	app.currentProjectId = PROJECT.id;
 	vi.mocked(ipc.memoryRead).mockReset();
 	vi.mocked(ipc.memorySave).mockReset();
 	vi.mocked(ipc.memoryDelete).mockReset();
@@ -107,13 +75,14 @@ afterEach(() => {
 });
 
 describe('MemoryView source invariants', () => {
-	it('keeps scope rules and filters out the built-in chats project', () => {
-		expect(view).toContain(
-			"const defaultScope: MemoryScope = args.scope === 'global' || !project ? 'global' : 'project'",
-		);
-		expect(view).toContain("scope === 'project' ? projectId : null");
-		expect(view).toMatch(/<TabsTrigger value="project" disabled=\{!project\}>\s*\{t\('common\.project'\)\}\s*<\/TabsTrigger>/);
-		expect(view).toContain('const project = app.currentProject && !app.currentProject.chats ? app.currentProject : null');
+	it('manages global memory directly with no scope tabs or project logic', () => {
+		expect(view).not.toContain('Tabs');
+		expect(view).not.toContain('MemoryScope');
+		expect(view).not.toContain('projectId');
+		expect(view).not.toContain('useApp');
+		expect(view).toContain('ipc.memoryRead()');
+		expect(view).toContain('ipc.memorySave(draft)');
+		expect(view).toContain('ipc.memoryDelete()');
 	});
 
 	it('is completely independent of the memory_enabled switch', () => {
@@ -126,7 +95,6 @@ describe('MemoryView source invariants', () => {
 		expect(view).toContain("from '$lib/components/ui/button'");
 		expect(view).toContain("from '$lib/components/ui/button-group'");
 		expect(view).toContain("from '$lib/components/ui/alert'");
-		expect(view).toContain("from '$lib/components/ui/tabs'");
 		expect(view).toContain("from '$lib/components/ui/skeleton'");
 		expect(view).toMatch(/from 'lucide-react'/);
 		expect(view).not.toContain('NOTE_MAX_CHARS');
@@ -139,14 +107,14 @@ describe('MemoryView source invariants', () => {
 });
 
 describe('MemoryView rendering and interactions', () => {
-	it('loads the project scope when a real project is open and renders path, stats, timestamp, and content', async () => {
+	it('loads global memory and renders path, stats, timestamp, and content', async () => {
 		const doc = makeDoc();
 		vi.mocked(ipc.memoryRead).mockResolvedValue(doc);
 
-		component = mountReact(MemoryView, { target, props: { args: { scope: 'project' } } });
+		component = mountReact(MemoryView, { target });
 		await settle();
 
-		expect(ipc.memoryRead).toHaveBeenCalledWith('project', PROJECT.id);
+		expect(ipc.memoryRead).toHaveBeenCalledWith();
 		expect(target.textContent).toContain(doc.path);
 		expect(target.textContent).toContain('3 lignes');
 		expect(target.textContent).toContain('20 o');
@@ -158,26 +126,19 @@ describe('MemoryView rendering and interactions', () => {
 		expect(findButton('Vider')?.disabled).toBe(false);
 	});
 
-	it('defaults to global and disables the project tab when no project or only the chats project is open', async () => {
-		app.currentProjectId = CHATS_PROJECT.id;
+	it('renders the empty state hint when global memory is empty', async () => {
 		vi.mocked(ipc.memoryRead).mockResolvedValue(
 			makeDoc({
 				content: '',
 				bytes: 0,
 				lines: 0,
 				updated_at: null,
-				path: '/home/u/.bricks/memory/global/MEMORY.md',
 			}),
 		);
 
-		component = mountReact(MemoryView, { target, props: { args: { scope: 'project' } } });
+		component = mountReact(MemoryView, { target });
 		await settle();
 
-		expect(ipc.memoryRead).toHaveBeenCalledWith('global', null);
-		const projectTab = [...target.querySelectorAll('[role="tab"]')].find((el) =>
-			el.textContent?.includes('Projet'),
-		) as HTMLButtonElement;
-		expect(projectTab.disabled).toBe(true);
 		expect(target.textContent).toContain('0 ligne');
 		expect(target.textContent).toContain('0 o');
 		expect(target.querySelector('time')).toBeNull();
@@ -196,7 +157,7 @@ describe('MemoryView rendering and interactions', () => {
 		vi.mocked(ipc.memoryRead).mockResolvedValue(initial);
 		vi.mocked(ipc.memorySave).mockResolvedValue(savedDoc);
 
-		component = mountReact(MemoryView, { target, props: { args: { scope: 'project' } } });
+		component = mountReact(MemoryView, { target });
 		await settle();
 
 		const textarea = target.querySelector('textarea') as HTMLTextAreaElement;
@@ -211,7 +172,7 @@ describe('MemoryView rendering and interactions', () => {
 		});
 		await settle();
 
-		expect(ipc.memorySave).toHaveBeenCalledWith('project', PROJECT.id, longContent);
+		expect(ipc.memorySave).toHaveBeenCalledWith(longContent);
 		expect(target.textContent).not.toContain('Non enregistré');
 		expect(findButton('Enregistrer')?.disabled).toBe(true);
 		expect(textarea.value).toBe(longContent);
@@ -222,7 +183,7 @@ describe('MemoryView rendering and interactions', () => {
 		const diskV2 = makeDoc({ content: '- Disk v2', bytes: 9, lines: 1 });
 		vi.mocked(ipc.memoryRead).mockResolvedValueOnce(initial).mockResolvedValueOnce(diskV2);
 
-		component = mountReact(MemoryView, { target, props: { args: { scope: 'project' } } });
+		component = mountReact(MemoryView, { target });
 		await settle();
 
 		const textarea = target.querySelector('textarea') as HTMLTextAreaElement;
@@ -243,7 +204,7 @@ describe('MemoryView rendering and interactions', () => {
 		vi.mocked(ipc.memoryRead).mockResolvedValue(doc);
 		vi.mocked(ipc.memoryDelete).mockResolvedValue(undefined);
 
-		component = mountReact(MemoryView, { target, props: { args: { scope: 'project' } } });
+		component = mountReact(MemoryView, { target });
 		await settle();
 
 		flushReact(() => findButton('Vider')?.click());
@@ -260,46 +221,22 @@ describe('MemoryView rendering and interactions', () => {
 		flushReact(() => findButton('Supprimer')?.click());
 		await settle();
 
-		expect(ipc.memoryDelete).toHaveBeenCalledWith('project', PROJECT.id);
+		expect(ipc.memoryDelete).toHaveBeenCalledWith();
 		const textarea = target.querySelector('textarea') as HTMLTextAreaElement;
 		expect(textarea.value).toBe('');
 		expect(target.textContent).toContain('0 ligne');
 		expect(target.textContent).toContain(doc.path);
 	});
 
-	it('shows load and save errors in alerts and drops stale responses on scope switch', async () => {
-		let resolveProject!: (d: MemoryDocument) => void;
-		const slowProject = new Promise<MemoryDocument>((res) => {
-			resolveProject = res;
-		});
-		const globalDoc = makeDoc({
-			content: '- Global rule',
-			bytes: 13,
-			lines: 1,
-			path: '/home/u/.bricks/memory/global/MEMORY.md',
-		});
+	it('shows save errors in an alert without losing the draft', async () => {
+		const initial = makeDoc({ content: '- Global v1', bytes: 11, lines: 1 });
+		vi.mocked(ipc.memoryRead).mockResolvedValueOnce(initial);
+		vi.mocked(ipc.memorySave).mockRejectedValue(new Error('disk full'));
 
-		vi.mocked(ipc.memoryRead)
-			.mockReturnValueOnce(slowProject)
-			.mockResolvedValueOnce(globalDoc);
-
-		component = mountReact(MemoryView, { target, props: { args: { scope: 'project' } } });
-		await settle(2);
-
-		// While project read is still pending, switch to Global.
-		switchTab('Globale');
+		component = mountReact(MemoryView, { target });
 		await settle();
 
 		const textarea = target.querySelector('textarea') as HTMLTextAreaElement;
-		expect(textarea.value).toBe('- Global rule');
-
-		// Resolving the stale project read must not overwrite Global.
-		resolveProject(makeDoc({ content: '- Stale project' }));
-		await settle();
-		expect(textarea.value).toBe('- Global rule');
-
-		// Save failure shows an alert without losing the draft.
-		vi.mocked(ipc.memorySave).mockRejectedValue(new Error('disk full'));
 		flushReact(() => setTextareaValue(textarea, '- Updated global'));
 		await settle(2);
 		flushReact(() => findButton('Enregistrer')?.click());
@@ -309,10 +246,29 @@ describe('MemoryView rendering and interactions', () => {
 		expect(textarea.value).toBe('- Updated global');
 	});
 
+	it('ignores a stale initial read resolving after unmount', async () => {
+		let resolveRead!: (d: MemoryDocument) => void;
+		const slowRead = new Promise<MemoryDocument>((res) => {
+			resolveRead = res;
+		});
+		vi.mocked(ipc.memoryRead).mockReturnValueOnce(slowRead);
+
+		const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
+		component = mountReact(MemoryView, { target });
+		await settle(1);
+		component.unmount();
+		component = null;
+
+		resolveRead(makeDoc({ content: '- Late read' }));
+		await settle();
+		expect(consoleError).not.toHaveBeenCalled();
+		consoleError.mockRestore();
+	});
+
 	it('shows a failed initial read as an alert', async () => {
 		vi.mocked(ipc.memoryRead).mockRejectedValue(new Error('permission denied'));
 
-		component = mountReact(MemoryView, { target, props: { args: { scope: 'global' } } });
+		component = mountReact(MemoryView, { target });
 		await settle();
 
 		expect(target.querySelector('[role="alert"]')?.textContent).toContain('permission denied');

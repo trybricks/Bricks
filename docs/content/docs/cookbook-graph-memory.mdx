@@ -1,53 +1,45 @@
 ---
 title: "Cookbook: Markdown Memory"
-description: Keep durable long-term memory as MEMORY.md files with bricks-memory, inject a bounded snapshot into an agent's prompt, and let the agent read and edit them directly.
+description: Keep durable global long-term memory in MEMORY.md with bricks-memory, inject a bounded snapshot into an agent's prompt, and let the agent read and edit it directly.
 ---
 
 import { Callout } from 'fumadocs-ui/components/callout';
 
 # Cookbook: Markdown Memory
 
-`bricks-memory` stores long-term memory in one `MEMORY.md` file per scope (`project` and `global`). There is no database, no feature flag, and no dedicated `memory_*` tools.
+`bricks-memory` stores long-term memory in a single global `MEMORY.md` file (`<bricks_home>/memory/global/MEMORY.md`). There is no database, no feature flag, no per-project memory store, and no dedicated `memory_*` tools. Use `AGENTS.md` or `CLAUDE.md` for per-project instructions.
 
 <Callout type="info">
-The Grafeo graph store (`StructuredMemory`), per-note stores (`FileNoteStore` / `ScopedFileMemory`), and dedicated `memory_*` tools were removed. Conversations are not automatically captured into `MEMORY.md` (`record_turns` is a no-op).
+The Grafeo graph store (`StructuredMemory`), per-note stores (`FileNoteStore` / `ScopedFileMemory`), per-project long-term memory (`MemoryScope` / `ScopedMarkdownMemory`), and dedicated `memory_*` tools were removed. Conversations are not automatically captured into `MEMORY.md` (`record_turns` is a no-op).
 </Callout>
 
-## Opening the stores
+## Opening the store
 
-A scope is one directory containing `MEMORY.md`. Use one store for the project and one for global memory:
+Open the global memory directory with `MarkdownMemoryStore`:
 
 ```rust
-use std::sync::Arc;
-use bricks_memory::{MarkdownMemoryStore, ScopedMarkdownMemory};
+use bricks_memory::MarkdownMemoryStore;
 
-let project = Arc::new(MarkdownMemoryStore::new("./.bricks/memory"));
-let global = Arc::new(MarkdownMemoryStore::new(home.join(".bricks/memory/global")));
-
-let memory = ScopedMarkdownMemory::new(Some(project), Some(global));
+let memory = MarkdownMemoryStore::new(home.join(".bricks/memory/global"));
 ```
 
 `MarkdownMemoryStore::new` does not create the directory. The first write does.
 
 ## Writing and reading `MEMORY.md`
 
-Each `MarkdownMemoryStore` reads, writes atomically, and clears its `MEMORY.md`:
+`MarkdownMemoryStore` reads, writes atomically, and clears `MEMORY.md`:
 
 ```rust
-use bricks_memory::MemoryScope;
-
-if let Some(store) = memory.store(MemoryScope::Project) {
-    store.write("- Auth uses RS256 JWTs in HttpOnly cookies, rotated daily.")?;
-    let doc = store.read()?;
-    println!("{} bytes, {} lines:\n{}", doc.bytes, doc.lines, doc.content);
-}
+memory.write("- Auth uses RS256 JWTs in HttpOnly cookies, rotated daily.")?;
+let doc = memory.read()?;
+println!("{} bytes, {} lines:\n{}", doc.bytes, doc.lines, doc.content);
 ```
 
 Writing empty or whitespace-only content removes `MEMORY.md`.
 
 ## Giving the memory to an agent
 
-Attach `ScopedMarkdownMemory` to the agent. At run start and after compaction, a bounded snapshot and both scope paths are placed in the system prompt:
+`MarkdownMemoryStore` implements `LongTermMemory` directly. Attach it to the agent so a bounded snapshot and the global `MEMORY.md` path are placed in the system prompt at run start and after compaction:
 
 ```rust
 use std::sync::Arc;
@@ -61,14 +53,14 @@ let agent = Agent::builder()
     .build()?;
 ```
 
-The agent inspects and updates `MEMORY.md` directly with `Read`, `Edit`, and `Write`. During the run, `MemoryFilesState` checks SHA-256 hashes and injects a `<memory_update scope="...">` system message only when content changes, keeping the prompt prefix cacheable.
+The agent inspects and updates `MEMORY.md` directly with `Read`, `Edit`, and `Write`. During the run, `MemoryFilesState` checks the SHA-256 hash and injects a `<memory_update scope="global">` system message only when content changes, keeping the prompt prefix cacheable.
 
 ## Snapshot limits
 
-Snapshots default to `DEFAULT_MAX_INDEX_LINES` (200 lines per scope) and `DEFAULT_MAX_INDEX_TOKENS` (1,500 estimated tokens). Override them with `with_limits(max_lines, max_tokens)`:
+Snapshots default to `DEFAULT_MAX_INDEX_LINES` (200 lines) and `DEFAULT_MAX_INDEX_TOKENS` (1,500 estimated tokens). Override them with `with_limits(max_lines, max_tokens)`:
 
 ```rust
-let memory = ScopedMarkdownMemory::new(Some(project), Some(global))
+let memory = MarkdownMemoryStore::new(home.join(".bricks/memory/global"))
     .with_limits(100, 800);
 ```
 
