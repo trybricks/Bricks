@@ -574,9 +574,7 @@ fn memory_write_denial(
     if guard.access == crate::agents::MemoryAccess::ReadWrite {
         return None;
     }
-    if guard.paths.global.is_none() {
-        return None;
-    }
+    guard.paths.global.as_ref()?;
     let mut targets = named_paths(input, ctx);
     if let Some(p) = preview {
         for f in &p.files {

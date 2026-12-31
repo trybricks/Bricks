@@ -174,7 +174,9 @@ mod tests {
     use crate::permissions::AllowAll;
     use parking_lot::Mutex;
 
-    struct Capture(Arc<Mutex<Vec<(String, Option<String>)>>>);
+    type CapturedFocus = Arc<Mutex<Vec<(String, Option<String>)>>>;
+
+    struct Capture(CapturedFocus);
 
     impl FocusObserver for Capture {
         fn focus_updated(&self, focus: &str, root_run_id: Option<&str>) {

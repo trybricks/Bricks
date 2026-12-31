@@ -285,6 +285,9 @@ pub const DEFAULT_MAX_TOKENS: u32 = 16_384;
 /// The policy cell and the approver an agent's engine was built from.
 type PermissionParts = (permission::PolicyCell, Arc<dyn PermissionPolicy>);
 
+/// Cached `DeferredTools` facade keyed by whether `mcp` has initialized.
+type DeferredFacadeCache = Option<(bool, Option<Arc<dyn Tool>>)>;
+
 pub struct Agent {
     /// Provider, model label and reasoning profile, changed together by
     /// [`Agent::set_model`] / [`Agent::set_reasoning`]. A run takes one
@@ -354,7 +357,7 @@ pub struct Agent {
     mcp: tokio::sync::OnceCell<McpState>,
     /// Cached `DeferredTools` facade keyed by whether `mcp` has initialized,
     /// so the advertised description stays frozen for prompt caching.
-    deferred_facade: parking_lot::Mutex<Option<(bool, Option<Arc<dyn Tool>>)>>,
+    deferred_facade: parking_lot::Mutex<DeferredFacadeCache>,
     /// The host's lent tools ([`ToolLender`]) and those of the current run.
     lender: Option<Arc<dyn ToolLender>>,
     lent: parking_lot::RwLock<Arc<Vec<Arc<dyn Tool>>>>,

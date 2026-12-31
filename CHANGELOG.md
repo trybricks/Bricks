@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Commit 318 (2026/12/31)
+
+- Fix workspace `cargo clippy --all-targets --locked -- -D warnings` failures across `bricks-tools` (`deferred.rs`, `code_mode.rs`, `update_focus.rs`), `bricks-provider` (`rig_convert.rs`), `bricks-agent` (`lib.rs`, `runner.rs`, `runner/dispatch.rs`), and `bricks-desktop` (`services/browser/mod.rs`).
+- Document the official release methodology in `AGENTS.md` (accumulate commits on `bricks_next_release`, then open a maintainer-only PR into `main` titled strictly `Bricks <version>`).
+
 ### Commit 317 (2026/12/31)
 
 - Share caches between `ci.yml` and `release.yml` by aligning Linux `rust-cache` keys on `lint` and `test` (reusing `test` for `doctest`), aligning Windows CEF cache key on `cef-windows-x64-<ver>`, and merging `nightly` and `on-demand` release build caches under `build-fast-<os>`.

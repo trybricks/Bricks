@@ -2694,7 +2694,6 @@ mod compaction_cancel_tests {
                         omitted: 0,
                         warnings: Vec::new(),
                     }),
-                    ..MemorySnapshot::default()
                 })
             }
         }

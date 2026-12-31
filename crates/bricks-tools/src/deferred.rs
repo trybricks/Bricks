@@ -73,13 +73,16 @@ fn build_description(builtins: &[Arc<dyn Tool>], mcp: &[Arc<dyn Tool>]) -> Strin
     desc
 }
 
+/// Shared, dynamically refreshed list of connected MCP tools.
+pub type SharedMcpTools = Arc<parking_lot::RwLock<Vec<Arc<dyn Tool>>>>;
+
 /// Unified deferred tool facade for heavy/rare built-ins and large MCP sets.
 ///
 /// The description is frozen at creation time so the tool definition sent to
 /// the provider remains stable for prompt caching across the conversation.
 pub struct DeferredToolsTool {
     builtins: Vec<Arc<dyn Tool>>,
-    mcp_tools: Option<Arc<parking_lot::RwLock<Vec<Arc<dyn Tool>>>>>,
+    mcp_tools: Option<SharedMcpTools>,
     description: String,
 }
 
@@ -87,10 +90,7 @@ impl DeferredToolsTool {
     /// Creates a [`DeferredToolsTool`] over static deferred built-ins and an
     /// optional shared MCP tool list, freezing the advertised description from
     /// their contents at construction time.
-    pub fn new(
-        mut builtins: Vec<Arc<dyn Tool>>,
-        mcp_tools: Option<Arc<parking_lot::RwLock<Vec<Arc<dyn Tool>>>>>,
-    ) -> Self {
+    pub fn new(mut builtins: Vec<Arc<dyn Tool>>, mcp_tools: Option<SharedMcpTools>) -> Self {
         builtins.sort_by(|a, b| a.name().cmp(b.name()));
         let description = match &mcp_tools {
             Some(shared) => {

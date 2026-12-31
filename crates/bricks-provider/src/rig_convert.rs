@@ -1426,14 +1426,14 @@ pub fn rig_error_to_bricks(err: RigError, redact: impl Fn(&str) -> String) -> Br
         RigError::Request(e) => BricksError::Config(redact(&e.to_string())),
         RigError::Url(_) => BricksError::Config("invalid provider URL".to_string()),
         RigError::Relayed(report) => {
-            if let Some(resp) = &report.provider_response {
-                if let Some(status) = resp.status {
-                    return BricksError::from_http_status(
-                        status.as_u16(),
-                        extract_retry_after(resp.headers.as_ref()),
-                        redact(&resp.body),
-                    );
-                }
+            if let Some(resp) = &report.provider_response
+                && let Some(status) = resp.status
+            {
+                return BricksError::from_http_status(
+                    status.as_u16(),
+                    extract_retry_after(resp.headers.as_ref()),
+                    redact(&resp.body),
+                );
             }
             BricksError::StreamInterrupted {
                 kind: classify_stream_error(

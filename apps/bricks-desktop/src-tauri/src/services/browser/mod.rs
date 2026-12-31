@@ -872,7 +872,7 @@ impl BrowserService {
             start_seq,
             &initial_url,
             validated.as_str() == "about:blank",
-            &validated.to_string(),
+            validated.as_str(),
             timeout,
         )
         .await
