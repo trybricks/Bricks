@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Commit 323 (2027/01/01)
+
+- Add the React Bits `AgentRelay` sub-agents graph in `SubagentSidePanel` and `AppearanceSettings` with persisted `graph_main_icon` (`brain`, `bricks`, `workflow`) and `graph_agent_icon` (`state`, `initial`) preferences in Rust and TypeScript bindings.
+- Unify refresh, reload, and restart icons across `apps/bricks-desktop` on `@animate-ui/icons-lucide-rotate-cw` (`RotateCw`), remove `refresh-cw-icon.tsx`, and document Animate UI usage in `AGENTS.md`.
+- Upgrade `ReaderPanel` with default soft word wrap, scroll anchor on wrap toggle, borderless wrap/reload/Finder controls, `reader.reload(tabId)`, sliding view mode toggle, and keyboard-accessible line selection.
+- Fix embedded browser tab auto-reopening by replacing sticky `panel_requested: bool` with monotonic `panel_request_seq: u64` in Rust and hardening tab close guards in `BrowserPanel` and `SidePanelTabBar`.
+- Replace `StartSplash` with a larger animated SVG stroke-drawing logo and wordmark (`fontSize: 64`, `w-[min(500px,82vw)]`), align `index.html` background to the app theme, smooth the splash-to-app transition in `App.tsx`, and snap `Galaxy` pointer coordinates on first entry.
+- Persist `{ at, reasoning }` in `RecentModels` (`bricks.recent-models`) and feed it from `run_started` (excluding `woken: true`), `model_changed`, and `reasoning_changed` so new sessions restore the last used model and reasoning effort.
+
 ### Commit 322 (2027/01/01)
 
 - Fix flaky `concord_step4::stricter_permission_policy_pauses_running_subagents_instead_of_killing` by routing parent and child requests to separate `Script` queues and waiting until `worker-p` enters the hanging provider call.

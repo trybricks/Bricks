@@ -276,7 +276,7 @@ struct BrowserInner {
     bounds: Option<BrowserBounds>,
     visible: bool,
     agent_paused: bool,
-    panel_requested: bool,
+    panel_request_seq: u64,
     next_tab_seq: u64,
     downloads: Vec<BrowserDownload>,
     next_download_seq: u64,
@@ -291,7 +291,7 @@ impl BrowserInner {
             bounds: None,
             visible: false,
             agent_paused: false,
-            panel_requested: false,
+            panel_request_seq: 0,
             next_tab_seq: 1,
             downloads: Vec::new(),
             next_download_seq: 1,
@@ -306,7 +306,7 @@ impl BrowserInner {
             active_tab_id: self.active_tab_id.clone(),
             visible: self.visible,
             agent_paused: self.agent_paused,
-            panel_requested: self.panel_requested,
+            panel_request_seq: self.panel_request_seq,
             downloads: self.downloads.clone(),
             state_seq: self.state_seq,
         }
@@ -318,7 +318,7 @@ impl BrowserInner {
             active_tab_id: self.active_tab_id.clone(),
             visible: self.visible,
             agent_paused: self.agent_paused,
-            panel_requested: self.panel_requested,
+            panel_request_seq: self.panel_request_seq,
             downloads: self.downloads.clone(),
             state_seq: self.state_seq,
         }
@@ -534,27 +534,22 @@ impl BrowserService {
     /// Creates a new embedded browser tab, activates it, and requests that the
     /// desktop UI reveal the browser panel (used when routing clicked links to Bricks Browser).
     pub fn open_url_in_new_tab(self: &Arc<Self>, url: &str) -> IpcResult<BrowserState> {
-        let _ = self.create_tab(Some(url.to_string()))?;
-        let state = {
-            let mut inner = self.inner.lock();
-            inner.panel_requested = true;
-            inner.snapshot()
-        };
-        self.publish_state(state.clone());
-        Ok(state)
+        self.create_tab_inner(Some(url.to_string()), true, true)
+            .map(|(_, _, state)| state)
     }
 
     /// Creates a new embedded browser tab, attaches CDP, activates it, and
     /// publishes the updated [`BrowserState`].
     pub fn create_tab(self: &Arc<Self>, url: Option<String>) -> IpcResult<BrowserState> {
-        self.create_tab_inner(url, true).map(|(_, _, state)| state)
+        self.create_tab_inner(url, true, false)
+            .map(|(_, _, state)| state)
     }
 
     fn create_tab_returning_webview(
         self: &Arc<Self>,
         url: Option<String>,
     ) -> IpcResult<(String, tauri::Webview)> {
-        self.create_tab_inner(url, false)
+        self.create_tab_inner(url, false, false)
             .map(|(tab_id, webview, _)| (tab_id, webview))
     }
 
@@ -562,6 +557,7 @@ impl BrowserService {
         self: &Arc<Self>,
         url: Option<String>,
         register_in_cdp: bool,
+        request_panel: bool,
     ) -> IpcResult<(String, tauri::Webview, BrowserState)> {
         let requested = url
             .as_deref()
@@ -688,6 +684,9 @@ impl BrowserService {
                 load_seq: 0,
             });
             inner.active_tab_id = Some(tab_id.clone());
+            if request_panel {
+                inner.panel_request_seq = inner.panel_request_seq.saturating_add(1);
+            }
             (prev, inner.snapshot())
         };
 
@@ -1248,9 +1247,6 @@ impl BrowserService {
         let (active_wv, other_wvs, bounds, state) = {
             let mut inner = self.inner.lock();
             inner.visible = visible;
-            if visible {
-                inner.panel_requested = false;
-            }
             let active_id = inner.active_tab_id.clone();
             let mut active_wv = None;
             let mut other_wvs = Vec::new();
@@ -1477,7 +1473,7 @@ impl BrowserService {
                         .to_string(),
                 );
             }
-            inner.panel_requested = true;
+            inner.panel_request_seq = inner.panel_request_seq.saturating_add(1);
             let resolved_id = inner
                 .resolve_target_id(tab_id)
                 .ok_or_else(|| {

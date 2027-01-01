@@ -3,7 +3,8 @@
 // Sheet to add native or custom providers. Reads and writes the providers file through the IPC.
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { LayoutListIcon, PlusIcon, Rows3Icon, SearchIcon, TriangleAlertIcon } from 'lucide-react'
-import { RefreshCWIcon, useIconHover, type RefreshCWIconHandle } from '$lib/components/icons'
+import { AnimateIcon } from '@animate-ui/react/icons'
+import { RotateCw } from '$lib/components/animate-ui/icons/rotate-cw'
 import { Alert, AlertDescription } from '$lib/components/ui/alert'
 import { Button } from '$lib/components/ui/button'
 import { Input } from '$lib/components/ui/input'
@@ -100,9 +101,6 @@ export function ModelSettings() {
   const [flatToggling, setFlatToggling] = useState<string | null>(null)
   const flatPingTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({})
 
-  const refreshHover = useIconHover<RefreshCWIconHandle>()
-  const retryHover = useIconHover<RefreshCWIconHandle>()
-  const retryInvalidHover = useIconHover<RefreshCWIconHandle>()
   const writesRef = useRef<Promise<unknown>>(Promise.resolve())
 
   useEffect(() => {
@@ -394,17 +392,17 @@ export function ModelSettings() {
             <TriangleAlertIcon aria-hidden="true" />
             <AlertDescription className="flex flex-col items-start gap-3">
               <p>{t('settings.couldNotReadTheProviders', { loadError })}</p>
-              <Button
-                variant="outline"
-                size="sm"
-                onMouseEnter={retryHover.onMouseEnter}
-                onMouseLeave={retryHover.onMouseLeave}
-                onClick={() => void load()}
-                disabled={loading}
-              >
-                <RefreshCWIcon ref={retryHover.ref} aria-hidden="true" />
-                {t('common.retry')}
-              </Button>
+              <AnimateIcon animateOnTap completeOnStop initialOnAnimateEnd asChild>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void load()}
+                  disabled={loading}
+                >
+                  <RotateCw size={14} aria-hidden="true" />
+                  {t('common.retry')}
+                </Button>
+              </AnimateIcon>
             </AlertDescription>
           </Alert>
         ) : (
@@ -456,18 +454,18 @@ export function ModelSettings() {
               </ToggleGroupItem>
             </ToggleGroup>
 
-            <Button
-              variant="outline"
-              size="icon-sm"
-              className="rounded-xl"
-              aria-label={t('common.refresh')}
-              onMouseEnter={refreshHover.onMouseEnter}
-              onMouseLeave={refreshHover.onMouseLeave}
-              onClick={() => void load()}
-              disabled={loading}
-            >
-              <RefreshCWIcon ref={refreshHover.ref} className={cn(loading && 'animate-spin')} />
-            </Button>
+            <AnimateIcon animate={loading ? true : undefined} loop={loading} animateOnTap completeOnStop initialOnAnimateEnd asChild>
+              <Button
+                variant="outline"
+                size="icon-sm"
+                className="rounded-xl"
+                aria-label={t('common.refresh')}
+                onClick={() => void load()}
+                disabled={loading}
+              >
+                <RotateCw size={15} aria-hidden="true" />
+              </Button>
+            </AnimateIcon>
 
             <Button size="sm" className="rounded-xl" onClick={openAddProviderSheet}>
               <PlusIcon data-icon="inline-start" />
@@ -486,17 +484,17 @@ export function ModelSettings() {
               <TriangleAlertIcon aria-hidden="true" />
               <AlertDescription className="flex flex-col items-start gap-3">
                 <p>{t('settings.theProvidersFileIsInvalid', { error: file.error })}</p>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onMouseEnter={retryInvalidHover.onMouseEnter}
-                  onMouseLeave={retryInvalidHover.onMouseLeave}
-                  onClick={() => void load()}
-                  disabled={loading}
-                >
-                  <RefreshCWIcon ref={retryInvalidHover.ref} aria-hidden="true" />
-                  {t('common.retry')}
-                </Button>
+                <AnimateIcon animateOnTap completeOnStop initialOnAnimateEnd asChild>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void load()}
+                    disabled={loading}
+                  >
+                    <RotateCw size={14} aria-hidden="true" />
+                    {t('common.retry')}
+                  </Button>
+                </AnimateIcon>
               </AlertDescription>
             </Alert>
           )}

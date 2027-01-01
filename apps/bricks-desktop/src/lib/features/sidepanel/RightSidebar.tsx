@@ -93,28 +93,9 @@ export function RightSidebar({
           app.setRightView('browser')
         }
         return
-      case 'subagent': {
-        if (app.activeSubagentId) {
-          app.setRightView('subagent')
-          return
-        }
-        if (app.activeSideQuestionId) {
-          app.setRightView('side-question')
-          return
-        }
-        const latestAgent = current ? Array.from(current.agents.values()).at(-1) : undefined
-        if (latestAgent) {
-          app.openSubagentPanel(latestAgent.id)
-          return
-        }
-        const latestSideQuestion = app.sideQuestionsForCurrent()[0]
-        if (latestSideQuestion) {
-          void app.openSideQuestion(latestSideQuestion.id)
-          return
-        }
-        app.setRightView('subagent')
+      case 'subagent':
+        app.openSubagentGraph()
         return
-      }
       case 'changes':
         app.setRightView('changes')
         return

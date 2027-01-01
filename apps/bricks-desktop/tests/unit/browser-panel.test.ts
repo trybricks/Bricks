@@ -178,7 +178,7 @@ describe('BrowserStore', () => {
     active_tab_id: 'tab-1',
     visible: true,
     agent_paused: false,
-    panel_requested: false,
+    panel_request_seq: 0,
     downloads: [],
     state_seq: 1,
     ...overrides,
@@ -199,19 +199,19 @@ describe('BrowserStore', () => {
     unsubscribe()
   })
 
-  it('bumps openRequests whenever panel_requested is true', () => {
+  it('bumps openRequests only when panel_request_seq advances', () => {
     const store = new BrowserStore()
 
-    store.applyState(sampleState({ panel_requested: false }))
+    store.applyState(sampleState({ panel_request_seq: 0 }))
     expect(store.openRequests).toBe(0)
 
-    store.applyState(sampleState({ panel_requested: true }))
+    store.applyState(sampleState({ panel_request_seq: 1, state_seq: 2 }))
     expect(store.openRequests).toBe(1)
 
-    store.applyState(sampleState({ panel_requested: false }))
+    store.applyState(sampleState({ panel_request_seq: 1, state_seq: 3 }))
     expect(store.openRequests).toBe(1)
 
-    store.applyState(sampleState({ panel_requested: true, state_seq: 4 }))
+    store.applyState(sampleState({ panel_request_seq: 2, state_seq: 4 }))
     expect(store.openRequests).toBe(2)
   })
 
@@ -305,7 +305,7 @@ describe('BrowserPanel agent banner', () => {
     active_tab_id: 'tab-1',
     visible: true,
     agent_paused: false,
-    panel_requested: false,
+    panel_request_seq: 0,
     downloads: [],
     state_seq: 100,
     ...overrides,

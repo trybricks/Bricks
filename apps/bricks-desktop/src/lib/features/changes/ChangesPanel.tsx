@@ -2,7 +2,8 @@
 // tabs (Conversation turn/session review, project history, and Git status & commits).
 import { useEffect, useState } from 'react'
 import { ArrowLeftIcon, GitBranchIcon } from 'lucide-react'
-import { RefreshCWIcon, useIconHover, type RefreshCWIconHandle } from '$lib/components/icons'
+import { AnimateIcon } from '@animate-ui/react/icons'
+import { RotateCw } from '$lib/components/animate-ui/icons/rotate-cw'
 import { Badge } from '$lib/components/ui/badge'
 import { Button } from '$lib/components/ui/button'
 import { ScrollArea } from '$lib/components/ui/scroll-area'
@@ -23,7 +24,6 @@ export function ChangesPanel({ onHome }: ChangesPanelProps = {}) {
   const projectId = useApp((s) => s.currentProjectId)
   const changesFocus = useApp((s) => s.changesFocus)
   const git = useGitState(projectId)
-  const refreshHover = useIconHover<RefreshCWIconHandle>()
   const [tab, setTab] = useState('conversation')
 
   // Opening Review from a turn summary card jumps directly to the conversation review tab.
@@ -86,22 +86,18 @@ export function ChangesPanel({ onHome }: ChangesPanelProps = {}) {
                 <span className="shrink-0 tabular-nums text-foreground">↓{behind}</span>
               )}
             </button>
-            <Button
-              variant="ghost"
-              size="icon-xs"
-              aria-label={t('common.refresh')}
-              title={t('common.refresh')}
-              disabled={git.statusLoading}
-              onMouseEnter={refreshHover.onMouseEnter}
-              onMouseLeave={refreshHover.onMouseLeave}
-              onClick={() => void git.refresh()}
-            >
-              <RefreshCWIcon
-                ref={refreshHover.ref}
-                className={git.statusLoading ? 'size-3 animate-spin' : 'size-3'}
-                aria-hidden="true"
-              />
-            </Button>
+            <AnimateIcon animate={git.statusLoading ? true : undefined} loop={git.statusLoading} animateOnTap completeOnStop initialOnAnimateEnd asChild>
+              <Button
+                variant="ghost"
+                size="icon-xs"
+                aria-label={t('common.refresh')}
+                title={t('common.refresh')}
+                disabled={git.statusLoading}
+                onClick={() => void git.refresh()}
+              >
+                <RotateCw size={12} className="size-3" aria-hidden="true" />
+              </Button>
+            </AnimateIcon>
           </div>
         )}
       </div>

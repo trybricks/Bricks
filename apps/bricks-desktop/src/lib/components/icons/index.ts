@@ -6,7 +6,6 @@ export { CogIcon, type CogIconHandle } from './cog-icon'
 export { CopyIcon, type CopyIconHandle } from './copy-icon'
 export { DownloadIcon, type DownloadIconHandle } from './download-icon'
 export { PlusIcon, type PlusIconHandle } from './plus-icon'
-export { RefreshCWIcon, type RefreshCWIconHandle } from './refresh-cw-icon'
 
 export interface AnimatedIconHandle {
   startAnimation: () => void

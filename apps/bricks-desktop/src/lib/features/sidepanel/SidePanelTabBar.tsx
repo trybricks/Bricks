@@ -2,6 +2,7 @@
 // and open tool tabs (Review, Open File, Terminal, Side Question, Subagent) with a `+`
 // launcher button that opens SidePanelHome.
 
+import { useEffect, useRef, useState } from 'react'
 import {
   BotIcon,
   FileDiffIcon,
@@ -21,6 +22,8 @@ import type { BrowserTabInfo } from '$lib/ipc/client'
 import { app, useApp, type RightView } from '$lib/state/app'
 import { browser, useBrowser } from '$lib/state/browser'
 import { useReader } from '$lib/state/reader'
+import { agentDisplayName } from '$lib/features/agents/graphIcons'
+import { useConversation } from '$lib/state/conversation'
 import { terminals, useTerminals } from '$lib/features/terminal/terminals'
 import { cn } from '$lib/utils'
 
@@ -42,7 +45,7 @@ function browserTabLabel(tab: BrowserTabInfo): string {
   return t('browser.newTab')
 }
 
-function toolViewMeta(view: ToolSideView, readerFile: string | null) {
+function toolViewMeta(view: ToolSideView, readerFile: string | null, subagentName: string | null) {
   switch (view) {
     case 'changes':
       return { icon: FileDiffIcon, label: t('common.changes') }
@@ -55,7 +58,7 @@ function toolViewMeta(view: ToolSideView, readerFile: string | null) {
     case 'side-question':
       return { icon: MessageSquarePlusIcon, label: t('sidePanel.sideQuestion') }
     case 'subagent':
-      return { icon: BotIcon, label: t('common.agent2') }
+      return { icon: BotIcon, label: subagentName || t('sidePanel.subagents') }
   }
 }
 
@@ -70,6 +73,13 @@ export function SidePanelTabBar({ onNewTab }: SidePanelTabBarProps) {
   const currentProjectId = useApp((s) => s.currentProjectId)
   const readerProjectId = useApp((s) => (s.currentProject && !s.currentProject.chats ? s.currentProject.id : null))
   const currentSessionId = useApp((s) => s.currentSessionId)
+  const current = useApp((s) => s.current)
+  const activeSubagentId = useApp((s) => s.activeSubagentId)
+  const subagentName = useConversation(current, (c) => {
+    if (!activeSubagentId) return null
+    const agent = c.agents.get(activeSubagentId)
+    return agent ? agentDisplayName(agent) : null
+  })
   const browserState = useBrowser((s) => s.state)
   const activeBrowserTab = useBrowser((s) => s.activeTab)
   const readerPath = useReader(
@@ -78,6 +88,16 @@ export function SidePanelTabBar({ onNewTab }: SidePanelTabBarProps) {
   const terminalStore = useTerminals()
   const terminalList = currentProjectId ? terminalStore.list(currentProjectId) : []
   const activeTerminalId = currentProjectId ? terminalStore.activeId(currentProjectId) : null
+  const closingTabsRef = useRef<Set<string>>(new Set())
+  const [closingTabs, setClosingTabs] = useState<ReadonlySet<string>>(() => new Set())
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const handleCloseTerminalTab = (terminalId: string) => {
     if (!currentProjectId) return
@@ -89,13 +109,22 @@ export function SidePanelTabBar({ onNewTab }: SidePanelTabBarProps) {
   }
 
   const handleCloseBrowserTab = async (tabId: string) => {
-    const next = await browser.closeTab(tabId)
-    const remainingCount = next ? next.tabs.length : browser.state.tabs.length
-    if (remainingCount === 0 && app.rightView === 'browser') {
-      if (app.openSideViews.length > 0) {
-        app.setRightView(app.openSideViews[app.openSideViews.length - 1])
-      } else {
-        app.setRightView('home')
+    if (closingTabsRef.current.has(tabId)) return
+    closingTabsRef.current.add(tabId)
+    setClosingTabs(new Set(closingTabsRef.current))
+    try {
+      await browser.closeTab(tabId)
+      if (browser.state.tabs.length === 0 && app.rightView === 'browser') {
+        if (app.openSideViews.length > 0) {
+          app.setRightView(app.openSideViews[app.openSideViews.length - 1])
+        } else {
+          app.setRightView('home')
+        }
+      }
+    } finally {
+      closingTabsRef.current.delete(tabId)
+      if (mountedRef.current) {
+        setClosingTabs(new Set(closingTabsRef.current))
       }
     }
   }
@@ -134,6 +163,7 @@ export function SidePanelTabBar({ onNewTab }: SidePanelTabBarProps) {
                   variant="ghost"
                   size="xs"
                   role="tab"
+                  disabled={closingTabs.has(tab.id)}
                   aria-selected={selected}
                   title={tab.url || label}
                   className="h-7 min-w-0 flex-1 justify-start gap-1.5 rounded-full pr-1 pl-2.5 text-xs font-normal hover:bg-transparent focus-visible:-outline-offset-2"
@@ -156,6 +186,7 @@ export function SidePanelTabBar({ onNewTab }: SidePanelTabBarProps) {
                   type="button"
                   variant="ghost"
                   size="icon-xs"
+                  disabled={closingTabs.has(tab.id)}
                   aria-label={t('browser.closeTab', { title: label })}
                   title={t('common.close')}
                   className="mr-1 size-5 shrink-0 rounded-full text-muted-foreground hover:bg-background hover:text-foreground focus-visible:-outline-offset-2"
@@ -215,7 +246,7 @@ export function SidePanelTabBar({ onNewTab }: SidePanelTabBarProps) {
             }
 
             const selected = rightView === view
-            const { icon: Icon, label } = toolViewMeta(view, readerPath)
+            const { icon: Icon, label } = toolViewMeta(view, readerPath, subagentName ?? null)
             return [
               <div
                 key={`view:${view}`}

@@ -46,6 +46,8 @@ import type { Command, CompressionLevel, ModelChoice, SessionPolicy, Snapshot } 
 export type { CompressionLevel }
 
 export type * from './bindings/AppIcon'
+export type * from './bindings/GraphAgentIcon'
+export type * from './bindings/GraphMainIcon'
 export type * from './bindings/AskTimerMode'
 export type * from './bindings/AskTimerPrefs'
 export type * from './bindings/AppInfo'

@@ -696,6 +696,10 @@ pub struct Preferences {
     pub diagrams: DiagramSettings,
     /// Which icon the app shows in the Dock.
     pub app_icon: AppIcon,
+    /// Icon shown on the main-agent hub node in the sub-agents graph.
+    pub graph_main_icon: GraphMainIcon,
+    /// Icon mode shown on sub-agent nodes in the sub-agents graph.
+    pub graph_agent_icon: GraphAgentIcon,
     /// The timer of the questions the model asks (`Ask`).
     pub ask_timer: AskTimerPrefs,
     /// The global long-term memory, off by default.
@@ -738,6 +742,8 @@ impl Default for Preferences {
             terminal_ratio: None,
             diagrams: DiagramSettings::default(),
             app_icon: AppIcon::Aligned,
+            graph_main_icon: GraphMainIcon::Brain,
+            graph_agent_icon: GraphAgentIcon::State,
             ask_timer: AskTimerPrefs::default(),
             memory_enabled: false,
             computer_use_enabled: false,
@@ -795,6 +801,25 @@ pub enum AppIcon {
     Light,
     Dark,
     Aligned,
+}
+
+/// Icon shown on the main-agent hub node in the sub-agents graph.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum GraphMainIcon {
+    #[default]
+    Brain,
+    Bricks,
+    Workflow,
+}
+
+/// Icon mode shown on sub-agent nodes in the sub-agents graph.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum GraphAgentIcon {
+    #[default]
+    State,
+    Initial,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, TS)]
@@ -1616,7 +1641,9 @@ pub struct BrowserState {
     pub active_tab_id: Option<String>,
     pub visible: bool,
     pub agent_paused: bool,
-    pub panel_requested: bool,
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub panel_request_seq: u64,
     #[serde(default)]
     pub downloads: Vec<BrowserDownload>,
     #[serde(default)]

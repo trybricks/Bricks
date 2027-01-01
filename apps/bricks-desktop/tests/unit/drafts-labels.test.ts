@@ -432,3 +432,69 @@ describe('optimistic label of a submit: shown as the run starts', () => {
 		expect(userLabels(conv)).toEqual([undefined]);
 	});
 });
+
+describe('last-used model and effort fallback', () => {
+	it('uses the last run or changed model and effort for a new project without a draft choice', () => {
+		const profiles = [
+			{ id: 'low', label: 'Low' },
+			{ id: 'high', label: 'High' },
+		];
+		app.models = [MODEL, MODEL_OTHER].map(
+			(selection) => ({ selection, profiles }) as unknown as ModelChoice,
+		);
+		const feed = new EnvelopeFeed({ runId: 'run-last' });
+		const dispatch = (envelope: ReturnType<typeof feed.next>) =>
+			(app as unknown as { onEvent(e: DesktopEvent): void }).onEvent({
+				kind: 'engine',
+				project_id: PROJECT_ID,
+				envelope,
+			});
+
+		dispatch(
+			feed.next({
+				type: 'run_started',
+				prompt: 'Hi',
+				attachments: [],
+				model: MODEL_OTHER,
+				reasoning: 'high',
+			}),
+		);
+		// Background wake-up runs must not replace the user's last choice.
+		dispatch(
+			feed.next({
+				type: 'run_started',
+				prompt: '',
+				attachments: [],
+				model: MODEL,
+				reasoning: 'low',
+				woken: true,
+			}),
+		);
+		expect(app.draftModel('proj-last-used')).toBe(MODEL_OTHER);
+		expect(app.draftReasoning('proj-last-used')).toBe('high');
+
+		dispatch(
+			feed.next({
+				type: 'reasoning_changed',
+				model: MODEL_OTHER,
+				requested: 'low',
+				effective: 'low',
+				applies: 'next_run',
+			}),
+		);
+		expect(app.draftModel('proj-last-used')).toBe(MODEL_OTHER);
+		expect(app.draftReasoning('proj-last-used')).toBe('low');
+
+		dispatch(
+			feed.next({
+				type: 'model_changed',
+				model: MODEL,
+				reasoning: 'high',
+				effective_reasoning: 'high',
+				applies: 'next_run',
+			}),
+		);
+		expect(app.draftModel('proj-last-used')).toBe(MODEL);
+		expect(app.draftReasoning('proj-last-used')).toBe('high');
+	});
+});

@@ -829,7 +829,7 @@ mod tests {
             active_tab_id: None,
             visible: false,
             agent_paused: false,
-            panel_requested: false,
+            panel_request_seq: 0,
             downloads: Vec::new(),
             state_seq: 0,
         };
@@ -861,7 +861,7 @@ mod tests {
             ],
             visible: true,
             agent_paused: false,
-            panel_requested: true,
+            panel_request_seq: 1,
             downloads: Vec::new(),
             state_seq: 1,
         };

@@ -4,7 +4,9 @@
 // one.
 import { useEffect, useRef } from 'react'
 import '@xterm/xterm/css/xterm.css'
-import { ArrowLeftIcon, PlusIcon, RotateCwIcon, XIcon } from 'lucide-react'
+import { ArrowLeftIcon, PlusIcon, XIcon } from 'lucide-react'
+import { AnimateIcon } from '@animate-ui/react/icons'
+import { RotateCw } from '$lib/components/animate-ui/icons/rotate-cw'
 import { t, useLanguage } from '$lib/i18n/i18n'
 import { Button } from '$lib/components/ui/button'
 import EmptyState from '$lib/layout/EmptyState'
@@ -139,10 +141,12 @@ export function TerminalPanel({ onHide, onHome }: TerminalPanelProps) {
                 value: active.exitCode !== null ? t('terminal.code', { exitCode: active.exitCode }) : '',
               })}
             </span>
-            <Button variant="outline" size="sm" onClick={() => active.restart()}>
-              <RotateCwIcon aria-hidden="true" data-icon="inline-start" />
-              {t('terminal.restart')}
-            </Button>
+            <AnimateIcon animateOnTap completeOnStop initialOnAnimateEnd asChild>
+              <Button variant="outline" size="sm" onClick={() => active.restart()}>
+                <RotateCw size={14} aria-hidden="true" data-icon="inline-start" />
+                {t('terminal.restart')}
+              </Button>
+            </AnimateIcon>
           </div>
         ) : active.status === 'error' ? (
           <div

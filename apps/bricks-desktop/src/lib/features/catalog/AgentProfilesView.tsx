@@ -3,7 +3,8 @@ import { revealItemInDir } from '@tauri-apps/api/opener'
 import { ScrollArea } from '$lib/components/ui/scroll-area'
 import { t, useLanguage } from '$lib/i18n/i18n'
 import { SearchIcon } from 'lucide-react'
-import { RefreshCWIcon, useIconHover, type RefreshCWIconHandle } from '$lib/components/icons'
+import { AnimateIcon } from '@animate-ui/react/icons'
+import { RotateCw } from '$lib/components/animate-ui/icons/rotate-cw'
 import FileManagerButton from '$lib/features/file-icons/FileManagerButton'
 import { Button } from '$lib/components/ui/button'
 import { Input } from '$lib/components/ui/input'
@@ -24,7 +25,6 @@ export function AgentProfilesView({
   useLanguage()
   const conv = useApp((s) => s.current)
   const request = useEngineRequest()
-  const reloadHover = useIconHover<RefreshCWIconHandle>()
 
   /** Text of the search box, and the query of the last search sent. */
   const [draft, setDraft] = useState('')
@@ -155,19 +155,19 @@ export function AgentProfilesView({
                   ? t('catalog.profileCount', { count: profiles.total })
                   : null}
             </span>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon-compact"
-              disabled={request.pending}
-              aria-label={t('common.reload')}
-              title={t('common.reload')}
-              onMouseEnter={reloadHover.onMouseEnter}
-              onMouseLeave={reloadHover.onMouseLeave}
-              onClick={reload}
-            >
-              <RefreshCWIcon ref={reloadHover.ref} aria-hidden="true" />
-            </Button>
+            <AnimateIcon animateOnTap completeOnStop initialOnAnimateEnd asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon-compact"
+                disabled={request.pending}
+                aria-label={t('common.reload')}
+                title={t('common.reload')}
+                onClick={reload}
+              >
+                <RotateCw size={15} aria-hidden="true" />
+              </Button>
+            </AnimateIcon>
           </form>
 
           {request.refusal && (

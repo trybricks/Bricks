@@ -14,7 +14,8 @@ import {
   Trash2Icon,
   TriangleAlertIcon,
 } from 'lucide-react'
-import { RefreshCWIcon, useIconHover, type RefreshCWIconHandle } from '$lib/components/icons'
+import { AnimateIcon } from '@animate-ui/react/icons'
+import { RotateCw } from '$lib/components/animate-ui/icons/rotate-cw'
 import FileManagerButton from '$lib/features/file-icons/FileManagerButton'
 import { Alert, AlertDescription } from '$lib/components/ui/alert'
 import { Button } from '$lib/components/ui/button'
@@ -81,8 +82,6 @@ export function SkillsSettings() {
   const [formError, setFormError] = useState<{ field: string; message: string } | null>(null)
 
   const [confirming, setConfirming] = useState<string | null>(null)
-  const reloadHover = useIconHover<RefreshCWIconHandle>()
-  const retryHover = useIconHover<RefreshCWIconHandle>()
 
   const fetchCatalog = useCallback(
     async (request: { query: string; page: number }, reloadFlag: boolean) => {
@@ -256,22 +255,17 @@ export function SkillsSettings() {
             <FolderInputIcon aria-hidden="true" data-icon="inline-start" />
             {t('settings.import')}
           </Button>
-          <Button
-            variant="outline"
-            size="compact"
-            onMouseEnter={reloadHover.onMouseEnter}
-            onMouseLeave={reloadHover.onMouseLeave}
-            onClick={reload}
-            disabled={loading}
-          >
-            <RefreshCWIcon
-              ref={reloadHover.ref}
-              className={loading ? 'animate-spin' : undefined}
-              data-icon="inline-start"
-              aria-hidden="true"
-            />
-            {t('common.reload')}
-          </Button>
+          <AnimateIcon animate={loading ? true : undefined} loop={loading} animateOnTap completeOnStop initialOnAnimateEnd asChild>
+            <Button
+              variant="outline"
+              size="compact"
+              onClick={reload}
+              disabled={loading}
+            >
+              <RotateCw size={14} data-icon="inline-start" aria-hidden="true" />
+              {t('common.reload')}
+            </Button>
+          </AnimateIcon>
         </ButtonGroup>
       </div>
 
@@ -388,17 +382,17 @@ export function SkillsSettings() {
           <TriangleAlertIcon aria-hidden="true" />
           <AlertDescription className="flex flex-col items-start gap-3">
             <p>{t('settings.couldNotReadTheSkills', { error })}</p>
-            <Button
-              variant="outline"
-              size="compact"
-              onMouseEnter={retryHover.onMouseEnter}
-              onMouseLeave={retryHover.onMouseLeave}
-              onClick={reload}
-              disabled={loading}
-            >
-              <RefreshCWIcon ref={retryHover.ref} data-icon="inline-start" aria-hidden="true" />
-              {t('common.retry')}
-            </Button>
+            <AnimateIcon animateOnTap completeOnStop initialOnAnimateEnd asChild>
+              <Button
+                variant="outline"
+                size="compact"
+                onClick={reload}
+                disabled={loading}
+              >
+                <RotateCw size={14} data-icon="inline-start" aria-hidden="true" />
+                {t('common.retry')}
+              </Button>
+            </AnimateIcon>
           </AlertDescription>
         </Alert>
       ) : !catalog ? null : (

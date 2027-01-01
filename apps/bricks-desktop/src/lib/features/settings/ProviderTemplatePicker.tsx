@@ -8,9 +8,10 @@ import {
   CheckIcon,
   ExternalLinkIcon,
   PlusIcon,
-  RefreshCwIcon,
   SearchIcon,
 } from 'lucide-react'
+import { AnimateIcon } from '@animate-ui/react/icons'
+import { RotateCw } from '$lib/components/animate-ui/icons/rotate-cw'
 import { Alert, AlertDescription } from '$lib/components/ui/alert'
 import { Badge } from '$lib/components/ui/badge'
 import { Button } from '$lib/components/ui/button'
@@ -209,16 +210,18 @@ export function ProviderTemplatePicker({
           </div>
           <div className="flex items-center gap-2">
             {onRefreshCatalog && (
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={syncBusy || busy}
-                onClick={onRefreshCatalog}
-              >
-                {syncBusy ? <Spinner /> : <RefreshCwIcon className="size-3.5" />}
-                {syncBusy ? t('settings.refreshingCatalog') : t('settings.refreshCatalog')}
-              </Button>
+              <AnimateIcon animateOnTap completeOnStop initialOnAnimateEnd asChild>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={syncBusy || busy}
+                  onClick={onRefreshCatalog}
+                >
+                  {syncBusy ? <Spinner /> : <RotateCw size={14} className="size-3.5" aria-hidden="true" />}
+                  {syncBusy ? t('settings.refreshingCatalog') : t('settings.refreshCatalog')}
+                </Button>
+              </AnimateIcon>
             )}
             {canGoBack && onBack && (
               <Button type="button" variant="ghost" size="sm" onClick={onBack}>

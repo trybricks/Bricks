@@ -10,11 +10,12 @@ import {
   KeyRoundIcon,
   MessageSquarePlusIcon,
   PlugIcon,
-  RefreshCwIcon,
   ShieldAlertIcon,
   ShieldCheckIcon,
   SparklesIcon,
 } from 'lucide-react'
+import { AnimateIcon } from '@animate-ui/react/icons'
+import { RotateCw } from '$lib/components/animate-ui/icons/rotate-cw'
 import { Alert, AlertDescription } from '$lib/components/ui/alert'
 import { Badge } from '$lib/components/ui/badge'
 import { Button } from '$lib/components/ui/button'
@@ -221,10 +222,12 @@ export function ExtensionCard({
             </AlertDescription>
           </Alert>
           <div>
-            <Button size="sm" variant="outline" onClick={() => void loadDetails()}>
-              <RefreshCwIcon className="size-3.5" aria-hidden="true" />
-              {t('settings.extRetry')}
-            </Button>
+            <AnimateIcon animateOnTap completeOnStop initialOnAnimateEnd asChild>
+              <Button size="sm" variant="outline" onClick={() => void loadDetails()}>
+                <RotateCw size={14} className="size-3.5" aria-hidden="true" />
+                {t('settings.extRetry')}
+              </Button>
+            </AnimateIcon>
           </div>
         </CardContent>
       </Card>
@@ -417,10 +420,12 @@ export function ExtensionCard({
               )}
             </>
           ) : phase === 'failed' || phase === 'cancelled' ? (
-            <Button size="sm" variant="outline" onClick={handleRetry}>
-              <RefreshCwIcon className="size-3.5" aria-hidden="true" />
-              {t('settings.extRetry')}
-            </Button>
+            <AnimateIcon animateOnTap completeOnStop initialOnAnimateEnd asChild>
+              <Button size="sm" variant="outline" onClick={handleRetry}>
+                <RotateCw size={14} className="size-3.5" aria-hidden="true" />
+                {t('settings.extRetry')}
+              </Button>
+            </AnimateIcon>
           ) : (
             <Button
               size="sm"

@@ -5,10 +5,10 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   EllipsisVerticalIcon,
   LinkIcon,
-  RefreshCwIcon,
   Trash2Icon,
   TriangleAlertIcon,
 } from 'lucide-react'
+import { RotateCw } from '$lib/components/animate-ui/icons/rotate-cw'
 import { revealItemInDir } from '@tauri-apps/api/opener'
 import { Alert, AlertDescription } from '$lib/components/ui/alert'
 import { Button } from '$lib/components/ui/button'
@@ -263,7 +263,7 @@ export function MemoryView() {
                 <span>{t('reader.copyPath')}</span>
               </DropdownMenuItem>
               <DropdownMenuItem disabled={busy} onSelect={() => void reload()}>
-                <RefreshCwIcon aria-hidden="true" />
+                <RotateCw size={14} aria-hidden="true" />
                 <span>{t('common.reload')}</span>
               </DropdownMenuItem>
               <DropdownMenuSeparator />

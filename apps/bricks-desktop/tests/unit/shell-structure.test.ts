@@ -144,7 +144,8 @@ describe('ReaderPanel: the tabs share the width', () => {
 			.map((line, i) => ({ line, num: i + 1 }))
 			.filter(({ line }) => line.includes('font-mono'));
 		expect(monoLines).toHaveLength(1);
-		expect(monoLines[0]?.line).toContain('min-w-max py-1 font-mono');
+		expect(monoLines[0]?.line).toContain('py-1 font-mono');
+		expect(monoLines[0]?.line).toContain('min-w-max');
 		expect(source('lib/features/conversation/timeline/EditRow.tsx')).not.toContain('font-mono');
 		expect(source('lib/features/conversation/timeline/ApprovalCard.tsx')).toContain(
 			'<span className="min-w-0 break-all">{file.path}</span>',
@@ -180,27 +181,29 @@ describe('Composer: a rounded card, with ProjectDock above and ModelSelect below
 	});
 });
 
-describe('StartSplash: only the logo, the one that contrasts with the theme last shown', () => {
-	it('shows no visible text, only the logo', () => {
+describe('StartSplash: vector logo and wordmark adapted to the active theme', () => {
+	it('renders the animated SVG brick paths and wordmark', () => {
 		setTheme('light');
 		const html = renderHtml(StartSplash);
-		expect(visible(html)).toBe('');
-		expect(html).toContain('<img');
-		expect(html).toContain('alt=""');
+		expect(html).toContain('<svg');
+		expect(html.match(/<path\b/g)).toHaveLength(7);
+		expect(html).toContain('aria-hidden="true"');
 	});
 
-	it('is announced as the start of Bricks, without showing it', () => {
+	it('is announced as the start of Bricks', () => {
 		const html = renderHtml(StartSplash);
 		expect(html).toContain('aria-label="Démarrage de Bricks"');
 	});
 
-	it('uses the dark tile on a light theme, and the light tile on a dark one', () => {
+	it('matches the active theme on a clean solid background without a blurred halo', () => {
 		setTheme('light');
-		expect(renderHtml(StartSplash)).toContain('app-dark.png');
-		expect(renderHtml(StartSplash)).not.toContain('app-light.png');
+		const light = renderHtml(StartSplash);
+		expect(light).toContain('data-theme="light"');
+		expect(light).not.toContain('blur-[30px]');
 		setTheme('dark');
-		expect(renderHtml(StartSplash)).toContain('app-light.png');
-		expect(renderHtml(StartSplash)).not.toContain('app-dark.png');
+		const dark = renderHtml(StartSplash);
+		expect(dark).toContain('data-theme="dark"');
+		expect(dark).not.toContain('blur-[30px]');
 	});
 });
 

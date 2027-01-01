@@ -124,11 +124,14 @@ export interface FileManagerButtonProps
   targetName?: string | null
   /** Compact 24px button for dense inline rows; default is ZCode's 28px card button. */
   compact?: boolean
+  /** Render as a borderless ghost icon button. */
+  borderless?: boolean
 }
 
 export function FileManagerButton({
   targetName,
   compact = false,
+  borderless = false,
   className,
   title,
   'aria-label': ariaLabel,
@@ -142,14 +145,18 @@ export function FileManagerButton({
   return (
     <Button
       type="button"
-      variant="outline"
+      variant={borderless ? 'ghost' : 'outline'}
       size={compact ? 'icon-xs' : 'icon-sm'}
       title={resolvedTitle}
       aria-label={resolvedAriaLabel}
       className={cn(
-        compact
-          ? 'size-6 rounded-md border-border bg-background p-0 shadow-none hover:bg-element-hover'
-          : 'size-7 rounded-lg border-border bg-background p-0 shadow-none hover:bg-element-hover',
+        borderless
+          ? compact
+            ? 'size-6 rounded-md p-0 text-muted-foreground shadow-none hover:bg-element-hover hover:text-foreground'
+            : 'size-7 rounded-lg p-0 text-muted-foreground shadow-none hover:bg-element-hover hover:text-foreground'
+          : compact
+            ? 'size-6 rounded-md border-border bg-background p-0 shadow-none hover:bg-element-hover'
+            : 'size-7 rounded-lg border-border bg-background p-0 shadow-none hover:bg-element-hover',
         className,
       )}
       {...props}

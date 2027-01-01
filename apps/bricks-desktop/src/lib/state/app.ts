@@ -49,6 +49,8 @@ export const DEFAULT_PREFERENCES: Preferences = {
   terminal_ratio: null,
   diagrams: defaultDiagramSettings(),
   app_icon: 'aligned',
+  graph_main_icon: 'brain',
+  graph_agent_icon: 'state',
   ask_timer: { enabled: false, mode: 'smart', seconds: 300 },
   memory_enabled: false,
   computer_use_enabled: false,
@@ -395,6 +397,15 @@ class AppStore extends ObservableStore {
       this.lastSidePanelView = 'home'
       this.emit()
     }
+  }
+
+  /** Opens the sub-agents relay graph inside the side panel. */
+  openSubagentGraph(): void {
+    this.activeSubagentId = null
+    this.trackSideView('subagent')
+    this.rightView = 'subagent'
+    this.lastSidePanelView = 'subagent'
+    this.emit()
   }
 
   /** Opens a sub-agent inside the side panel. */
@@ -887,17 +898,26 @@ class AppStore extends ObservableStore {
     this.emit()
   }
 
-  /** Model of the next conversation of a project: its own choice if still configured, else the first configured. */
+  /**
+   * Model of the next conversation of a project: its own draft choice if still
+   * configured, else the last used model across the app, else the first configured.
+   */
   draftModel(projectId: string): string | null {
     const chosen = this.draftChoices.get(projectId)?.model
     if (chosen && this.model(chosen)) return chosen
-    return this.models[0]?.selection ?? null
+    return this.modelHistory.latest(this.models)?.model.selection ?? this.models[0]?.selection ?? null
   }
 
-  /** Effort of the next conversation of a project; kept only while its model is the draft model. */
+  /**
+   * Effort of the next conversation of a project: the draft choice's effort when
+   * its model is active, else the last effort used with the fallback model.
+   */
   draftReasoning(projectId: string): string | null {
+    const resolved = this.draftModel(projectId)
     const choice = this.draftChoices.get(projectId)
-    return choice && choice.model === this.draftModel(projectId) ? choice.reasoning : null
+    if (choice && choice.model === resolved) return choice.reasoning
+    const latest = this.modelHistory.latest(this.models)
+    return latest && latest.model.selection === resolved ? latest.reasoning : null
   }
 
   setDraftModel(projectId: string, model: string, reasoning: string | null = null) {
@@ -1188,9 +1208,21 @@ class AppStore extends ObservableStore {
         const env = e.envelope as Envelope
         const conversation = this.conversations.get(env.session_id)
         conversation?.apply(env)
-        if (env.type === 'run_started') {
+        if (env.type === 'run_started' && !env.woken) {
           const selection = env.model.includes('/') ? env.model : conversation?.model
-          if (selection && this.modelHistory.recordRun(selection, env.at)) this.emit()
+          if (selection && this.modelHistory.recordRun(selection, env.at, env.reasoning ?? null)) {
+            this.emit()
+          }
+        } else if (env.type === 'model_changed') {
+          const selection = env.model.includes('/') ? env.model : conversation?.model
+          if (selection && this.modelHistory.recordRun(selection, env.at, env.reasoning ?? null)) {
+            this.emit()
+          }
+        } else if (env.type === 'reasoning_changed') {
+          const selection = env.model.includes('/') ? env.model : conversation?.model
+          if (selection && this.modelHistory.recordRun(selection, env.at, env.requested ?? null)) {
+            this.emit()
+          }
         }
         if (env.type === 'run_finished' || env.type === 'run_started') {
           const pid = e.project_id ?? this.projectOf(env.session_id)

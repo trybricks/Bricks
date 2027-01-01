@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react'
 import { ScrollArea } from '$lib/components/ui/scroll-area'
 import { t, useLanguage } from '$lib/i18n/i18n'
 import { ChevronRightIcon } from 'lucide-react'
-import { RefreshCWIcon, useIconHover, type RefreshCWIconHandle } from '$lib/components/icons'
+import { AnimateIcon } from '@animate-ui/react/icons'
+import { RotateCw } from '$lib/components/animate-ui/icons/rotate-cw'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -84,8 +85,6 @@ export function JobsView({ args: _args }: { args: InspectorState['args'] }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  const refreshHover = useIconHover<RefreshCWIconHandle>()
-
   return (
     <>
       <div className="flex min-h-0 flex-1 flex-col text-ui">
@@ -97,22 +96,18 @@ export function JobsView({ args: _args }: { args: InspectorState['args'] }) {
               <span className="min-w-0 truncate text-caption tabular-nums text-muted-foreground">
                 {summary}
               </span>
-              <Button
-                variant="ghost"
-                size="icon-compact"
-                aria-label={t('common.refresh')}
-                title={t('common.refresh')}
-                disabled={refresh.pending}
-                onMouseEnter={refreshHover.onMouseEnter}
-                onMouseLeave={refreshHover.onMouseLeave}
-                onClick={refreshJobs}
-              >
-                <RefreshCWIcon
-                  ref={refreshHover.ref}
-                  className={refresh.pending ? 'animate-spin' : undefined}
-                  aria-hidden="true"
-                />
-              </Button>
+              <AnimateIcon animate={refresh.pending ? true : undefined} loop={refresh.pending} animateOnTap completeOnStop initialOnAnimateEnd asChild>
+                <Button
+                  variant="ghost"
+                  size="icon-compact"
+                  aria-label={t('common.refresh')}
+                  title={t('common.refresh')}
+                  disabled={refresh.pending}
+                  onClick={refreshJobs}
+                >
+                  <RotateCw size={15} aria-hidden="true" />
+                </Button>
+              </AnimateIcon>
             </div>
 
             {jobs.length > 0 && (

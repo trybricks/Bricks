@@ -3,7 +3,7 @@
 // once it closes, the page does. The page can be reloaded, opened larger, copied and saved.
 import { useEffect, useRef, useState } from 'react'
 import { CodeIcon, DownloadIcon, EyeIcon, Maximize2Icon } from 'lucide-react'
-import { RefreshCWIcon, useIconHover, type RefreshCWIconHandle } from '$lib/components/icons'
+import { RotateCw } from '$lib/components/animate-ui/icons/rotate-cw'
 import { toast } from 'sonner'
 import {
   Artifact,
@@ -81,7 +81,6 @@ export function WebPageBlock({ source, complete }: WebPageBlockProps) {
   const [showSource, setShowSource] = useState(false)
   const [reloads, setReloads] = useState(0)
   const [large, setLarge] = useState(false)
-  const reloadHover = useIconHover<RefreshCWIconHandle>()
   const preview = complete && !showSource
   const lines = useHighlightedCode(source, preview ? '' : 'html')
   const srcDoc = useRef({ source: '', html: '' })
@@ -116,12 +115,10 @@ export function WebPageBlock({ source, complete }: WebPageBlockProps) {
           />
           <ArtifactAction
             tooltip={t('common.reload')}
-            onMouseEnter={reloadHover.onMouseEnter}
-            onMouseLeave={reloadHover.onMouseLeave}
             onClick={() => setReloads((n) => n + 1)}
             disabled={!preview}
           >
-            <RefreshCWIcon ref={reloadHover.ref} aria-hidden="true" />
+            <RotateCw animateOnTap completeOnStop initialOnAnimateEnd size={15} aria-hidden="true" />
           </ArtifactAction>
           <ArtifactAction
             icon={Maximize2Icon}

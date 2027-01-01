@@ -3,6 +3,8 @@ import type { AppIcon } from "./AppIcon";
 import type { AskTimerPrefs } from "./AskTimerPrefs";
 import type { BrowserPreferences } from "./BrowserPreferences";
 import type { DiagramSettings } from "./DiagramSettings";
+import type { GraphAgentIcon } from "./GraphAgentIcon";
+import type { GraphMainIcon } from "./GraphMainIcon";
 import type { Language } from "./Language";
 import type { Theme } from "./Theme";
 
@@ -20,6 +22,14 @@ terminal_ratio: number | null, diagrams: DiagramSettings,
  * Which icon the app shows in the Dock.
  */
 app_icon: AppIcon, 
+/**
+ * Icon shown on the main-agent hub node in the sub-agents graph.
+ */
+graph_main_icon: GraphMainIcon, 
+/**
+ * Icon mode shown on sub-agent nodes in the sub-agents graph.
+ */
+graph_agent_icon: GraphAgentIcon, 
 /**
  * The timer of the questions the model asks (`Ask`).
  */

@@ -14,10 +14,11 @@ import {
   FolderOpenIcon,
   GlobeIcon,
   PlusIcon,
-  RotateCwIcon,
   Trash2Icon,
   XCircleIcon,
 } from 'lucide-react'
+import { AnimateIcon } from '@animate-ui/react/icons'
+import { RotateCw } from '$lib/components/animate-ui/icons/rotate-cw'
 import { toast } from 'sonner'
 import { t, useLanguage } from '$lib/i18n/i18n'
 import { Button } from '$lib/components/ui/button'
@@ -38,8 +39,6 @@ import { app } from '$lib/state/app'
 import { browser, useBrowser } from '$lib/state/browser'
 import BrowserViewport from './BrowserViewport'
 import { resolveOmniboxInput } from './omnibox'
-
-const DEFAULT_BROWSER_URL = 'https://www.google.com'
 
 export interface BrowserPanelProps {
   onHome?: () => void
@@ -70,21 +69,9 @@ export function BrowserPanel({ onHome: _onHome }: BrowserPanelProps = {}) {
   const inputRef = useRef<HTMLInputElement | null>(null)
   const editingUrlRef = useRef(false)
   const lastTabIdRef = useRef<string | null>(activeTab?.id ?? null)
-  const autoOpenedRef = useRef(false)
 
   useEffect(() => {
-    if (browser.isCreatingTab) return
-    let cancelled = false
-    void browser.refresh().then((next) => {
-      if (cancelled || autoOpenedRef.current || browser.isCreatingTab) return
-      if (next && next.tabs.length === 0) {
-        autoOpenedRef.current = true
-        void browser.createTab(DEFAULT_BROWSER_URL)
-      }
-    })
-    return () => {
-      cancelled = true
-    }
+    void browser.refresh()
   }, [])
 
   useEffect(() => {
@@ -175,15 +162,17 @@ export function BrowserPanel({ onHome: _onHome }: BrowserPanelProps = {}) {
 
             <Tooltip>
               <TooltipTrigger asChild>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon-xs"
-                  aria-label={t('browser.reload')}
-                  onClick={() => void browser.reload(activeTab?.id ?? null)}
-                >
-                  <RotateCwIcon aria-hidden="true" />
-                </Button>
+                <AnimateIcon animateOnTap completeOnStop initialOnAnimateEnd asChild>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label={t('browser.reload')}
+                    onClick={() => void browser.reload(activeTab?.id ?? null)}
+                  >
+                    <RotateCw size={14} aria-hidden="true" />
+                  </Button>
+                </AnimateIcon>
               </TooltipTrigger>
               <TooltipContent side="bottom" sideOffset={6}>
                 {t('browser.reload')}

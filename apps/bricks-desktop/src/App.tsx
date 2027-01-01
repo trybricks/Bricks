@@ -1,6 +1,7 @@
 // Root: wires the shell, router, global state, and the four main views (`home`, `sessions`, `session`, `settings`).
 // Owner: orchestrator.
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { AnimatePresence, motion } from 'motion/react'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { toast } from 'sonner'
 import { t, useLanguage } from '$lib/i18n/i18n'
@@ -116,6 +117,8 @@ export function App() {
   const browserOpenRequests = useBrowser((s) => s.openRequests)
 
   const [rightWidth, setRightWidth] = useState<number>(LAYOUT_DEFAULTS.rightWidth)
+  const [splashDone, setSplashDone] = useState(false)
+  const [shellCleared, setShellCleared] = useState(false)
   // macOS draws its window buttons over the top bar, except in full screen.
   const [fullscreen, setFullscreen] = useState(false)
   const systemButtons = platform === 'macos' && !fullscreen
@@ -282,47 +285,77 @@ export function App() {
       <SessionPage />
     )
 
-  return (
-    <TooltipProvider>
-      {!ready ? (
-        <StartSplash onReady={revealWindow} />
-      ) : startError ? (
-        <div className="flex h-screen flex-col bg-background">
-          {platform === 'windows' && (
-            <div data-tauri-drag-region className="flex h-11 shrink-0 items-center justify-end pr-2">
-              <WindowControls divider={false} />
-            </div>
-          )}
-          <div className="grid flex-1 place-items-center p-6">
-            <EmptyState title={t('app.bricksCouldNotStart')} description={startError} />
-          </div>
+  const showSplash = !startError && (!ready || !splashDone)
+  const handleSplashDone = useCallback(() => setSplashDone(true), [])
+
+  const shellContent = startError ? (
+    <div className="flex h-screen flex-col bg-background">
+      {platform === 'windows' && (
+        <div data-tauri-drag-region className="flex h-11 shrink-0 items-center justify-end pr-2">
+          <WindowControls divider={false} />
         </div>
-      ) : (
-        <AppShell
-          overlayTopbar={route === 'home'}
-          rightOpen={showSessionControls && rightOpen}
-          onRightOpenChange={(open) => ui.setRightOpen(open)}
-          rightOverlayOpen={showSessionControls && rightOverlayOpen}
-          onRightOverlayOpenChange={(open) => ui.setRightOverlayOpen(open)}
-          rightExpanded={showSessionControls && rightExpanded}
-          rightDivider={rightView !== 'context'}
-          rightWidth={rightWidth}
-          onRightWidthChange={setRightWidth}
-          rightMaxWidth={LAYOUT_LIMITS.rightMax}
-          onLayoutChange={onLayoutChange}
-          topbar={(controls) => (
-            <TopBar
-              systemButtons={systemButtons}
-              windowControls={winControls}
-              rightPressed={controls.rightPressed}
-              onToggleRight={showSessionControls ? handleToggleRight : undefined}
-              trailing={showSessionControls ? <PlusMenu /> : null}
-            />
-          )}
-          center={centerView}
-          right={showSessionControls ? <RightSidebar /> : undefined}
+      )}
+      <div className="grid flex-1 place-items-center p-6">
+        <EmptyState title={t('app.bricksCouldNotStart')} description={startError} />
+      </div>
+    </div>
+  ) : (
+    <AppShell
+      overlayTopbar={route === 'home'}
+      rightOpen={showSessionControls && rightOpen}
+      onRightOpenChange={(open) => ui.setRightOpen(open)}
+      rightOverlayOpen={showSessionControls && rightOverlayOpen}
+      onRightOverlayOpenChange={(open) => ui.setRightOverlayOpen(open)}
+      rightExpanded={showSessionControls && rightExpanded}
+      rightDivider={rightView !== 'context'}
+      rightWidth={rightWidth}
+      onRightWidthChange={setRightWidth}
+      rightMaxWidth={LAYOUT_LIMITS.rightMax}
+      onLayoutChange={onLayoutChange}
+      topbar={(controls) => (
+        <TopBar
+          systemButtons={systemButtons}
+          windowControls={winControls}
+          rightPressed={controls.rightPressed}
+          onToggleRight={showSessionControls ? handleToggleRight : undefined}
+          trailing={showSessionControls ? <PlusMenu /> : null}
         />
       )}
+      center={centerView}
+      right={showSessionControls ? <RightSidebar /> : undefined}
+    />
+  )
+
+  return (
+    <TooltipProvider>
+      {ready &&
+        (shellCleared || startError ? (
+          shellContent
+        ) : (
+          <motion.div
+            className="h-screen w-full"
+            initial={{ opacity: 0 }}
+            animate={showSplash ? { opacity: 0 } : { opacity: 1 }}
+            transition={{ duration: 0.45, ease: [0.22, 1, 0.36, 1] }}
+            onAnimationComplete={() => {
+              if (!showSplash) setShellCleared(true)
+            }}
+          >
+            {shellContent}
+          </motion.div>
+        ))}
+      <AnimatePresence>
+        {showSplash && (
+          <motion.div
+            key="bricks-start-splash"
+            exit={{ opacity: 0, scale: 1.03 }}
+            transition={{ duration: 0.5, ease: [0.22, 1, 0.36, 1] }}
+            className="fixed inset-0 z-50"
+          >
+            <StartSplash onReady={revealWindow} onSequenceDone={handleSplashDone} />
+          </motion.div>
+        )}
+      </AnimatePresence>
       <UpdateDialog open={updateDialogOpen} onOpenChange={(open) => ui.setUpdateDialogOpen(open)} />
       <FolderMissingDialog />
       <CreateProjectDialog />

@@ -3,7 +3,8 @@
 // days, and for OpenCode Go the share of its limits the key has used.
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import { TriangleAlertIcon } from 'lucide-react'
-import { RefreshCWIcon, useIconHover, type RefreshCWIconHandle } from '$lib/components/icons'
+import { AnimateIcon } from '@animate-ui/react/icons'
+import { RotateCw } from '$lib/components/animate-ui/icons/rotate-cw'
 import {
   ContributionGraph,
   ContributionGraphBlock,
@@ -82,7 +83,6 @@ export function UsageSettings() {
   const [mode, setMode] = useState<GridMode>('daily')
   const [range, setRange] = useState('7')
   const [quota, setQuota] = useState<GoQuota | null>(null)
-  const refreshHover = useIconHover<RefreshCWIconHandle>()
 
   const providerRef = useRef(provider)
   providerRef.current = provider
@@ -264,17 +264,17 @@ export function UsageSettings() {
               ))}
             </SelectContent>
           </Select>
-          <Button
-            variant="outline"
-            size="icon-sm"
-            aria-label={t('common.refresh')}
-            onMouseEnter={refreshHover.onMouseEnter}
-            onMouseLeave={refreshHover.onMouseLeave}
-            onClick={() => void load()}
-            disabled={loading}
-          >
-            <RefreshCWIcon ref={refreshHover.ref} className={cn(loading && 'animate-spin')} />
-          </Button>
+          <AnimateIcon animate={loading ? true : undefined} loop={loading} animateOnTap completeOnStop initialOnAnimateEnd asChild>
+            <Button
+              variant="outline"
+              size="icon-sm"
+              aria-label={t('common.refresh')}
+              onClick={() => void load()}
+              disabled={loading}
+            >
+              <RotateCw size={15} aria-hidden="true" />
+            </Button>
+          </AnimateIcon>
         </div>
       </div>
 

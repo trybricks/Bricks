@@ -99,6 +99,8 @@ fn export_bindings() {
         DiagramViewerSettings,
         Theme,
         AppIcon,
+        GraphMainIcon,
+        GraphAgentIcon,
         AskTimerPrefs,
         AskTimerMode,
         Language,

@@ -275,14 +275,22 @@ export class ReaderTab {
   }
 
   /** @internal */
-  beginLoad(token: number): void {
+  beginLoad(token: number, keepContent = false): void {
     this.loadToken = token
     const previous = this.window
+    if (keepContent && previous && !previous.error) {
+      this.window = {
+        ...previous,
+        loading: true,
+        error: null,
+      }
+      return
+    }
     this.window = {
       start: previous?.start ?? 1,
       lines: [],
       totalLines: previous?.totalLines ?? 0,
-      truncated: previous?.truncated ?? false,
+      truncated: false,
       loading: true,
       error: null,
     }
@@ -310,7 +318,7 @@ export class ReaderTab {
       start: previous?.start ?? 1,
       lines: [],
       totalLines: previous?.totalLines ?? 0,
-      truncated: previous?.truncated ?? false,
+      truncated: false,
       loading: false,
       error: message,
     }
@@ -513,6 +521,14 @@ export class ReaderStore extends ObservableStore {
     }
   }
 
+  /** Re-reads the file of `tabId` from disk while keeping its mode, content, and scroll position. */
+  reload(tabId: string): void {
+    const tab = this.find(tabId)
+    if (!tab) return
+    this.fetch(tab, { line: null, endLine: null }, true)
+    this.emit()
+  }
+
   /** Shows `mode` for the tab `tabId`; `false` when that tab does not offer it. */
   setMode(tabId: string, mode: ReaderMode): boolean {
     const tab = this.find(tabId)
@@ -573,9 +589,13 @@ export class ReaderStore extends ObservableStore {
     }
   }
 
-  private fetch(tab: ReaderTab, range: { line: number | null; endLine: number | null }): void {
+  private fetch(
+    tab: ReaderTab,
+    range: { line: number | null; endLine: number | null },
+    keepContent = false,
+  ): void {
     const token = ++this.seq
-    tab.beginLoad(token)
+    tab.beginLoad(token, keepContent)
     this.read({
       projectId: tab.projectId,
       sessionId: tab.sessionId,

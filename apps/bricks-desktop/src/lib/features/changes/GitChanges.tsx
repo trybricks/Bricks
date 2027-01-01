@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { t, useLanguage } from '$lib/i18n/i18n'
-import { RefreshCWIcon, useIconHover, type RefreshCWIconHandle } from '$lib/components/icons'
+import { AnimateIcon } from '@animate-ui/react/icons'
+import { RotateCw } from '$lib/components/animate-ui/icons/rotate-cw'
 import { Badge } from '$lib/components/ui/badge'
 import { Button } from '$lib/components/ui/button'
 import EmptyState from '$lib/layout/EmptyState'
@@ -42,7 +43,6 @@ export function GitChanges() {
   const projectId = useApp((s) => s.currentProjectId)
   const conversations = useApp((s) => s.conversations)
   const git = useGitState(projectId)
-  const refreshHover = useIconHover<RefreshCWIconHandle>()
 
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const [details, setDetails] = useState<Record<string, CommitDetail>>({})
@@ -171,22 +171,18 @@ export function GitChanges() {
           {ahead > 0 && <Badge variant="secondary">{t('changes.toPush', { ahead })}</Badge>}
           {behind > 0 && <Badge variant="secondary">{t('changes.toPull', { behind })}</Badge>}
         </div>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          aria-label={t('common.refresh')}
-          title={t('common.refresh')}
-          disabled={git?.statusLoading}
-          onMouseEnter={refreshHover.onMouseEnter}
-          onMouseLeave={refreshHover.onMouseLeave}
-          onClick={() => void git?.refresh()}
-        >
-          <RefreshCWIcon
-            ref={refreshHover.ref}
-            className={git?.statusLoading ? 'size-4 animate-spin' : 'size-4'}
-            aria-hidden="true"
-          />
-        </Button>
+        <AnimateIcon animate={git?.statusLoading ? true : undefined} loop={Boolean(git?.statusLoading)} animateOnTap completeOnStop initialOnAnimateEnd asChild>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label={t('common.refresh')}
+            title={t('common.refresh')}
+            disabled={git?.statusLoading}
+            onClick={() => void git?.refresh()}
+          >
+            <RotateCw size={16} className="size-4" aria-hidden="true" />
+          </Button>
+        </AnimateIcon>
       </header>
 
       {!git?.status ? (

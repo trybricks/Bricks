@@ -232,6 +232,23 @@ mod tests {
     }
 
     #[test]
+    fn graph_icon_preferences_default_and_persist() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.json");
+        write_prefs(&file, r#"{"theme":"dark"}"#);
+        let store = PrefsStore::at(file.clone());
+        let mut p = store.get();
+        assert_eq!(p.graph_main_icon, crate::contract::GraphMainIcon::Brain);
+        assert_eq!(p.graph_agent_icon, crate::contract::GraphAgentIcon::State);
+        p.graph_main_icon = crate::contract::GraphMainIcon::Bricks;
+        p.graph_agent_icon = crate::contract::GraphAgentIcon::Initial;
+        store.set(p).unwrap();
+        let back = PrefsStore::at(file).get();
+        assert_eq!(back.graph_main_icon, crate::contract::GraphMainIcon::Bricks);
+        assert_eq!(back.graph_agent_icon, crate::contract::GraphAgentIcon::Initial);
+    }
+
+    #[test]
     fn preferences_round_trip_and_are_clamped() {
         let dir = tempfile::tempdir().unwrap();
         let store = PrefsStore::at(dir.path().join("config.json"));

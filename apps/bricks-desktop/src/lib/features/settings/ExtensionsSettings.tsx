@@ -7,11 +7,11 @@ import {
   CircleXIcon,
   ExternalLinkIcon,
   MousePointerClickIcon,
-  RotateCwIcon,
   SearchIcon,
   TriangleAlertIcon,
 } from 'lucide-react'
-import { RefreshCWIcon, useIconHover, type RefreshCWIconHandle } from '$lib/components/icons'
+import { AnimateIcon } from '@animate-ui/react/icons'
+import { RotateCw } from '$lib/components/animate-ui/icons/rotate-cw'
 import { Alert, AlertDescription } from '$lib/components/ui/alert'
 import { Button } from '$lib/components/ui/button'
 import { Input } from '$lib/components/ui/input'
@@ -77,7 +77,6 @@ export function ExtensionsSettings() {
   /** Accessibility and Screen Recording are macOS grants. */
   const hasPermissions = platform === 'macos'
   const enabled = status?.enabled ?? computerUsePref
-  const refreshHover = useIconHover<RefreshCWIconHandle>()
 
   const refresh = useCallback((): Promise<void> => {
     if (inFlightRef.current) return inFlightRef.current
@@ -261,20 +260,18 @@ export function ExtensionsSettings() {
           </div>
           <div className="flex shrink-0 items-center gap-2">
             {available && enabled && (
-              <Button
-                size="compact"
-                variant="outline"
-                disabled={busy || status?.state === 'starting'}
-                data-testid="computer-use-restart"
-                onClick={() => void restart()}
-              >
-                <RotateCwIcon
-                  className={cn((restarting || status?.state === 'starting') && 'animate-spin')}
-                  aria-hidden="true"
-                  data-icon="inline-start"
-                />
-                {t('settings.computerUseRestart')}
-              </Button>
+              <AnimateIcon animate={(restarting || status?.state === 'starting') ? true : undefined} loop={restarting || status?.state === 'starting'} animateOnTap completeOnStop initialOnAnimateEnd asChild>
+                <Button
+                  size="compact"
+                  variant="outline"
+                  disabled={busy || status?.state === 'starting'}
+                  data-testid="computer-use-restart"
+                  onClick={() => void restart()}
+                >
+                  <RotateCw size={14} aria-hidden="true" data-icon="inline-start" />
+                  {t('settings.computerUseRestart')}
+                </Button>
+              </AnimateIcon>
             )}
             <Switch
               aria-labelledby="computer-use-label"
@@ -318,23 +315,19 @@ export function ExtensionsSettings() {
         <SettingsGroup
           title={t('settings.computerUsePermissions')}
           action={
-            <Button
-              size="icon-xs"
-              variant="ghost"
-              className="text-muted-foreground hover:text-foreground"
-              disabled={checking}
-              aria-label={t('settings.checkAgain')}
-              title={t('settings.checkAgain')}
-              onMouseEnter={refreshHover.onMouseEnter}
-              onMouseLeave={refreshHover.onMouseLeave}
-              onClick={() => void refresh()}
-            >
-              <RefreshCWIcon
-                ref={refreshHover.ref}
-                className={cn('size-3.5', checking && 'animate-spin')}
-                aria-hidden="true"
-              />
-            </Button>
+            <AnimateIcon animate={checking ? true : undefined} loop={checking} animateOnTap completeOnStop initialOnAnimateEnd asChild>
+              <Button
+                size="icon-xs"
+                variant="ghost"
+                className="text-muted-foreground hover:text-foreground"
+                disabled={checking}
+                aria-label={t('settings.checkAgain')}
+                title={t('settings.checkAgain')}
+                onClick={() => void refresh()}
+              >
+                <RotateCw size={14} className="size-3.5" aria-hidden="true" />
+              </Button>
+            </AnimateIcon>
           }
         >
           {status.duplicate_copies > 0 && (

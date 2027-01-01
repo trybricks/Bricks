@@ -586,9 +586,14 @@ export const Galaxy = ({
       const rect = container.getBoundingClientRect();
       const x = event.clientX - rect.left;
       const y = event.clientY - rect.top;
+      const wasInside = pointer.inside;
       pointer.inside = x >= 0 && y >= 0 && x <= rect.width && y <= rect.height;
       pointer.x = x / Math.max(1, rect.width);
       pointer.y = 1 - y / Math.max(1, rect.height);
+      if (pointer.inside && !wasInside && state.active === 0) {
+        state.mx = pointer.x;
+        state.my = pointer.y;
+      }
     };
 
     const onPointerMove = (event: PointerEvent) => {

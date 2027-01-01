@@ -22,7 +22,7 @@
 - For all development, debugging, and verification on `apps/bricks-desktop`, agents must use both of the following MCP servers in addition to `shadcn`:
   - **`ctauri` MCP**: native CEF debug bridge (`ctauri_doctor`, `ctauri_list_sessions`, `ctauri_window_state`, `ctauri_screenshot`, `ctauri_dom_snapshot`, `ctauri_console_logs`, `ctauri_network_logs`, `ctauri_eval_js`, etc.).
   - **`chrome-devtools` MCP**: Chrome DevTools Protocol inspection and debugging.
-- Use official `shadcn/ui` components (`$lib/components/ui/*`) and `lucide-react` icons strictly across the desktop UI, including buttons and animations. Do not introduce custom UI primitives when a `shadcn/ui` component exists.
+- Use official `shadcn/ui` components (`$lib/components/ui/*`), `lucide-react` icons, and **Animate UI** (`@animate-ui/icons-lucide-*` / `$lib/components/animate-ui/icons/*`) for animated icons across the desktop UI. Do not introduce custom UI primitives when a `shadcn/ui` component exists.
 - Run `npm run check && npm run test:types && npm run test:unit` in `apps/bricks-desktop` to verify React, TypeScript, and unit tests.
 
 ## Documentation and Release Notes Style

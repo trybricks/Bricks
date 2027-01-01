@@ -19,6 +19,7 @@ import {
   ChevronUpIcon,
   CircleAlertIcon,
   CopyIcon,
+  CornerDownLeftIcon,
   DownloadIcon,
   EllipsisVerticalIcon,
   FileTextIcon,
@@ -26,6 +27,8 @@ import {
   SearchIcon,
   XIcon,
 } from 'lucide-react'
+import { AnimateIcon } from '@animate-ui/react/icons'
+import { RotateCw } from '$lib/components/animate-ui/icons/rotate-cw'
 import { toast } from 'sonner'
 import { numberFormat, t, useLanguage } from '$lib/i18n/i18n'
 import { Button } from '$lib/components/ui/button'
@@ -40,7 +43,7 @@ import {
 import { Input } from '$lib/components/ui/input'
 import { Marker, MarkerContent, MarkerIcon } from '$lib/components/ui/marker'
 import { ScrollArea } from '$lib/components/ui/scroll-area'
-import { ToggleGroup, ToggleGroupItem } from '$lib/components/ui/toggle-group'
+import { Tooltip, TooltipContent, TooltipTrigger } from '$lib/components/ui/tooltip'
 import FileIcon from '$lib/features/file-icons/FileIcon'
 import FileManagerButton, { isWindowsPlatform } from '$lib/features/file-icons/FileManagerButton'
 import DiffView from '$lib/features/changes/DiffView'
@@ -222,6 +225,9 @@ export function ReaderPanel({ conversation: conversationProp, onHome }: ReaderPa
   const [searchQuery, setSearchQuery] = useState('')
   const [activeMatchIndex, setActiveMatchIndex] = useState(0)
   const [domMatchCount, setDomMatchCount] = useState(0)
+  const [wordWrap, setWordWrap] = useState(true)
+  const [selectedLine, setSelectedLine] = useState<number | null>(null)
+  const anchorLineRef = useRef<number | null>(null)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const searchShortcutLabel = isWindowsPlatform(platform) ? 'Ctrl+F' : '⌘F'
   const showFilePicker = tabs.length === 0 || pickerOpen
@@ -332,7 +338,7 @@ export function ReaderPanel({ conversation: conversationProp, onHome }: ReaderPa
   }, [isSourceMode, sourceText, activeLanguage, codeVersion, useWorker, workerHighlight])
 
   const totalSourceLines = highlighted.length
-  const virtualizeSource = isSourceMode && totalSourceLines > SOURCE_VIRTUALIZE_THRESHOLD
+  const virtualizeSource = !wordWrap && isSourceMode && totalSourceLines > SOURCE_VIRTUALIZE_THRESHOLD
 
   const widestLine = useMemo(() => {
     if (!virtualizeSource || !rawLines) return ''
@@ -366,10 +372,12 @@ export function ReaderPanel({ conversation: conversationProp, onHome }: ReaderPa
     active &&
       active.mode === 'source' &&
       activeWindow &&
-      !activeWindow.loading &&
-      !activeWindow.error,
+      !activeWindow.error &&
+      (!activeWindow.loading || activeWindow.lines.length > 0),
   )
-  const canExportContent = Boolean(activeWindow && !activeWindow.loading && !activeWindow.error)
+  const canExportContent = Boolean(
+    activeWindow && !activeWindow.error && (!activeWindow.loading || activeWindow.lines.length > 0),
+  )
 
   const sourceMatches = useMemo(() => {
     if (!searchOpen || !isSourceMode || !searchQuery || !rawLines) return []
@@ -469,7 +477,16 @@ export function ReaderPanel({ conversation: conversationProp, onHome }: ReaderPa
 
   useEffect(() => {
     setRevealError(null)
+    setSelectedLine(null)
   }, [activeId])
+
+  useEffect(() => {
+    if (selectedLine === null || !activeWindow) return
+    const maxLine = activeWindow.start + activeWindow.lines.length - 1
+    if (activeWindow.lines.length === 0 || selectedLine < activeWindow.start || selectedLine > maxLine) {
+      setSelectedLine(null)
+    }
+  }, [selectedLine, activeWindow])
 
   // Reset active match when the query, tab, or view mode changes.
   useEffect(() => {
@@ -567,6 +584,18 @@ export function ReaderPanel({ conversation: conversationProp, onHome }: ReaderPa
   useLayoutEffect(() => {
     const el = scrollerRef.current
     if (!el || !active) return
+    if (showSourceRegion && anchorLineRef.current !== null) {
+      const targetLine = anchorLineRef.current
+      anchorLineRef.current = null
+      if (virtualizeSource) {
+        el.scrollTop = Math.max(0, targetLine * SOURCE_LINE_HEIGHT)
+        sourceWindow.onScroll()
+      } else {
+        el.querySelector<HTMLElement>(`[data-source-line="${targetLine}"]`)?.scrollIntoView?.({ block: 'start' })
+      }
+      reader.rememberScroll(active.id, el.scrollTop)
+      return
+    }
     if (showSourceRegion && activeWindow && active.highlightRange && active.focusSeq > active.scrolledFocusSeq) {
       const targetStart = active.highlightRange.start
       if (virtualizeSource) {
@@ -585,6 +614,26 @@ export function ReaderPanel({ conversation: conversationProp, onHome }: ReaderPa
     sourceWindow.onScroll()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, activeId, activeLoading, activeMode, activeFocusSeq, showSourceRegion, virtualizeSource])
+
+  function toggleWordWrap() {
+    const el = scrollerRef.current
+    if (el && showSourceRegion) {
+      if (virtualizeSource) {
+        anchorLineRef.current = Math.floor(el.scrollTop / SOURCE_LINE_HEIGHT)
+      } else {
+        const containerTop = el.getBoundingClientRect().top
+        const rows = el.querySelectorAll<HTMLElement>('[data-source-line]')
+        for (const row of rows) {
+          if (row.getBoundingClientRect().bottom > containerTop) {
+            const parsed = Number(row.getAttribute('data-source-line'))
+            if (Number.isFinite(parsed)) anchorLineRef.current = parsed
+            break
+          }
+        }
+      }
+    }
+    setWordWrap((prev) => !prev)
+  }
 
   function handleScroll(e: UIEvent<HTMLDivElement>) {
     sourceWindow.onScroll()
@@ -729,28 +778,102 @@ export function ReaderPanel({ conversation: conversationProp, onHome }: ReaderPa
             )}
           </div>
 
-          {active && (
+          {active && (() => {
+            const availableModes = MODES.filter((mode) => available(active, mode.id))
+            const activeModeIdx = Math.max(
+              0,
+              availableModes.findIndex((mode) => mode.id === active.mode),
+            )
+            const wrapTooltip = wordWrap ? t('reader.wrapDisable') : t('reader.wrapEnable')
+            return (
             <>
-              <div className="flex shrink-0 items-center gap-2 px-2 py-1">
-                <ToggleGroup
-                  type="single"
-                  size="sm"
-                  spacing={0.5}
+              <div className="flex shrink-0 items-center gap-2 border-b border-border/50 px-2 py-1">
+                <div
+                  role="group"
                   aria-label={t('reader.readingMode')}
-                  value={active.mode}
-                  onValueChange={(mode) => {
-                    if (mode) reader.setMode(active.id, mode as ReaderTab['mode'])
-                  }}
+                  className="relative inline-grid items-center rounded-lg bg-foreground/[0.06] p-0.5"
+                  style={{ gridTemplateColumns: `repeat(${availableModes.length}, minmax(0, 1fr))` }}
                 >
-                  {MODES.filter((mode) => available(active, mode.id)).map((mode) => (
-                    <ToggleGroupItem key={mode.id} value={mode.id} className="h-6 px-2 text-xs font-normal">
-                      {mode.label}
-                    </ToggleGroupItem>
-                  ))}
-                </ToggleGroup>
-                <div className="ml-auto flex shrink-0 items-center gap-1">
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute top-0.5 bottom-0.5 left-0.5 rounded-md bg-card shadow-2xs motion-safe:transition-transform motion-safe:duration-200 motion-safe:ease-[cubic-bezier(0.22,1,0.36,1)]"
+                    style={{
+                      width: `calc(${100 / availableModes.length}% - ${4 / availableModes.length}px)`,
+                      transform: `translateX(${activeModeIdx * 100}%)`,
+                    }}
+                  />
+                  {availableModes.map((mode) => {
+                    const selected = active.mode === mode.id
+                    return (
+                      <button
+                        key={mode.id}
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() => reader.setMode(active.id, mode.id)}
+                        className={cn(
+                          'relative z-10 cursor-pointer rounded-md px-2.5 py-1 text-xs leading-4 font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                          selected ? 'text-foreground' : 'text-muted-foreground hover:text-foreground',
+                        )}
+                      >
+                        {mode.label}
+                      </button>
+                    )
+                  })}
+                </div>
+                <div className="ml-auto flex shrink-0 items-center gap-0.5">
+                  {active.mode === 'source' && (
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-xs"
+                          aria-pressed={wordWrap}
+                          aria-label={wrapTooltip}
+                          onClick={toggleWordWrap}
+                          className={cn(
+                            'size-6 shrink-0 rounded-md hover:bg-element-hover',
+                            wordWrap ? 'text-foreground' : 'text-muted-foreground hover:text-foreground',
+                          )}
+                        >
+                          <CornerDownLeftIcon className="size-3.5" aria-hidden="true" />
+                        </Button>
+                      </TooltipTrigger>
+                      <TooltipContent side="bottom" sideOffset={6}>
+                        {wrapTooltip}
+                      </TooltipContent>
+                    </Tooltip>
+                  )}
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <AnimateIcon
+                        animate={activeLoading ? true : undefined}
+                        loop={activeLoading}
+                        animateOnTap
+                        completeOnStop
+                        initialOnAnimateEnd
+                        asChild
+                      >
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-xs"
+                          disabled={activeLoading}
+                          aria-label={t('reader.reloadFile')}
+                          onClick={() => reader.reload(active.id)}
+                          className="size-6 shrink-0 rounded-md text-muted-foreground hover:bg-element-hover hover:text-foreground"
+                        >
+                          <RotateCw size={14} className="size-3.5" aria-hidden="true" />
+                        </Button>
+                      </AnimateIcon>
+                    </TooltipTrigger>
+                    <TooltipContent side="bottom" sideOffset={6}>
+                      {t('reader.reloadFile')}
+                    </TooltipContent>
+                  </Tooltip>
                   <FileManagerButton
                     compact
+                    borderless
                     className="shrink-0"
                     targetName={active.title}
                     onClick={() => void revealActive(active)}
@@ -763,7 +886,7 @@ export function ReaderPanel({ conversation: conversationProp, onHome }: ReaderPa
                       size="icon-xs"
                       aria-label={t('reader.moreActions')}
                       title={t('reader.moreActions')}
-                      className="size-6 shrink-0 rounded-full text-muted-foreground hover:text-foreground"
+                      className="size-6 shrink-0 rounded-md text-muted-foreground hover:bg-element-hover hover:text-foreground"
                     >
                       <EllipsisVerticalIcon className="size-3.5" aria-hidden="true" />
                     </Button>
@@ -876,7 +999,7 @@ export function ReaderPanel({ conversation: conversationProp, onHome }: ReaderPa
                   tabIndex={0}
                   className="min-h-0 flex-1 overflow-auto scrollbar-thin outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
                 >
-                  <div className="min-w-max py-1 font-mono text-xs leading-5">
+                  <div className={cn('py-1 font-mono text-xs leading-5', wordWrap ? 'w-full min-w-0' : 'min-w-max')}>
                     {virtualizeSource && widestLine ? (
                       <div
                         aria-hidden="true"
@@ -896,6 +1019,7 @@ export function ReaderPanel({ conversation: conversationProp, onHome }: ReaderPa
                         active.highlightRange !== null &&
                         n >= active.highlightRange.start &&
                         n <= active.highlightRange.end
+                      const isSelected = selectedLine === n
                       const hasSearchMatch = searchOpen && sourceMatchLines.has(lineIndex)
                       const isActiveSearchLine =
                         searchOpen && activeSourceMatch !== null && activeSourceMatch.lineIndex === lineIndex
@@ -903,21 +1027,48 @@ export function ReaderPanel({ conversation: conversationProp, onHome }: ReaderPa
                         <div
                           key={lineIndex}
                           data-source-line={lineIndex}
+                          data-selected={isSelected ? 'true' : undefined}
+                          aria-selected={isSelected || undefined}
+                          onClick={(e) => {
+                            const sel = typeof window !== 'undefined' ? window.getSelection() : null
+                            if (sel && sel.toString() && sel.anchorNode && e.currentTarget.closest('[role="region"]')?.contains(sel.anchorNode)) {
+                              return
+                            }
+                            setSelectedLine((prev) => (prev === n ? null : n))
+                          }}
                           className={cn(
-                            'grid grid-cols-[3.5rem_minmax(0,1fr)]',
+                            'grid cursor-pointer grid-cols-[3.5rem_minmax(0,1fr)] transition-colors',
                             marked && 'bg-info-soft',
                             !marked && isActiveSearchLine && 'bg-warning/20',
                             !marked && !isActiveSearchLine && hasSearchMatch && 'bg-warning/10',
+                            !marked && !isActiveSearchLine && !hasSearchMatch && isSelected && 'bg-element-selected',
+                            !marked && !isActiveSearchLine && !hasSearchMatch && !isSelected && 'hover:bg-element-hover',
+                            isSelected && marked && 'ring-1 ring-inset ring-border-strong/50',
                           )}
                           data-first-marked={marked && n === active.highlightRange?.start ? '' : undefined}
                         >
-                          <span
+                          <button
+                            type="button"
                             data-line-number=""
-                            className="px-2 text-right text-muted-foreground tabular-nums select-none"
+                            aria-pressed={isSelected}
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              setSelectedLine((prev) => (prev === n ? null : n))
+                            }}
+                            className={cn(
+                              'cursor-pointer border-0 bg-transparent px-2 text-right tabular-nums outline-none select-none focus-visible:ring-1 focus-visible:ring-ring focus-visible:ring-inset',
+                              isSelected ? 'font-medium text-foreground' : 'text-muted-foreground',
+                            )}
                           >
                             {n}
-                          </span>
-                          <span className="pr-3 whitespace-pre" dangerouslySetInnerHTML={{ __html: html || ' ' }} />
+                          </button>
+                          <span
+                            className={cn(
+                              'pr-3',
+                              wordWrap ? 'whitespace-pre-wrap [overflow-wrap:anywhere]' : 'whitespace-pre',
+                            )}
+                            dangerouslySetInnerHTML={{ __html: html || ' ' }}
+                          />
                         </div>
                       )
                     })}
@@ -1014,7 +1165,8 @@ export function ReaderPanel({ conversation: conversationProp, onHome }: ReaderPa
                   </div>
                 )}
             </>
-          )}
+            )
+          })()}
         </>
       )}
     </section>

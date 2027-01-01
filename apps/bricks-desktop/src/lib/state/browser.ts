@@ -10,21 +10,17 @@ export const EMPTY_BROWSER_STATE: BrowserState = {
   active_tab_id: null,
   visible: false,
   agent_paused: false,
-  panel_requested: false,
+  panel_request_seq: 0,
   downloads: [],
   state_seq: 0,
 }
 
 export class BrowserStore extends ObservableStore {
   state: BrowserState = { ...EMPTY_BROWSER_STATE }
-  /** Incremented whenever backend state arrives with `panel_requested: true`. */
+  /** Incremented whenever backend `panel_request_seq` advances. */
   openRequests = 0
   error: string | null = null
-  private pendingCreates = 0
-
-  get isCreatingTab(): boolean {
-    return this.pendingCreates > 0
-  }
+  private lastPanelRequestSeq = 0
 
   get activeTab(): BrowserTabInfo | null {
     if (this.state.active_tab_id) {
@@ -40,9 +36,11 @@ export class BrowserStore extends ObservableStore {
     if (nextSeq > 0 && curSeq > 0 && nextSeq < curSeq) {
       return
     }
+    const nextRequestSeq = next.panel_request_seq ?? 0
     this.state = next
     this.error = null
-    if (next.panel_requested) {
+    if (nextRequestSeq > this.lastPanelRequestSeq) {
+      this.lastPanelRequestSeq = nextRequestSeq
       this.openRequests += 1
     }
     this.emit()
@@ -65,7 +63,6 @@ export class BrowserStore extends ObservableStore {
   }
 
   async createTab(url?: string | null): Promise<BrowserState | null> {
-    this.pendingCreates += 1
     try {
       const next = await ipc.browserTabCreate(url)
       this.applyState(next)
@@ -73,8 +70,6 @@ export class BrowserStore extends ObservableStore {
     } catch (e) {
       this.fail(e)
       return null
-    } finally {
-      this.pendingCreates = Math.max(0, this.pendingCreates - 1)
     }
   }
 
