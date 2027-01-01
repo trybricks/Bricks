@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Commit 320 (2027/01/01)
+
+- Point `.github/workflows/ci.yml` (`push` and `pull_request` branch filters) and `.github/scripts/render_release_notes.py` (nightly intro) to `current` after renaming `main` to `current` and `bricks_next_release` to `next`.
+- Remove the `60 fps WebM` caption and details under the demo video in `README.md`.
+
 ### Commit 319 (2027/01/01)
 
 - Fix two flaky `bricks-agent` CI tests (`agents_runtime::more_than_thirty_two_successive_tasks_are_admitted` waiting for all 40 background completions, and `skills_store_e2e::sub_agent_profile_does_not_preload_a_store_skill_removed_before_it_starts` draining the first sub-agent turn before pushing round two and removing the skill).
