@@ -29,7 +29,7 @@ impl AgentBrowserRunner {
         session_name: impl Into<String>,
     ) -> Result<Self, String> {
         let exe = locate_agent_browser().ok_or_else(|| {
-            "agent-browser binary not found. Run `npm run prepare:agent-browser` in apps/bricks-desktop or install agent-browser 0.45.1.".to_string()
+            "agent-browser binary not found. Run `python3 scripts/prepare_bundle.py --only agent-browser` in apps/bricks-desktop or install agent-browser 0.45.1.".to_string()
         })?;
         Ok(Self {
             exe,

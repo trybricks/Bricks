@@ -578,13 +578,7 @@ jobs:
             test -n "$TAURI_SIGNING_PRIVATE_KEY"
           fi
 
-          CUA_DIR="${{ runner.temp }}/cua-driver"
-          CUA_CFG="${{ runner.temp }}/tauri-cua.json"
-          RG_DIR="${{ runner.temp }}/ripgrep"
-          RG_CFG="${{ runner.temp }}/tauri-ripgrep.json"
-          AB_DIR="${{ runner.temp }}/agent-browser"
-          AB_CFG="${{ runner.temp }}/tauri-agent-browser.json"
-          UV_DIR="${{ runner.temp }}/uv"
+          BUNDLE_STAGE="${{ runner.temp }}/bundle"
           LAUNCHER_BIN="${{ github.workspace }}/target/aarch64-apple-darwin/release/bricks-python"
           BUNDLE_CFG="${{ runner.temp }}/tauri-bundle.json"
 
@@ -593,29 +587,14 @@ jobs:
             --target aarch64-apple-darwin \
             -p bricks-python
 
-          python3 scripts/prepare_cua_driver.py \
+          python3 scripts/prepare_bundle.py \
             --platform macos-arm64 \
-            --out-dir "$CUA_DIR" \
-            --tauri-config-out "$CUA_CFG" \
-            --app-version "$CALVER" \
-            --create-updater-artifacts "$UPDATER_FLAG"
-          python3 scripts/prepare_ripgrep.py \
-            --platform macos-arm64 \
-            --out-dir "$RG_DIR" \
-            --merge-tauri-config "$CUA_CFG" \
-            --tauri-config-out "$RG_CFG"
-          python3 scripts/prepare_agent_browser.py \
-            --platform macos-arm64 \
-            --out-dir "$AB_DIR" \
-            --merge-tauri-config "$RG_CFG" \
-            --tauri-config-out "$AB_CFG"
-          python3 scripts/prepare_uv.py \
-            --platform macos-arm64 \
-            --out-dir "$UV_DIR" \
+            --bundle-dir "$BUNDLE_STAGE" \
             --launcher-bin "$LAUNCHER_BIN" \
             --require-launcher \
-            --merge-tauri-config "$AB_CFG" \
-            --tauri-config-out "$BUNDLE_CFG"
+            --tauri-config-out "$BUNDLE_CFG" \
+            --app-version "$CALVER" \
+            --create-updater-artifacts "$UPDATER_FLAG"
 
           # Reuse frontend-dist downloaded from frontend_build without re-running npm run build.
           python3 -c 'import json, pathlib, sys; p = pathlib.Path(sys.argv[1]); d = json.loads(p.read_text(encoding="utf-8")); d.setdefault("build", {})["beforeBuildCommand"] = ""; p.write_text(json.dumps(d, indent=2), encoding="utf-8")' "$BUNDLE_CFG"
@@ -801,43 +780,19 @@ jobs:
           cargo build --locked --release --manifest-path (Join-Path $Root "Cargo.toml") --target $Target -p bricks-python
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-          $CuaDir = Join-Path $env:RUNNER_TEMP "cua-driver"
-          $CuaCfgFile = Join-Path $env:RUNNER_TEMP "tauri-cua.json"
-          $RgDir = Join-Path $env:RUNNER_TEMP "ripgrep"
-          $RgCfgFile = Join-Path $env:RUNNER_TEMP "tauri-ripgrep.json"
-          $AbDir = Join-Path $env:RUNNER_TEMP "agent-browser"
-          $AbCfgFile = Join-Path $env:RUNNER_TEMP "tauri-agent-browser.json"
-          $UvDir = Join-Path $env:RUNNER_TEMP "uv"
+          $BundleStage = Join-Path $env:RUNNER_TEMP "bundle"
+          $CuaDir = Join-Path $BundleStage "cua-driver"
+          $RgDir = Join-Path $BundleStage "ripgrep"
+          $UvDir = Join-Path $BundleStage "uv"
           $BundleCfgFile = Join-Path $env:RUNNER_TEMP "tauri-bundle.json"
-          python scripts\prepare_cua_driver.py `
+          python scripts\prepare_bundle.py `
             --platform windows-x64 `
-            --out-dir $CuaDir `
-            --tauri-config-out $CuaCfgFile `
-            --app-version $CalVer `
-            --create-updater-artifacts ($UpdaterFlag.ToString().ToLowerInvariant())
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-          python scripts\prepare_ripgrep.py `
-            --platform windows-x64 `
-            --out-dir $RgDir `
-            --merge-tauri-config $CuaCfgFile `
-            --tauri-config-out $RgCfgFile
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-          python scripts\prepare_agent_browser.py `
-            --platform windows-x64 `
-            --out-dir $AbDir `
-            --merge-tauri-config $RgCfgFile `
-            --tauri-config-out $AbCfgFile
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-          python scripts\prepare_uv.py `
-            --platform windows-x64 `
-            --out-dir $UvDir `
+            --bundle-dir $BundleStage `
             --launcher-bin $LauncherBin `
             --require-launcher `
-            --merge-tauri-config $AbCfgFile `
-            --tauri-config-out $BundleCfgFile
+            --tauri-config-out $BundleCfgFile `
+            --app-version $CalVer `
+            --create-updater-artifacts ($UpdaterFlag.ToString().ToLowerInvariant())
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           # Reuse frontend-dist downloaded from frontend_build without re-running npm run build.

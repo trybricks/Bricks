@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Commit 321 (2027/01/01)
+
+- Replace `prepare_agent_browser.py`, `prepare_cua_driver.py`, `prepare_ripgrep.py`, and `prepare_uv.py` (plus their 3 `test_prepare_*.py` suites and `PrepareCuaDriverTests`) with a single stdlib `apps/bricks-desktop/scripts/prepare_bundle.py` and `.github/scripts/test_prepare_bundle.py`, hardening Windows `cua-driver` zip extraction with symlink rejection and atomic staging.
+- Update `apps/bricks-desktop/package.json` (removing the 4 redundant `prepare:*` scripts), `.github/workflows/release.yml` (macOS and Windows `--bundle-dir` invocations), and the missing-binary error hint in `apps/bricks-desktop/src-tauri/src/services/browser/agent_browser.rs`.
+
 ### Commit 320 (2027/01/01)
 
 - Point `.github/workflows/ci.yml` (`push` and `pull_request` branch filters) and `.github/scripts/render_release_notes.py` (nightly intro) to `current` after renaming `main` to `current` and `bricks_next_release` to `next`.
