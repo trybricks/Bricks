@@ -24,7 +24,7 @@ def render_notes(
     short_sha = commit_sha[:7]
     repo_dir = repo.rsplit("/", 1)[-1]
     if release_kind == "nightly":
-        intro = f"Automated pre-release built from `main` at commit `{short_sha}`."
+        intro = f"Automated pre-release built from `current` at commit `{short_sha}`."
     elif release_kind == "on-demand":
         intro = f"On-demand pre-release built from commit `{short_sha}`."
     else:

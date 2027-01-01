@@ -23,10 +23,9 @@ Since the December 21 release, the interface has been redesigned around a browse
 
 <p align="center">
   <video src="docs/assets/readme/bricks-demo.webm" width="98%" controls muted loop playsinline>
-    <a href="docs/assets/readme/bricks-demo.webm">Watch the Bricks demo (60 fps WebM)</a>
+    <a href="docs/assets/readme/bricks-demo.webm">Watch the Bricks demo</a>
   </video>
 </p>
-<p align="center"><sub>Bricks in action (60 fps WebM).</sub></p>
 
 <p align="center">
   <img src="docs/assets/readme/home-light.png" width="49%" alt="Bricks home screen in light mode">
