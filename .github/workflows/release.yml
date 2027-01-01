@@ -23,6 +23,32 @@ on:
         type: boolean
         required: false
         default: false
+      opt_level:
+        description: "Rust opt-level (on-demand only)"
+        type: choice
+        required: false
+        default: "2"
+        options:
+          - "0"
+          - "1"
+          - "2"
+          - "3"
+          - "s"
+          - "z"
+      lto:
+        description: "Rust LTO mode (on-demand only)"
+        type: choice
+        required: false
+        default: "off"
+        options:
+          - "off"
+          - "thin"
+          - "fat"
+      codegen_units:
+        description: "Rust codegen units, positive integer (on-demand only)"
+        type: string
+        required: false
+        default: "32"
       release_notes:
         description: "Extra release notes (optional)"
         type: string
@@ -77,6 +103,9 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           INPUT_TYPE: ${{ inputs.release_type }}
           INPUT_SKIP_TESTS: ${{ inputs.skip_tests }}
+          INPUT_OPT_LEVEL: ${{ inputs.opt_level }}
+          INPUT_LTO: ${{ inputs.lto }}
+          INPUT_CGU: ${{ inputs.codegen_units }}
           RELEASE_MACOS_RUNNER: ${{ vars.RELEASE_MACOS_RUNNER }}
           RELEASE_WINDOWS_X64_RUNNER: ${{ vars.RELEASE_WINDOWS_X64_RUNNER }}
         run: |
@@ -155,9 +184,27 @@ jobs:
             PRERELEASE="true"
             BUNDLES_WIN="nsis"
             ZIP_LEVEL="1"
-            OPT_LEVEL="2"
-            LTO="off"
-            CGU="32"
+            OPT_LEVEL="${INPUT_OPT_LEVEL:-2}"
+            LTO="${INPUT_LTO:-off}"
+            CGU="${INPUT_CGU:-32}"
+            case "$OPT_LEVEL" in
+              0|1|2|3|s|z) ;;
+              *)
+                echo "::error::Invalid opt_level '${OPT_LEVEL}'. Expected one of: 0, 1, 2, 3, s, z."
+                exit 1
+                ;;
+            esac
+            case "$LTO" in
+              off|thin|fat) ;;
+              *)
+                echo "::error::Invalid lto '${LTO}'. Expected one of: off, thin, fat."
+                exit 1
+                ;;
+            esac
+            if ! [[ "$CGU" =~ ^[1-9][0-9]*$ ]] || (( CGU > 256 )); then
+              echo "::error::Invalid codegen_units '${CGU}'. Expected an integer between 1 and 256."
+              exit 1
+            fi
             if [[ "$INPUT_SKIP_TESTS" == "true" ]]; then
               SKIP_TESTS="true"
             else

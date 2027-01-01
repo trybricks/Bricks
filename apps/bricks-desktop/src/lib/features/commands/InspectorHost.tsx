@@ -53,6 +53,7 @@ const FLUSH_INSPECTORS = new Set<InspectorView>([
   'memory',
   'cost',
 ])
+const SELF_HEADER_INSPECTORS = new Set<InspectorView>(['memory'])
 
 export function InspectorHost() {
   useLanguage()
@@ -67,6 +68,7 @@ export function InspectorHost() {
         : 'sm:max-w-3xl'
     : 'sm:max-w-3xl'
   const flush = inspector ? FLUSH_INSPECTORS.has(inspector.view) : false
+  const selfHeader = inspector ? SELF_HEADER_INSPECTORS.has(inspector.view) : false
 
   return (
     <Dialog
@@ -78,10 +80,17 @@ export function InspectorHost() {
       <DialogContent className={`flex max-h-[85vh] flex-col gap-0 overflow-hidden p-0 ${sizeClass}`}>
         {entry && inspector && ViewComponent && (
           <>
-            <DialogHeader className="border-b border-border-subtle px-5 py-3 pr-12">
-              <DialogTitle>{entry.title}</DialogTitle>
-              <DialogDescription className="sr-only">{entry.title}</DialogDescription>
-            </DialogHeader>
+            {selfHeader ? (
+              <>
+                <DialogTitle className="sr-only">{entry.title}</DialogTitle>
+                <DialogDescription className="sr-only">{entry.title}</DialogDescription>
+              </>
+            ) : (
+              <DialogHeader className="border-b border-border-subtle px-5 py-3 pr-12">
+                <DialogTitle>{entry.title}</DialogTitle>
+                <DialogDescription className="sr-only">{entry.title}</DialogDescription>
+              </DialogHeader>
+            )}
             {flush ? (
               <ViewComponent args={inspector.args} />
             ) : (

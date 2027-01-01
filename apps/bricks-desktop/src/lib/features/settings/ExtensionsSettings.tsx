@@ -302,19 +302,6 @@ export function ExtensionsSettings() {
             />
           </div>
         )}
-        {status?.driver && (
-          <div
-            className="flex items-center justify-between gap-3 px-4 py-2.5 text-caption"
-            data-testid="computer-use-driver"
-          >
-            <span className="shrink-0 whitespace-nowrap text-muted-foreground">
-              Cua Driver{status.driver.version ? ` ${status.driver.version}` : ''}
-            </span>
-            <span className="text-muted-foreground">
-              {status.driver.bundled ? t('common.builtIn') : t('settings.computerUseExternal')}
-            </span>
-          </div>
-        )}
         {status?.state === 'error' && status.error && (
           <p role="alert" className="px-4 py-3 text-ui text-pretty text-destructive">
             {status.error}
@@ -424,9 +411,6 @@ export function ExtensionsSettings() {
 
         <TabsContent value="discover" className="flex flex-col gap-4">
           <div className="flex flex-col gap-2">
-            <p className="text-caption text-pretty text-muted-foreground">
-              {t('settings.extDiscoverHint')}
-            </p>
             <form onSubmit={handleSearchSubmit} className="flex items-center gap-2">
               <div className="relative flex-1">
                 <SearchIcon
@@ -453,9 +437,6 @@ export function ExtensionsSettings() {
                 {t('common.search')}
               </Button>
             </form>
-            <p className="text-caption text-pretty text-muted-foreground">
-              {t('settings.extensionsRegistryNotice')}
-            </p>
           </div>
 
           {directRef ? (

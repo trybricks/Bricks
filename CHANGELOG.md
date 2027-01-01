@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Commit 319 (2027/01/01)
+
+- Fix two flaky `bricks-agent` CI tests (`agents_runtime::more_than_thirty_two_successive_tasks_are_admitted` waiting for all 40 background completions, and `skills_store_e2e::sub_agent_profile_does_not_preload_a_store_skill_removed_before_it_starts` draining the first sub-agent turn before pushing round two and removing the skill).
+- Make `opt_level`, `lto`, and `codegen_units` configurable via `workflow_dispatch` inputs for on-demand releases in `.github/workflows/release.yml` (resolves #11), and update `AGENTS.md` to document the `current`/`next` branch methodology.
+- Add `docs/assets/readme/bricks-demo.webm` (28s 60 fps VP9), replace `docs/assets/readme/sessions-dark.png`, add `docs/assets/readme/session-context-dark.png`, and wire all three into `README.md`.
+- Replace the `Settings > Usage` activity heatmap with a monochrome Kibo UI `ContributionGraph` (`apps/bricks-desktop/src/lib/components/kibo-ui/contribution-graph.tsx`) with `shadcn/ui` token tooltips and switch `By model` to a 5-step grayscale ramp.
+- Redesign `MemoryView.tsx` (single monochrome header with `Write`/`Preview`, silent auto-save, date-only footer, borderless `⋯` menu containing native `FileManagerIcon`, `Copy path`, `Reload`, and inline `Clear` confirmation) and `PlusMenu.tsx` (monochrome `Context`/`Usage` in integer `k`/`Memory` tiles), remove the `Cua Driver` row and Discover hint paragraphs from `ExtensionsSettings.tsx`, and tighten `Tool output compression` descriptions in `en.ts`/`fr.ts`.
+
 ### Commit 318 (2026/12/31)
 
 - Fix workspace `cargo clippy --all-targets --locked -- -D warnings` failures across `bricks-tools` (`deferred.rs`, `code_mode.rs`, `update_focus.rs`), `bricks-provider` (`rig_convert.rs`), `bricks-agent` (`lib.rs`, `runner.rs`, `runner/dispatch.rs`), and `bricks-desktop` (`services/browser/mod.rs`).

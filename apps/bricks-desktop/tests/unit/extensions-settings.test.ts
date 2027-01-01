@@ -125,20 +125,11 @@ describe('the Computer Use row', () => {
 		expect(target.querySelector('[data-testid="computer-use-restart"]')).toBeNull();
 	});
 
-	it('names the driver found with Built-in or External origin, without showing its raw path', async () => {
+	it('hides the Cua Driver version and origin row and never shows its raw path', async () => {
 		await open(status({ driver: { path: '/Applications/CuaDriver.app', version: '1.2.0', bundled: true } }));
-		const driverRow = target.querySelector('[data-testid="computer-use-driver"]');
-		expect(driverRow?.textContent).toContain('Cua Driver 1.2.0');
-		expect(driverRow?.textContent).toContain('Intégré');
+		expect(target.querySelector('[data-testid="computer-use-driver"]')).toBeNull();
+		expect(target.textContent).not.toContain('Cua Driver');
 		expect(target.textContent).not.toContain('/Applications/CuaDriver.app');
-
-		component?.unmount();
-		component = null;
-		await open(status({ driver: { path: '/opt/custom/CuaDriver.app', version: '1.3.0', bundled: false } }));
-		const externalRow = target.querySelector('[data-testid="computer-use-driver"]');
-		expect(externalRow?.textContent).toContain('Cua Driver 1.3.0');
-		expect(externalRow?.textContent).toContain('Externe');
-		expect(target.textContent).not.toContain('/opt/custom/CuaDriver.app');
 	});
 
 	it('shows a Restart button when enabled and calls computerUseRestart', async () => {

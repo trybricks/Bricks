@@ -2,6 +2,20 @@
 // existing inspector view is offered once, under a label of the dialog title.
 import { describe, expect, it } from 'vitest';
 import { ADK_ACCESS_GROUPS, adkAccessViews } from '../../src/lib/features/context/adkAccess';
+import { formatUsageK } from '../../src/lib/features/context/PlusMenu';
+
+describe('formatUsageK', () => {
+	it('rounds token counts to whole-integer k units', () => {
+		expect(formatUsageK(0)).toBe('0k');
+		expect(formatUsageK(499)).toBe('0k');
+		expect(formatUsageK(500)).toBe('1k');
+		expect(formatUsageK(1499)).toBe('1k');
+		expect(formatUsageK(26000)).toBe('26k');
+		expect(formatUsageK(26499)).toBe('26k');
+		expect(formatUsageK(26500)).toBe('27k');
+		expect(formatUsageK(50000)).toBe('50k');
+	});
+});
 
 describe('adkAccess: right panel menu', () => {
 	it('offers the streamlined ADK inspectors, each exactly once', () => {

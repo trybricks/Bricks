@@ -1,38 +1,98 @@
-// The global long-term memory (`/memory`, the settings): editable Markdown editor for
-// `MEMORY.md`. Reading, editing, and clearing work whether memory recall is enabled or not.
-import { useEffect, useRef, useState } from 'react'
-import { RefreshCwIcon, SaveIcon, Trash2Icon, TriangleAlertIcon } from 'lucide-react'
+// The global long-term memory (`/memory`, settings): monochrome Markdown editor
+// for `MEMORY.md` with silent auto-save, Write/Preview toggle, silent copy and
+// native Finder/Explorer reveal. Independent from the recall switch.
+import { useCallback, useEffect, useRef, useState } from 'react'
+import {
+  EllipsisVerticalIcon,
+  LinkIcon,
+  RefreshCwIcon,
+  Trash2Icon,
+  TriangleAlertIcon,
+} from 'lucide-react'
+import { revealItemInDir } from '@tauri-apps/api/opener'
 import { Alert, AlertDescription } from '$lib/components/ui/alert'
 import { Button } from '$lib/components/ui/button'
-import { ButtonGroup } from '$lib/components/ui/button-group'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '$lib/components/ui/dropdown-menu'
 import { ScrollArea } from '$lib/components/ui/scroll-area'
 import { Skeleton } from '$lib/components/ui/skeleton'
 import { Textarea } from '$lib/components/ui/textarea'
-import { formatBytes } from '$lib/features/conversation/format'
+import { ToggleGroup, ToggleGroupItem } from '$lib/components/ui/toggle-group'
+import MarkdownView from '$lib/features/conversation/markdown/MarkdownView'
+import {
+  FileManagerIcon,
+  fileManagerRevealTitle,
+} from '$lib/features/file-icons/FileManagerButton'
 import { localeTag, t, useLanguage } from '$lib/i18n/i18n'
 import * as ipc from '$lib/ipc/client'
 import type { MemoryDocument } from '$lib/ipc/client'
+
+type EditorMode = 'write' | 'preview'
+
+const AUTOSAVE_DELAY_MS = 400
 
 export function MemoryView() {
   useLanguage()
 
   const [doc, setDoc] = useState<MemoryDocument | null>(null)
   const [draft, setDraft] = useState('')
+  const [mode, setMode] = useState<EditorMode>('write')
   const [loadError, setLoadError] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const [reloading, setReloading] = useState(false)
-  const [saving, setSaving] = useState(false)
   const [clearing, setClearing] = useState(false)
   const [confirmClear, setConfirmClear] = useState(false)
 
-  // Race-safe loader: an older in-flight read or mutation never overwrites a newer one.
+  // Race-safe loader and silent debounced auto-save.
   const requestRef = useRef(0)
   const mountedRef = useRef(true)
+  const docRef = useRef<MemoryDocument | null>(null)
+  const draftRef = useRef('')
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  docRef.current = doc
+  draftRef.current = draft
+
+  const clearTimer = useCallback(() => {
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current)
+      timerRef.current = null
+    }
+  }, [])
+
+  const persist = useCallback(async (nextDraft: string) => {
+    const currentDoc = docRef.current
+    if (!currentDoc || nextDraft === currentDoc.content) return
+    const id = ++requestRef.current
+    try {
+      const saved = await ipc.memorySave(nextDraft)
+      if (!mountedRef.current || id !== requestRef.current) return
+      setDoc(saved)
+      setActionError(null)
+    } catch (e) {
+      if (!mountedRef.current || id !== requestRef.current) return
+      setActionError(ipc.errorMessage(e))
+    }
+  }, [])
 
   useEffect(() => {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      if (timerRef.current !== null) {
+        clearTimeout(timerRef.current)
+        timerRef.current = null
+        const currentDoc = docRef.current
+        const latest = draftRef.current
+        if (currentDoc && latest !== currentDoc.content) {
+          void ipc.memorySave(latest).catch(() => {})
+        }
+      }
     }
   }, [])
 
@@ -45,7 +105,6 @@ export function MemoryView() {
     setActionError(null)
     setConfirmClear(false)
     setReloading(false)
-    setSaving(false)
     setClearing(false)
 
     void (async () => {
@@ -66,11 +125,19 @@ export function MemoryView() {
     }
   }, [])
 
-  const busy = reloading || saving || clearing
-  const dirty = doc !== null && draft !== doc.content
+  function handleDraftChange(next: string) {
+    setDraft(next)
+    setActionError(null)
+    clearTimer()
+    timerRef.current = setTimeout(() => {
+      timerRef.current = null
+      void persist(next)
+    }, AUTOSAVE_DELAY_MS)
+  }
 
   async function reload() {
-    if (busy) return
+    if (reloading || clearing) return
+    clearTimer()
     const id = ++requestRef.current
     setReloading(true)
     setActionError(null)
@@ -91,27 +158,9 @@ export function MemoryView() {
     }
   }
 
-  async function save() {
-    if (busy || !dirty) return
-    const id = ++requestRef.current
-    setSaving(true)
-    setActionError(null)
-    setConfirmClear(false)
-    try {
-      const saved = await ipc.memorySave(draft)
-      if (!mountedRef.current || id !== requestRef.current) return
-      setDoc(saved)
-      setDraft(saved.content)
-    } catch (e) {
-      if (!mountedRef.current || id !== requestRef.current) return
-      setActionError(ipc.errorMessage(e))
-    } finally {
-      if (mountedRef.current) setSaving(false)
-    }
-  }
-
   async function clearMemory() {
-    if (busy) return
+    if (reloading || clearing) return
+    clearTimer()
     const id = ++requestRef.current
     setClearing(true)
     setActionError(null)
@@ -123,7 +172,7 @@ export function MemoryView() {
         content: '',
         bytes: 0,
         lines: 0,
-        updated_at: null,
+        updated_at: Date.now(),
         path: prev?.path ?? '',
       }))
       setDraft('')
@@ -135,11 +184,26 @@ export function MemoryView() {
     }
   }
 
-  function when(at: number): string {
-    return new Date(at).toLocaleString(localeTag(), { dateStyle: 'medium', timeStyle: 'short' })
+  function copyPath() {
+    if (!doc?.path) return
+    void navigator.clipboard?.writeText(doc.path).catch(() => {})
   }
 
-  const byteLabel = doc ? (doc.bytes > 0 ? formatBytes(doc.bytes) : `0 ${t('conversation.byte')}`) : ''
+  function reveal() {
+    if (!doc?.path) return
+    void revealItemInDir(doc.path).catch(() => {})
+  }
+
+  function when(at: number): string {
+    return new Date(at).toLocaleString(localeTag(), {
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+    })
+  }
+
+  const busy = reloading || clearing
 
   return (
     <div
@@ -152,135 +216,150 @@ export function MemoryView() {
           e.key.toLowerCase() === 's'
         ) {
           e.preventDefault()
-          if (dirty && !busy) void save()
+          clearTimer()
+          void persist(draftRef.current)
         }
       }}
     >
-      <div className="flex flex-wrap items-center justify-end gap-2 border-b border-border-subtle px-5 py-2.5">
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            variant="default"
-            size="compact"
-            disabled={!dirty || busy}
-            onClick={() => void save()}
-          >
-            <SaveIcon aria-hidden="true" />
-            {t('common.save')}
-          </Button>
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-5 py-2.5 pr-12">
+        <span className="text-[14px] leading-5 font-semibold tracking-[-0.01em] text-foreground">
+          {t('common.memory')}
+        </span>
 
-          {confirmClear ? (
-            <ButtonGroup>
+        <div className="flex items-center gap-1.5">
+          <ToggleGroup
+            type="single"
+            size="sm"
+            variant="outline"
+            value={mode}
+            onValueChange={(value) => {
+              if (value === 'write' || value === 'preview') setMode(value)
+            }}
+          >
+            <ToggleGroupItem value="write">{t('inspect.write')}</ToggleGroupItem>
+            <ToggleGroupItem value="preview">{t('inspect.preview')}</ToggleGroupItem>
+          </ToggleGroup>
+
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
               <Button
-                variant="destructive"
-                size="compact"
+                type="button"
+                variant="ghost"
+                size="icon-sm"
+                aria-label={t('context.more')}
+                title={t('context.more')}
                 disabled={busy}
-                onClick={() => void clearMemory()}
               >
-                <Trash2Icon aria-hidden="true" />
-                {t('common.delete')}
+                <EllipsisVerticalIcon aria-hidden="true" />
               </Button>
-              <Button
-                variant="outline"
-                size="compact"
-                disabled={busy}
-                onClick={() => setConfirmClear(false)}
-              >
-                {t('common.cancel')}
-              </Button>
-            </ButtonGroup>
-          ) : (
-            <ButtonGroup>
-              <Button
-                variant="outline"
-                size="compact"
-                disabled={busy}
-                onClick={() => void reload()}
-              >
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="min-w-44">
+              <DropdownMenuItem disabled={!doc?.path} onSelect={reveal}>
+                <FileManagerIcon compact />
+                <span>{fileManagerRevealTitle()}</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem disabled={!doc?.path} onSelect={copyPath}>
+                <LinkIcon aria-hidden="true" />
+                <span>{t('reader.copyPath')}</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem disabled={busy} onSelect={() => void reload()}>
                 <RefreshCwIcon aria-hidden="true" />
-                {t('common.reload')}
-              </Button>
-              <Button
-                variant="outline"
-                size="compact"
-                className="text-destructive"
-                disabled={busy || !doc || doc.lines === 0}
-                onClick={() => {
+                <span>{t('common.reload')}</span>
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem
+                disabled={busy || !doc || draft.length === 0}
+                onSelect={() => {
                   setActionError(null)
                   setConfirmClear(true)
                 }}
               >
                 <Trash2Icon aria-hidden="true" />
-                {t('inspect.clearMemory')}
-              </Button>
-            </ButtonGroup>
-          )}
+                <span>{t('inspect.clearMemory')}</span>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
       </div>
 
-      <ScrollArea className="min-h-0 flex-1" viewportClass="max-h-[calc(85vh-7rem)]">
+      {confirmClear && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface px-5 py-2 text-xs">
+          <span className="text-foreground">{t('inspect.clearMemory')}?</span>
+          <div className="flex items-center gap-1.5">
+            <Button
+              type="button"
+              variant="outline"
+              size="compact"
+              disabled={busy}
+              onClick={() => setConfirmClear(false)}
+            >
+              {t('common.cancel')}
+            </Button>
+            <Button
+              type="button"
+              variant="default"
+              size="compact"
+              disabled={busy}
+              onClick={() => void clearMemory()}
+            >
+              {t('inspect.clearMemory')}
+            </Button>
+          </div>
+        </div>
+      )}
+
+      <ScrollArea className="min-h-0 flex-1" viewportClass="max-h-[calc(85vh-6.5rem)]">
         {loadError !== null ? (
           <div className="px-5 py-4">
-            <Alert variant="destructive">
+            <Alert>
               <TriangleAlertIcon aria-hidden="true" />
               <AlertDescription>{loadError}</AlertDescription>
             </Alert>
           </div>
         ) : doc === null ? (
           <div className="flex flex-col gap-2 px-5 py-4">
-            <Skeleton className="h-5 w-64" />
             <Skeleton className="h-64 w-full" />
           </div>
         ) : (
-          <>
-            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-border-subtle px-5 py-2 text-caption text-muted-foreground">
-              <span className="min-w-0 truncate" title={doc.path}>
-                {doc.path}
-              </span>
-              <div className="flex shrink-0 flex-wrap items-center gap-2 tabular-nums">
-                <span>{t('webPreview.lines', { count: doc.lines })}</span>
-                <span className="h-2.5 w-px bg-border-strong" aria-hidden="true" />
-                <span>{byteLabel}</span>
-                {doc.updated_at !== null && (
-                  <>
-                    <span className="h-2.5 w-px bg-border-strong" aria-hidden="true" />
-                    <time dateTime={new Date(doc.updated_at).toISOString()}>{when(doc.updated_at)}</time>
-                  </>
-                )}
-                {dirty && (
-                  <>
-                    <span className="h-2.5 w-px bg-border-strong" aria-hidden="true" />
-                    <span className="font-medium text-foreground">{t('inspect.unsavedChanges')}</span>
-                  </>
-                )}
-              </div>
-            </div>
-
-            <div className="flex flex-col gap-3 px-5 py-4">
-              {actionError !== null && (
-                <Alert variant="destructive">
+          <div className="flex flex-col">
+            {actionError !== null && (
+              <div className="px-5 pt-4">
+                <Alert>
                   <TriangleAlertIcon aria-hidden="true" />
                   <AlertDescription>{actionError}</AlertDescription>
                 </Alert>
-              )}
+              </div>
+            )}
 
-              {doc.lines === 0 && (
-                <p className="text-caption text-muted-foreground">{t('inspect.emptyMemoryHint')}</p>
-              )}
-
+            {mode === 'write' ? (
               <Textarea
                 aria-label={t('inspect.memoryContent')}
                 value={draft}
-                onChange={(e) => setDraft(e.currentTarget.value)}
+                onChange={(e) => handleDraftChange(e.currentTarget.value)}
                 placeholder={t('inspect.memoryPlaceholder')}
                 rows={14}
                 spellCheck={false}
                 disabled={busy}
-                className="min-h-64 max-h-[50vh] resize-y border-border-subtle bg-surface font-mono text-code leading-relaxed"
+                className="min-h-72 max-h-[55vh] resize-none rounded-none border-0 bg-transparent px-5 py-4 font-mono text-code leading-relaxed shadow-none focus-visible:ring-0"
               />
-            </div>
-          </>
+            ) : (
+              <div className="min-h-72 px-5 py-4">
+                {draft.trim() ? (
+                  <MarkdownView source={draft} idPrefix="memory-preview" />
+                ) : (
+                  <p className="text-sm text-muted-foreground">{t('settings.memoryEmpty')}</p>
+                )}
+              </div>
+            )}
+          </div>
         )}
       </ScrollArea>
+
+      {doc && doc.updated_at !== null && (
+        <div className="flex items-center justify-end border-t border-border-subtle px-5 py-2 text-xs text-muted-foreground tabular-nums">
+          <time dateTime={new Date(doc.updated_at).toISOString()}>{when(doc.updated_at)}</time>
+        </div>
+      )}
     </div>
   )
 }
