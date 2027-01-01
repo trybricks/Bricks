@@ -628,13 +628,6 @@ async fn sub_agent_profile_does_not_preload_a_store_skill_removed_before_it_star
             ),
             Reply::text("child one"),
             Reply::text("parent one"),
-            Reply::tool(
-                "c2",
-                "Agent",
-                json!({ "missions": [{"task": "use the skill again", "profile": "skilled", "workspace": "inherit"}] }),
-            ),
-            Reply::text("child two"),
-            Reply::text("parent two"),
         ],
         allow(&["Agent", "Skill"]),
         |_| {},
@@ -655,7 +648,39 @@ async fn sub_agent_profile_does_not_preload_a_store_skill_removed_before_it_star
             })
             .collect()
     };
-    let evs = submit(&mut env, "go").await;
+    let mut evs = submit(&mut env, "go").await;
+    // Wait for the background sub-agent to finish and its report turn to drain
+    // before removing the skill or queuing the second round.
+    if !evs.iter().any(|e| {
+        matches!(
+            e.event,
+            Event::AgentState {
+                state: bricks_agent::agents::InstanceState::Idle
+                    | bricks_agent::agents::InstanceState::Killed,
+                ..
+            }
+        )
+    }) {
+        loop {
+            let e = next(&mut env.events).await;
+            let ended = matches!(
+                e.event,
+                Event::AgentState {
+                    state: bricks_agent::agents::InstanceState::Idle
+                        | bricks_agent::agents::InstanceState::Killed,
+                    ..
+                }
+            );
+            evs.push(e);
+            if ended {
+                break;
+            }
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    env.ctl.wait_idle().await;
+    while env.events.try_next().is_some() {}
+
     let first = child_requests(&env);
     assert!(
         first.len() == 1 && text_of(&first[0]).contains("PRELOAD-MARKER-88"),
@@ -667,6 +692,13 @@ async fn sub_agent_profile_does_not_preload_a_store_skill_removed_before_it_star
     SkillStore::new(root.path().join("store"))
         .remove("house-style")
         .unwrap();
+    env.script.push(Reply::tool(
+        "c2",
+        "Agent",
+        json!({ "missions": [{"task": "use the skill again", "profile": "skilled", "workspace": "inherit"}] }),
+    ));
+    env.script.push(Reply::text("child two"));
+    env.script.push(Reply::text("parent two"));
     // Started after the removal: refused before any request, so no sub-agent
     // ever runs without the skill its profile names.
     let evs = submit(&mut env, "go again").await;

@@ -22,6 +22,13 @@ It runs natively on CTauri and CEF instead of Electron, so it opens quickly, sta
 Since the December 21 release, the interface has been redesigned around a browser-inspired layout without the clutter of tabs: more space, less noise, and built for spending hours in Bricks without getting worn out by the usual wall of agent output. A new Home screen, unified top bar and omnibox, streamlined side panel, cleaner Sessions table, and simplified run timeline with a single changed-files card per response keep everything calm and readable.
 
 <p align="center">
+  <video src="docs/assets/readme/bricks-demo.webm" width="98%" controls muted loop playsinline>
+    <a href="docs/assets/readme/bricks-demo.webm">Watch the Bricks demo (60 fps WebM)</a>
+  </video>
+</p>
+<p align="center"><sub>Bricks in action (60 fps WebM).</sub></p>
+
+<p align="center">
   <img src="docs/assets/readme/home-light.png" width="49%" alt="Bricks home screen in light mode">
   <img src="docs/assets/readme/home-dark.png" width="49%" alt="Bricks home screen in dark mode">
 </p>
@@ -43,6 +50,11 @@ Since the December 21 release, the interface has been redesigned around a browse
   <img src="docs/assets/readme/sessions-dark.png" width="98%" alt="Bricks sessions table in dark mode">
 </p>
 <p align="center"><sub>Sessions view with search, sorting, project column, and live status indicators.</sub></p>
+
+<p align="center">
+  <img src="docs/assets/readme/session-context-dark.png" width="98%" alt="Bricks active conversation with Overview and Context usage panel in dark mode">
+</p>
+<p align="center"><sub>Active conversation view with the Overview and live Context usage meter in the side panel.</sub></p>
 
 <p align="center">
   <img src="docs/assets/readme/settings-light.png" width="49%" alt="Bricks general settings in light mode showing Ask, Run, and Choose permission modes">

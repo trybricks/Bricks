@@ -69,7 +69,7 @@
 ## Versioning, CI Releases, and Auto-Updater
 
 - Use CalVer `YYYY.M.D` (4-digit year, no leading zeroes so Cargo, npm, and Tauri SemVer checks pass, e.g. `2026.11.15`) for official release package versions and `YYYY.MM.DD-HHMM` for Nightly and On-Demand Release (ODR) tags.
-- Official release methodology: accumulate commits on `bricks_next_release`, then open a PR into `main` titled strictly `Bricks <version>` (CalVer `YYYY.M.D`, e.g. `Bricks 2026.12.31`) to signal a release. Only the maintainer is allowed to title a PR that way, and the release runs right after.
+- Official release methodology: `current` tracks the latest official release and `next` tracks upcoming features and fixes after that release. Accumulate commits on `next`, then open a PR into `current` titled strictly `Bricks <version>` (CalVer `YYYY.M.D`, e.g. `Bricks 2026.12.31`) to signal a release. Only the maintainer is allowed to title a PR that way, and the release runs right after.
 - Target desktop builds for Windows and macOS ARM64 only (`.dmg`, `.setup.exe`, and `.zip`).
 - Keep the in-app auto-updater (`tauri::updater`, built into CTauri) pointed strictly at official GitHub Releases, never Nightly or ODR pre-releases.
 - Preserve the open-source unsigned-binary transparency notice in release descriptions. Never commit secrets such as API keys into the repository or rule files.

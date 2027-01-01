@@ -4,6 +4,13 @@
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react'
 import { TriangleAlertIcon } from 'lucide-react'
 import { RefreshCWIcon, useIconHover, type RefreshCWIconHandle } from '$lib/components/icons'
+import {
+  ContributionGraph,
+  ContributionGraphBlock,
+  ContributionGraphCalendar,
+  ContributionGraphFooter,
+  type Activity,
+} from '$lib/components/kibo-ui/contribution-graph'
 import { ActivityRibbon, type ActivityRibbonPoint } from '$lib/components/react-bits/ActivityRibbon'
 import { Alert, AlertDescription } from '$lib/components/ui/alert'
 import { Button } from '$lib/components/ui/button'
@@ -20,6 +27,12 @@ import { Progress } from '$lib/components/ui/progress'
 import { Select, SelectContent, SelectItem, SelectTrigger } from '$lib/components/ui/select'
 import { Separator } from '$lib/components/ui/separator'
 import { ToggleGroup, ToggleGroupItem } from '$lib/components/ui/toggle-group'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from '$lib/components/ui/tooltip'
 import { formatUsd } from '$lib/features/inspect/format'
 import { dateTimeFormat, localeTag, numberFormat, t, useLanguage } from '$lib/i18n/i18n'
 import type { GoQuota } from '$lib/ipc/bindings/GoQuota'
@@ -40,17 +53,18 @@ import {
   inRange,
   modelShares,
   providerChoices,
+  tokensByDay,
   totals,
   type GridMode,
 } from './usage'
 
 const ALL_SENTINEL = '__all__'
-const LEVELS = [
-  'bg-muted-foreground/10',
-  'bg-chart-1/25',
-  'bg-chart-1/50',
-  'bg-chart-1/75',
-  'bg-chart-1',
+const MONOCHROME_SERIES = [
+  'color-mix(in oklch, var(--foreground) 96%, transparent)',
+  'color-mix(in oklch, var(--foreground) 72%, transparent)',
+  'color-mix(in oklch, var(--foreground) 50%, transparent)',
+  'color-mix(in oklch, var(--foreground) 32%, transparent)',
+  'color-mix(in oklch, var(--foreground) 16%, transparent)',
 ]
 
 const isGoProvider = (id: string, list: ProviderView[]) => {
@@ -128,19 +142,32 @@ export function UsageSettings() {
   const points = dailySeries(ranged, shares, days)
   const rangeTokens = shares.reduce((sum, s) => sum + s.tokens, 0)
 
-  /** Series keys safe in CSS variable names. */
+  /** Series keys safe in CSS variable names, styled in monochrome shades. */
   const series = shares.map((s, i) => ({
     key: `m${i}`,
     share: s,
     label: s.key === OTHER ? t('usage.other') : s.model,
-    color: `var(--chart-${i + 1})`,
+    color: MONOCHROME_SERIES[i] ?? MONOCHROME_SERIES[MONOCHROME_SERIES.length - 1],
   }))
   const isGo = isGoProvider(provider, providers)
   const rangeLabel = range === '7' ? t('usage.last7') : t('usage.last30')
 
   const dayLabel = (key: string) =>
     dateTimeFormat({ day: 'numeric', month: 'short' }).format(fromKey(key))
-  const monthLabel = (key: string) => dateTimeFormat({ month: 'short' }).format(fromKey(key))
+  const monthNames = Array.from({ length: 12 }, (_, i) =>
+    dateTimeFormat({ month: 'short' }).format(new Date(2026, i, 1)),
+  )
+  const activityData: Activity[] = grid.flat().map((cell) => ({
+    date: cell.day,
+    count: cell.tokens,
+    level: cell.level,
+    future: cell.future,
+  }))
+  const startDay = grid[0]?.[0]?.day ?? ''
+  const yearTokens = [...tokensByDay(mine)].reduce(
+    (sum, [day, value]) => (day >= startDay ? sum + value : sum),
+    0,
+  )
 
   const ribbonData: ActivityRibbonPoint[] = points.map((p) => {
     const date = String(p.date)
@@ -167,17 +194,6 @@ export function UsageSettings() {
     style: 'percent',
     maximumFractionDigits: 0,
     signDisplay: 'exceptZero',
-  })
-
-  /** A month label above the first column of each month. */
-  let lastMonth = -3
-  const months = grid.map((column, i) => {
-    const first = column[0].day.slice(0, 7)
-    const previous = i > 0 ? grid[i - 1][0].day.slice(0, 7) : null
-    // A month starting less than three columns after the last label stays unnamed.
-    if (first === previous || i - lastMonth < 3) return ''
-    lastMonth = i
-    return monthLabel(column[0].day)
   })
 
   const percent = numberFormat({ style: 'percent', maximumFractionDigits: 0 })
@@ -347,45 +363,51 @@ export function UsageSettings() {
               </ToggleGroup>
             </CardHeader>
             <CardContent className="px-5">
-              <div className="flex w-full min-w-0 flex-col gap-1">
-                <div
-                  className="grid grid-cols-[repeat(53,minmax(0,1fr))] gap-[2px] text-caption text-muted-foreground"
-                  aria-hidden="true"
+              <TooltipProvider delayDuration={0}>
+                <ContributionGraph
+                  data={activityData}
+                  labels={{
+                    months: monthNames,
+                    legend: { less: t('usage.less'), more: t('usage.more') },
+                  }}
                 >
-                  {months.map((label, i) => (
-                    <span key={i} className="overflow-visible whitespace-nowrap">
-                      {label}
-                    </span>
-                  ))}
-                </div>
-                <div
-                  className="grid grid-cols-[repeat(53,minmax(0,1fr))] gap-[2px]"
-                  role="img"
-                  aria-label={t('usage.activity')}
-                >
-                  {grid.map((column, i) => (
-                    <div key={i} className="flex flex-col gap-[2px]">
-                      {column.map((cell) => (
-                        <div
-                          key={cell.day}
-                          className={cn(
-                            'aspect-square w-full rounded-[2px]',
-                            cell.future ? 'bg-transparent' : LEVELS[cell.level],
-                          )}
-                          title={
-                            cell.future
-                              ? undefined
-                              : t('usage.cellTitle', {
-                                  day: dayLabel(cell.day),
-                                  tokens: count(cell.tokens),
-                                })
-                          }
+                  <ContributionGraphCalendar ariaLabel={t('usage.activity')}>
+                    {({ activity, dayIndex, weekIndex }) =>
+                      activity.future ? (
+                        <ContributionGraphBlock
+                          activity={activity}
+                          dayIndex={dayIndex}
+                          weekIndex={weekIndex}
                         />
-                      ))}
-                    </div>
-                  ))}
-                </div>
-              </div>
+                      ) : (
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <g>
+                              <ContributionGraphBlock
+                                activity={activity}
+                                className="cursor-pointer"
+                                dayIndex={dayIndex}
+                                weekIndex={weekIndex}
+                              />
+                            </g>
+                          </TooltipTrigger>
+                          <TooltipContent>
+                            <p className="font-semibold">{dayLabel(activity.date)}</p>
+                            <p>{t('usage.tokensCount', { amount: count(activity.count) })}</p>
+                          </TooltipContent>
+                        </Tooltip>
+                      )
+                    }
+                  </ContributionGraphCalendar>
+                  <ContributionGraphFooter
+                    totalLabel={
+                      <span className="tabular-nums">
+                        {t('usage.tokensCount', { amount: count(yearTokens) })}
+                      </span>
+                    }
+                  />
+                </ContributionGraph>
+              </TooltipProvider>
             </CardContent>
           </Card>
 

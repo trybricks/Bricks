@@ -2627,10 +2627,17 @@ async fn more_than_thirty_two_successive_tasks_are_admitted() {
         .collect();
     replies.push(Reply::text("all forty"));
     let mut env = open(replies, allow(&["Agent"]), true, |_| {}).await;
-    let evs = tokio::time::timeout(Duration::from_secs(60), submit(&mut env, "go"))
+    let mut evs = tokio::time::timeout(Duration::from_secs(60), submit(&mut env, "go"))
         .await
         .expect("the harness's own timeout");
     assert_eq!(spawned(&evs).len(), 40);
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while results_with(&env.ctl, &evs).len() < 40 {
+            evs.extend(until(&mut env.events, is_agent_ended).await);
+        }
+    })
+    .await
+    .expect("all forty sub-agents finish within 60 s");
     let rs = results_with(&env.ctl, &evs);
     assert_eq!(rs.len(), 40);
     assert!(rs.iter().all(|r| r.status == "completed"));
