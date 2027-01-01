@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Commit 322 (2027/01/01)
+
+- Fix flaky `concord_step4::stricter_permission_policy_pauses_running_subagents_instead_of_killing` by routing parent and child requests to separate `Script` queues and waiting until `worker-p` enters the hanging provider call.
+- Expand test fixtures and add module doc wording across `bricks-desktop` (`commands/inspect.rs`, `services/attachments.rs`), `bricks-agent` (`src/subagent.rs`), and `bricks-docs` (`src/pdf_read.rs`).
+
 ### Commit 321 (2027/01/01)
 
 - Replace `prepare_agent_browser.py`, `prepare_cua_driver.py`, `prepare_ripgrep.py`, and `prepare_uv.py` (plus their 3 `test_prepare_*.py` suites and `PrepareCuaDriverTests`) with a single stdlib `apps/bricks-desktop/scripts/prepare_bundle.py` and `.github/scripts/test_prepare_bundle.py`, hardening Windows `cua-driver` zip extraction with symlink rejection and atomic staging.

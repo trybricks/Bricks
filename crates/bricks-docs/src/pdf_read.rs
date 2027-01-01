@@ -339,13 +339,18 @@ mod tests {
         let path = dir.path().join("multi.pdf");
         let pages: Vec<String> = (1..=12).map(|n| format!("Hello from page {n}")).collect();
         let page_refs: Vec<&str> = pages.iter().map(String::as_str).collect();
-        write_test_pdf(&path, &page_refs, Some("Quarterly Report"), Some("Alice"));
+        write_test_pdf(
+            &path,
+            &page_refs,
+            Some("Quarterly Report"),
+            Some("AZURE AND CASTLE"),
+        );
 
         let out = read_pdf(&path, &ReadDocOptions::default()).unwrap();
         assert_eq!(out.format, DocFormat::Pdf);
         assert!(out.summary.contains("12 page(s)"));
         assert!(out.summary.contains("Quarterly Report"));
-        assert!(out.summary.contains("Alice"));
+        assert!(out.summary.contains("AZURE AND CASTLE"));
         assert!(out.content.contains("## Page 1\n\nHello from page 1"));
         assert!(out.content.contains("## Page 10\n\nHello from page 10"));
         assert!(!out.content.contains("## Page 11"));

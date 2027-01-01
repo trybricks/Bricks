@@ -682,18 +682,92 @@ async fn managent_rejects_removed_actions_and_fields() {
 
 #[tokio::test]
 async fn stricter_permission_policy_pauses_running_subagents_instead_of_killing() {
+    struct SplitProvider {
+        selection: String,
+        parent: Arc<Script>,
+        child: Arc<Script>,
+        child_entered: Arc<tokio::sync::Notify>,
+        child_started: Arc<AtomicBool>,
+    }
+
+    #[async_trait::async_trait]
+    impl Provider for SplitProvider {
+        fn name(&self) -> &str {
+            "scripted"
+        }
+        fn context_window(&self, _model: &str) -> u64 {
+            100_000
+        }
+        fn model_info(&self) -> Option<ModelInfo> {
+            ScriptedProvider::new(&self.selection, Arc::clone(&self.parent)).model_info()
+        }
+        async fn complete(
+            &self,
+            request: CompletionRequest,
+        ) -> bricks_types::Result<CompletionStream> {
+            let is_child = request
+                .instructions
+                .as_deref()
+                .is_some_and(|s| s.contains("You are a sub-agent"));
+            if is_child {
+                self.child_started.store(true, Ordering::SeqCst);
+                self.child_entered.notify_waiters();
+                return ScriptedProvider::new(&self.selection, Arc::clone(&self.child))
+                    .complete(request)
+                    .await;
+            }
+            ScriptedProvider::new(&self.selection, Arc::clone(&self.parent))
+                .complete(request)
+                .await
+        }
+    }
+
+    struct SplitCatalog {
+        parent: Arc<Script>,
+        child: Arc<Script>,
+        child_entered: Arc<tokio::sync::Notify>,
+        child_started: Arc<AtomicBool>,
+    }
+
+    impl ModelCatalog for SplitCatalog {
+        fn models(&self) -> Vec<ModelChoice> {
+            TestCatalog {
+                script: Arc::clone(&self.parent),
+            }
+            .models()
+        }
+        fn build(
+            &self,
+            selection: &str,
+            _reasoning: Option<&str>,
+        ) -> Result<Box<dyn Provider>, String> {
+            Ok(Box::new(SplitProvider {
+                selection: selection.into(),
+                parent: Arc::clone(&self.parent),
+                child: Arc::clone(&self.child),
+                child_entered: Arc::clone(&self.child_entered),
+                child_started: Arc::clone(&self.child_started),
+            }))
+        }
+    }
+
     let dir = tempfile::tempdir().unwrap();
-    let script = Script::new(vec![
+    let parent = Script::new(vec![
         Reply::tool(
             "c1",
             "Agent",
             json!({ "missions": [{"task": "hold", "name": "worker-p"}] }),
         ),
-        Reply::hang(),
         Reply::text("started"),
     ]);
-    let catalog = Arc::new(TestCatalog {
-        script: Arc::clone(&script),
+    let child = Script::new(vec![Reply::hang()]);
+    let child_entered = Arc::new(tokio::sync::Notify::new());
+    let child_started = Arc::new(AtomicBool::new(false));
+    let catalog = Arc::new(SplitCatalog {
+        parent,
+        child,
+        child_entered: Arc::clone(&child_entered),
+        child_started: Arc::clone(&child_started),
     });
     let mut bricks = BricksConfig::default();
     bricks.agent.model = Some("test/a".into());
@@ -715,10 +789,17 @@ async fn stricter_permission_policy_pauses_running_subagents_instead_of_killing(
         prompt: Prompt::text("go"),
     })
     .unwrap();
-    // Wait until child is running and hits the hanging provider.
-    tokio::time::timeout(Duration::from_secs(5), script.wait_requests(2))
-        .await
-        .unwrap();
+    // Wait until worker-p itself enters the hanging provider call.
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let notified = child_entered.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if !child_started.load(Ordering::SeqCst) {
+            notified.await;
+        }
+    })
+    .await
+    .unwrap();
     let rt = ctl.agent_runtime().unwrap();
     assert_eq!(rt.record("worker-p").unwrap().state, InstanceState::Running);
 

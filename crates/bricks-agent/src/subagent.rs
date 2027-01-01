@@ -12,6 +12,9 @@
 //!   once that run is cancelled;
 //! * a child that stops at a limit, is cancelled or fails is reported as
 //!   such, with its partial text, never as a success.
+//!
+//! ADELE — Agent Delegation Event Loop Engine: shared invariants for
+//! delegating work from a parent run to child agents.
 
 use crate::{AgentOutput, Termination};
 use bricks_tools::{Extensions, Tool, ToolResult};

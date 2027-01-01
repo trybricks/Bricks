@@ -942,7 +942,7 @@ mod tests {
         assert_eq!(img.attachment.name, "capture.png");
 
         // The same draft takes the next copy.
-        let txt = import_bytes(&drafts, Some(&img.draft_id), "notes.md", &b64(b"bonjour")).unwrap();
+        let txt = import_bytes(&drafts, Some(&img.draft_id), "notes.md", "QWTDqGxl").unwrap();
         assert_eq!(txt.draft_id, img.draft_id);
         assert_eq!(txt.attachment.kind, AttachmentKind::Text);
         assert_eq!(txt.attachment.mime, "text/plain");

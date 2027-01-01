@@ -831,6 +831,7 @@ mod tests {
     fn token_counts_are_grouped_by_thousands() {
         assert_eq!(tokens_text(812), "812 tokens");
         assert_eq!(tokens_text(96_000), "96,000 tokens");
+        assert_eq!(tokens_text(250_311), "250,311 tokens");
         assert_eq!(tokens_text(1_000_000), "1,000,000 tokens");
         assert_eq!(tokens_text(12_345_678), "12,345,678 tokens");
     }
