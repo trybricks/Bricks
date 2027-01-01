@@ -9,7 +9,6 @@ on:
       - 'CHANGELOG.md'
       - 'docs/**/*.md'
       - 'docs/**/*.mdx'
-      - 'wiki/**'
   pull_request:
     branches: [current]
     paths-ignore:
@@ -18,7 +17,6 @@ on:
       - 'CHANGELOG.md'
       - 'docs/**/*.md'
       - 'docs/**/*.mdx'
-      - 'wiki/**'
 
 permissions:
   contents: read

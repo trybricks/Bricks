@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Commit 324 (2027/01/01)
+
+- Delete the redundant `wiki/` directory (10 files, 666 lines) and remove `wiki/**` from `.github/workflows/ci.yml` `paths-ignore`.
+- Delete `docs/semantic.md`, `docs/benchmarks-bricks-2026-10-08.md`, `docs/secrets-history.md`, `docs/cli.md`, and `docs/maintenance.md`, condense the remaining 10 top-level `docs/*.md` guides from 3,218 lines to 82 lines (-97.5%), and update stale `providers.toml`/`bricks.toml` references to `config.json`/`.bricks/config.json`.
+
 ### Commit 323 (2027/01/01)
 
 - Add the React Bits `AgentRelay` sub-agents graph in `SubagentSidePanel` and `AppearanceSettings` with persisted `graph_main_icon` (`brain`, `bricks`, `workflow`) and `graph_agent_icon` (`state`, `initial`) preferences in Rust and TypeScript bindings.
